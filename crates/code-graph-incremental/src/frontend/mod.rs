@@ -7,24 +7,24 @@ use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
 use tree_vm::Engine;
+use tree_vm::Input;
 use tree_vm::Meter;
-use tree_vm::ext::Input;
-use tree_vm::ext::Stop;
-use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
+use tree_vm::Stop;
+use tree_vm::{NodeSpec, Tree, Vocabulary};
 
 pub enum Grammar {
     TreeSitter(treesitter::Grammar),
-    Native(fn(&str, Vocab<'_>, &str) -> TreeBuilder),
+    Native(fn(&str, &Vocabulary, &str) -> Tree),
 }
 
 impl Grammar {
     pub fn build(
         &self,
         input: Input<'_>,
-        vocab: Vocab<'_>,
+        vocab: &Vocabulary,
         max_depth: usize,
         limits: &Meter,
-    ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
+    ) -> Result<(Tree, Option<Stop>), Stop> {
         let source = input.content.text().unwrap_or("");
         match self {
             Grammar::TreeSitter(grammar) => {
@@ -85,7 +85,7 @@ pub fn grammar(name: &str) -> Option<&'static Grammar> {
 pub(crate) fn spanned(
     lines: &LineIndex,
     source: &str,
-    kind: u16,
+    kind: u32,
     sym: u32,
     start: usize,
     end: usize,
@@ -111,7 +111,7 @@ pub fn parse(
     path: &str,
     source: &str,
     run: &Meter,
-) -> Result<(TreeBuilder, Option<Stop>), Stop> {
+) -> Result<(Tree, Option<Stop>), Stop> {
     let language =
         crate::language::Language::from_path(path).expect("a parsed path has a language");
     let input = Input {
@@ -119,7 +119,7 @@ pub fn parse(
         grammar: Some(language.name()),
         print: tree_vm::Fingerprint::default(),
         bytes: source.len() as u64,
-        content: tree_vm::ext::Content::Text(source),
+        content: tree_vm::Content::Text(source),
     };
     let depth = engine.config().max_tree_depth;
     language.grammar().build(input, engine.vocab(), depth, run)

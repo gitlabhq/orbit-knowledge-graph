@@ -1,6 +1,18 @@
 module:
   name: javascript
   layer: languages
-  applies: { scope: javascript }
-  imports: [typescript]
-  files: { extensions: [js, jsx, mjs, cjs], grammar: tsx, aliases: [js, javascript], shares: js_ts }
+  applies:
+    scope: javascript
+  imports:
+  - typescript
+  files:
+    extensions:
+    - js
+    - jsx
+    - mjs
+    - cjs
+    grammar: tsx
+    aliases:
+    - js
+    - javascript
+    shares: js_ts

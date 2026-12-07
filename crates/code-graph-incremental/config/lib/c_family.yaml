@@ -1,77 +1,59 @@
 module:
   name: c_family
   layer: shared
-  imports: [shapes]
-
+  imports:
+  - shapes
 data:
   fqn_separator: '::'
-  source_roots:
-    extend: true
-    items: [src, include]
+  override source_roots:
+  - src
+  - include
+  - '%shared.source_roots'
   parse_files:
-  - ['{CMakeLists.txt,*.cmake}', raw, '(?s)\b((?:target_)?include_directories)\s*\(([^)]*)\)']
-
+  - - '{CMakeLists.txt,*.cmake}'
+    - raw
+    - '(?s)\b((?:target_)?include_directories)\s*\(([^)]*)\)'
 define:
-  override modules(ROOT):
-    '(__import (__source_path "/^[.]/"))': 'source_file($ROOT | attr(tag: resolved_source)) or include_path($ROOT | child("__source_path") | text(regex, "^[.]/", ""))'
-    '_': 'include_path($ROOT | child("__source_path"))'
-  include_path(path): 'unique_file(map(include_dirs("all"), d => source_file(join_path(d, path)))) or include_suffix(path)'
-  unique_file(ROOT): 'group($ROOT, x => "k", only)'
-  include_dirs(ROOT):
-    cache: on
-    body: 'map(reach(project, ''(__field "/include_directories$/")''), f => cmake_dirs(f))'
-  cmake_dirs(ROOT):
-    '(_ $V:__str)': >-
-      map($V | text(regex, "\s+", " ") | text(regex, "^ | $", "") | cmake_args($ROOT) | text(split, " "),
-        t => cmake_dir(t, $ROOT | parent | tree_dir))
-  cmake_args(ROOT, field):
-    '_ when field | text(match, "^target_")': '$ROOT | text(regex, "^[^ ]* ?", "")'
-    '_': '$ROOT'
-  cmake_dir(token, base):
-    body:
-      '_ when token | text(match, "^(PUBLIC|PRIVATE|INTERFACE|SYSTEM|BEFORE|AFTER)$")': none
-      '_ when token | text(match, "^[$][{](PROJECT_SOURCE_DIR|CMAKE_SOURCE_DIR)[}]")': 'inside(join_path("", token | text(regex, "^[$][{][A-Z_]*[}]/?", "")))'
-      '_ when token | text(match, "^[$][{]CMAKE_CURRENT_SOURCE_DIR[}]")': 'inside(join_path(base, token | text(regex, "^[$][{][A-Z_]*[}]/?", "")))'
-      '_ when token | text(match, "^/|[$]")': none
-      '_': 'inside(join_path(base, token))'
-  inside(ROOT):
-    '_ when $ROOT | text(match, "^[.][.](/|$)")': none
-    '_': '$ROOT'
-  source_file(path): 'union(reach(files, ''(__source_file)'' by $ROOT, key: path), reach(failures, ''(__source_file)'' by $ROOT, key: path))'
-  include_suffix(path): >-
-    group(union(reach(files, '(__source_file)' by $ROOT | path_suffixes, key: path), reach(failures, '(__source_file)' by $ROOT | path_suffixes, key: path)),
-      x => "k", only)
-  path_suffixes(ROOT):
-    '_ when $ROOT | text(match, "/")': 'union($ROOT, $ROOT | text(regex, "^[^/]*/", "") | path_suffixes)'
-    '_': '$ROOT'
-  override own_export(name, module):
-    cache: off
-    body:
-      '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': 'first(own_export_shared(name, module), paired(name, module))'
-      '_': 'own_export_shared(name, module)'
-  paired(name, header):
-    cache: off
-    body:
-      '_ when reach(header, ''(__defname)'' by $ROOT, key: name)': 'map(reach(files, ''(__def $N:__defname)'', key: name), d => implemented(d, header))'
-  implemented(ROOT, header):
-    '_ when intersect(reach(file($ROOT), ''(__import)'' by "x", key: "x") | modules, header)': '$ROOT'
-
-fragments:
   c_ssa_cleanup:
-    - stage: ssa-cleanup
-      rewrite:
-        - '(compound_statement $$$B)': '(__scope $$$B)'
-        - use: return_values
+  - name: ssa-cleanup
+    rules:
+    - '(compound_statement $B*)': '(__scope $B)'
+    - return_values
   c_statements:
-    - '(declaration declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
-    - '(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: $N:identifier) value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
-    - '(declaration declarator: (init_declarator declarator: $N:identifier value: $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
-    - '(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: $N:identifier) value: $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
-    - '(assignment_expression left: $N:identifier right: $R:__call)': '%bind_call($N, $R)'
-    - '(assignment_expression left: $N:identifier right: $R)': '%bind($N, $R)'
-    - '(if_statement condition: $C consequence: $Q alternative:? $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm? $A))'
-    - '(switch_statement condition: $C body: $B)': '(__ssa_branch $C $B)'
-    - '(conditional_expression condition: $C consequence: $Q alternative: $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A))'
-    - '(for_statement $$$H body: $B)': '(__ssa_loop $$$H $B)'
-    - '(while_statement condition: $C body: $B)': '(__ssa_loop $C $B)'
-    - '(do_statement body: $B condition: $C)': '(__ssa_loop $B $C)'
+  - '(declaration declarator: (init_declarator declarator: $N:(identifier) value: $V:(__call)))': '(__binding @$N (__declaration) (__rhs $V))'
+  - ? '(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: $N:(identifier)) value: $V:(__call)))'
+    : '(__binding @$N (__declaration) (__rhs $V))'
+  - '(declaration declarator: (init_declarator declarator: $N:(identifier) value: $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
+  - '(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: $N:(identifier)) value: $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
+  - '(assignment_expression left: $N:(identifier) right: $R:(__call))': '{bind_call($N, $R)}'
+  - '(assignment_expression left: $N:(identifier) right: $R)': '{bind($N, $R)}'
+  - '(if_statement condition: $C consequence: $Q alternative: $A?)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A)?)'
+  - '(switch_statement condition: $C body: $B)': '(__ssa_branch $C $B)'
+  - '(conditional_expression condition: $C consequence: $Q alternative: $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A))'
+  - '(for_statement $H* body: $B)': '(__ssa_loop $H $B)'
+  - '(while_statement condition: $C body: $B)': '(__ssa_loop $C $B)'
+  - '(do_statement body: $B condition: $C)': '(__ssa_loop $B $C)'
+  'override modules($ROOT)':
+    '(__import (__source_path /^[.]/))': 'source_file($ROOT | attr(tag: resolved_source)) or include_path($ROOT | child("__source_path") | text(regex, "^[.]/", "")) or none'
+    _: 'include_path($ROOT | child("__source_path"))'
+  'include_path($path)': 'unique_file(map(include_dirs("all"), $d => source_file(join_path($d, $path)))) or include_suffix($path)'
+  'unique_file($ROOT)': 'group($ROOT, $x => "k", only)'
+  'include_dirs($ROOT)': 'map(reach(project, (__field /include_directories$/)), $f => cmake_dirs($f))'
+  'cmake_dirs($ROOT)':
+    '(_ $V:(__str))': 'map($V | text(regex, "\s+", " ") | text(regex, "^ | $", "") | cmake_args($ROOT) | text(split, " "), $t => cmake_dir($t, $ROOT | parent | tree_dir))'
+  'cmake_args($ROOT, $field)':
+    _: 'if($field | text(match, "^target_"), $ROOT | text(regex, "^[^ ]* ?", "") or none) or $ROOT'
+  'cmake_dir($token, $base)':
+    _: 'if($token | text(match, "^(PUBLIC|PRIVATE|INTERFACE|SYSTEM|BEFORE|AFTER)$"), none) or if($token | text(match, "^[$][{](PROJECT_SOURCE_DIR|CMAKE_SOURCE_DIR)[}]"), inside(join_path("", $token | text(regex, "^[$][{][A-Z_]*[}]/?", ""))) or none) or if($token | text(match, "^[$][{]CMAKE_CURRENT_SOURCE_DIR[}]"), inside(join_path($base, $token | text(regex, "^[$][{][A-Z_]*[}]/?", ""))) or none) or if($token | text(match, "^/|[$]"), none) or inside(join_path($base, $token))'
+  'inside($ROOT)':
+    _: 'if($ROOT | text(match, "^[.][.](/|$)"), none) or $ROOT'
+  'source_file($path)': 'union(reach(files, (__source_file), by: $ROOT, key: $path), reach(failures, (__source_file), by: $ROOT, key: $path))'
+  'include_suffix($path)': 'group(union(reach(files, (__source_file), by: $ROOT | path_suffixes, key: $path), reach(failures, (__source_file), by: $ROOT | path_suffixes, key: $path)), $x => "k", only)'
+  'path_suffixes($ROOT)':
+    _: 'if($ROOT | text(match, "/"), union($ROOT, $ROOT | text(regex, "^[^/]*/", "") | path_suffixes) or none) or $ROOT'
+  'override own_export($name, $module)':
+    _: 'if($module | text(match, "[.](h|hh|hpp|hxx)$"), shared.own_export($name, $module) or paired($name, $module) or none) or shared.own_export($name, $module)'
+  'paired($name, $header)':
+    _: 'if(reach($header, (__defname), by: $ROOT, key: $name), map(reach(files, (__def $N:(__defname)), key: $name), $d => implemented($d, $header)) or none)'
+  'implemented($ROOT, $header)':
+    _: 'if(intersect(reach(file($ROOT), (__import), by: "x", key: "x") | modules, $header), $ROOT or none)'

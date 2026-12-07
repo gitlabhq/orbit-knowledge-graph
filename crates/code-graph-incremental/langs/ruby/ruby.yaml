@@ -1,185 +1,269 @@
 module:
   name: ruby
   layer: languages
-  applies: { scope: ruby }
-  imports: [canonical, display_fragments, shapes]
-  files: { extensions: [rb], grammar: ruby }
-
+  applies:
+    scope: ruby
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  files:
+    extensions:
+    - rb
+    grammar: ruby
 data:
   fqn_separator: '::'
-  source_roots: { extend: true, items: [lib, spec] }
-  stdlib: [kernel, pp, abbrev, base64, benchmark, bigdecimal, bundler, cgi, csv, date, delegate, digest,
-    drb, erb, etc, fcntl, fiddle, fileutils, find, forwardable, getoptlong, io, ipaddr, irb, json, logger,
-    monitor, mutex_m, net, nkf, objspace, observer, open-uri, open3, openssl, optparse, ostruct, pathname,
-    prettyprint, pstore, psych, racc, rdoc, readline, resolv, ripper, securerandom, set, shellwords, singleton,
-    socket, stringio, strscan, syslog, tempfile, time, timeout, tmpdir, tsort, un, uri, weakref, yaml,
-    zlib]
-  module_hooks: [included, prepended]
-  send_methods: [send, public_send, __send__]
-  params: [optional_parameter, splat_parameter, hash_splat_parameter, keyword_parameter, block_parameter]
-  conditionals: [if, elsif, unless]
-  modifiers: [if_modifier, unless_modifier]
-  loops: [while, until, for]
-  namespaces: [class, module]
-  blocks: [block, do_block]
-
+  override source_roots:
+  - lib
+  - spec
+  - '%shared.source_roots'
+  stdlib:
+  - kernel
+  - pp
+  - abbrev
+  - base64
+  - benchmark
+  - bigdecimal
+  - bundler
+  - cgi
+  - csv
+  - date
+  - delegate
+  - digest
+  - drb
+  - erb
+  - etc
+  - fcntl
+  - fiddle
+  - fileutils
+  - find
+  - forwardable
+  - getoptlong
+  - io
+  - ipaddr
+  - irb
+  - json
+  - logger
+  - monitor
+  - mutex_m
+  - net
+  - nkf
+  - objspace
+  - observer
+  - open-uri
+  - open3
+  - openssl
+  - optparse
+  - ostruct
+  - pathname
+  - prettyprint
+  - pstore
+  - psych
+  - racc
+  - rdoc
+  - readline
+  - resolv
+  - ripper
+  - securerandom
+  - set
+  - shellwords
+  - singleton
+  - socket
+  - stringio
+  - strscan
+  - syslog
+  - tempfile
+  - time
+  - timeout
+  - tmpdir
+  - tsort
+  - un
+  - uri
+  - weakref
+  - yaml
+  - zlib
+  module_hooks:
+  - included
+  - prepended
+  send_methods:
+  - send
+  - public_send
+  - __send__
+  params:
+  - optional_parameter
+  - splat_parameter
+  - hash_splat_parameter
+  - keyword_parameter
+  - block_parameter
+  conditionals:
+  - if
+  - elsif
+  - unless
+  modifiers:
+  - if_modifier
+  - unless_modifier
+  loops:
+  - while
+  - until
+  - for
+  namespaces:
+  - class
+  - module
+  blocks:
+  - block
+  - do_block
 define:
-  override resolved(ROOT):
-    body: 'first(resolved_shared(ROOT), constant_ref($ROOT))'
-  constant_ref(ROOT):
-    body:
-      '_ when outside($ROOT | text(regex, "::.*$", "") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), %external)': 'required($ROOT, declared_constant(text($ROOT)))'
-      '_ when $ROOT | text(match, "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$")': 'first($ROOT | outer_namespace | constant_def(text($ROOT)), declared_constant(text($ROOT)))'
-  required(ROOT, defs):
-    body:
-      '_ when intersect(file(defs), reach(file($ROOT), ''(__import)'' by "x", key: "x") | modules)': 'defs'
-  outer_namespace(ROOT):
-    '$P:(__def (__class) $ROOT)': '$P'
+  'override resolved($ROOT)': 'shared.resolved($ROOT) or constant_ref($ROOT)'
+  'constant_ref($ROOT)':
+    _: 'if(outside($ROOT | text(regex, "::.*$", "") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), %external), required($ROOT, declared_constant(text($ROOT))) or none) or if($ROOT | text(match, "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$"), $ROOT | outer_namespace | constant_def(text($ROOT)) or declared_constant(text($ROOT)) or none)'
+  'required($ROOT, $defs)':
+    _: 'if(intersect(file($defs), reach(file($ROOT), (__import), by: "x", key: "x") | modules), $defs or none)'
+  'outer_namespace($ROOT)':
+    '$P:(__def (__class) $ROOT)': '$P or none'
     '$P:(_ $ROOT)': '$P | outer_namespace'
-  lexical_name(ROOT):
-    '(__def $N:__defname) when $ROOT | outer_namespace': '$ROOT | outer_namespace | lexical_name | text(regex, "$", text($N) | text(regex, "^", "::"))'
-    '(__def $N:__defname)': 'text($N)'
-  declared_constant(name): 'reach(files, ''(__def)'' by lexical_name($ROOT), key: name)'
-  constant_def(ROOT, name):
-    '(__def) when declared_constant($ROOT | lexical_name | text(regex, "$", name | text(regex, "^", "::")))': 'declared_constant($ROOT | lexical_name | text(regex, "$", name | text(regex, "^", "::")))'
-    '(__def)': '$ROOT | outer_namespace | constant_def(name)'
-  receiver_source(ROOT):
+  'lexical_name($ROOT)':
+    '(__def $N:(__defname))': 'if($ROOT | outer_namespace, $ROOT | outer_namespace | lexical_name | text(regex, "$", text($N) | text(regex, "^", "::")) or none) or text($N)'
+  'declared_constant($name)': 'reach(files, (__def), by: lexical_name($ROOT), key: $name)'
+  'constant_def($ROOT, $name)':
+    (__def): 'if(declared_constant($ROOT | lexical_name | text(regex, "$", $name | text(regex, "^", "::"))), declared_constant($ROOT | lexical_name | text(regex, "$", $name | text(regex, "^", "::"))) or none) or $ROOT | outer_namespace | constant_def($name)'
+  'receiver_source($ROOT)':
     '$P:(__source $ROOT)': '$P'
-  override receiver_imports(ROOT):
-    '(__call)': '$ROOT | reach(imports.site, 1)'
-
-stages:
+  'override receiver_imports($ROOT)':
+    (__call): '$ROOT | reach(imports.site, 1)'
+phases:
   canonicalize:
-    - stage: imports
-      rewrite:
-        - '(lambda $$$C)': '(__lambda $$$C)'
-        - '(call method: (identifier "require_relative") arguments: (argument_list (string $S:string_content)))': '(__import (__source @$S) (__source_path @$S | text(regex, "^", "./")) (__name "*")) #import_type=RequireRelative'
-        - '(call method: (identifier "require") arguments: (argument_list (string $S:string_content)))': '%wildcard_import($S) #import_type=Require'
-        - '(call method: (identifier "autoload") arguments: (argument_list $N:simple_symbol (string $S:string_content)))': '(__import (__source @$S) (__source_path @$S) (__name @$N | text(regex, "^:", ""))) #import_type=Autoload'
-        - '(call receiver: !$RECEIVER method: (identifier %module_hooks) block: (do_block $$$B))': '(rb_synth $$$B)'
-        - '(call method: (identifier "include") arguments: (argument_list $$$M:constant|scope_resolution))': '(rb_synth $$$M->rb_include)'
-        - '(call method: (identifier "extend") arguments: (argument_list $$$M:constant|scope_resolution))': '(rb_synth $$$M->rb_extend)'
-        - '(call method: (identifier "prepend") arguments: (argument_list $$$M:constant|scope_resolution))': '(rb_synth $$$M->rb_prepend)'
-        - '(call method: (identifier "attr_accessor") arguments: (argument_list $$$S:simple_symbol))': '(rb_synth $$$S->rb_attr)'
-        - '(call method: (identifier "attr_reader") arguments: (argument_list $$$S:simple_symbol))': '(rb_synth $$$S->rb_attr)'
-        - '(call method: (identifier "attr_writer") arguments: (argument_list $$$S:simple_symbol))': '(rb_synth $$$S->rb_attr)'
-        - '(call method: (identifier "def_delegators") arguments: (argument_list (simple_symbol) $$$S:simple_symbol))': '(rb_synth $$$S->rb_method)'
-        - '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) (simple_symbol) $A:simple_symbol))': '(rb_synth (rb_method @$A))'
-        - '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) $S:simple_symbol))': '(rb_synth (rb_method @$S))'
-        - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list $S:simple_symbol) block:? $B)': '(rb_synth (rb_method @$S $B))'
-        - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list (string !(interpolation) $S:string_content)) block:? $B)': '(rb_synth (rb_method @$S $B))'
-        - '(alias name: $N:simple_symbol alias: $O:simple_symbol)': '(rb_synth (rb_method @$N (__call (__callee (__ivar @$O | text(regex, "^:", ""))))))'
-        - '(call receiver:? $R method: $M:(identifier %send_methods) arguments: (argument_list $N:_*_named $$$A) block:? $B)': '(rb_send receiver: $R method: $M (rb_send_name $N) arguments: (argument_list $$$A) block: $B)'
-    - stage: synth
-      rewrite:
-        - '(rb_send_name $N:simple_symbol)': '(rb_literal_method @$N | text(regex, "^:", ""))'
-        - '(rb_send_name (string !(interpolation) $N:string_content))': '(rb_literal_method @$N)'
-        - '(rb_include)': '(rb_synth (__supertype @$ROOT | text(regex, "^::", "")))'
-        - '(rb_extend)': '(rb_synth (__supertype @$ROOT | text(regex, "^::", "")))'
-        - '(rb_prepend)': '(rb_synth (__supertype @$ROOT | text(regex, "^::", "")))'
-        - '(rb_attr)': '(__def (__defname @$ROOT | text(regex, "^:", "")) (__property)) #flavor=attribute'
-        - '(rb_method $$$B)': '(__def (__defname @$ROOT | text(regex, "^:", "")) (__method) $$$B)'
-        - '(rb_scope $$$B)': '(__def (__defname @$ROOT | text(regex, "^:", "")) (__method) $$$B) #flavor=static'
-    - stage: literal-dispatch
-      rewrite:
-        - '(rb_send receiver:? $R method: $M $N:rb_literal_method arguments: $A block:? $B)': '(call receiver: $R method: (identifier @$N) arguments: $A block: $B)'
-        - '(rb_send receiver:? $R method: $M (rb_send_name $N) arguments: (argument_list $$$A) block:? $B)': '(call receiver: $R method: $M arguments: (argument_list $N $$$A) block: $B)'
-    - stage: constants
-      rewrite:
-        - '(assignment left: $N:constant right: $R:__lambda)': '(__def (__defname @$N) (__lambda) $R)'
-        - '(assignment left: $N:constant right: (call method: (identifier "lambda") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
-        - '(assignment left: $N:constant right: (call method: (identifier "proc") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
-        - '(assignment left: $N:constant right: (call receiver: (constant "Proc") method: (identifier "new") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
-        - '(assignment left: $N:identifier right: $R:__lambda)': '(__def (__defname @$N) (__lambda) $R)'
-        - '(assignment left: $N:constant right: $R)': '(__def (__defname @$N) (__constant) $R)'
-        - '(assignment left: $N:scope_resolution right: $R)': '(__def (__defname @$N | text(regex, "^::", "") $N) (__constant) $R)'
-    - stage: normalize
-      rewrite:
-        - '(return $$$V)': '(__ssa_return $$$V)'
-        - '(superclass $S:constant)': '(rb_super (__supertype @$S))'
-        - '(superclass $S:scope_resolution)': '(rb_super (__supertype @$S | text(regex, "^::", "")))'
-        - '(%params name: $N:identifier)': '(__binding @$N)'
-        - '(method_parameters $$$P)': '(method_parameters $$$P=>__binding)'
-        - '(block_parameters $$$P)': '(block_parameters $$$P=>block_local)'
-        - '(lambda_parameters $$$P)': '(lambda_parameters $$$P=>__binding)'
-        - '(exception_variable $V:identifier)': '(__binding @$V)'
-    - stage: retag-calls
-      rewrite:
-        - '(call receiver: (self) method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee (__ivar @$M)) $A $B)'
-        - '(call receiver: $R:instance_variable method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee (__member @$M (__object (__ivar @$R | text(regex, "^@", ""))))) $A $B)'
-        - '(call receiver: $R:constant method: (identifier "new") arguments:? $A block:? $B)': '(__call (__callee @$R) $A $B)'
-        - '(call receiver: $R:scope_resolution method: (identifier "new") arguments:? $A block:? $B)': '(__call (__callee @$R | text(regex, "^::", "")) $A $B)'
-        - '(call receiver: $R:constant method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee (__member @$M (__object @$R))) $A $B)'
-        - '(call receiver: $R:scope_resolution method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee (__member @$M (__object @$R | text(regex, "^::", "")))) $A $B)'
-        - '(call receiver: $R:__call method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee %member($M, $R)) $A $B)'
-        - '(call receiver: $R:identifier method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee (__member @$M (__object @$R))) $A $B)'
-        - '(call receiver: $R method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee %member_text($M, $R)) $A $B)'
-        - '(call method: $M:identifier arguments:? $A block:? $B)': '(__call (__callee @$M) $A $B) #implicit_self=true'
-    - stage: namespace_flavor
-      rewrite:
-        - '(module)': '#flavor=module'
-    - stage: classify
-      rewrite:
-        - '(assignment left: $L:instance_variable right: $R:__call|begin|parenthesized_statements)': '(__binding (__ivar @$L | text(regex, "^@", "")) (__rhs $R))'
-        - '(assignment left: $L:instance_variable right: $R:constant)': '(__binding (__ivar @$L | text(regex, "^@", "")) (__rhs (__call (__callee @$R))))'
-        - '(assignment left: $L:instance_variable right: $R)': '(__binding (__ivar @$L | text(regex, "^@", "")) (__rhs @$R $R))'
-        - '(assignment left: $L:identifier right: $R:__call|__ssa_branch|begin|parenthesized_statements)': '%bind_call($L, $R)'
-        - '(assignment left: $L:identifier right: $R:constant)': '(__binding @$L (__rhs (__call (__callee @$R))))'
-        - '(assignment left: $L:identifier right: $R:identifier)': '(__binding @$L (__rhs (__call (__callee @$R)))) #implicit_self@__call=true'
-        - '(assignment left: $L:identifier right: $R)': '%bind($L, $R)'
-        - '(operator_assignment left: $L:instance_variable ("||=") right: $R)': '(__binding (__ivar @$L | text(regex, "^@", "")) (__rhs $R))'
-        - '(operator_assignment left: $L:identifier ("||=") right: $R)': '(__binding @$L (__rhs (__ssa_branch (__ssa_arm (__call (__callee @$L))) (__ssa_arm $R))))'
-        - '(%conditionals condition: $C consequence:? $Q alternative:? $A)': '(__ssa_branch $C (__ssa_arm? $Q) (__ssa_arm? $A))'
-        - '(%modifiers body: $B condition: $C)': '(__ssa_branch $C (__ssa_arm $B))'
-        - '(conditional condition: $C consequence: $Q alternative: $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A))'
-        - '(case value:? $V $$$W:when|else)': '(__ssa_branch $V $$$W->__ssa_arm)'
-        - '(begin $$$BODY $R:rescue $$$ALTS $E:ensure)': '(begin (__ssa_branch (__ssa_arm $$$BODY) (__ssa_arm $R) $$$ALTS->__ssa_arm) (__side_effect $E))'
-        - '(begin $$$BODY $E:ensure)': '(begin $$$BODY (__side_effect $E))'
-        - '(rescue_modifier body: $B handler: $H)': '(begin $B (__side_effect $H))'
-        - '(begin $$$BODY $R:rescue $$$ALTS)': '(__ssa_branch (__ssa_arm $$$BODY) (__ssa_arm $R) $$$ALTS->__ssa_arm)'
-        - '(body_statement $$$BODY $R:rescue $$$ALTS)': '(body_statement (__ssa_branch (__ssa_arm $$$BODY) (__ssa_arm $R) $$$ALTS->__ssa_arm))'
-        - '(method name: $N parameters:? $P body:? $B)': '(__def (__defname @$N) (__method) $P $B)'
-        - '(singleton_method object: (self) name: $N parameters:? $P body:? $B)': '(__def (__defname @$N) (__method) $P $B) #flavor=singleton'
-        - '(singleton_class value: (self) body: $B)': '(rb_singleton $B)'
-        - '(class name: $N superclass: (rb_super $S:__supertype) body:? $B)': '(__def (__defname @$N | text(regex, "^::", "") $N) (__class) $S (__binding (__ivar "super") (__rhs (__call (__callee @$S)))) $B)'
-        - '(%namespaces name: $N body:? $B)': '(__def (__defname @$N | text(regex, "^::", "")) (__class) $B) #flavor=$ROOT | attr(tag: flavor)'
-    - stage: refs
-      rewrite:
-        - '(identifier)': '(__call (__callee @$ROOT)) #implicit_self=true'
-        - '(constant)': '(__call (__callee @$ROOT))'
-        - '(scope_resolution) when receiver_source($ROOT)': '(__call (__callee (__member @$ROOT | text(regex, "(?s)^.*::", "") (__object @$ROOT | text(regex, "^::", "") | text(regex, "::[^:]+$", "")))))'
-        - '(scope_resolution)': '(__call (__callee (__member @$ROOT | text(regex, "(?s)^.*::", "") (__object @$ROOT | text(regex, "^::", "") | text(regex, "::[^:]+$", "")))))'
-    - stage: ssa-cleanup
-      rewrite:
-        - '(__ssa_return $V:instance_variable)': '(__ssa_return (__rhs (__ivar @$V | text(regex, "^@", ""))))'
-    - stage: lexical-scopes
-      rewrite:
-        - '(block_local)': '(__binding @$ROOT (__declaration))'
-        - '(%blocks $$$B) when intersect(reach($ROOT, parent, 1), ''(__call)'')': '(__lambda (__scope $$$B))'
-        - '(%blocks $$$B)': '(__scope $$$B)'
-    - stage: tag-defs
-      rewrite:
-        - use: function_def_tags
-        - use: class_def_tags
-        - '(__def (__class))': '#exports=$ROOT | child("__defname")'
-        - '(__def (__lambda))': '#callable=true #scoped=true'
-        - '(__def (__property))': '#callable=true #value=true'
-        - '(__def (__constant))': '#value=true #unproven=true #exports=$ROOT | child("__defname")'
-    - use: tag_file_dir
-    - use: resolve_paths
-    - stage: weak-imports
-      rewrite:
-        - '(__import)': '#weak=true'
-
+  - name: imports
+    rules:
+    - '(lambda $C*)': '(__lambda $C)'
+    - '(call method: (identifier "require_relative") arguments: (argument_list (string $S:(string_content))))': '(__import #import_type="RequireRelative" (__source @$S) (__source_path @{$S | text(regex, "^", "./")}) (__name "*"))'
+    - '(call method: (identifier "require") arguments: (argument_list (string $S:(string_content))))': '{wildcard_import($S)}'
+    - '(call method: (identifier "autoload") arguments: (argument_list $N:(simple_symbol) (string $S:(string_content))))': '(__import #import_type="Autoload" (__source @$S) (__source_path @$S) (__name @{$N | text(regex, "^:", "")}))'
+    - '(call receiver: !$RECEIVER method: (identifier %module_hooks) block: (do_block $B*))': '(rb_synth $B)'
+    - '(call method: (identifier "include") arguments: (argument_list $M:(constant|scope_resolution)*))': '(rb_synth $M->rb_include)'
+    - '(call method: (identifier "extend") arguments: (argument_list $M:(constant|scope_resolution)*))': '(rb_synth $M->rb_extend)'
+    - '(call method: (identifier "prepend") arguments: (argument_list $M:(constant|scope_resolution)*))': '(rb_synth $M->rb_prepend)'
+    - '(call method: (identifier "attr_accessor") arguments: (argument_list $S:(simple_symbol)*))': '(rb_synth $S->rb_attr)'
+    - '(call method: (identifier "attr_reader") arguments: (argument_list $S:(simple_symbol)*))': '(rb_synth $S->rb_attr)'
+    - '(call method: (identifier "attr_writer") arguments: (argument_list $S:(simple_symbol)*))': '(rb_synth $S->rb_attr)'
+    - '(call method: (identifier "def_delegators") arguments: (argument_list (simple_symbol) $S:(simple_symbol)*))': '(rb_synth $S->rb_method)'
+    - ? '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) (simple_symbol) $A:(simple_symbol)))'
+      : '(rb_synth (rb_method @$A))'
+    - ? '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) $S:(simple_symbol)))'
+      : '(rb_synth (rb_method @$S))'
+    - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list $S:(simple_symbol)) block: $B?)': '(rb_synth (rb_method @$S $B))'
+    - ? '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list (string !(interpolation) $S:(string_content))) block: $B?)'
+      : '(rb_synth (rb_method @$S $B))'
+    - '(alias name: $N:(simple_symbol) alias: $O:(simple_symbol))': '(rb_synth (rb_method @$N (__call (__callee (__ivar @{$O | text(regex, "^:", "")})))))'
+    - '(call receiver: $R? method: $M:(identifier %send_methods) arguments: (argument_list $N:(_*_named) $A*) block: $B?)': '(rb_send receiver: $R method: $M (rb_send_name $N) arguments: (argument_list $A) block: $B)'
+  - name: synth
+    rules:
+    - '(rb_send_name $N:(simple_symbol))': '(rb_literal_method @{$N | text(regex, "^:", "")})'
+    - '(rb_send_name (string !(interpolation) $N:(string_content)))': '(rb_literal_method @$N)'
+    - (rb_include): '(rb_synth (__supertype @{$ROOT | text(regex, "^::", "")}))'
+    - (rb_extend): '(rb_synth (__supertype @{$ROOT | text(regex, "^::", "")}))'
+    - (rb_prepend): '(rb_synth (__supertype @{$ROOT | text(regex, "^::", "")}))'
+    - (rb_attr): '(__def #flavor="attribute" (__defname @{$ROOT | text(regex, "^:", "")}) (__property))'
+    - '(rb_method $B*)': '(__def (__defname @{$ROOT | text(regex, "^:", "")}) (__method) $B)'
+    - '(rb_scope $B*)': '(__def #flavor="static" (__defname @{$ROOT | text(regex, "^:", "")}) (__method) $B)'
+  - name: literal-dispatch
+    rules:
+    - '(rb_send receiver: $R? method: $M $N:(rb_literal_method) arguments: $A block: $B?)': '(call receiver: $R method: (identifier @$N) arguments: $A block: $B)'
+    - '(rb_send receiver: $R? method: $M (rb_send_name $N) arguments: (argument_list $A*) block: $B?)': '(call receiver: $R method: $M arguments: (argument_list $N $A) block: $B)'
+  - name: constants
+    rules:
+    - '(assignment left: $N:(constant) right: $R:(__lambda))': '(__def (__defname @$N) (__lambda) $R)'
+    - '(assignment left: $N:(constant) right: (call method: (identifier "lambda") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
+    - '(assignment left: $N:(constant) right: (call method: (identifier "proc") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
+    - '(assignment left: $N:(constant) right: (call receiver: (constant "Proc") method: (identifier "new") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
+    - '(assignment left: $N:(identifier) right: $R:(__lambda))': '(__def (__defname @$N) (__lambda) $R)'
+    - '(assignment left: $N:(constant) right: $R)': '(__def (__defname @$N) (__constant) $R)'
+    - '(assignment left: $N:(scope_resolution) right: $R)': '(__def (__defname @{$N | text(regex, "^::", "")} $N) (__constant) $R)'
+  - name: normalize
+    rules:
+    - '(return $V*)': '(__ssa_return $V)'
+    - '(superclass $S:(constant))': '(rb_super (__supertype @$S))'
+    - '(superclass $S:(scope_resolution))': '(rb_super (__supertype @{$S | text(regex, "^::", "")}))'
+    - '(%params name: $N:(identifier))': '(__binding @$N)'
+    - '(method_parameters $P*)': '(method_parameters {map($P, $x => (__binding @$x))})'
+    - '(block_parameters $P*)': '(block_parameters {map($P, $x => (block_local @$x))})'
+    - '(lambda_parameters $P*)': '(lambda_parameters {map($P, $x => (__binding @$x))})'
+    - '(exception_variable $V:(identifier))': '(__binding @$V)'
+  - name: retag-calls
+    rules:
+    - '(call receiver: (self) method: $M:(identifier) arguments: $A? block: $B?)': '(__call (__callee (__ivar @$M)) $A $B)'
+    - '(call receiver: $R:(instance_variable) method: $M:(identifier) arguments: $A? block: $B?)': '(__call (__callee (__member @$M (__object (__ivar @{$R | text(regex, "^@", "")})))) $A $B)'
+    - '(call receiver: $R:(constant) method: (identifier "new") arguments: $A? block: $B?)': '(__call (__callee @$R) $A $B)'
+    - '(call receiver: $R:(scope_resolution) method: (identifier "new") arguments: $A? block: $B?)': '(__call (__callee @{$R | text(regex, "^::", "")}) $A $B)'
+    - '(call receiver: $R:(constant) method: $M:(identifier) arguments: $A? block: $B?)': '(__call (__callee (__member @$M (__object @$R))) $A $B)'
+    - '(call receiver: $R:(scope_resolution) method: $M:(identifier) arguments: $A? block: $B?)': '(__call (__callee (__member @$M (__object @{$R | text(regex, "^::", "")}))) $A $B)'
+    - '(call receiver: $R:(__call) method: $M:(identifier) arguments: $A? block: $B?)': '(__call (__callee {member_node($M, $R)}) $A $B)'
+    - '(call receiver: $R:(identifier) method: $M:(identifier) arguments: $A? block: $B?)': '(__call (__callee (__member @$M (__object @$R))) $A $B)'
+    - '(call receiver: $R method: $M:(identifier) arguments: $A? block: $B?)': '(__call (__callee {member_text($M, $R)}) $A $B)'
+    - '(call method: $M:(identifier) arguments: $A? block: $B?)': '(__call #implicit_self (__callee @$M) $A $B)'
+  - name: namespace_flavor
+    rules:
+    - (module): '$ROOT{#flavor="module"}'
+  - name: classify
+    rules:
+    - '(assignment left: $L:(instance_variable) right: $R:(__call|begin|parenthesized_statements))': '(__binding (__ivar @{$L | text(regex, "^@", "")}) (__rhs $R))'
+    - '(assignment left: $L:(instance_variable) right: $R:(constant))': '(__binding (__ivar @{$L | text(regex, "^@", "")}) (__rhs (__call (__callee @$R))))'
+    - '(assignment left: $L:(instance_variable) right: $R)': '(__binding (__ivar @{$L | text(regex, "^@", "")}) (__rhs @$R $R))'
+    - '(assignment left: $L:(identifier) right: $R:(__call|__ssa_branch|begin|parenthesized_statements))': '{bind_call($L, $R)}'
+    - '(assignment left: $L:(identifier) right: $R:(constant))': '(__binding @$L (__rhs (__call (__callee @$R))))'
+    - '(assignment left: $L:(identifier) right: $R:(identifier))': '(__binding @$L (__rhs (__call #implicit_self (__callee @$R))))'
+    - '(assignment left: $L:(identifier) right: $R)': '{bind($L, $R)}'
+    - '(operator_assignment left: $L:(instance_variable) ("||=") right: $R)': '(__binding (__ivar @{$L | text(regex, "^@", "")}) (__rhs $R))'
+    - '(operator_assignment left: $L:(identifier) ("||=") right: $R)': '(__binding @$L (__rhs (__ssa_branch (__ssa_arm (__call (__callee @$L))) (__ssa_arm $R))))'
+    - '(%conditionals condition: $C consequence: $Q? alternative: $A?)': '(__ssa_branch $C (__ssa_arm $Q)? (__ssa_arm $A)?)'
+    - '(%modifiers body: $B condition: $C)': '(__ssa_branch $C (__ssa_arm $B))'
+    - '(conditional condition: $C consequence: $Q alternative: $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A))'
+    - '(case value: $V? $W:(when|else)*)': '(__ssa_branch $V $W->__ssa_arm)'
+    - '(begin $BODY* $R:(rescue) $ALTS* $E:(ensure))': '(begin (__ssa_branch (__ssa_arm $BODY) (__ssa_arm $R) $ALTS->__ssa_arm) (__side_effect $E))'
+    - '(begin $BODY* $E:(ensure))': '(begin $BODY (__side_effect $E))'
+    - '(rescue_modifier body: $B handler: $H)': '(begin $B (__side_effect $H))'
+    - '(begin $BODY* $R:(rescue) $ALTS*)': '(__ssa_branch (__ssa_arm $BODY) (__ssa_arm $R) $ALTS->__ssa_arm)'
+    - '(body_statement $BODY* $R:(rescue) $ALTS*)': '(body_statement (__ssa_branch (__ssa_arm $BODY) (__ssa_arm $R) $ALTS->__ssa_arm))'
+    - '(method name: $N parameters: $P? body: $B?)': '(__def (__defname @$N) (__method) $P $B)'
+    - '(singleton_method object: (self) name: $N parameters: $P? body: $B?)': '(__def #flavor="singleton" (__defname @$N) (__method) $P $B)'
+    - '(singleton_class value: (self) body: $B)': '(rb_singleton $B)'
+    - '(class name: $N superclass: (rb_super $S:(__supertype)) body: $B?)': '(__def (__defname @{$N | text(regex, "^::", "")} $N) (__class) $S (__binding (__ivar "super") (__rhs (__call (__callee @$S)))) $B)'
+    - '(%namespaces name: $N body: $B?)': '(__def #flavor={$ROOT | attr(tag: flavor)} (__defname @{$N | text(regex, "^::", "")}) (__class) $B)'
+  - name: refs
+    rules:
+    - (identifier): '(__call #implicit_self (__callee @$ROOT))'
+    - (constant): '(__call (__callee @$ROOT))'
+    - (scope_resolution): 'if(receiver_source($ROOT), (__call (__callee (__member @{$ROOT | text(regex, "(?s)^.*::", "")} (__object @{$ROOT | text(regex, "^::", "") | text(regex, "::[^:]+$", "")})))))'
+    - (scope_resolution): '(__call (__callee (__member @{$ROOT | text(regex, "(?s)^.*::", "")} (__object @{$ROOT | text(regex, "^::", "") | text(regex, "::[^:]+$", "")}))))'
+  - name: ssa-cleanup
+    rules:
+    - '(__ssa_return $V:(instance_variable))': '(__ssa_return (__rhs (__ivar @{$V | text(regex, "^@", "")})))'
+  - name: lexical-scopes
+    rules:
+    - (block_local): '(__binding @$ROOT (__declaration))'
+    - '(%blocks $B*)': 'if(intersect(reach($ROOT, parent, 1), (__call)), (__lambda (__scope $B)))'
+    - '(%blocks $B*)': '(__scope $B)'
+  - name: tag-defs
+    rules:
+    - function_def_tags
+    - class_def_tags
+    - (__def (__class)): '$ROOT{#exports={$ROOT | child("__defname")}}'
+    - (__def (__lambda)): '$ROOT{#callable #scoped}'
+    - (__def (__property)): '$ROOT{#callable #value}'
+    - (__def (__constant)): '$ROOT{#value #unproven #exports={$ROOT | child("__defname")}}'
+  - tag_file_dir
+  - resolve_paths
+  - name: weak-imports
+    rules:
+    - (__import): '$ROOT{#weak}'
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: def_fqn
-    - use: def_types
-    - stage: def_type_names
-      rewrite:
-        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
-        - '(__def (__method))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^singleton$", "SingletonMethod") | text(regex, "^static$", "StaticMethod") or "Method"'
-        - '(__def (__property))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^attribute$", "Attribute") or "Property"'
-    - use: display_imports
+  - name: fqn
+    before: language
+    rules:
+    - def_fqn
+  - def_types
+  - name: def_type_names
+    rules:
+    - (__def (__class)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^module$", "Module") or "Class"}}'
+    - (__def (__method)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^singleton$", "SingletonMethod") | text(regex, "^static$", "StaticMethod") or "Method"}}'
+    - (__def (__property)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^attribute$", "Attribute") or "Property"}}'
+  - display_imports

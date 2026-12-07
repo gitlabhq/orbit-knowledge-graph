@@ -1,30 +1,44 @@
 module:
   name: markdown
   layer: languages
-  applies: { scope: markdown }
-  files: { extensions: [md, markdown], grammar: markdown, aliases: [md, markdown], embeds: [python, typescript, javascript, rust, go, java, ruby, bash] }
-
-stages:
+  applies:
+    scope: markdown
+  files:
+    extensions:
+    - md
+    - markdown
+    grammar: markdown
+    aliases:
+    - md
+    - markdown
+    embeds:
+    - python
+    - typescript
+    - javascript
+    - rust
+    - go
+    - java
+    - ruby
+    - bash
+phases:
   canonicalize:
-    - stage: classify
-      rewrite:
-        - '(section $N:heading $K:section_key $$$C)': '(__def (__defname @$N) (__section) (__fqn_segment @$K) $$$C)'
-        - '(front_matter $N:name $K:segment $$$C)': '(__def (__defname @$N) (__front_matter) (__fqn_segment @$K) $$$C)'
-    - stage: tag-defs
-      rewrite:
-        - '(__def (__section))': '#scoped=true #definition_span=true'
-    - stage: embed
-      rewrite:
-        # parse() mounts each fenced code block as its own tree, in the language its info string names
-        - '(code_block $I:code_info)': 'parse($ROOT, @$I)'
-
+  - name: classify
+    rules:
+    - '(section $N:(heading) $K:(section_key) $C*)': '(__def (__defname @$N) (__section) (__fqn_segment @$K) $C)'
+    - '(front_matter $N:(name) $K:(segment) $C*)': '(__def (__defname @$N) (__front_matter) (__fqn_segment @$K) $C)'
+  - name: tag-defs
+    rules:
+    - (__def (__section)): '$ROOT{#scoped #definition_span}'
+  - name: embed
+    rules:
+    - '(code_block $I:(code_info))': 'parse($ROOT, text($I))'
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - '$M:__source_file': '#fqn=@$M | stem | text(regex, "(?s)^.*/", "") | text(regex, "\\", "\\") | text(regex, "\#", "\#")'
-        - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__fqn_segment")) | text(join, "#") #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
-    - stage: def_type
-      rewrite:
-        - '(__def (__section))': '#def_type=Section'
-        - '(__def (__front_matter))': '#def_type=FrontMatter'
+  - name: fqn
+    before: language
+    rules:
+    - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "") | text(regex, "\\", "\\") | text(regex, "\#", "\#")}}'
+    - (__def): '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__fqn_segment")) | text(join, "#")} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+  - name: def_type
+    rules:
+    - (__def (__section)): '$ROOT{#def_type="Section"}'
+    - (__def (__front_matter)): '$ROOT{#def_type="FrontMatter"}'

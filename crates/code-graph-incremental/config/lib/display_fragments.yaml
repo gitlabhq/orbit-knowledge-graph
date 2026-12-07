@@ -1,51 +1,50 @@
 module:
   name: display_fragments
   layer: shared
-
-fragments:
+define:
   package_file_fqn:
-    - '$M:__source_file': '#fqn=$M | child("__package")'
+  - '$M:(__source_file)': '$ROOT{#fqn={$M | child("__package")}}'
   stem_file_fqn:
-    - '$M:__source_file': '#fqn=@$M | stem | text(regex, "(?s)^.*/", "")'
+  - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "")}}'
   def_fqn:
-    - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
+  - (__def): '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
   def_fqn_except_impl:
-    - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
-    - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
+  - '(__def !(__impl))': '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+  - (__def (__impl)): '$ROOT{#entity="Definition" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
   def_types:
-    - stage: def_type
-      rewrite:
-        - use: function_def_types
-        - use: type_def_types
-        - '(__def (__static_constant))': '#def_type=Static'
+  - name: def_type
+    rules:
+    - function_def_types
+    - type_def_types
+    - (__def (__static_constant)): '$ROOT{#def_type="Static"}'
   display_wildcard_imports:
-    - stage: imports
-      rewrite:
-        - use: import_entity
-        - '(__name "*")': '#import_type=WildcardImport'
-        - use: aliased_import_type
+  - name: imports
+    rules:
+    - import_entity
+    - '(__name "*")': '$ROOT{#import_type="WildcardImport"}'
+    - aliased_import_type
   display_imports:
-    - stage: imports
-      rewrite:
-        - use: import_entity
+  - name: imports
+    rules:
+    - import_entity
   type_def_types:
-    - '(__def (__class))': '#def_type=Class'
-    - '(__def (__struct))': '#def_type=Struct'
-    - '(__def (__interface))': '#def_type=Interface'
-    - '(__def (__enum))': '#def_type=Enum'
-    - '(__def (__enum_variant))': '#def_type=EnumVariant'
-    - '(__def (__trait))': '#def_type=Trait'
-    - '(__def (__impl))': '#def_type=Impl'
-    - '(__def (__variable))': '#def_type=Variable'
-    - '(__def (__constant))': '#def_type=Constant'
-    - '(__def (__lambda))': '#def_type=Lambda'
-    - '(__def (__field_def))': '#def_type=Field'
-    - '(__def (__property))': '#def_type=Property'
-    - '(__def (__type_alias))': '#def_type=TypeAlias'
+  - (__def (__class)): '$ROOT{#def_type="Class"}'
+  - (__def (__struct)): '$ROOT{#def_type="Struct"}'
+  - (__def (__interface)): '$ROOT{#def_type="Interface"}'
+  - (__def (__enum)): '$ROOT{#def_type="Enum"}'
+  - (__def (__enum_variant)): '$ROOT{#def_type="EnumVariant"}'
+  - (__def (__trait)): '$ROOT{#def_type="Trait"}'
+  - (__def (__impl)): '$ROOT{#def_type="Impl"}'
+  - (__def (__variable)): '$ROOT{#def_type="Variable"}'
+  - (__def (__constant)): '$ROOT{#def_type="Constant"}'
+  - (__def (__lambda)): '$ROOT{#def_type="Lambda"}'
+  - (__def (__field_def)): '$ROOT{#def_type="Field"}'
+  - (__def (__property)): '$ROOT{#def_type="Property"}'
+  - (__def (__type_alias)): '$ROOT{#def_type="TypeAlias"}'
   import_entity:
-    - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path)) #source_path=$ROOT | child("__source")'
+  - (__import): '$ROOT{#entity="ImportedSymbol" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))} #source_path={$ROOT | child("__source")}}'
   aliased_import_type:
-    - '(__name (__alias))': '#import_type=AliasedImport'
+  - (__name (__alias)): '$ROOT{#import_type="AliasedImport"}'
   function_def_types:
-    - '(__def (__function))': '#def_type=Function'
-    - '(__def (__method))': '#def_type=Method'
+  - (__def (__function)): '$ROOT{#def_type="Function"}'
+  - (__def (__method)): '$ROOT{#def_type="Method"}'

@@ -1,267 +1,382 @@
 module:
   name: typescript
   layer: languages
-  applies: { scope: typescript }
-  imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [ts, mts, cts], grammar: typescript, aliases: [ts, typescript], shares: js_ts }
-
+  applies:
+    scope: typescript
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  - statements
+  files:
+    extensions:
+    - ts
+    - mts
+    - cts
+    grammar: typescript
+    aliases:
+    - ts
+    - typescript
+    shares: js_ts
 data:
   fqn_separator: '::'
-  util_symbols: [callbackify, debuglog, deprecate, format, formatWithOptions, inspect, isDeepStrictEqual,
-    parseArgs, promisify, stripVTControlCharacters, styleText]
-  fs_symbols: [access, appendFile, chmod, chown, close, copyFile, cp, existsSync, fstat, link, lstat,
-    mkdir, mkdtemp, open, read, readdir, readFile, readFileSync, readlink, realpath, rename, rm, rmdir,
-    stat, symlink, truncate, unlink, watch, watchFile, write, writeFile, writeFileSync]
-  external: [util, 'node:util', fs, 'node:fs', assert, async_hooks, buffer, child_process, cluster, console,
-    constants, crypto, dgram, diagnostics_channel, dns, domain, events, http, http2, https, inspector,
-    module, net, os, path, perf_hooks, process, punycode, querystring, readline, repl, stream, string_decoder,
-    sys, timers, tls, trace_events, tty, url, v8, vm, wasi, worker_threads, zlib, 'node:assert', 'node:async_hooks',
-    'node:buffer', 'node:child_process', 'node:cluster', 'node:console', 'node:constants', 'node:crypto',
-    'node:dgram', 'node:diagnostics_channel', 'node:dns', 'node:domain', 'node:events', 'node:http', 'node:http2',
-    'node:https', 'node:inspector', 'node:ffi', 'node:module', 'node:net', 'node:os', 'node:path', 'node:perf_hooks',
-    'node:process', 'node:punycode', 'node:querystring', 'node:readline', 'node:repl', 'node:sea', 'node:sqlite',
-    'node:stream', 'node:string_decoder', 'node:sys', 'node:test', 'node:timers', 'node:tls', 'node:trace_events',
-    'node:tty', 'node:url', 'node:v8', 'node:vm', 'node:wasi', 'node:worker_threads', 'node:zlib']
+  util_symbols:
+  - callbackify
+  - debuglog
+  - deprecate
+  - format
+  - formatWithOptions
+  - inspect
+  - isDeepStrictEqual
+  - parseArgs
+  - promisify
+  - stripVTControlCharacters
+  - styleText
+  fs_symbols:
+  - access
+  - appendFile
+  - chmod
+  - chown
+  - close
+  - copyFile
+  - cp
+  - existsSync
+  - fstat
+  - link
+  - lstat
+  - mkdir
+  - mkdtemp
+  - open
+  - read
+  - readdir
+  - readFile
+  - readFileSync
+  - readlink
+  - realpath
+  - rename
+  - rm
+  - rmdir
+  - stat
+  - symlink
+  - truncate
+  - unlink
+  - watch
+  - watchFile
+  - write
+  - writeFile
+  - writeFileSync
+  external:
+  - util
+  - 'node:util'
+  - fs
+  - 'node:fs'
+  - assert
+  - async_hooks
+  - buffer
+  - child_process
+  - cluster
+  - console
+  - constants
+  - crypto
+  - dgram
+  - diagnostics_channel
+  - dns
+  - domain
+  - events
+  - http
+  - http2
+  - https
+  - inspector
+  - module
+  - net
+  - os
+  - path
+  - perf_hooks
+  - process
+  - punycode
+  - querystring
+  - readline
+  - repl
+  - stream
+  - string_decoder
+  - sys
+  - timers
+  - tls
+  - trace_events
+  - tty
+  - url
+  - v8
+  - vm
+  - wasi
+  - worker_threads
+  - zlib
+  - 'node:assert'
+  - 'node:async_hooks'
+  - 'node:buffer'
+  - 'node:child_process'
+  - 'node:cluster'
+  - 'node:console'
+  - 'node:constants'
+  - 'node:crypto'
+  - 'node:dgram'
+  - 'node:diagnostics_channel'
+  - 'node:dns'
+  - 'node:domain'
+  - 'node:events'
+  - 'node:http'
+  - 'node:http2'
+  - 'node:https'
+  - 'node:inspector'
+  - 'node:ffi'
+  - 'node:module'
+  - 'node:net'
+  - 'node:os'
+  - 'node:path'
+  - 'node:perf_hooks'
+  - 'node:process'
+  - 'node:punycode'
+  - 'node:querystring'
+  - 'node:readline'
+  - 'node:repl'
+  - 'node:sea'
+  - 'node:sqlite'
+  - 'node:stream'
+  - 'node:string_decoder'
+  - 'node:sys'
+  - 'node:test'
+  - 'node:timers'
+  - 'node:tls'
+  - 'node:trace_events'
+  - 'node:tty'
+  - 'node:url'
+  - 'node:v8'
+  - 'node:vm'
+  - 'node:wasi'
+  - 'node:worker_threads'
+  - 'node:zlib'
   parse_files:
-  - ['{ts,js}config.json', jsonc]
-  - ['tsconfig.*.json', jsonc]
-  - [package.json, json]
-  call_wrappers: [await_expression, as_expression, non_null_expression, parenthesized_expression, satisfies_expression]
-  loops: [for_statement, for_in_statement, while_statement, do_statement]
-
+  - - '{ts,js}config.json'
+    - jsonc
+  - - 'tsconfig.*.json'
+    - jsonc
+  - - package.json
+    - json
+  call_wrappers:
+  - await_expression
+  - as_expression
+  - non_null_expression
+  - parenthesized_expression
+  - satisfies_expression
+  loops:
+  - for_statement
+  - for_in_statement
+  - while_statement
+  - do_statement
 define:
-  override other_parts(ROOT): 'type_parts($ROOT)'
-  override single_role(ROOT):
-    '(__def (__property))': '$ROOT'
-  override written(ROOT):
-    cache: off
-    body:
-      '(__name "default" #cjs_require)': '"%require"'
-      '_': 'written_shared(ROOT)'
-
-  override exported(name, module):
-    cache: off
-    body:
-      '_ when name | text(match, "^%require$")': >-
-        reach(module, '(__def $N:__default_export)', 1, key: "default")
-        or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: "default") | target_of
-      '_': 'exported_shared(name, module)'
-
-  override declared_in(name, at):
-    body: >-
-      reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name)
-        or reach(s, '(__binding (__declaration))' by $ROOT, 1, key: name))
-
-  object_field(ROOT, M):
-    cache: off
-    body:
-      '(__def (__variable) $B:__binding)': >-
-        reach($B, '(__field)' by $ROOT, key: M) | child("__binding") | child("__rhs") | resolved
-
-
-  override modules(ROOT):
-    '(_ (__source_path "^."))': 'file_at($ROOT | attr(tag: resolved_source))'
-    '_ when ts_alias($ROOT)': 'find(ts_targets($ROOT), p => locate("roots", p))'
-    '_': 'locate("external", $ROOT | attr(tag: resolved_source)) or locate("stdlib", $ROOT | attr(tag: resolved_source))'
-  inherited_ts_config(ROOT): 'first(attr(ROOT, tag: ts_config), inherited_ts_config(parent(ROOT)))'
-  governing(ROOT):
-    cache: off
-    body: 'config_file($ROOT | file_dir | inherited_ts_config)'
-  config_file(path): 'reach(project, ''(__file)'' by tree_path($ROOT), key: path)'
-  config_aliases(ROOT): >-
-    reach($ROOT, '(__config_alias)')
-    or $ROOT | child("__extends") | config_file | config_aliases
-    or reach($ROOT, '(__reference)') | config_file | config_aliases
-  ts_aliases(ROOT):
-    cache: off
-    body: 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns))'
-  ts_alias(ROOT):
-    cache: off
-    body: 'group(map(ts_aliases($ROOT), a => ts_matched(a, $ROOT)), x => "k", max_by(y => text(y, length)))'
-  ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | alias_target($ROOT)'
-  ts_same_key(ROOT, other):
-    '_ when intersect(text($ROOT), text($other))': '$ROOT'
-  ts_matched(ROOT, imp):
-    '_ when alias_target($ROOT, $imp)': '$ROOT'
-
-
-stages:
+  'override other_parts($ROOT)': 'type_parts($ROOT)'
+  'override single_role($ROOT)':
+    (__def (__property)): '$ROOT'
+  'override written($ROOT)':
+    '(__name "default" #cjs_require)': '"%require" or none'
+    _: 'shared.written($ROOT)'
+  'override exported($name, $module)':
+    _: 'if($name | text(match, "^%require$"), reach($module, (__def $N:(__default_export)), 1, key: "default") or reach($module, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: "default") | target_of or none) or shared.exported($name, $module)'
+  'override declared_in($name, $at)': 'reach($at, scope, $s => reach($s, (__def $N:(__defname)), 1, key: $name) or reach($s, (__binding (__declaration)), by: $ROOT, 1, key: $name))'
+  'object_field($ROOT, $M)':
+    '(__def (__variable) $B:(__binding))': 'reach($B, (__field), by: $ROOT, key: $M) | child("__binding") | child("__rhs") | resolved'
+  'override modules($ROOT)':
+    (_ (__source_path /^\./)): 'file_at($ROOT | attr(tag: resolved_source)) or none'
+    _: 'if(ts_alias($ROOT), find(ts_targets($ROOT), $p => locate("roots", $p)) or none) or locate("external", $ROOT | attr(tag: resolved_source)) or locate("stdlib", $ROOT | attr(tag: resolved_source))'
+  'inherited_ts_config($ROOT)': 'attr($ROOT, tag: ts_config) or inherited_ts_config(parent($ROOT))'
+  'governing($ROOT)': 'config_file($ROOT | file_dir | inherited_ts_config)'
+  'config_file($path)': 'reach(project, (__file), by: tree_path($ROOT), key: $path)'
+  'config_aliases($ROOT)': 'reach($ROOT, (__config_alias)) or $ROOT | child("__extends") | config_file | config_aliases or reach($ROOT, (__reference)) | config_file | config_aliases'
+  'ts_aliases($ROOT)': 'union(governing($ROOT) | config_aliases, reach(project, (__alias), by: $ROOT, key: $ROOT | child("__source_path") | prefix_patterns))'
+  'ts_alias($ROOT)': 'group(map(ts_aliases($ROOT), $a => ts_matched($a, $ROOT)), $x => "k", max_by($y => text($y, length)))'
+  'ts_targets($ROOT)': 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | alias_target($ROOT)'
+  'ts_same_key($ROOT, $other)':
+    _: 'if(intersect(text($ROOT), text($other)), $ROOT or none)'
+  'ts_matched($ROOT, $imp)':
+    _: 'if(alias_target($ROOT, $imp), $ROOT or none)'
+phases:
   resolve:
-    object_member:
-      - '(__call (__callee $M:(__member $O:__object)))':
-          calls: { to: '$O | type | object_field($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
-
+  - name: object_member
+    rules:
+    - '(__call (__callee $M:(__member $O:(__object))))': 'edge(calls, $ROOT, $O | type | object_field($M) | callable | elsewhere(file($ROOT)), site: $ROOT)'
   canonicalize:
-    - stage: normalize
-      rewrite:
-        - '(arrow_function|function_expression|generator_function $$$C)': '(__lambda $$$C)'
-        - '(%call_wrappers $V:call_expression)': '$V'
-        - '(required_parameter (accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
-        - '(required_parameter (accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
-        - '(required_parameter pattern: $N type: (type_annotation $T:type_identifier))': '(__binding @$N $N (__declaration) (__ssa_typed @$T))'
-        - '(required_parameter pattern: $N)': '(__binding @$N $N (__declaration))'
-        - '(import_statement (type) $$$REST)': '(import_type_statement $$$REST)'
-        - '(member_expression object: (this) property: $P)': '(__ivar @$P)'
-        - '(extends_clause value: $V)': '(__supertype @$V $V)'
-        - '(implements_clause $$$TYPES:type_identifier $$$REST)': '(implements_clause $$$REST $$$TYPES=>__supertype)'
-        - '(import_specifier (type) name: $N alias: $A)': '(import_specifier @$N (__alias @$A)) #type_only=true'
-        - '(import_specifier (type) name: $N)': '(import_specifier @$N) #type_only=true'
-        - '(import_specifier name: $N alias: $A)': '(import_specifier @$N (__alias @$A))'
-        - '(import_specifier name: $N)': '(import_specifier @$N)'
-        - '(export_specifier name: $N alias: $A)': '(export_specifier @$N (__alias @$A))'
-        - '(export_specifier name: $N)': '(export_specifier @$N)'
-    - stage: retag-refs
-      rewrite:
-        - '(pair key: $N value: $V)': '(__field @$N (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$V $V)))'
-        - '(shorthand_property_identifier)': '(__field @$ROOT (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$ROOT)))'
-        - '(object $$$V)': '(__obj $$$V)'
-        - '(member_expression object: $O:call_expression|__ivar property: $M)': '%member($M, $O)'
-        - '(member_expression object: $O property: $M)': '%member_text($M, $O)'
-    - stage: retag-calls
-      rewrite:
-        - use: canonical_callee_calls
-        - '(call_expression function: $F arguments: $A)': '%call($F, $A)'
-        - '(new_expression constructor: $C:__member arguments: $A)': '(__call (__callee $C) $A)'
-        - '(new_expression constructor: $C arguments: $A)': '%call($C, $A)'
-    - stage: imports
-      rewrite:
-        - '(export_statement (default) value: $N:identifier)': '(__module_export @$N (__default_export "default"))'
-        - '(export_statement (default) value: $V)': '(__def (__defname "default") (__default_export "default") (__variable) $V) #module_default=true'
-        - '(import_type_statement (import_clause (named_imports $$$SPECS:import_specifier)) source: (string $S:string_fragment))': '(__import_type (__source @$S) (__source_path @$S) $$$SPECS->__name)'
-        - '(import_type_statement (import_clause (namespace_import $N:identifier)) source: (string $S:string_fragment))': '(__import_type (__source @$S) (__source_path @$S) (__name "*" (__alias @$N)))'
-        - '(import_type_statement (import_clause $N:identifier) source: (string $S:string_fragment))': '(__import_type (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)))'
-        - '(import_statement (import_clause $N:identifier $$$REST (named_imports $$$SPECS:import_specifier)) source: (string $S:string_fragment))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)) $$$SPECS->__name)'
-        - '(import_statement (import_clause (named_imports $$$SPECS:import_specifier)) source: (string $S:string_fragment))': '(__import (__source @$S) (__source_path @$S) $$$SPECS->__name)'
-        - '(import_statement (import_clause (namespace_import $N:identifier)) source: (string $S:string_fragment))': '(__import (__source @$S) (__source_path @$S) (__name "*" (__alias @$N)))'
-        - '(import_statement (import_clause $N:identifier) source: (string $S:string_fragment))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)))'
-        - '(variable_declarator name: (object_pattern $$$E:shorthand_property_identifier_pattern|pair_pattern) value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) $$$E->cjs_entry)'
-        - '(variable_declarator name: $N:identifier value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N))) #import_type@__name=CjsRequire #cjs_require@__name=true'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (__lambda name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (__lambda name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (__lambda body: $B)))': '(__def (__defname @$P $P) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (__lambda body: $B)))': '(__def (__defname @$P) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: $V))': '(__def (__defname @$P $P) (__variable) $V) #exports=@$P'
-        - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: (__lambda name: $N body: $B)))': '(__def (__defname @$N) (__default_export "default") (__function) $B)'
-        - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: $N:identifier))': '(__module_export @$N (__default_export "default"))'
-        - '(export_statement (export_clause $$$SPECS:export_specifier) source: (string $S:string_fragment))': '(__module_export (__import (__source @$S) (__source_path @$S) $$$SPECS->__name))'
-        - '(export_statement (namespace_export $N:identifier) source: (string $S:string_fragment))': '(__module_export (__import (__source @$S) (__source_path @$S) (__name "*" (__alias @$N))))'
-        - '(export_statement source: (string $S:string_fragment))': '(__module_export %wildcard_import($S))'
-        - '(export_statement (export_clause $$$SPECS:export_specifier))': '(__module_export $$$SPECS->__name)'
-    - stage: binding-owners
-      rewrite:
-        - '(lexical_declaration $$$V)': '(variable_owner "block" $$$V)'
-        - '(variable_declaration $$$V)': '(variable_owner "function" $$$V)'
-    - stage: classify
-      rewrite:
-        - '(variable_declarator name: $N value: (__lambda $$$C))': '(__def (__defname @$N) (__declaration @$ROOT | up_child("variable_owner")) (__function) $$$C)'
-        - '(variable_declarator name: $N value: $V:identifier)': '(__binding @$N $N (__declaration @$ROOT | up_child("variable_owner")) (__rhs @$V $V))'
-        - '(variable_declarator name: $N value: $V)': '(__binding @$N $N (__declaration @$ROOT | up_child("variable_owner")) (__rhs $V))'
-        - '(variable_declarator name: $N)': '(__binding @$N (__declaration @$ROOT | up_child("variable_owner")))'
-        - '(assignment_expression left: $N right: $R:__call)': '(__binding @$N $N (__rhs $R))'
-        - '(assignment_expression left: $N right: $R)': '(__binding @$N $N (__rhs @$R $R))'
-        - '(public_field_definition name: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
-        - '(public_field_definition name: $N type: (type_annotation (function_type)) value:? $V)': '(__def (__defname @$N) (__property) $V) #callable=true'
-        - '(public_field_definition name: $N value: $V)': '(__def (__defname @$N $N) (__property) $V)'
-        - '(public_field_definition name: $N)': '(__def (__defname @$N $N) (__property))'
-        - '(if_statement condition: $COND consequence: $C alternative:? $A)': '(__ssa_branch $COND (__ssa_arm $C) (__ssa_arm? $A))'
-        - '(switch_statement value: $V body: $B)': '(__ssa_branch $V $B)'
-        - '(ternary_expression condition: $COND consequence: $C alternative: $A)': '(__ssa_branch $COND (__ssa_arm $C) (__ssa_arm $A))'
-        - '(try_statement body: $B $$$ALTS:catch_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
-        - '(for_in_statement (let|const) left: $N:identifier right: $V body: $B)': '(__scope "block" (__ssa_loop $V (__binding @$N (__declaration "block")) $B))'
-        - '(for_in_statement (var) left: $N:identifier right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function") (__rhs)) $B)'
-        - '(abstract_method_signature name: $N)': '(__def (__defname @$N) (__method)) #flavor=abstract'
-        - '(function_declaration name: $N parameters: (formal_parameters $$$P:__binding) body: $B)': '(__def (__defname @$N) (__function) $$$P $B)'
-        - '(function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B)'
-        - '(method_definition name: (computed_property_name) parameters: $P body: $B)': '(__lambda $P $B)'
-        - '(class_static_block body: $B)': '(__scope "function" $B)'
-        - '(method_definition (static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #flavor=static'
-        - '(method_definition (static) name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B) #flavor=static'
-        - '(method_definition (get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #value=true'
-        - '(method_definition name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "") $N) (__method) $$$P $B)'
-        - '(method_definition name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B)'
-        - '(generator_function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B) #flavor=generator'
-        - '(interface_declaration name: $N body: $B)': '(__def (__defname @$N) (__interface) $B)'
-        - '(type_alias_declaration name: $N)': '(__def (__defname @$N) (__type_alias))'
-        - '(enum_declaration name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
-        - '(internal_module name: $N:identifier body: (statement_block $$$B))': '(__def (__defname @$N) (__impl) $$$B)'
-        - '(class_declaration name: $N body: $B $$$ANN:__supertype)': '(__def (__defname @$N) (__class) $$$ANN $B)'
-        - '(abstract_class_declaration name: $N body: $B $$$ANN:__supertype)': '(__def (__defname @$N) (__class) $$$ANN $B) #flavor=abstract'
-    - stage: lexical-scopes
-      rewrite:
-        - '(statement_block $$$V)': '(__scope "block" $$$V) #hoisted=true'
-    - stage: cjs-entries
-      rewrite:
-        - '(cjs_entry key: $K value: $V)': '(__name @$K (__alias @$V)) #import_type=CjsRequire'
-        - '(cjs_entry)': '(__name @$ROOT) #import_type=CjsRequire'
-    - stage: exports
-      rewrite:
-        - '(export_statement (default) $ROOT:(__def))': '+ (__default_export "default")'
-        - '(export_statement (variable_owner $B:__binding))': '(export_statement (__def (__defname @$B $B) (__variable) $B))'
-    - stage: esm-exports
-      rewrite:
-        - '(export_statement)': '#esm@__def=true'
-    - use: ssa_cleanup
-    - stage: tag-defs
-      rewrite:
-        - '(__def (__variable) (__call))': '#unproven=true'
-        - '(__def (__function|__method))': '#callable=true #scoped=function'
-        - use: class_def_tags
-        - '(__def (__impl))': '#value=true #scoped=true #hoisted=true'
-        - '(__def (__property) (__lambda))': '#callable=true #scoped=function'
-    - use: tag_file_dir
-    - stage: resolve-paths
-      rewrite:
-        - '(%import_kinds (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
-        - '(%import_kinds)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(%import_kinds (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => attr(ta, tag: file_dir)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")'
-
+  - name: normalize
+    rules:
+    - '(arrow_function|function_expression|generator_function $C*)': '(__lambda $C)'
+    - '(%call_wrappers $V:(call_expression))': '$V'
+    - '(required_parameter (accessibility_modifier) pattern: $N type: (type_annotation $T:(type_identifier)))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+    - '(required_parameter (accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
+    - '(required_parameter pattern: $N type: (type_annotation $T:(type_identifier)))': '(__binding @$N $N (__declaration) (__ssa_typed @$T))'
+    - '(required_parameter pattern: $N)': '(__binding @$N $N (__declaration))'
+    - '(import_statement (type) $REST*)': '(import_type_statement $REST)'
+    - '(member_expression object: (this) property: $P)': '(__ivar @$P)'
+    - '(extends_clause value: $V)': '(__supertype @$V $V)'
+    - '(implements_clause $TYPES:(type_identifier)* $REST*)': '(implements_clause $REST {map($TYPES, $x => (__supertype @$x))})'
+    - '(import_specifier (type) name: $N alias: $A)': '(import_specifier #type_only @$N (__alias @$A))'
+    - '(import_specifier (type) name: $N)': '(import_specifier #type_only @$N)'
+    - '(import_specifier name: $N alias: $A)': '(import_specifier @$N (__alias @$A))'
+    - '(import_specifier name: $N)': '(import_specifier @$N)'
+    - '(export_specifier name: $N alias: $A)': '(export_specifier @$N (__alias @$A))'
+    - '(export_specifier name: $N)': '(export_specifier @$N)'
+  - name: retag-refs
+    rules:
+    - '(pair key: $N value: $V)': '(__field @$N (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs @$V $V)))'
+    - (shorthand_property_identifier): '(__field @$ROOT (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs @$ROOT)))'
+    - '(object $V*)': '(__obj $V)'
+    - '(member_expression object: $O:(call_expression|__ivar) property: $M)': '{member_node($M, $O)}'
+    - '(member_expression object: $O property: $M)': '{member_text($M, $O)}'
+  - name: retag-calls
+    rules:
+    - canonical_callee_calls
+    - '(call_expression function: $F arguments: $A)': '{call($F, $A)}'
+    - '(new_expression constructor: $C:(__member) arguments: $A)': '(__call (__callee $C) $A)'
+    - '(new_expression constructor: $C arguments: $A)': '{call($C, $A)}'
+  - name: imports
+    rules:
+    - '(export_statement (default) value: $N:(identifier))': '(__module_export @$N (__default_export "default"))'
+    - '(export_statement (default) value: $V)': '(__def #module_default (__defname "default") (__default_export "default") (__variable) $V)'
+    - '(import_type_statement (import_clause (named_imports $SPECS:(import_specifier)*)) source: (string $S:(string_fragment)))': '(__import_type (__source @$S) (__source_path @$S) $SPECS->__name)'
+    - '(import_type_statement (import_clause (namespace_import $N:(identifier))) source: (string $S:(string_fragment)))': '(__import_type (__source @$S) (__source_path @$S) (__name "*" (__alias @$N)))'
+    - '(import_type_statement (import_clause $N:(identifier)) source: (string $S:(string_fragment)))': '(__import_type (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)))'
+    - ? '(import_statement (import_clause $N:(identifier) $REST* (named_imports $SPECS:(import_specifier)*)) source: (string $S:(string_fragment)))'
+      : '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)) $SPECS->__name)'
+    - '(import_statement (import_clause (named_imports $SPECS:(import_specifier)*)) source: (string $S:(string_fragment)))': '(__import (__source @$S) (__source_path @$S) $SPECS->__name)'
+    - '(import_statement (import_clause (namespace_import $N:(identifier))) source: (string $S:(string_fragment)))': '(__import (__source @$S) (__source_path @$S) (__name "*" (__alias @$N)))'
+    - '(import_statement (import_clause $N:(identifier)) source: (string $S:(string_fragment)))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)))'
+    - ? '(variable_declarator name: (object_pattern $E:(shorthand_property_identifier_pattern|pair_pattern)*) value: (__call (__callee "require") (arguments (string $S:(string_fragment)))))'
+      : '(__import (__source @$S) (__source_path @$S) $E->cjs_entry)'
+    - '(variable_declarator name: $N:(identifier) value: (__call (__callee "require") (arguments (string $S:(string_fragment)))))': '(__import (__source @$S) (__source_path @$S) (__name #cjs_require #import_type="CjsRequire" "default" (__alias @$N)))'
+    - ? '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (__lambda name: $N body: $B)))'
+      : '(__def #exports=@$P (__defname @$N) (__function) $B)'
+    - ? '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (__lambda name: $N body: $B)))'
+      : '(__def #exports=@$P (__defname @$N) (__function) $B)'
+    - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (__lambda body: $B)))': '(__def #exports=@$P (__defname @$P $P) (__function) $B)'
+    - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (__lambda body: $B)))': '(__def #exports=@$P (__defname @$P) (__function) $B)'
+    - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: $V))': '(__def #exports=@$P (__defname @$P $P) (__variable) $V)'
+    - ? '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: (__lambda name: $N body: $B)))'
+      : '(__def (__defname @$N) (__default_export "default") (__function) $B)'
+    - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: $N:(identifier)))': '(__module_export @$N (__default_export "default"))'
+    - '(export_statement (export_clause $SPECS:(export_specifier)*) source: (string $S:(string_fragment)))': '(__module_export (__import (__source @$S) (__source_path @$S) $SPECS->__name))'
+    - '(export_statement (namespace_export $N:(identifier)) source: (string $S:(string_fragment)))': '(__module_export (__import (__source @$S) (__source_path @$S) (__name "*" (__alias @$N))))'
+    - '(export_statement source: (string $S:(string_fragment)))': '(__module_export {wildcard_import($S)})'
+    - '(export_statement (export_clause $SPECS:(export_specifier)*))': '(__module_export $SPECS->__name)'
+  - name: binding-owners
+    rules:
+    - '(lexical_declaration $V*)': '(variable_owner "block" $V)'
+    - '(variable_declaration $V*)': '(variable_owner "function" $V)'
+  - name: classify
+    rules:
+    - '(variable_declarator name: $N value: (__lambda $C*))': '(__def (__defname @$N) (__declaration @{$ROOT | up_child("variable_owner")}) (__function) $C)'
+    - '(variable_declarator name: $N value: $V:(identifier))': '(__binding @$N $N (__declaration @{$ROOT | up_child("variable_owner")}) (__rhs @$V $V))'
+    - '(variable_declarator name: $N value: $V)': '(__binding @$N $N (__declaration @{$ROOT | up_child("variable_owner")}) (__rhs $V))'
+    - '(variable_declarator name: $N)': '(__binding @$N (__declaration @{$ROOT | up_child("variable_owner")}))'
+    - '(assignment_expression left: $N right: $R:(__call))': '(__binding @$N $N (__rhs $R))'
+    - '(assignment_expression left: $N right: $R)': '(__binding @$N $N (__rhs @$R $R))'
+    - '(public_field_definition name: $N type: (type_annotation $T:(type_identifier)))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+    - '(public_field_definition name: $N type: (type_annotation (function_type)) value: $V?)': '(__def #callable (__defname @$N) (__property) $V)'
+    - '(public_field_definition name: $N value: $V)': '(__def (__defname @$N $N) (__property) $V)'
+    - '(public_field_definition name: $N)': '(__def (__defname @$N $N) (__property))'
+    - '(if_statement condition: $COND consequence: $C alternative: $A?)': '(__ssa_branch $COND (__ssa_arm $C) (__ssa_arm $A)?)'
+    - '(switch_statement value: $V body: $B)': '(__ssa_branch $V $B)'
+    - '(ternary_expression condition: $COND consequence: $C alternative: $A)': '(__ssa_branch $COND (__ssa_arm $C) (__ssa_arm $A))'
+    - '(try_statement body: $B $ALTS:(catch_clause|finally_clause)*)': '(__ssa_branch (__ssa_arm $B) $ALTS->__ssa_arm)'
+    - '(for_in_statement (let|const) left: $N:(identifier) right: $V body: $B)': '(__scope "block" (__ssa_loop $V (__binding @$N (__declaration "block")) $B))'
+    - '(for_in_statement (var) left: $N:(identifier) right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function") (__rhs)) $B)'
+    - '(abstract_method_signature name: $N)': '(__def #flavor="abstract" (__defname @$N) (__method))'
+    - '(function_declaration name: $N parameters: (formal_parameters $P:(__binding)*) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
+    - '(function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B)'
+    - '(method_definition name: (computed_property_name) parameters: $P body: $B)': '(__lambda $P $B)'
+    - '(class_static_block body: $B)': '(__scope "function" $B)'
+    - '(method_definition (static) name: $N parameters: (formal_parameters $P:(__def|__binding)*) body: $B)': '(__def #flavor="static" (__defname @{$N | text(regex, "^#", "")}) (__method) $P $B)'
+    - '(method_definition (static) name: $N body: $B)': '(__def #flavor="static" (__defname @{$N | text(regex, "^#", "")}) (__method) $B)'
+    - '(method_definition (get) name: $N parameters: (formal_parameters $P:(__def|__binding)*) body: $B)': '(__def #value (__defname @{$N | text(regex, "^#", "")}) (__method) $P $B)'
+    - '(method_definition name: $N parameters: (formal_parameters $P:(__def|__binding)*) body: $B)': '(__def (__defname @{$N | text(regex, "^#", "")} $N) (__method) $P $B)'
+    - '(method_definition name: $N body: $B)': '(__def (__defname @{$N | text(regex, "^#", "")}) (__method) $B)'
+    - '(generator_function_declaration name: $N body: $B)': '(__def #flavor="generator" (__defname @$N) (__function) $B)'
+    - '(interface_declaration name: $N body: $B)': '(__def (__defname @$N) (__interface) $B)'
+    - '(type_alias_declaration name: $N)': '(__def (__defname @$N) (__type_alias))'
+    - '(enum_declaration name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
+    - '(internal_module name: $N:(identifier) body: (statement_block $B*))': '(__def (__defname @$N) (__impl) $B)'
+    - '(class_declaration name: $N body: $B $ANN:(__supertype)*)': '(__def (__defname @$N) (__class) $ANN $B)'
+    - '(abstract_class_declaration name: $N body: $B $ANN:(__supertype)*)': '(__def #flavor="abstract" (__defname @$N) (__class) $ANN $B)'
+  - name: lexical-scopes
+    rules:
+    - '(statement_block $V*)': '(__scope #hoisted "block" $V)'
+  - name: cjs-entries
+    rules:
+    - '(cjs_entry key: $K value: $V)': '(__name #import_type="CjsRequire" @$K (__alias @$V))'
+    - (cjs_entry): '(__name #import_type="CjsRequire" @$ROOT)'
+  - name: exports
+    rules:
+    - '(export_statement (default) $ROOT:(__def))': '$ROOT{(__default_export "default")}'
+    - '(export_statement (variable_owner $B:(__binding)))': '(export_statement (__def (__defname @$B $B) (__variable) $B))'
+  - name: esm-exports
+    rules:
+    - (export_statement): '$ROOT{#esm}'
+  - ssa_cleanup
+  - name: tag-defs
+    rules:
+    - (__def (__variable) (__call)): '$ROOT{#unproven}'
+    - '(__def (__function|__method))': '$ROOT{#callable #scoped="function"}'
+    - class_def_tags
+    - (__def (__impl)): '$ROOT{#value #scoped #hoisted}'
+    - (__def (__property) (__lambda)): '$ROOT{#callable #scoped="function"}'
+  - tag_file_dir
+  - name: resolve-paths
+    rules:
+    - '(%import_kinds (__source_path /^[^.\/:][^:]*$/))': '$ROOT{#alias_scope="bare_import"}'
+    - '(%import_kinds)': '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
+    - '(%import_kinds (__source_path /^\./))': '$ROOT{#resolved_source={$ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | text(regex_loop, "(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")}}'
   project:
-    - stage: manifests
-      before: source_roots
-      rewrite:
-        - '(__file "/^(ts|js)config(\..+)?\.json$/" (__obj (__field "compilerOptions" (__obj (__field "baseUrl" $V:__str)))))': '#paths_base=$ROOT | tree_dir | join_path(@$V)'
-        - '(__file "/^(ts|js)config(\..+)?\.json$/" !(__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '#paths_base=$ROOT | tree_dir'
-        - '(__file "/^(ts|js)config(\..+)?\.json$/")': '#config_dir=$ROOT | tree_dir'
-        - '(__file "/^(ts|js)config(\..+)?\.json$/" (__obj (__field "extends" $E:__str)))': '+ (__extends @$ROOT | tree_dir | join_path(@$E) | text(regex, "^(.*?)(\.json)?$", "$1.json"))'
-        - '(__field "references" (__arr $$$R:__obj))': '(__field "references" (__arr $$$R->config_reference))'
-        - '(_ $F:(__file "tsconfig.json"))': '#ts_config=$F | tree_path'
-        - '(_ $F:(__file "jsconfig.json"))': '#ts_config=$F | tree_path'
-        - '(__file "package.json" (__obj (__field "name" $N:__str)))': '#package=@$N'
-        - '(__file "package.json" !(__obj (__field "name"))) when tree_path($ROOT) | text(match, "(^|/)node_modules/")': '#package=$ROOT | tree_path | text(regex, "^(.*/)?node_modules/", "") | text(regex, "/package\.json$", "")'
-        - '(__field "paths" (__obj $$$E:__field))': '(__field "paths" (__obj $$$E->path_alias))'
-    - stage: aliases
-      rewrite:
-        - '(path_alias (__arr $$$T:__str))': '(path_alias @$ROOT $$$T=>path_target)'
-        - '(config_reference (__field "path" $P:(__str "/\.json$/")))': '(__reference @$ROOT | reach(parent, ta => attr(ta, tag: config_dir)) | join_path(@$P))'
-        - '(config_reference (__field "path" $P:__str))': '(__reference @$ROOT | reach(parent, ta => attr(ta, tag: config_dir)) | join_path(@$P) | join_path("tsconfig.json"))'
-        - '(__file #paths_base (__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '+ (__config_alias "*" (__str @$ROOT | attr(tag: paths_base) | join_path("*")) (__scope "bare_import"))'
-        - '(__file #package (__obj (__field "main" $M:__str))) when join_inside(tree_dir($ROOT), @$M)': '+ (__alias @$ROOT | attr(tag: package) (__str @$ROOT | tree_dir | join_inside(@$M)))'
-    - stage: targets
-      rewrite:
-        - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | reach(parent, ta => attr(ta, tag: paths_base)) | join_path(@$ROOT)))'
-        - '(__file #package)': '+ (__alias @$ROOT | attr(tag: package) (__str @$ROOT | tree_dir)) + (__alias @$ROOT | attr(tag: package) | union("*") | text(join, "/") (__str @$ROOT | tree_dir | join_path("*")))'
-
+  - name: manifests
+    before: source_roots
+    rules:
+    - '(__file /^(ts|js)config(\..+)?\.json$/ (__obj (__field "compilerOptions" (__obj (__field "baseUrl" $V:(__str))))))': '$ROOT{#paths_base={$ROOT | tree_dir | join_path(text($V))}}'
+    - '(__file /^(ts|js)config(\..+)?\.json$/ !(__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '$ROOT{#paths_base={$ROOT | tree_dir}}'
+    - '(__file /^(ts|js)config(\..+)?\.json$/)': '$ROOT{#config_dir={$ROOT | tree_dir}}'
+    - '(__file /^(ts|js)config(\..+)?\.json$/ (__obj (__field "extends" $E:(__str))))': '$ROOT{(__extends @{$ROOT | tree_dir | join_path(text($E)) | text(regex, "^(.*?)(\.json)?$", "$1.json")})}'
+    - '(__field "references" (__arr $R:(__obj)*))': '(__field "references" (__arr $R->config_reference))'
+    - '(_ $F:(__file "tsconfig.json"))': '$ROOT{#ts_config={$F | tree_path}}'
+    - '(_ $F:(__file "jsconfig.json"))': '$ROOT{#ts_config={$F | tree_path}}'
+    - '(__file "package.json" (__obj (__field "name" $N:(__str))))': '$ROOT{#package=@$N}'
+    - '(__file "package.json" !(__obj (__field "name")))': 'if(tree_path($ROOT) | text(match, "(^|/)node_modules/"), $ROOT{#package={$ROOT | tree_path | text(regex, "^(.*/)?node_modules/", "") | text(regex, "/package\.json$", "")}})'
+    - '(__field "paths" (__obj $E:(__field)*))': '(__field "paths" (__obj $E->path_alias))'
+  - name: aliases
+    rules:
+    - '(path_alias (__arr $T:(__str)*))': '(path_alias @$ROOT {map($T, $x => (path_target @$x))})'
+    - '(config_reference (__field "path" $P:(__str /\.json$/)))': '(__reference @{$ROOT | reach(parent, $ta => attr($ta, tag: config_dir)) | join_path(text($P))})'
+    - '(config_reference (__field "path" $P:(__str)))': '(__reference @{$ROOT | reach(parent, $ta => attr($ta, tag: config_dir)) | join_path(text($P)) | join_path("tsconfig.json")})'
+    - '(__file #paths_base (__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '$ROOT{(__config_alias "*" (__str @{$ROOT | attr(tag: paths_base) | join_path("*")}) (__scope "bare_import"))}'
+    - '(__file #package (__obj (__field "main" $M:(__str))))': 'if(join_inside(tree_dir($ROOT), text($M)), $ROOT{(__alias @{$ROOT | attr(tag: package)} (__str @{$ROOT | tree_dir | join_inside(text($M))}))})'
+  - name: targets
+    rules:
+    - (path_target): '(__config_alias @{$ROOT | parent} (__str @{$ROOT | reach(parent, $ta => attr($ta, tag: paths_base)) | join_path(text($ROOT))}))'
+    - '(__file #package)': '$ROOT{(__alias @{$ROOT | attr(tag: package)} (__str @{$ROOT | tree_dir})) (__alias @{$ROOT | attr(tag: package) | union("*") | text(join, "/")} (__str @{$ROOT | tree_dir | join_path("*")}))}'
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: def_fqn
-        - '(__def #fqn_scope)': '#fqn=$ROOT | attr(tag: fqn_scope) | union($ROOT | child("__defname")) | text(join, %fqn_separator)'
-    - stage: def_type
-      rewrite:
-        - '(__def)': '#definition_span=true'
-        - '(__def (__function))': '#def_type=Function'
-        - '(__def (__method))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^static$", "StaticMethod") | text(regex, "^abstract$", "Method") | text(regex, "^generator$", "Method") or "Method"'
-        - use: type_def_types
-        - '(__def (__impl))': '#def_type=Namespace'
-    - stage: module_exports
-      rewrite:
-        - '(__module_export)': '#file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
-        - '(__def #module_default)': '#fqn=$ROOT | reach(parent, ta => attr(ta, tag: file_path)) | union("default") | text(join, "::")'
-    - stage: imports
-      rewrite:
-        - '(%import_kinds)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path)) #source_path=$ROOT | child("__source")'
-        - '(__name)': '#import_type=$ROOT | attr(tag: import_type) or "NamedImport"'
-        - '(__name "default")': '#import_type=$ROOT | attr(tag: import_type) or "DefaultImport"'
-        - '(__name "*")': '#import_type=$ROOT | attr(tag: import_type) or "WildcardImport"'
-        - '(__name "*" (__alias))': '#import_type=$ROOT | attr(tag: import_type) or "NamespaceImport"'
+  - name: fqn
+    before: language
+    rules:
+    - def_fqn
+    - '(__def #fqn_scope)': '$ROOT{#fqn={$ROOT | attr(tag: fqn_scope) | union($ROOT | child("__defname")) | text(join, %fqn_separator)}}'
+  - name: def_type
+    rules:
+    - (__def): '$ROOT{#definition_span}'
+    - (__def (__function)): '$ROOT{#def_type="Function"}'
+    - (__def (__method)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^static$", "StaticMethod") | text(regex, "^abstract$", "Method") | text(regex, "^generator$", "Method") or "Method"}}'
+    - type_def_types
+    - (__def (__impl)): '$ROOT{#def_type="Namespace"}'
+  - name: module_exports
+    rules:
+    - (__module_export): '$ROOT{#file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+    - '(__def #module_default)': '$ROOT{#fqn={$ROOT | reach(parent, $ta => attr($ta, tag: file_path)) | union("default") | text(join, "::")}}'
+  - name: imports
+    rules:
+    - '(%import_kinds)': '$ROOT{#entity="ImportedSymbol" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))} #source_path={$ROOT | child("__source")}}'
+    - (__name): '$ROOT{#import_type={$ROOT | attr(tag: import_type) or "NamedImport"}}'
+    - '(__name "default")': '$ROOT{#import_type={$ROOT | attr(tag: import_type) or "DefaultImport"}}'
+    - '(__name "*")': '$ROOT{#import_type={$ROOT | attr(tag: import_type) or "WildcardImport"}}'
+    - '(__name "*" (__alias))': '$ROOT{#import_type={$ROOT | attr(tag: import_type) or "NamespaceImport"}}'

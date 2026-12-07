@@ -5,18 +5,17 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use ontology::Ontology;
-use tree_vm::ext::Stop;
-use tree_vm::{Config, Counters, Engine, Event, Meter, Observer, Session};
+use tree_vm::{Config, Engine, Event, Meter, Observer, Session, Stop};
 
 /// Collects every stop and call count the engine reports, and forwards each event to `inner`.
 #[derive(Default)]
 struct Stops {
-    seen: std::sync::Mutex<(Vec<Stop>, Counters, u64)>,
+    seen: std::sync::Mutex<Vec<Stop>>,
     inner: Option<Arc<dyn Observer>>,
 }
 
 impl Stops {
-    fn take(&self) -> (Vec<Stop>, Counters, u64) {
+    fn take(&self) -> Vec<Stop> {
         std::mem::take(&mut self.seen.lock().expect("stops"))
     }
 }
@@ -24,14 +23,7 @@ impl Stops {
 impl Observer for Stops {
     fn on(&self, group: &str, e: Event<'_>) {
         match e {
-            Event::Killed(stop) => self.seen.lock().expect("stops").0.push(stop.clone()),
-            Event::Counted {
-                node,
-                tree,
-                function,
-                counts,
-            } => (self.seen.lock().expect("stops").1).add(tree, node, function, &counts),
-            Event::Requeued { .. } => self.seen.lock().expect("stops").2 += 1,
+            Event::Killed(stop) => self.seen.lock().expect("stops").push(stop.clone()),
             _ => {}
         }
         if let Some(inner) = &self.inner {
@@ -66,7 +58,7 @@ use std::collections::BTreeMap;
 
 use arrow::record_batch::RecordBatch;
 
-use super::assertions::{Expect, GraphCheck, RowsCheck, Scaling, SkippedFile, TestCase, TestSuite};
+use super::assertions::{GraphCheck, RowsCheck, Scaling, SkippedFile, TestCase, TestSuite};
 use super::validator::create_test_db;
 use super::validator::{
     Failure, load_suite, report, run_suite, suite_at, write_fixtures, write_suite_files,
@@ -305,72 +297,11 @@ impl Indexed {
     }
 }
 
-fn scaling_totals(
-    scaling: &Scaling,
-    (_, counters, requeued): &(Vec<Stop>, Counters, u64),
-) -> Vec<u64> {
-    scaling
-        .counters
-        .iter()
-        .map(|name| {
-            let entries = counters
-                .entries
-                .iter()
-                .filter(|((_, phase, _), _)| scaling.phase.as_ref().is_none_or(|p| p == phase))
-                .map(|(_, counts)| counts);
-            match name.as_str() {
-                "calls" => entries.map(|c| c.calls).sum(),
-                "hits" => entries.map(|c| c.hits).sum(),
-                "misses" => entries.map(|c| c.misses).sum(),
-                "cycles" => entries.map(|c| c.cycles).sum(),
-                "requeued" => *requeued,
-                other => panic!("unknown scaling counter {other:?}"),
-            }
-        })
-        .collect()
-}
-
-fn check_scaling(
-    scaling: &Scaling,
-    at_n: &(Vec<Stop>, Counters, u64),
-    at_2n: &(Vec<Stop>, Counters, u64),
-) -> Vec<Failure> {
-    let measured: Vec<(&String, u64, u64, f64)> = scaling
-        .counters
-        .iter()
-        .zip(scaling_totals(scaling, at_n))
-        .zip(scaling_totals(scaling, at_2n))
-        .map(|((name, a), b)| (name, a, b, b as f64 / a.max(1) as f64))
-        .collect();
-    let report = measured
-        .iter()
-        .map(|(name, a, b, ratio)| format!("{name} {a} -> {b} ({ratio:.2}x)"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let over = measured.iter().any(|m| m.3 > scaling.max_ratio);
-    let test = format!("scaling n={} to {}", scaling.n, 2 * scaling.n);
-    eprintln!("  [SCALING] {report}, max {:.2}x", scaling.max_ratio);
-    match (scaling.expect == Expect::Fail, over) {
-        (false, true) => vec![failure(
-            test,
-            format!("{report}, expected at most {:.2}x", scaling.max_ratio),
-        )],
-        (true, false) => vec![failure(
-            test,
-            format!(
-                "{report}: now within {:.2}x, remove expect: fail",
-                scaling.max_ratio
-            ),
-        )],
-        (true, true) => {
-            eprintln!(
-                "  [XFAIL] {test}: {}",
-                scaling.reason.as_deref().unwrap_or_default()
-            );
-            Vec::new()
-        }
-        (false, false) => Vec::new(),
-    }
+fn check_scaling(scaling: &Scaling, _: &[Stop], _: &[Stop]) -> Vec<Failure> {
+    vec![failure(
+        format!("scaling n={}", scaling.n),
+        "the engine reports no work counters".into(),
+    )]
 }
 
 struct Expected<'a> {
@@ -384,7 +315,7 @@ struct Expected<'a> {
 fn check(
     engine: &Engine,
     (state, report): (Session, Report),
-    (stops, counters, _): (Vec<Stop>, Counters, u64),
+    stops: Vec<Stop>,
     ontology: &Arc<Ontology>,
     expected: Expected<'_>,
 ) -> (Session, Vec<Failure>) {
@@ -411,7 +342,7 @@ fn check(
     let plan = Tables::load(ontology, &Default::default()).expect("export rules");
     let tables = tables::export(&report, &plan, &envelope, &Scope::all()).expect("export");
     let mut failures = check_rows(&tables, rows);
-    failures.extend(check_graph(engine, &state, &counters, graph));
+    failures.extend(check_graph(engine, &state, graph));
     for (table, batch) in tables {
         db.insert_batch(&table, &batch).expect("insert into DuckDB");
     }
@@ -444,12 +375,7 @@ fn failure(test: String, message: String) -> Failure {
     }
 }
 
-fn check_graph(
-    engine: &Engine,
-    state: &Session,
-    counters: &Counters,
-    graph: &GraphCheck,
-) -> Vec<Failure> {
+fn check_graph(engine: &Engine, state: &Session, graph: &GraphCheck) -> Vec<Failure> {
     let vocab = engine.vocab();
     let label = |c: tree_vm::Node| {
         let sym = c
@@ -507,23 +433,10 @@ fn check_graph(
         }
     }
     for check in &graph.counters {
-        let total = counters.get(check.tree.as_deref(), &check.phase, &check.sum);
-        for (key, bound, n) in [
-            ("calls", &check.calls, total.calls),
-            ("hits", &check.hits, total.hits),
-            ("misses", &check.misses, total.misses),
-            ("cycles", &check.cycles, total.cycles),
-        ] {
-            if let Some(bound) = bound
-                && !bound.holds(n)
-            {
-                let at = check.tree.as_deref().unwrap_or("every tree");
-                failures.push(failure(
-                    format!("counters {} {:?} {key} in {at}", check.phase, check.sum),
-                    format!("{n}, expected {bound:?}"),
-                ));
-            }
-        }
+        failures.push(failure(
+            format!("counters {} {:?}", check.phase, check.sum),
+            "the engine reports no work counters".into(),
+        ));
     }
     failures
 }

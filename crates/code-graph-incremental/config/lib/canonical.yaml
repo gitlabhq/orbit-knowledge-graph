@@ -1,35 +1,32 @@
 module:
   name: canonical
   layer: shared
-  imports: [shapes]
-
+  imports:
+  - shapes
 define:
-  constructs(ROOT):
-    '_ when $ROOT | attr(tag: flavor) | text(match, "^(module|namespace|object)$")': none
-    '_': '$ROOT'
-
-fragments:
   tag_file_dir:
-    - stage: tag-file-dir
-      rewrite:
-        - '$M:__source_file': '#file_dir=@$M | text(regex, "[^/]*$", "") | text(regex, "/$", "")'
+  - name: tag-file-dir
+    rules:
+    - '$M:(__source_file)': '$ROOT{#file_dir={text($M) | text(regex, "[^/]*$", "") | text(regex, "/$", "")}}'
   resolve_paths:
-    - stage: resolve-paths
-      rewrite:
-        - '(__import)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => attr(ta, tag: file_dir)) | first("") | join_path($ROOT | child("__source_path"))'
+  - name: resolve-paths
+    rules:
+    - (__import): '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
+    - (__import (__source_path /^\./)): '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or "", $ROOT | child("__source_path"))}}'
   ssa_cleanup:
-    - stage: ssa-cleanup
-      rewrite:
-        - use: return_values
+  - name: ssa-cleanup
+    rules:
+    - return_values
   return_values:
-    - '(__ssa_return $V:%return_names)': '%return_value($V)'
+  - '(__ssa_return $V:(%return_names))': '{return_value_node($V)}'
   function_def_tags:
-    - '(__def (__function|__method))': '#callable=true #scoped=true'
+  - '(__def (__function|__method))': '$ROOT{#callable #scoped}'
   type_def_tags:
-    - '(__def (__class))': '#value=true #declares_type=true #scoped=true'
+  - (__def (__class)): '$ROOT{#value #declares_type #scoped}'
   class_def_tags:
-    - use: type_def_tags
-    - '(__def (__class)) when constructs($ROOT)': '#callable=true'
+  - type_def_tags
+  - (__def (__class)): 'if(constructs($ROOT), $ROOT{#callable})'
   callable_struct_def_tags:
-    - '(__def (__struct))': '#callable=true #value=true #declares_type=true #scoped=true'
+  - (__def (__struct)): '$ROOT{#callable #value #declares_type #scoped}'
+  'constructs($ROOT)':
+    _: 'if($ROOT | attr(tag: flavor) | text(match, "^(module|namespace|object)$"), none) or $ROOT'

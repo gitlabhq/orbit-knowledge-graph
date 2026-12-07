@@ -1,8 +1,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use tree_vm::ext::Input;
-use tree_vm::ext::Vocab;
-use tree_vm::ext::{NodeSpec, TreeBuilder};
+use tree_vm::Input;
+use tree_vm::Vocabulary;
+use tree_vm::{NodeSpec, Tree};
 
 #[derive(Clone)]
 pub enum ParseFormat {
@@ -34,7 +34,13 @@ impl ProjectTree {
                 [name, "json"] => (*name, ParseFormat::Json),
                 [name, "jsonc"] => (*name, ParseFormat::Jsonc),
                 [name, "toml"] => (*name, ParseFormat::Toml),
-                [name, "raw", extract] => (*name, ParseFormat::Raw(regex::Regex::new(extract)?)),
+                [name, "raw", extract] => (
+                    *name,
+                    ParseFormat::Raw(
+                        regex::Regex::new(extract)
+                            .map_err(|e| tree_vm::Error::new("regex", e.to_string()))?,
+                    ),
+                ),
                 _ => {
                     return Err(tree_vm::Error::new(
                         "bad_parse_files",
@@ -67,7 +73,7 @@ impl ProjectTree {
             .is_some()
     }
 
-    pub fn tree(&self, inputs: &[Input<'_>], lang: Vocab<'_>) -> TreeBuilder {
+    pub fn tree(&self, inputs: &[Input<'_>], lang: &Vocabulary) -> Tree {
         let contents: FxHashMap<&str, &str> = inputs
             .iter()
             .filter_map(|input| Some((input.name, input.content.text()?)))
@@ -97,7 +103,7 @@ impl ProjectTree {
                 kids
             })
             .collect();
-        let mut tree = TreeBuilder::new(1, leaf(lang.kind("__root"), 0), "", "");
+        let mut tree = Tree::new(1, leaf(lang.kind("__root"), 0), "", "");
         let mut path: Vec<&str> = Vec::new();
         let mut stack = vec![(0, tree.root(), 0)];
         while let Some((dir, parent, next)) = stack.pop() {
@@ -133,7 +139,7 @@ impl ProjectTree {
     }
 }
 
-fn leaf(kind: u16, sym: u32) -> NodeSpec {
+fn leaf(kind: u32, sym: u32) -> NodeSpec {
     NodeSpec {
         kind,
         named: true,
@@ -145,9 +151,9 @@ fn leaf(kind: u16, sym: u32) -> NodeSpec {
 fn inline_config(
     content: &str,
     format: &ParseFormat,
-    parent: tree_vm::ext::NodeRef,
-    tree: &mut TreeBuilder,
-    lang: Vocab<'_>,
+    parent: u32,
+    tree: &mut Tree,
+    lang: &Vocabulary,
 ) {
     match format {
         ParseFormat::Raw(re) => {
@@ -247,12 +253,7 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
     }
 }
 
-fn emit_json_value(
-    val: &serde_json::Value,
-    parent: tree_vm::ext::NodeRef,
-    tree: &mut TreeBuilder,
-    lang: Vocab<'_>,
-) {
+fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree, lang: &Vocabulary) {
     match val {
         serde_json::Value::Object(map) => {
             let obj = tree.node(parent, leaf(lang.kind("__obj"), 0));
@@ -302,7 +303,7 @@ mod tests {
                     grammar: None,
                     print: tree_vm::Fingerprint::default(),
                     bytes: 0,
-                    content: tree_vm::ext::Content::Unread,
+                    content: tree_vm::Content::Unread,
                 };
                 ProjectTree::default()
                     .tree(&[input], lang.vocab())

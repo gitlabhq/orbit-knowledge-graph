@@ -19,7 +19,7 @@ fn object_of(k: Kinds, member: Node<'_>) -> Option<Node<'_>> {
     member.child(k.object).filter(|o| !o.has(k.qualifier))
 }
 
-impl<'t> Build<'_, '_, 't> {
+impl<'t> Build<'t> {
     fn member_binding(&mut self, node: Node<'_>) -> Option<(u32, u32)> {
         let k = self.k;
         let member = member_of(k, node)?;
@@ -36,7 +36,7 @@ impl<'t> Build<'_, '_, 't> {
             if at.sym() != 0 {
                 break self.binding(at.sym());
             }
-            let id = self.ids.id(at);
+            let id = self.id(at);
             if let Some(&known) = self.chains.get(&id) {
                 break known;
             }
@@ -149,9 +149,6 @@ impl<'t> Build<'_, '_, 't> {
         let mut reset = FxHashSet::default();
         let mut aliases = SmallVec::<[(u32, u32); 4]>::new();
         while let Some((target, sources)) = copies.pop() {
-            if !self.cx.tick() {
-                return;
-            }
             if sources.is_empty() && !self.fields.contains_key(&target) {
                 continue;
             }

@@ -1,142 +1,248 @@
 module:
   name: python
   layer: languages
-  applies: { scope: python }
-  imports: [canonical, display_fragments, shapes]
-  files: { extensions: [py, pyi], grammar: python, aliases: [py, python] }
-
+  applies:
+    scope: python
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  files:
+    extensions:
+    - py
+    - pyi
+    grammar: python
+    aliases:
+    - py
+    - python
 data:
-  source_roots: [src]
-  stdlib: [abc, argparse, ast, asyncio, base64, bisect, calendar, collections, concurrent, configparser,
-    contextlib, contextvars, copy, csv, ctypes, dataclasses, datetime, decimal, difflib, email, enum,
-    errno, fnmatch, fractions, ftplib, functools, gc, glob, gzip, hashlib, heapq, hmac, html, http, importlib,
-    inspect, io, ipaddress, itertools, json, logging, math, mimetypes, multiprocessing, numbers, operator,
-    os, pathlib, pdb, pickle, pkgutil, platform, pprint, queue, random, re, secrets, select, selectors,
-    shelve, shlex, shutil, signal, socket, socketserver, sqlite3, ssl, stat, statistics, string, struct,
-    subprocess, sysconfig, tarfile, tempfile, textwrap, threading, timeit, tkinter, tomllib, traceback,
-    types, typing, unicodedata, unittest, urllib, uuid, venv, warnings, weakref, xml, xmlrpc, zipfile,
-    zlib, zoneinfo]
-  external: [sys, builtins, time]
-  project_dirs: [__root, __dir]
-  call_wrappers: [await, parenthesized_expression]
-  loops: [for_statement, while_statement]
-  comprehensions: [list_comprehension, set_comprehension, dictionary_comprehension, generator_expression]
-
+  source_roots:
+  - src
+  stdlib:
+  - abc
+  - argparse
+  - ast
+  - asyncio
+  - base64
+  - bisect
+  - calendar
+  - collections
+  - concurrent
+  - configparser
+  - contextlib
+  - contextvars
+  - copy
+  - csv
+  - ctypes
+  - dataclasses
+  - datetime
+  - decimal
+  - difflib
+  - email
+  - enum
+  - errno
+  - fnmatch
+  - fractions
+  - ftplib
+  - functools
+  - gc
+  - glob
+  - gzip
+  - hashlib
+  - heapq
+  - hmac
+  - html
+  - http
+  - importlib
+  - inspect
+  - io
+  - ipaddress
+  - itertools
+  - json
+  - logging
+  - math
+  - mimetypes
+  - multiprocessing
+  - numbers
+  - operator
+  - os
+  - pathlib
+  - pdb
+  - pickle
+  - pkgutil
+  - platform
+  - pprint
+  - queue
+  - random
+  - re
+  - secrets
+  - select
+  - selectors
+  - shelve
+  - shlex
+  - shutil
+  - signal
+  - socket
+  - socketserver
+  - sqlite3
+  - ssl
+  - stat
+  - statistics
+  - string
+  - struct
+  - subprocess
+  - sysconfig
+  - tarfile
+  - tempfile
+  - textwrap
+  - threading
+  - timeit
+  - tkinter
+  - tomllib
+  - traceback
+  - types
+  - typing
+  - unicodedata
+  - unittest
+  - urllib
+  - uuid
+  - venv
+  - warnings
+  - weakref
+  - xml
+  - xmlrpc
+  - zipfile
+  - zlib
+  - zoneinfo
+  external:
+  - sys
+  - builtins
+  - time
+  project_dirs:
+  - __root
+  - __dir
+  call_wrappers:
+  - await
+  - parenthesized_expression
+  loops:
+  - for_statement
+  - while_statement
+  comprehensions:
+  - list_comprehension
+  - set_comprehension
+  - dictionary_comprehension
+  - generator_expression
 define:
-  override dangling(ROOT):
-    '(__name "*") when $ROOT | reach(imports, 1) | is_def': none
-    '(__name "*")': '$ROOT'
-    '(__name (__ssa_hint)) when $ROOT | reach(imports, 1)': none
-    '(__name (__alias)) when $ROOT | reach(imports, 1)': none
-    '_ when $ROOT | reach(imports, 1) | is_def': none
-    '_': '$ROOT'
-
-stages:
+  'override dangling($ROOT)':
+    '(__name "*")': 'if($ROOT | reach(imports, 1) | is_def, none) or $ROOT or none'
+    (__name (__ssa_hint)): 'if($ROOT | reach(imports, 1), none)'
+    (__name (__alias)): 'if($ROOT | reach(imports, 1), none)'
+    _: 'if($ROOT | reach(imports, 1) | is_def, none) or $ROOT'
+phases:
   canonicalize:
-    - stage: normalize
-      rewrite:
-        - '(lambda $$$C)': '(__lambda $$$C)'
-        - '(decorator $N:identifier)': '(__decorator @$N)'
-        - '(decorated_definition $$$DECOS:__decorator definition: $D)': '$D { $$$DECOS }'
-        - '(class_definition name: $N superclasses: (argument_list $$$SUPERS:identifier|attribute|call) $$$REST)': '(class_definition $N $$$SUPERS=>__supertype $$$REST)'
-        - '(attribute object: (identifier "self") attribute: $A)': '(__ivar @$A)'
-        - '(attribute object: (identifier "cls") attribute: $A)': '(__ivar @$A)'
-        - '(aliased_import name: $N alias: $A)': '(aliased_import @$N $N (__alias @$A))'
-        - '(aliased_import name: $N)': '(aliased_import @$N)'
-    - stage: retag-refs
-      rewrite:
-        - '(attribute object: $O:__ivar|__member attribute: $M)': '%member($M, $O)'
-        - '(attribute object: $O attribute: $M)': '%member_text($M, $O)'
-    - stage: retag-calls
-      rewrite:
-        - '(call function: $F:__ivar|__member arguments: $A)': '(__call (__callee $F) $A)'
-        - '(%call_wrappers $V:__call)': '$V'
-        - '(call function: $F arguments: $A)': '%call($F, $A)'
-    - stage: imports
-      rewrite:
-        - '(import_from_statement module_name: $M $W:wildcard_import)': '(__import (__source @$M $M) (__source_path @$M) (__name @$W $W))'
-        - '(import_from_statement module_name: $M $$$NAMES:dotted_name|aliased_import)': '(__import (__source @$M $M) (__source_path @$M) $$$NAMES->__name)'
-        - '(import_statement name: $N:dotted_name)': '(__import (__source @$N $N) (__source_path @$N) (__name @$N (__ssa_hint @$N | text(regex, "(?s)\..*$", ""))))'
-        - '(import_statement name: $N:aliased_import)': '(__import (__source @$N) (__source_path @$N) @$N->__name)'
-        - '(future_import_statement $$$NAMES:dotted_name)': '(__import (__source "__future__") (__source_path "__future__") $$$NAMES=>__name)'
-    - stage: classify
-      rewrite:
-        - '(global_statement $$$N:identifier)': '(global_names $$$N=>global_name)'
-        - '(nonlocal_statement $$$N:identifier)': '(nonlocal_names $$$N=>nonlocal_name)'
-        - '(assignment left: $N right: $R:__lambda)': '(__def (__defname @$N $N) (__lambda) $R)'
-        - '(assignment left: $N type: $T:type)': '(__def (__defname @$N $N) (__field_def))'
-        - '(typed_default_parameter name: $N type: (type $T) value: $V)': '(__binding @$N (__ssa_typed @$T $T) (__rhs @$V $V))'
-        - '(typed_default_parameter name: $N type: (type $T))': '(__binding @$N (__ssa_typed @$T))'
-        - '(typed_default_parameter name: $N)': '(__binding @$N)'
-        - '(typed_parameter $C:identifier type: (type $T))': '(__binding @$C (__ssa_typed @$T $T))'
-        - '(typed_parameter $C:identifier)': '(__binding @$C)'
-        - '(default_parameter name: $N:identifier value: $V)': '%bind($N, $V)'
-        - '(lambda_parameters $$$P:identifier|__binding)': '(lambda_parameters $$$P->__binding)'
-        - '(assignment left: $N:__ivar right: $R:__call)': '(__binding $N (__rhs $R))'
-        - '(assignment left: $N:__ivar right: $R)': '(__binding $N (__rhs @$R $R))'
-        - '(assignment left: $N right: $R:__call)': '(__binding @$N $N (__declaration "function") (__rhs $R))'
-        - '(assignment left: $N right: $R:__ssa_loop)': '(__binding @$N $N (__rhs $R))'
-        - '(assignment left: $N right: $R)': '(__binding @$N $N (__declaration "function") (__rhs @$R $R))'
-        - '(assignment left: $N:__ivar)': '(__binding $N)'
-        - '(assignment left: $N)': '(__binding @$N)'
-        - '(augmented_assignment left: $N right: $R:__call)': '(__binding @$N $N (__rhs $R))'
-        - '(augmented_assignment left: $N right: $R)': '(__binding @$N $N (__rhs @$R $R))'
-        - '(named_expression name: $N value: $V:__call)': '%bind_call($N, $V)'
-        - '(named_expression name: $N value: $V)': '%bind($N, $V)'
-        - '(if_statement condition: $COND consequence: $C $$$ALTS:elif_clause|else_clause)': '(__ssa_branch $COND (__ssa_arm $C) $$$ALTS->__ssa_arm)'
-        - '(try_statement body: $B $$$ALTS:except_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
-        - '(match_statement subject: $S body: (block $$$CASES:case_clause))': '(__ssa_branch $S $$$CASES->__ssa_arm)'
-        - '(conditional_expression $A:_*_named $COND:_*_named $B:_*_named)': '(__ssa_branch $COND (__ssa_arm $A) (__ssa_arm $B))'
-        - '(for_statement left: $N:identifier right: (tuple|list|expression_list $$$E) body: $B)': '(__ssa_loop (__arr $$$E) (__binding @$N (__declaration "function")) $B)'
-        - '(for_statement left: $N:identifier right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function")) $B)'
-        - '(%comprehensions $$$BODY)': '%loop($$$BODY)'
-        - '(function_definition name: $N parameters: (parameters (identifier "self") $$$P:__binding) return_type:? $R body: $B $$$ANN:__decorator)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$P $B) #flavor=self_method'
-        - '(function_definition name: $N parameters:? (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__decorator)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$R $R) $$$ANN $$$P $B)'
-        - '(class_definition name: $N $$$ANN:__supertype|__decorator body: $B:(_ (__def (__defname "__call__"))))': '(__def (__defname @$N) (__class) (__callable "__call__") $$$ANN $B)'
-        - '(class_definition name: $N $$$ANN:__supertype|__decorator body: $B)': '(__def (__defname @$N) (__class) $$$ANN $B)'
-    - stage: ssa-cleanup
-      rewrite:
-        - '(global_name)': '(__binding @$ROOT (__declaration "function") (__alias "module"))'
-        - '(nonlocal_name)': '(__binding @$ROOT (__declaration "function") (__alias "function"))'
-        - use: return_values
-    - stage: tag-defs
-      rewrite:
-        - '(__source_file)': '#scoped=module'
-        - '(__def (__function|__method))': '#callable=true #value=true #scoped=function'
-        - '(__def (__class))': '#callable=true #value=true #declares_type=true #scoped=true'
-        - '(__def (__lambda))': '#callable=true #scoped=true'
-    - use: tag_file_dir
-    - stage: tag-source-path
-      rewrite:
-        - '(__import)': '#source_rel=$ROOT | child("__source_path") | regex_loop("(\w)\.(\w)", "$1/$2") | regex_loop("^((?:~/)*)\.", "$1~/") | text(regex, "(?s)^(.*?)~/", "${1}./") | text(regex, "~/", "../") | regex_loop("^\./\.\./", "../")'
-    - stage: resolve-paths
-      rewrite:
-        - '(__import)': '#resolved_source=$ROOT | attr(tag: source_rel)'
-        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => attr(ta, tag: file_dir)) | first("") | join_path($ROOT | attr(tag: source_rel))'
-
+  - name: normalize
+    rules:
+    - '(lambda $C*)': '(__lambda $C)'
+    - '(decorator $N:(identifier))': '(__decorator @$N)'
+    - '(decorated_definition $DECOS:(__decorator)* definition: $D)': '$D{$DECOS}'
+    - '(class_definition name: $N superclasses: (argument_list $SUPERS:(identifier|attribute|call)*) $REST*)': '(class_definition $N {map($SUPERS, $x => (__supertype @$x))} $REST)'
+    - '(attribute object: (identifier "self") attribute: $A)': '(__ivar @$A)'
+    - '(attribute object: (identifier "cls") attribute: $A)': '(__ivar @$A)'
+    - '(aliased_import name: $N alias: $A)': '(aliased_import @$N $N (__alias @$A))'
+    - '(aliased_import name: $N)': '(aliased_import @$N)'
+  - name: retag-refs
+    rules:
+    - '(attribute object: $O:(__ivar|__member) attribute: $M)': '{member_node($M, $O)}'
+    - '(attribute object: $O attribute: $M)': '{member_text($M, $O)}'
+  - name: retag-calls
+    rules:
+    - '(call function: $F:(__ivar|__member) arguments: $A)': '(__call (__callee $F) $A)'
+    - '(%call_wrappers $V:(__call))': '$V'
+    - '(call function: $F arguments: $A)': '{call($F, $A)}'
+  - name: imports
+    rules:
+    - '(import_from_statement module_name: $M $W:(wildcard_import))': '(__import (__source @$M $M) (__source_path @$M) (__name @$W $W))'
+    - '(import_from_statement module_name: $M $NAMES:(dotted_name|aliased_import)*)': '(__import (__source @$M $M) (__source_path @$M) $NAMES->__name)'
+    - '(import_statement name: $N:(dotted_name))': '(__import (__source @$N $N) (__source_path @$N) (__name @$N (__ssa_hint @{$N | text(regex, "(?s)\..*$", "")})))'
+    - '(import_statement name: $N:(aliased_import))': '(__import (__source @$N) (__source_path @$N) $N->__name)'
+    - '(future_import_statement $NAMES:(dotted_name)*)': '(__import (__source "__future__") (__source_path "__future__") {map($NAMES, $x => (__name @$x))})'
+  - name: classify
+    rules:
+    - '(global_statement $N:(identifier)*)': '(global_names {map($N, $x => (global_name @$x))})'
+    - '(nonlocal_statement $N:(identifier)*)': '(nonlocal_names {map($N, $x => (nonlocal_name @$x))})'
+    - '(assignment left: $N right: $R:(__lambda))': '(__def (__defname @$N $N) (__lambda) $R)'
+    - '(assignment left: $N type: $T:(type))': '(__def (__defname @$N $N) (__field_def))'
+    - '(typed_default_parameter name: $N type: (type $T) value: $V)': '(__binding @$N (__ssa_typed @$T $T) (__rhs @$V $V))'
+    - '(typed_default_parameter name: $N type: (type $T))': '(__binding @$N (__ssa_typed @$T))'
+    - '(typed_default_parameter name: $N)': '(__binding @$N)'
+    - '(typed_parameter $C:(identifier) type: (type $T))': '(__binding @$C (__ssa_typed @$T $T))'
+    - '(typed_parameter $C:(identifier))': '(__binding @$C)'
+    - '(default_parameter name: $N:(identifier) value: $V)': '{bind($N, $V)}'
+    - '(lambda_parameters $P:(identifier|__binding)*)': '(lambda_parameters $P->__binding)'
+    - '(assignment left: $N:(__ivar) right: $R:(__call))': '(__binding $N (__rhs $R))'
+    - '(assignment left: $N:(__ivar) right: $R)': '(__binding $N (__rhs @$R $R))'
+    - '(assignment left: $N right: $R:(__call))': '(__binding @$N $N (__declaration "function") (__rhs $R))'
+    - '(assignment left: $N right: $R:(__ssa_loop))': '(__binding @$N $N (__rhs $R))'
+    - '(assignment left: $N right: $R)': '(__binding @$N $N (__declaration "function") (__rhs @$R $R))'
+    - '(assignment left: $N:(__ivar))': '(__binding $N)'
+    - '(assignment left: $N)': '(__binding @$N)'
+    - '(augmented_assignment left: $N right: $R:(__call))': '(__binding @$N $N (__rhs $R))'
+    - '(augmented_assignment left: $N right: $R)': '(__binding @$N $N (__rhs @$R $R))'
+    - '(named_expression name: $N value: $V:(__call))': '{bind_call($N, $V)}'
+    - '(named_expression name: $N value: $V)': '{bind($N, $V)}'
+    - '(if_statement condition: $COND consequence: $C $ALTS:(elif_clause|else_clause)*)': '(__ssa_branch $COND (__ssa_arm $C) $ALTS->__ssa_arm)'
+    - '(try_statement body: $B $ALTS:(except_clause|finally_clause)*)': '(__ssa_branch (__ssa_arm $B) $ALTS->__ssa_arm)'
+    - '(match_statement subject: $S body: (block $CASES:(case_clause)*))': '(__ssa_branch $S $CASES->__ssa_arm)'
+    - '(conditional_expression $A:(_*_named) $COND:(_*_named) $B:(_*_named))': '(__ssa_branch $COND (__ssa_arm $A) (__ssa_arm $B))'
+    - '(for_statement left: $N:(identifier) right: (tuple|list|expression_list $E*) body: $B)': '(__ssa_loop (__arr $E) (__binding @$N (__declaration "function")) $B)'
+    - '(for_statement left: $N:(identifier) right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function")) $B)'
+    - '(%comprehensions $BODY*)': '{loop($BODY)}'
+    - ? '(function_definition name: $N parameters: (parameters (identifier "self") $P:(__binding)*) return_type: $R? body: $B $ANN:(__decorator)*)'
+      : '(__def #flavor="self_method" (__defname @$N) (__method) (__ssa_return_type @$R $R)? $ANN $P $B)'
+    - '(function_definition name: $N parameters: (parameters $P:(__binding)*)? return_type: $R? body: $B $ANN:(__decorator)*)': '(__def (__defname @$N) (__function) (__ssa_return_type @$R $R)? $ANN $P $B)'
+    - '(class_definition name: $N $ANN:(__supertype|__decorator)* body: $B:(_ (__def (__defname "__call__"))))': '(__def (__defname @$N) (__class) (__callable "__call__") $ANN $B)'
+    - '(class_definition name: $N $ANN:(__supertype|__decorator)* body: $B)': '(__def (__defname @$N) (__class) $ANN $B)'
+  - name: ssa-cleanup
+    rules:
+    - (global_name): '(__binding @$ROOT (__declaration "function") (__alias "module"))'
+    - (nonlocal_name): '(__binding @$ROOT (__declaration "function") (__alias "function"))'
+    - return_values
+  - name: tag-defs
+    rules:
+    - (__source_file): '$ROOT{#scoped="module"}'
+    - '(__def (__function|__method))': '$ROOT{#callable #value #scoped="function"}'
+    - (__def (__class)): '$ROOT{#callable #value #declares_type #scoped}'
+    - (__def (__lambda)): '$ROOT{#callable #scoped}'
+  - tag_file_dir
+  - name: tag-source-path
+    rules:
+    - (__import): '$ROOT{#source_rel={$ROOT | child("__source_path") | text(regex_loop, "(\w)\.(\w)", "$1/$2") | text(regex_loop, "^((?:~/)*)\.", "$1~/") | text(regex, "(?s)^(.*?)~/", "${1}./") | text(regex, "~/", "../") | text(regex_loop, "^\./\.\./", "../")}}'
+  - name: resolve-paths
+    rules:
+    - (__import): '$ROOT{#resolved_source={$ROOT | attr(tag: source_rel)}}'
+    - (__import (__source_path /^\./)): '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or "", $ROOT | attr(tag: source_rel))}}'
   project:
-    - stage: packages
-      before: source_roots
-      rewrite:
-        - '(__dir (__file "__init__.py") $$$REST)': '(__dir @$ROOT (__package) (__file "__init__.py") $$$REST)'
-        - '(__dir (__file "__init__.pyi") $$$REST)': '(__dir @$ROOT (__package) (__file "__init__.pyi") $$$REST)'
-    - stage: roots
-      rewrite:
-        - '(%project_dirs !(__package) !(__source_root) (__dir (__package)))': '+ (__source_root)'
-
+  - name: packages
+    before: source_roots
+    rules:
+    - '(__dir (__file "__init__.py") $REST*)': '(__dir @$ROOT (__package) (__file "__init__.py") $REST)'
+    - '(__dir (__file "__init__.pyi") $REST*)': '(__dir @$ROOT (__package) (__file "__init__.pyi") $REST)'
+  - name: roots
+    rules:
+    - '(%project_dirs !(__package) !(__source_root) (__dir (__package)))': '$ROOT{(__source_root)}'
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - '$M:__source_file': '#fqn=@$M | stem | collapse_index("__init__") | text(regex, "/", ".")'
-        - use: def_fqn
-    - stage: def_type
-      rewrite:
-        - use: function_def_types
-        - use: type_def_types
-    - stage: imports
-      rewrite:
-        - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path)) #source_path=$ROOT | attr(tag: resolved_source) | text(regex, "/", ".")'
-        - '(__name "*")': '#import_type=WildcardImport'
-        - use: aliased_import_type
-        - '(__import $S:__source $$$A $N:__name $$$B) when @$N | text | intersect(text(@$S))': '#import_type@__name=Import'
+  - name: fqn
+    before: language
+    rules:
+    - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | collapse_index("__init__") | text(regex, "/", ".")}}'
+    - def_fqn
+  - name: def_type
+    rules:
+    - function_def_types
+    - type_def_types
+  - name: imports
+    rules:
+    - (__import): '$ROOT{#entity="ImportedSymbol" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))} #source_path={$ROOT | attr(tag: resolved_source) | text(regex, "/", ".")}}'
+    - '(__name "*")': '$ROOT{#import_type="WildcardImport"}'
+    - aliased_import_type
+    - '(__import $S:(__source) $A* $N:(__name) $B*)': 'if(text($N) | text | intersect(text(text($S))), $ROOT{#import_type="Import"})'

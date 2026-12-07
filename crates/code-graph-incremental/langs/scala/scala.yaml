@@ -1,110 +1,127 @@
 module:
   name: scala
   layer: languages
-  applies: { scope: scala }
-  imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [scala, sc], grammar: scala, shares: jvm }
-
+  applies:
+    scope: scala
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  - statements
+  files:
+    extensions:
+    - scala
+    - sc
+    grammar: scala
+    shares: jvm
 data:
-  source_roots:
-    extend: true
-    items: [scala, src]
-  stdlib:
-    extend: true
-    items: [scala, javax, jdk]
-  external:
-    extend: true
-    items: [java]
-  value_defs: [val_definition, var_definition]
-  loops:
-    extend: true
-    items: [for_expression, while_expression]
-  classes: [class_definition, object_definition]
-
+  override source_roots:
+  - scala
+  - src
+  - '%shared.source_roots'
+  override stdlib:
+  - scala
+  - javax
+  - jdk
+  - '%shared.stdlib'
+  override external:
+  - java
+  - '%shared.external'
+  value_defs:
+  - val_definition
+  - var_definition
+  override loops:
+  - for_expression
+  - while_expression
+  - '%shared.loops'
+  classes:
+  - class_definition
+  - object_definition
 define:
-  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
-
-stages:
+  'override named_value_of($ROOT)': 'implicit_field_value($ROOT)'
+phases:
   canonicalize:
-    - stage: import-aliases
-      rewrite:
-        - '(arrow_renamed_identifier name: $N:identifier alias: $A:identifier)': '(arrow_renamed_identifier @$N (__alias @$A))'
-    - stage: import-selectors
-      rewrite:
-        - '(import_declaration $$$P:identifier (namespace_selectors $$$S:identifier|arrow_renamed_identifier (namespace_wildcard)))': '(sc_imports (__import (__source @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "")) (__source_path @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "") | text(regex, "\.", "/")) $$$S->__name) (__import (__source @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "")) (__source_path @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "") | text(regex, "\.", "/")) (__name "*"))) #import_type@__import=GroupedImport'
-        - '(import_declaration $$$P:identifier (namespace_selectors $$$S:identifier|arrow_renamed_identifier))': '(__import (__source @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "")) (__source_path @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "") | text(regex, "\.", "/")) $$$S->__name) #import_type=GroupedImport'
-    - stage: import-wildcards
-      rewrite:
-        - '(import_declaration $$$P:identifier (namespace_wildcard))': '(__import (__source @$ROOT | text(regex, "^import\s+", "") | text(regex, "\._$", "")) (__source_path @$ROOT | text(regex, "^import\s+", "") | text(regex, "\._$", "") | text(regex, "\.", "/")) (__name "*")) #import_type=Import'
-    - stage: import-simple
-      rewrite:
-        - '(import_declaration $$$P:identifier)': '(__import (__source @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.[^.]+$", "")) (__source_path @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.", "/")) (__name @$ROOT | text(regex, "(?s)^.*\.", ""))) #import_type=Import'
-    - stage: normalize
-      rewrite:
-        - '(lambda_expression $$$C)': '(__lambda $$$C)'
-        - '(extension_definition $$$C)': '(__scope $$$C) #hoisted=true'
-        - '(package_clause name: $N:package_identifier)': '(sc_pkg (__package @$N $N) %package_export($N)) #import_type@__import=Import'
-        - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
-        - '(field_expression value: (this) field: $F:identifier)': '(__ivar @$F)'
-        - '(extends_clause type: $T:type_identifier $$$W:type_identifier)': '(extends_clause (__supertype @$T) $$$W=>__supertype)'
-        - '(class_parameter name: $N:identifier type: $T:type_identifier)': '(sc_prop (__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T))))) (__binding @$N (__ssa_typed @$T) (__rhs (__member (__object @$T)))))'
-        - '(class_parameter name: $N:identifier)': '(__def (__defname @$N) (__property))'
-        - '(parameter name: $N:identifier type: $T:type_identifier)': '%typed_param($N, $T)'
-        - '(parameter name: $N:identifier)': '(__binding @$N)'
-    - stage: retag-refs
-      rewrite:
-        - '(field_expression value: $O:__ivar|__member|call_expression field: $F:identifier)': '%member($F, $O)'
-        - '(field_expression value: $O field: $F:identifier)': '%member_text($F, $O)'
-    - stage: retag-calls
-      rewrite:
-        - use: canonical_callee_calls
-        - '(call_expression function: $F:identifier arguments: $A)': '%call($F, $A) #implicit_self=true'
-        - '(call_expression function: $F arguments: $A)': '%call($F, $A)'
-        - '(instance_expression $T:type_identifier $A:arguments)': '%call($T, $A)'
-        - '(instance_expression $T:type_identifier)': '(__call (__callee @$T $T))'
-    - stage: class_flavor
-      rewrite:
-        - '(class_definition ("case") $$$X)': '#flavor=case'
-    - stage: classify
-      rewrite:
-        - '(postfix_expression $N:identifier (identifier "_"))': '(identifier @$N)'
-        - '(%value_defs pattern: $N:identifier type:? $T:type_identifier value: $V:__call)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs $V))'
-        - '(val_definition pattern: $N:identifier type:? $T:type_identifier value: $V:__ssa_branch)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs $V))'
-        - '(val_definition|var_definition pattern: $N:identifier type:? $T:type_identifier value: $V)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs @$V $V))'
-        - '(assignment_expression left: $N:identifier right: $R:__call)': '%bind_call($N, $R)'
-        - '(assignment_expression left: $N:identifier right: $R)': '%bind($N, $R)'
-        - '(throw_expression $$$V)': '(__ssa_branch $$$V)'
-        - '(if_expression condition: $C consequence: $Q alternative:? $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm? $A))'
-        - '(match_expression value: $V body: (case_block $$$C:case_clause))': '(__ssa_branch $V $$$C->__ssa_arm)'
-        - '(try_expression body: $B $$$ALTS:catch_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
-        - '(function_definition $M?:modifiers name: $N:identifier $TP?:type_parameters parameters: $P return_type:? $RT:type_identifier body: $B)': '(__def (__defname @$N $N) (__function) (__ssa_return_type? @$RT) $M $P $B)'
-        - '(function_definition $M?:modifiers name: $N:identifier $TP?:type_parameters return_type:? $RT:type_identifier body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $M $B)'
-        - '(given_definition name: $N $$$C)': '(__def (__defname @$N) (__function) $$$C)'
-        - '(given_definition $$$C)': '(__lambda $$$C)'
-        - '(function_declaration $M?:modifiers name: $N:identifier parameters:? $P return_type:? $RT:type_identifier)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $M $P)'
-        - '(%classes $M?:modifiers name: $N:identifier $$$PRE (extends_clause $S:__supertype $$$W:__supertype) $B?:template_body)': '(__def (__defname @$N) (__class) $M $$$PRE $S $$$W (__binding (__ivar "super") (__rhs (__call (__callee @$S)))) $B) #flavor=$ROOT | attr(tag: flavor)'
-        - '(class_definition $M?:modifiers name: $N:identifier $$$PRE $B?:template_body)': '(__def (__defname @$N) (__class) $M $$$PRE $B) #flavor=$ROOT | attr(tag: flavor)'
-        - '(trait_definition $M?:modifiers name: $N:identifier $$$PRE $B?:template_body)': '(__def (__defname @$N) (__trait) $M $$$PRE $B)'
-        - '(object_definition $M?:modifiers name: $N:identifier $$$PRE $B?:template_body)': '(__def (__defname @$N) (__class) $M $$$PRE $B) #flavor=object'
-    - stage: ssa-cleanup
-      rewrite:
-        - '(block $$$B)': '(__scope $$$B) #hoisted=true'
-        - use: return_values
-    - stage: tag-defs
-      rewrite:
-        - '(__def (__function))': '#callable=true #value=true #scoped=true'
-        - use: class_def_tags
-    - use: tag_file_dir
-    - use: resolve_paths
-
+  - name: import-aliases
+    rules:
+    - '(arrow_renamed_identifier name: $N:(identifier) alias: $A:(identifier))': '(arrow_renamed_identifier @$N (__alias @$A))'
+  - name: import-selectors
+    rules:
+    - '(import_declaration $P:(identifier)* (namespace_selectors $S:(identifier|arrow_renamed_identifier)* (namespace_wildcard)))': '(sc_imports (__import #import_type="GroupedImport" (__source @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "")}) (__source_path @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "") | text(regex, "\.", "/")}) $S->__name) (__import (__source @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "")}) (__source_path @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "") | text(regex, "\.", "/")}) (__name "*")))'
+    - '(import_declaration $P:(identifier)* (namespace_selectors $S:(identifier|arrow_renamed_identifier)*))': '(__import #import_type="GroupedImport" (__source @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "")}) (__source_path @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.\{.*$", "") | text(regex, "\.", "/")}) $S->__name)'
+  - name: import-wildcards
+    rules:
+    - '(import_declaration $P:(identifier)* (namespace_wildcard))': '(__import #import_type="Import" (__source @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\._$", "")}) (__source_path @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\._$", "") | text(regex, "\.", "/")}) (__name "*"))'
+  - name: import-simple
+    rules:
+    - '(import_declaration $P:(identifier)*)': '(__import #import_type="Import" (__source @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.[^.]+$", "")}) (__source_path @{$ROOT | text(regex, "^import\s+", "") | text(regex, "\.", "/")}) (__name @{$ROOT | text(regex, "(?s)^.*\.", "")}))'
+  - name: normalize
+    rules:
+    - '(lambda_expression $C*)': '(__lambda $C)'
+    - '(extension_definition $C*)': '(__scope #hoisted $C)'
+    - '(package_clause name: $N:(package_identifier))': '(sc_pkg (__package @$N $N) (__module_export (__import #import_type="Import" (__source @$N) (__source_path @{$N | text(regex, "\.", "/") | text(regex, "$", "/*")}) (__name "*"))))'
+    - '(generic_type type: $T:(type_identifier))': '(type_identifier @$T)'
+    - '(field_expression value: (this) field: $F:(identifier))': '(__ivar @$F)'
+    - '(extends_clause type: $T:(type_identifier) $W:(type_identifier)*)': '(extends_clause (__supertype @$T) {map($W, $x => (__supertype @$x))})'
+    - '(class_parameter name: $N:(identifier) type: $T:(type_identifier))': '(sc_prop (__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T))))) (__binding @$N (__ssa_typed @$T) (__rhs (__member (__object @$T)))))'
+    - '(class_parameter name: $N:(identifier))': '(__def (__defname @$N) (__property))'
+    - '(parameter name: $N:(identifier) type: $T:(type_identifier))': '{typed_param($N, $T)}'
+    - '(parameter name: $N:(identifier))': '(__binding @$N)'
+  - name: retag-refs
+    rules:
+    - '(field_expression value: $O:(__ivar|__member|call_expression) field: $F:(identifier))': '{member_node($F, $O)}'
+    - '(field_expression value: $O field: $F:(identifier))': '{member_text($F, $O)}'
+  - name: retag-calls
+    rules:
+    - canonical_callee_calls
+    - '(call_expression function: $F:(identifier) arguments: $A)': '{call($F, $A)}'
+    - '(call_expression function: $F arguments: $A)': '{call($F, $A)}'
+    - '(instance_expression $T:(type_identifier) $A:(arguments))': '{call($T, $A)}'
+    - '(instance_expression $T:(type_identifier))': '(__call (__callee @$T $T))'
+  - name: class_flavor
+    rules:
+    - '(class_definition ("case") $X*)': '$ROOT{#flavor="case"}'
+  - name: classify
+    rules:
+    - '(postfix_expression $N:(identifier) (identifier "_"))': '(identifier @$N)'
+    - '(%value_defs pattern: $N:(identifier) type: $T:(type_identifier)? value: $V:(__call))': '(__binding @$N (__declaration) (__ssa_typed @$T)? (__rhs $V))'
+    - '(val_definition pattern: $N:(identifier) type: $T:(type_identifier)? value: $V:(__ssa_branch))': '(__binding @$N (__declaration) (__ssa_typed @$T)? (__rhs $V))'
+    - '(val_definition|var_definition pattern: $N:(identifier) type: $T:(type_identifier)? value: $V)': '(__binding @$N (__declaration) (__ssa_typed @$T)? (__rhs @$V $V))'
+    - '(assignment_expression left: $N:(identifier) right: $R:(__call))': '{bind_call($N, $R)}'
+    - '(assignment_expression left: $N:(identifier) right: $R)': '{bind($N, $R)}'
+    - '(throw_expression $V*)': '(__ssa_branch $V)'
+    - '(if_expression condition: $C consequence: $Q alternative: $A?)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A)?)'
+    - '(match_expression value: $V body: (case_block $C:(case_clause)*))': '(__ssa_branch $V $C->__ssa_arm)'
+    - '(try_expression body: $B $ALTS:(catch_clause|finally_clause)*)': '(__ssa_branch (__ssa_arm $B) $ALTS->__ssa_arm)'
+    - ? '(function_definition $M:(modifiers)? name: $N:(identifier) $TP:(type_parameters)? parameters: $P return_type: $RT:(type_identifier)? body: $B)'
+      : '(__def (__defname @$N $N) (__function) (__ssa_return_type @$RT)? $M $P $B)'
+    - ? '(function_definition $M:(modifiers)? name: $N:(identifier) $TP:(type_parameters)? return_type: $RT:(type_identifier)? body: $B)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $M $B)'
+    - '(given_definition name: $N $C*)': '(__def (__defname @$N) (__function) $C)'
+    - '(given_definition $C*)': '(__lambda $C)'
+    - '(function_declaration $M:(modifiers)? name: $N:(identifier) parameters: $P? return_type: $RT:(type_identifier)?)': '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $M $P)'
+    - ? '(%classes $M:(modifiers)? name: $N:(identifier) $PRE* (extends_clause $S:(__supertype) $W:(__supertype)*) $B:(template_body)?)'
+      : '(__def #flavor={$ROOT | attr(tag: flavor)} (__defname @$N) (__class) $M $PRE $S $W (__binding (__ivar "super") (__rhs (__call (__callee @$S)))) $B)'
+    - '(class_definition $M:(modifiers)? name: $N:(identifier) $PRE* $B:(template_body)?)': '(__def #flavor={$ROOT | attr(tag: flavor)} (__defname @$N) (__class) $M $PRE $B)'
+    - '(trait_definition $M:(modifiers)? name: $N:(identifier) $PRE* $B:(template_body)?)': '(__def (__defname @$N) (__trait) $M $PRE $B)'
+    - '(object_definition $M:(modifiers)? name: $N:(identifier) $PRE* $B:(template_body)?)': '(__def #flavor="object" (__defname @$N) (__class) $M $PRE $B)'
+  - name: ssa-cleanup
+    rules:
+    - '(block $B*)': '(__scope #hoisted $B)'
+    - return_values
+  - name: tag-defs
+    rules:
+    - (__def (__function)): '$ROOT{#callable #value #scoped}'
+    - class_def_tags
+  - tag_file_dir
+  - resolve_paths
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: package_file_fqn
-        - use: def_fqn_except_impl
-    - use: def_types
-    - stage: def_type_names
-      rewrite:
-        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^case$", "CaseClass") | text(regex, "^object$", "Object") or "Class"'
-    - use: display_wildcard_imports
+  - name: fqn
+    before: language
+    rules:
+    - package_file_fqn
+    - def_fqn_except_impl
+  - def_types
+  - name: def_type_names
+    rules:
+    - (__def (__class)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^case$", "CaseClass") | text(regex, "^object$", "Object") or "Class"}}'
+  - display_wildcard_imports

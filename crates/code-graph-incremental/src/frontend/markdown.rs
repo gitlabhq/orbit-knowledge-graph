@@ -1,9 +1,9 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
-use tree_vm::ext::TreeBuilder;
-use tree_vm::ext::Vocab;
+use tree_vm::Tree;
+use tree_vm::Vocabulary;
 
-pub fn parse(source: &str, lang: Vocab<'_>, label: &str) -> TreeBuilder {
+pub fn parse(source: &str, lang: &Vocabulary, label: &str) -> Tree {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = markdown::parse(source);
@@ -20,7 +20,7 @@ pub fn parse(source: &str, lang: Vocab<'_>, label: &str) -> TreeBuilder {
             .filter(|value| !value.is_empty())
             .count()
     });
-    let mut tree = TreeBuilder::new(
+    let mut tree = Tree::new(
         1 + front_matter_nodes + 4 * sections.len() + 2 * targets.len(),
         node(lang.kind("document"), lang.sym(label), 0, source.len()),
         label,

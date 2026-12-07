@@ -1,43 +1,52 @@
 module:
   name: haskell
   layer: languages
-  applies: { scope: haskell }
-  imports: [canonical, display_fragments]
-  files: { extensions: [hs], grammar: haskell, aliases: [hs, haskell] }
-
+  applies:
+    scope: haskell
+  imports:
+  - canonical
+  - display_fragments
+  files:
+    extensions:
+    - hs
+    grammar: haskell
+    aliases:
+    - hs
+    - haskell
 data:
-  source_roots: [src]
+  source_roots:
+  - src
   parse_files:
-  - ['*.cabal', raw, '(?mi)^\s*(hs-source-dirs):\s*([^\s,]+)']
-
-stages:
+  - - '*.cabal'
+    - raw
+    - '(?mi)^\s*(hs-source-dirs):\s*([^\s,]+)'
+phases:
   project:
-    - stage: cabal
-      before: source_roots
-      rewrite:
-        - '(__file (__field "hs-source-dirs" $V:__str))': '(__file @$ROOT (__alias "*" (__str @$ROOT | tree_dir | join_path(@$V) | join_path("*"))))'
+  - name: cabal
+    before: source_roots
+    rules:
+    - '(__file (__field "hs-source-dirs" $V:(__str)))': '(__file @$ROOT (__alias "*" (__str @{$ROOT | tree_dir | join_path(text($V)) | join_path("*")})))'
   canonicalize:
-    - stage: normalize
-      rewrite:
-        - '(lambda|lambda_case $$$C)': '(__lambda $$$C)'
-        - '(import module: $M:module)': '(__import (__source @$M) (__source_path @$M | text(regex, "\.", "/")) (__name "*"))'
-    - stage: retag-calls
-      rewrite:
-        - '(apply function: $F:variable argument: $A)': '(__call (__callee @$F $F) $A)'
-        - '(match expression: $V:variable)': '(match expression: (__call (__callee @$V $V)))'
-    - stage: classify
-      rewrite:
-        - '(function|bind name: $N:variable $$$R)': '(__def (__defname @$N) (__function) $$$R)'
-    - stage: tag-defs
-      rewrite:
-        - use: function_def_tags
-    - use: tag_file_dir
-    - use: resolve_paths
-
+  - name: normalize
+    rules:
+    - '(lambda|lambda_case $C*)': '(__lambda $C)'
+    - '(import module: $M:(module))': '(__import (__source @$M) (__source_path @{$M | text(regex, "\.", "/")}) (__name "*"))'
+  - name: retag-calls
+    rules:
+    - '(apply function: $F:(variable) argument: $A)': '(__call (__callee @$F $F) $A)'
+    - '(match expression: $V:(variable))': '(match expression: (__call (__callee @$V $V)))'
+  - name: classify
+    rules:
+    - '(function|bind name: $N:(variable) $R*)': '(__def (__defname @$N) (__function) $R)'
+  - name: tag-defs
+    rules:
+    - function_def_tags
+  - tag_file_dir
+  - resolve_paths
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: def_fqn
-    - use: def_types
-    - use: display_wildcard_imports
+  - name: fqn
+    before: language
+    rules:
+    - def_fqn
+  - def_types
+  - display_wildcard_imports

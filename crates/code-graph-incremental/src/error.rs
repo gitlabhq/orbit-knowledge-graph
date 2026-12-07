@@ -1,4 +1,4 @@
-use tree_vm::ext::Stop;
+use tree_vm::Stop;
 
 #[derive(Debug)]
 pub enum Error {

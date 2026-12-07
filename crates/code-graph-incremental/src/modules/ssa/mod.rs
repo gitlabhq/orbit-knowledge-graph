@@ -10,11 +10,7 @@ use smallvec::SmallVec;
 
 use graph::PhiId;
 pub use graph::{BlockId, SsaEngine, Value};
-use tree_vm::Function;
-use tree_vm::Node;
-use tree_vm::Static;
-use tree_vm::ext::function;
-use tree_vm::ext::{Cx, EdgeKind, GroupIds, Loc, Module, Vals};
+use tree_vm::{Call, Cx, Env, Loc, Module, Native, Node, Val, Vals, intern};
 
 /// Builds a file's SSA in one call and writes what it found as edges: each read site and each
 /// assignment to the nodes whose value it takes (`holds`) or that make it opaque (`opaques`), each
@@ -50,12 +46,60 @@ type Read = SmallVec<[Value; 2]>;
 
 type Undo = Vec<(u32, Option<(u32, usize)>)>;
 
-roles!(Kinds: u16 {
-    source_file, phi, declaration, def, rhs, member, defname, binding, qualifier, alias, ssa_branch, import_type, call, ssa_arm, import, ssa_loop, ssa_hint, object, ivar, side_effect, scope, obj, name, lambda, impl_block, decorator, callee, args, trait_type, supertype, struct_type, source_path, interface, enum_type, dispatch, destructure, config_field, class, arr, ssa_return });
-roles!(Tags: u32 { scoped, hoisted, lifted, implicit_self, type_only, weak, outer });
+roles!(Kinds {
+    source_file = "__source_file",
+    phi = "__phi",
+    declaration = "__declaration",
+    def = "__def",
+    rhs = "__rhs",
+    member = "__member",
+    defname = "__defname",
+    binding = "__binding",
+    qualifier = "__qualifier",
+    alias = "__alias",
+    ssa_branch = "__ssa_branch",
+    import_type = "__import_type",
+    call = "__call",
+    ssa_arm = "__ssa_arm",
+    import = "__import",
+    ssa_loop = "__ssa_loop",
+    ssa_hint = "__ssa_hint",
+    object = "__object",
+    ivar = "__ivar",
+    side_effect = "__side_effect",
+    scope = "__scope",
+    obj = "__obj",
+    name = "__name",
+    lambda = "__lambda",
+    impl_block = "__impl",
+    decorator = "__decorator",
+    callee = "__callee",
+    args = "__args",
+    trait_type = "__trait",
+    supertype = "__supertype",
+    struct_type = "__struct",
+    source_path = "__source_path",
+    interface = "__interface",
+    enum_type = "__enum",
+    dispatch = "__dispatch",
+    destructure = "__destructure",
+    config_field = "__field",
+    class = "__class",
+    arr = "__arr",
+    ssa_return = "__ssa_return",
+});
+roles!(Tags {
+    scoped = "scoped",
+    hoisted = "hoisted",
+    lifted = "lifted",
+    implicit_self = "implicit_self",
+    type_only = "type_only",
+    weak = "weak",
+    outer = "outer",
+});
 
 impl Kinds {
-    fn class_like(self) -> [u16; 6] {
+    fn class_like(self) -> [u32; 6] {
         [
             self.class,
             self.struct_type,
@@ -68,9 +112,8 @@ impl Kinds {
 }
 
 /// The working state of one build. It lives for one call and is gone when the edges are out.
-struct Build<'c, 'r, 't> {
-    cx: &'c Cx<'r, 't, Ssa>,
-    ids: GroupIds,
+struct Build<'t> {
+    root: Node<'t>,
     k: Kinds,
     t: Tags,
     graph: SsaEngine,
@@ -103,49 +146,57 @@ enum Fact {
 impl Module for Ssa {
     const NAME: &'static str = "ssa";
 
-    fn functions() -> &'static [Function<Self>] {
-        FUNCTIONS
+    fn functions() -> Vec<(&'static str, Native)> {
+        vec![("build", build)]
     }
-
-    const KINDS: &'static [&'static str] = Kinds::NAMES;
-    const TAGS: &'static [&'static str] = Tags::NAMES;
 }
 
-static FUNCTIONS: &[Function<Ssa>] = &[function!(
-    reads[tree],
-    writes[out],
-    "build",
-    [one, edge, edge, edge, edge],
-    |cx, a| {
-        let Some(at) = a[0].first().and_then(|v| v.loc()) else {
-            return Vals::new();
-        };
-        let root = cx.jump(at);
-        if Loc::from(root) != Loc::from(root.host_root()) {
-            return Vals::new();
-        }
-        let kinds = cx.statics()[1..].iter().map(|s| match s {
-            Static::Edge(kind) => *kind,
-            _ => unreachable!("edge kind arguments"),
-        });
-        let kinds: Vec<EdgeKind> = kinds.collect();
-        let facts = Build::new(cx, root).run();
-        let ids = cx.groups();
-        for (fact, from, to) in facts {
-            cx.link(kinds[fact as usize], ids.loc(from), ids.loc(to));
-        }
-        Vals::new()
+fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    let Some(at) = cx.arg(c, 0, env).first().and_then(|v| v.loc()) else {
+        return Vals::new();
+    };
+    let kinds: Vec<Option<u16>> = (1..5)
+        .map(|i| {
+            let name = cx.sym(c, i, env);
+            cx.program
+                .edges
+                .iter()
+                .position(|e| *e == name)
+                .map(|k| k as u16)
+        })
+        .collect();
+    let root = cx.node(at);
+    if root.loc() != root.host_root().loc() {
+        return Vals::new();
     }
-)];
+    let facts = Build::new(root).run();
+    for (fact, from, to) in facts {
+        if let Some(kind) = kinds[fact as usize] {
+            cx.link(
+                kind,
+                Loc {
+                    tree: at.tree,
+                    node: from,
+                },
+                Loc {
+                    tree: at.tree,
+                    node: to,
+                },
+                None,
+                0,
+            );
+        }
+    }
+    Val::Stop.one()
+}
 
-impl<'c, 'r, 't> Build<'c, 'r, 't> {
-    fn new(cx: &'c Cx<'r, 't, Ssa>, root: Node<'t>) -> Self {
-        let (k, t) = (Kinds::bound(cx.declared().0), Tags::bound(cx.declared().1));
+impl<'t> Build<'t> {
+    fn new(root: Node<'t>) -> Self {
+        let (k, t) = (Kinds::bound(), Tags::bound());
         let mut graph = SsaEngine::default();
         let cur = graph.block([]);
         let mut build = Self {
-            cx,
-            ids: cx.groups(),
+            root,
             k,
             t,
             graph,
@@ -156,7 +207,7 @@ impl<'c, 'r, 't> Build<'c, 'r, 't> {
             statics: FxHashMap::default(),
             keys: FxHashMap::default(),
             fields: FxHashMap::default(),
-            wildcard: cx.vocab().sym("*"),
+            wildcard: intern("*"),
             wildcards: Vec::new(),
             chained: Vec::new(),
             bound: FxHashSet::default(),
@@ -173,11 +224,11 @@ impl<'c, 'r, 't> Build<'c, 'r, 't> {
     }
 
     fn id(&self, c: Node<'t>) -> u32 {
-        self.ids.id(c)
+        c.id
     }
 
     fn at(&self, id: u32) -> Node<'t> {
-        self.cx.jump(self.ids.loc(id))
+        self.root.at(id)
     }
 
     fn run(mut self) -> Vec<(Fact, u32, u32)> {

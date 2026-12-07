@@ -2,36 +2,35 @@ module:
   name: normalize
   layer: core
   applies: all
-
-stages:
+phases:
   canonicalize:
-    - stage: root
-      rewrite:
-        - '(_ #root $$$C)': '(__source_file @$ROOT $$$C)'
-        - '(%returns $$$V)': '(__ssa_return $$$V)'
+  - name: root
+    rules:
+    - '(_ #root $C*)': '(__source_file @$ROOT $C)'
+    - '(%returns $V*)': '(__ssa_return $V)'
   normalize:
-    - stage: def-tags
-      rewrite:
-        - '(__def (__class))': '#value=true #declares_type=true #scoped=true'
-        - '(__def (__constant))': '#value=true'
-        - '(__def (__enum))': '#value=true #declares_type=true #scoped=true'
-        - '(__def (__enum_variant))': '#callable=true #value=true'
-        - '(__def (__field_def))': '#value=true'
-        - '(__def (__function))': '#callable=true'
-        - '(__def (__impl))': '#scoped=true'
-        - '(__def (__interface))': '#value=true #declares_type=true'
-        - '(__def (__lambda|__method))': '#callable=true'
-        - '(__def (__property))': '#value=true'
-        - '(__def (__struct|__trait))': '#value=true #declares_type=true #scoped=true'
-        - '(__def (__type_alias))': '#value=true #declares_type=true'
-        - '(__def (__variable))': '#value=true'
-    - stage: loops
-      rewrite:
-        - '(%loops $$$C) when %whole_loops': '(__ssa_loop $$$C)'
-        - '(%loops body: $B)': '(__ssa_loop $B)'
-    - stage: phis
-      rewrite:
-        - '(__ssa_branch|__ssa_loop)': '+ $$$(phi_targets($ROOT)):__binding|__defname|__name=>__phi + $$$(phi_targets($ROOT)):__member|__ivar|__phi->__phi'
-    - stage: mounts
-      rewrite:
-        - '(__mount $ROOT:(__source_file $$$C))': '$$$C'
+  - name: def-tags
+    rules:
+    - (__def (__class)): '$ROOT{#value #declares_type #scoped}'
+    - (__def (__constant)): '$ROOT{#value}'
+    - (__def (__enum)): '$ROOT{#value #declares_type #scoped}'
+    - (__def (__enum_variant)): '$ROOT{#callable #value}'
+    - (__def (__field_def)): '$ROOT{#value}'
+    - (__def (__function)): '$ROOT{#callable}'
+    - (__def (__impl)): '$ROOT{#scoped}'
+    - (__def (__interface)): '$ROOT{#value #declares_type}'
+    - '(__def (__lambda|__method))': '$ROOT{#callable}'
+    - (__def (__property)): '$ROOT{#value}'
+    - '(__def (__struct|__trait))': '$ROOT{#value #declares_type #scoped}'
+    - (__def (__type_alias)): '$ROOT{#value #declares_type}'
+    - (__def (__variable)): '$ROOT{#value}'
+  - name: loops
+    rules:
+    - '(%loops $C*)': 'if(%whole_loops, (__ssa_loop $C))'
+    - '(%loops body: $B)': '(__ssa_loop $B)'
+  - name: phis
+    rules:
+    - '(__ssa_branch|__ssa_loop)': '$ROOT{{map(intersect(phi_targets($ROOT), (__binding|__defname|__name)), $x => (__phi @$x))} {intersect(phi_targets($ROOT), (__member|__ivar|__phi))}->__phi}'
+  - name: mounts
+    rules:
+    - '(__mount $ROOT:(__source_file $C*))': '$C'

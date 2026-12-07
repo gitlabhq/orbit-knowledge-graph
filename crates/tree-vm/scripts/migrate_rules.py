@@ -555,6 +555,8 @@ def show_arg(a):
 
 
 def show_call(path, args):
+    if path == "regex_loop":
+        return f"text({', '.join(args[:-2] + ['regex_loop'] + args[-2:])})"
     if path == "first":
         return " or ".join(args) if args else "none"
     if path.endswith("_shared") and path[:-7] in SHARED:

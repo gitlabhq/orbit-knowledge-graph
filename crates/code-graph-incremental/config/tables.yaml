@@ -1,28 +1,53 @@
-id_prefix: [project_id, branch]
+id_prefix:
+- project_id
+- branch
 shapes:
   directory:
     table: gl_directory
-    id: { seed: dir, parts: [path] }
+    id:
+      seed: dir
+      parts:
+      - path
   file:
     table: gl_file
-    id: { seed: file, parts: [path] }
+    id:
+      seed: file
+      parts:
+      - path
   definition:
     table: gl_definition
-    id: { seed: def, parts: [file_path, fqn, span] }
-    keys: [span]
+    id:
+      seed: def
+      parts:
+      - file_path
+      - fqn
+      - span
+    keys:
+    - span
   imported_symbol:
     table: gl_imported_symbol
-    id: { seed: import, parts: [file_path, import_path, identifier_name, identifier_alias, span] }
-    keys: [span]
+    id:
+      seed: import
+      parts:
+      - file_path
+      - import_path
+      - identifier_name
+      - identifier_alias
+      - span
+    keys:
+    - span
   contains:
     table: gl_edge
     follows: target_id
   to_definition:
     table: gl_edge
-    expect: { target_id: gl_definition }
+    expect:
+      target_id: gl_definition
   to_imported_symbol:
     table: gl_edge
-    expect: { target_id: gl_imported_symbol }
+    expect:
+      target_id: gl_imported_symbol
   to_file:
     table: gl_edge
-    expect: { target_id: gl_file }
+    expect:
+      target_id: gl_file

@@ -1,18 +1,18 @@
 module:
   name: statements
   layer: shared
-  imports: [shapes]
-
-fragments:
+  imports:
+  - shapes
+define:
   canonical_callee_calls:
-    - '(call_expression function: $F:__ivar|__member arguments: $A)': '(__call (__callee $F) $A)'
+  - '(call_expression function: $F:(__ivar|__member) arguments: $A)': '(__call (__callee $F) $A)'
   c_like_assignments:
-    - '(assignment_expression left: $N:__ivar right: $R:__call)': '(__binding $N (__rhs $R))'
-    - '(assignment_expression left: $N:__ivar right: $R)': '(__binding $N (__rhs @$R $R))'
-    - '(assignment_expression left: $N:identifier right: $R:__call)': '%bind_call($N, $R)'
-    - '(assignment_expression left: $N:identifier right: $R)': '%bind($N, $R)'
-    - '(if_statement condition: $C consequence: $Q alternative:? $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm? $A))'
+  - '(assignment_expression left: $N:(__ivar) right: $R:(__call))': '(__binding $N (__rhs $R))'
+  - '(assignment_expression left: $N:(__ivar) right: $R)': '(__binding $N (__rhs @$R $R))'
+  - '(assignment_expression left: $N:(identifier) right: $R:(__call))': '{bind_call($N, $R)}'
+  - '(assignment_expression left: $N:(identifier) right: $R)': '{bind($N, $R)}'
+  - '(if_statement condition: $C consequence: $Q alternative: $A?)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A)?)'
   suffix_calls:
-    - '(call_expression $F:__ivar|__member (call_suffix $$$A))': '(__call (__callee $F) $$$A)'
-    - '(call_expression $F:simple_identifier (call_suffix $$$A))': '%call($F, $$$A)'
-    - '(call_expression $F (call_suffix $$$A))': '%call($F, $$$A)'
+  - '(call_expression $F:(__ivar|__member) (call_suffix $A*))': '(__call (__callee $F) $A)'
+  - '(call_expression $F:(simple_identifier) (call_suffix $A*))': '{call($F, $A)}'
+  - '(call_expression $F (call_suffix $A*))': '{call($F, $A)}'

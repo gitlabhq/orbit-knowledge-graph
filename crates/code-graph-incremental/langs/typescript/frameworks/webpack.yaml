@@ -1,22 +1,26 @@
 module:
   name: webpack
   layer: languages
-  applies: { scope: [typescript, tsx, javascript] }
-  imports: [typescript]
-
+  applies:
+    scope:
+    - typescript
+    - tsx
+    - javascript
+  imports:
+  - typescript
 data:
-  parse_files:
-    extend: true
-    items:
-    - ['webpack.config.{js,cjs,mjs,ts}', raw, '[''"]?([@~a-zA-Z_$][@~a-zA-Z0-9_$/.-]*)[''"]?\s*:\s*path\.(?:join|resolve)\(\s*__dirname,\s*[''"]([^''"]+)[''"]']
-
-stages:
+  override parse_files:
+  - - 'webpack.config.{js,cjs,mjs,ts}'
+    - raw
+    - '[''"]?([@~a-zA-Z_$][@~a-zA-Z0-9_$/.-]*)[''"]?\s*:\s*path\.(?:join|resolve)\(\s*__dirname,\s*[''"]([^''"]+)[''"]'
+  - '%shared.parse_files'
+phases:
   project:
-    - stage: webpack
-      after: manifests
-      rewrite:
-        - '(__file "/^webpack\.config\./" $$$F:__field)': '(__file @$ROOT $$$F->webpack_alias)'
-    - stage: webpack-targets
-      after: targets
-      rewrite:
-        - '(webpack_alias $V:__str)': '(__alias @$ROOT (__str @$ROOT | parent | tree_dir | join_path(@$V)))'
+  - name: webpack
+    after: manifests
+    rules:
+    - '(__file /^webpack\.config\./ $F:(__field)*)': '(__file @$ROOT $F->webpack_alias)'
+  - name: webpack-targets
+    after: targets
+    rules:
+    - '(webpack_alias $V:(__str))': '(__alias @$ROOT (__str @{$ROOT | parent | tree_dir | join_path(text($V))}))'

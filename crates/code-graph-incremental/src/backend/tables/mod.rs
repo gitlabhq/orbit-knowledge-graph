@@ -12,7 +12,7 @@ use tree_vm::Fingerprint;
 use tree_vm::Meter;
 use tree_vm::Output;
 use tree_vm::Session;
-use tree_vm::ext::{Content, Input};
+use tree_vm::{Content, Input};
 
 #[derive(Clone, Default)]
 pub struct ExportConfig {

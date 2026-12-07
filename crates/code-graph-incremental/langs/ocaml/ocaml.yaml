@@ -1,33 +1,42 @@
 module:
   name: ocaml
   layer: languages
-  applies: { scope: ocaml }
-  imports: [canonical, display_fragments, shapes]
-  files: { extensions: [ml, mli], grammar: ocaml, aliases: [ml, ocaml] }
-
-stages:
+  applies:
+    scope: ocaml
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  files:
+    extensions:
+    - ml
+    - mli
+    grammar: ocaml
+    aliases:
+    - ml
+    - ocaml
+phases:
   canonicalize:
-    - stage: normalize
-      rewrite:
-        - '(fun_expression|function_expression $$$C)': '(__lambda $$$C)'
-        - '(include_module module: $M:module_path)': '(__module_export (__import (__source @$M) (__source_path @$M | text(lower) | text(regex, "^", "./")) (__name "*")))'
-    - stage: retag-calls
-      rewrite:
-        - '(application_expression function: (value_path $M:module_path $N:value_name) $$$A)': '(ml_qualified (__import (__source @$M) (__source_path @$M | text(lower) | text(regex, "^", "./")) (__name @$M | text(lower) (__alias @$M))) (__call (__callee %member_text($N, $M)) $$$A))'
-        - '(application_expression function: (value_path $N:value_name) $$$A)': '%call($N, $$$A)'
-    - stage: classify
-      rewrite:
-        - '(let_binding pattern: $N:value_name (parameter) body: $B)': '(__def (__defname @$N) (__function) $B)'
-        - '(let_binding pattern: $N:value_name body: $B)': '(__def (__defname @$N) (__variable) $B)'
-    - stage: tag-defs
-      rewrite:
-        - use: function_def_tags
-    - use: tag_file_dir
-    - use: resolve_paths
-
+  - name: normalize
+    rules:
+    - '(fun_expression|function_expression $C*)': '(__lambda $C)'
+    - '(include_module module: $M:(module_path))': '(__module_export (__import (__source @$M) (__source_path @{$M | text(lower) | text(regex, "^", "./")}) (__name "*")))'
+  - name: retag-calls
+    rules:
+    - '(application_expression function: (value_path $M:(module_path) $N:(value_name)) $A*)': '(ml_qualified (__import (__source @$M) (__source_path @{$M | text(lower) | text(regex, "^", "./")}) (__name @{$M | text(lower)} (__alias @$M))) (__call (__callee {member_text($N, $M)}) $A))'
+    - '(application_expression function: (value_path $N:(value_name)) $A*)': '{call($N, $A)}'
+  - name: classify
+    rules:
+    - '(let_binding pattern: $N:(value_name) (parameter) body: $B)': '(__def (__defname @$N) (__function) $B)'
+    - '(let_binding pattern: $N:(value_name) body: $B)': '(__def (__defname @$N) (__variable) $B)'
+  - name: tag-defs
+    rules:
+    - function_def_tags
+  - tag_file_dir
+  - resolve_paths
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: def_fqn
-    - use: def_types
+  - name: fqn
+    before: language
+    rules:
+    - def_fqn
+  - def_types

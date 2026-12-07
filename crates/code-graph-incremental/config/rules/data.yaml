@@ -2,16 +2,32 @@ module:
   name: data
   layer: core
   applies: all
-
 data:
-  opaque_nodes: [__obj, __arr, __lambda]
-  value_nodes: [__call, __member, __ivar, __obj, __arr, __lambda]
-  search: [external, roots, stdlib]
+  opaque_nodes:
+  - __obj
+  - __arr
+  - __lambda
+  value_nodes:
+  - __call
+  - __member
+  - __ivar
+  - __obj
+  - __arr
+  - __lambda
+  search:
+  - external
+  - roots
+  - stdlib
   stdlib: []
   external: []
   impl_calls: false
   loops: []
-  returns: [return_statement, return_expression]
-  return_names: [identifier, simple_identifier, variable_name]
+  returns:
+  - return_statement
+  - return_expression
+  return_names:
+  - identifier
+  - simple_identifier
+  - variable_name
   fqn_separator: .
   whole_loops: false

@@ -1,154 +1,267 @@
 module:
   name: cpp
   layer: languages
-  applies: { scope: cpp }
-  imports: [c_family, canonical, display_fragments, shapes, statements]
-  files: { extensions: [cpp, cc, cxx, hpp, hh, hxx], grammar: cpp, aliases: [cpp, c++], shares: c_family }
-
+  applies:
+    scope: cpp
+  imports:
+  - c_family
+  - canonical
+  - display_fragments
+  - shapes
+  - statements
+  files:
+    extensions:
+    - cpp
+    - cc
+    - cxx
+    - hpp
+    - hh
+    - hxx
+    grammar: cpp
+    aliases:
+    - cpp
+    - c++
+    shares: c_family
 data:
-  stdlib:
-    extend: true
-    items: [cstdio, cstdlib, cstring, cassert, cmath, cctype, algorithm, any, array, atomic, barrier, bit,
-      bitset, cerrno, cfenv, cfloat, charconv, chrono, cinttypes, climits, clocale, codecvt, compare, complex,
-      concepts, condition_variable, coroutine, csetjmp, csignal, cstdarg, cstddef, cstdint, ctime, cuchar,
-      cwchar, cwctype, deque, exception, execution, expected, filesystem, format, forward_list, fstream,
-      functional, future, initializer_list, iomanip, ios, iosfwd, iostream, istream, iterator, latch, limits,
-      list, locale, map, memory, memory_resource, mutex, new, numbers, numeric, optional, ostream, print,
-      queue, random, ranges, ratio, regex, scoped_allocator, semaphore, set, shared_mutex, source_location,
-      span, sstream, stack, stacktrace, stdexcept, stop_token, streambuf, string, string_view, syncstream,
-      system_error, thread, tuple, type_traits, typeindex, typeinfo, unordered_map, unordered_set, utility,
-      valarray, variant, vector, version]
-
+  override stdlib:
+  - cstdio
+  - cstdlib
+  - cstring
+  - cassert
+  - cmath
+  - cctype
+  - algorithm
+  - any
+  - array
+  - atomic
+  - barrier
+  - bit
+  - bitset
+  - cerrno
+  - cfenv
+  - cfloat
+  - charconv
+  - chrono
+  - cinttypes
+  - climits
+  - clocale
+  - codecvt
+  - compare
+  - complex
+  - concepts
+  - condition_variable
+  - coroutine
+  - csetjmp
+  - csignal
+  - cstdarg
+  - cstddef
+  - cstdint
+  - ctime
+  - cuchar
+  - cwchar
+  - cwctype
+  - deque
+  - exception
+  - execution
+  - expected
+  - filesystem
+  - format
+  - forward_list
+  - fstream
+  - functional
+  - future
+  - initializer_list
+  - iomanip
+  - ios
+  - iosfwd
+  - iostream
+  - istream
+  - iterator
+  - latch
+  - limits
+  - list
+  - locale
+  - map
+  - memory
+  - memory_resource
+  - mutex
+  - new
+  - numbers
+  - numeric
+  - optional
+  - ostream
+  - print
+  - queue
+  - random
+  - ranges
+  - ratio
+  - regex
+  - scoped_allocator
+  - semaphore
+  - set
+  - shared_mutex
+  - source_location
+  - span
+  - sstream
+  - stack
+  - stacktrace
+  - stdexcept
+  - stop_token
+  - streambuf
+  - string
+  - string_view
+  - syncstream
+  - system_error
+  - thread
+  - tuple
+  - type_traits
+  - typeindex
+  - typeinfo
+  - unordered_map
+  - unordered_set
+  - utility
+  - valarray
+  - variant
+  - vector
+  - version
+  - '%shared.stdlib'
 define:
-  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
-  specialization_name(ROOT):
-    '$P:(struct_specifier name: $ROOT)': '$P'
-    '$P:(class_specifier name: $ROOT)': '$P'
+  'override named_value_of($ROOT)': 'implicit_field_value($ROOT)'
+  'specialization_name($ROOT)':
+    '$P:(struct_specifier name: $ROOT)': '$P or none'
+    '$P:(class_specifier name: $ROOT)': '$P or none'
     '$P:(qualified_identifier scope: $ROOT)': '$P'
-  reopened_target(ROOT):
-    '(__call $K:__callee) when read($K)': none
-    '(__call $K:__callee)': >-
-      reach($ROOT, scope, s => reach(reopened(s) | seen_from($ROOT), '(__def $N:__defname)', 1, key: @$K))
-  reopened(ROOT):
-    '(__def) when $ROOT | attr(tag: flavor) | text(match, "^namespace$")': 'other_parts($ROOT)'
-  seen_from(ROOT, at):
-    body:
-      '_ when intersect(file($ROOT), translation_unit(file(at)))': '$ROOT'
-  translation_unit(source): >-
-    union(source, included(source), reach(files, '(__source_file)' by $ROOT | stem, key: included(source) | stem))
-  included(source): >-
-    reach(source, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1)
-  override other_parts(ROOT):
-    body:
-      '_ when $ROOT | attr(tag: flavor) | text(match, "^namespace$")': 'same_parts($ROOT) | same_arity($ROOT)'
-      '_': 'type_parts($ROOT)'
-
-stages:
+  'reopened_target($ROOT)':
+    '(__call $K:(__callee))': 'if(read($K), none) or reach($ROOT, scope, $s => reach(reopened($s) | seen_from($ROOT), (__def $N:(__defname)), 1, key: text($K)))'
+  'reopened($ROOT)':
+    (__def): 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), other_parts($ROOT) or none)'
+  'seen_from($ROOT, $at)':
+    _: 'if(intersect(file($ROOT), translation_unit(file($at))), $ROOT or none)'
+  'translation_unit($source)': 'union($source, included($source), reach(files, (__source_file), by: $ROOT | stem, key: included($source) | stem))'
+  'included($source)': 'reach($source, (__import $ROOT:(__name)), by: $ROOT | written, key: "*") | reach(imports, 1)'
+  'override other_parts($ROOT)':
+    _: 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), same_parts($ROOT) | same_arity($ROOT) or none) or type_parts($ROOT)'
+phases:
   resolve:
-    reopened_namespace:
-      - '(__call (__callee "/./"))':
-          calls: { to: '$ROOT | reopened_target | callable', site: $ROOT }
-
+  - name: reopened_namespace
+    rules:
+    - (__call (__callee /./)): 'edge(calls, $ROOT, $ROOT | reopened_target | callable, site: $ROOT)'
   canonicalize:
-    - stage: imports
-      rewrite:
-        - '(preproc_include path: $S:string_literal)': '(__import (__source @$S $S) (__source_path @$S | text(regex, "^.", "") | text(regex, ".$", "") | text(regex, "^", "./")) (__name "*"))'
-        - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__source_path @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__name "*"))'
-    - stage: normalize
-      rewrite:
-        - '(lambda_expression $$$C)': '(__lambda $$$C)'
-        - '(field_expression argument: (this) field: $F:field_identifier)': '(__ivar @$F)'
-        - '(base_class_clause $$$S:type_identifier)': '(base_class_clause $$$S=>__supertype)'
-        - '(template_type) when specialization_name($ROOT)': '(type_identifier @$ROOT)'
-        - '(template_type name: $T:type_identifier)': '(type_identifier @$T)'
-        - '(parameter_declaration type: $T:type_identifier declarator: $N:identifier)': '%typed_param($N, $T)'
-        - '(parameter_declaration type: $T:type_identifier declarator: (reference_declarator $N:identifier))': '%typed_param($N, $T)'
-        - '(parameter_declaration type: $T:type_identifier declarator: (pointer_declarator declarator: $N:identifier))': '%typed_param($N, $T)'
-        - '(parameter_declaration declarator: $N:identifier)': '(__binding @$N)'
-        - '(parameter_declaration declarator: (pointer_declarator declarator: $N:identifier))': '(__binding @$N)'
-        - '(parameter_declaration declarator: (reference_declarator $N:identifier))': '(__binding @$N)'
-        - '(enumerator name: $N:identifier)': '(__def (__defname @$N) (__enum_variant))'
-    - stage: retag-refs
-      rewrite:
-        - '(field_expression argument: $O:__ivar|__member field: $F:field_identifier)': '%member($F, $O)'
-        - '(field_expression argument: $O field: (template_method name: $F:field_identifier))': '%member_text($F, $O)'
-        - '(field_expression argument: $O field: $F:field_identifier)': '%member_text($F, $O)'
-    - stage: retag-calls
-      rewrite:
-        - use: canonical_callee_calls
-        - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: (qualified_identifier scope: $U:namespace_identifier name: $N:identifier))) arguments: $A)': '(__call (__callee (__member @$N (__object (__member @$U (__object %member_text($T, $S)))))) $A)'
-        - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: $N:identifier)) arguments: $A)': '(__call (__callee (__member @$N (__object %member_text($T, $S)))) $A)'
-        - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier|type_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
-        - '(call_expression function: (template_function name: $N:identifier) arguments: $A)': '%call($N, $A)'
-        - '(call_expression function: $F:identifier arguments: $A)': '%call($F, $A)'
-        - '(new_expression type: $T:type_identifier arguments:? $A)': '%call($T, $A)'
-        - '(call_expression function: (parenthesized_expression) arguments: $A)': '(__call (__callee) $A)'
-    - stage: classify
-      rewrite:
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: (parenthesized_declarator (ms_call_modifier) $N:identifier) parameters: $P) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: (parenthesized_declarator $N:identifier) parameters: $P) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition type:? $RT:type_identifier declarator: (attributed_declarator (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition type:? $RT:type_identifier declarator: (pointer_declarator declarator: (function_declarator declarator: $Q:qualified_identifier parameters: $P)) body: $B)': '(__def (__defname @$Q $Q) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $Q:qualified_identifier parameters: $P) body: $B)': '(__def (__defname @$Q $Q) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition declarator: $Q:qualified_identifier body: $B)': '(__def (__defname @$Q | text(regex, "\s*\(\s*\)\s*(const)?\s*$", "") | text(regex, "\s*/\*[^*]*\*/\s*$", "") $Q) (__function) $B)'
-        - '(function_definition declarator: $C:operator_cast body: $B)': '(__def (__defname @$C | text(regex, "\s*\(\s*\)\s*(const)?\s*$", "") | text(regex, "\s*/\*[^*]*\*/\s*$", "") $C) (__function) $B)'
-        - '(declaration type:? $RT:type_identifier declarator: (init_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P) value: (initializer_list)))': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P)'
-        - '(declaration declarator: (function_declarator declarator: $N:identifier))': '(__defname @$N) #exports=@$N'
-        - '(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier)))': '(__defname @$N) #exports=@$N'
-        - '(field_declaration type:? $RT:type_identifier declarator: (function_declarator declarator: $N:field_identifier parameters: $P))': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P)'
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $N:field_identifier parameters: $P) body: $B)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $N:operator_name parameters: $P) body: $B)': '(__def (__defname @$N $N) (__method) (__ssa_return_type? @$RT) $P $B)'
-        - '(field_declaration type:? $RT:type_identifier declarator: (function_declarator declarator: $N:operator_name parameters: $P))': '(__def (__defname @$N $N) (__method) (__ssa_return_type? @$RT) $P)'
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $N:identifier parameters: $P) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition type:? $RT:type_identifier declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition type:? $RT:type_identifier declarator: (reference_declarator (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(field_declaration type: $T:struct_specifier|class_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
-        - '(field_declaration type: $T:type_identifier declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
-        - '(field_declaration declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
-        - '(field_declaration declarator: (pointer_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'
-        - '(declaration type: $T:type_identifier declarator: (function_declarator declarator: $N:identifier parameters: $A))': '(__binding @$N (__declaration) (__ssa_typed @$T) $A)'
-        - '(declaration type: $T:qualified_identifier declarator: (function_declarator declarator: $N:identifier parameters: $A))': '(__binding @$N (__declaration) (__ssa_typed @$T | text(regex, "(?s)^.*::", "")) $A)'
-        - '(declaration type: $T:qualified_identifier declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T | text(regex, "(?s)^.*::", "") $T) (__rhs $V))'
-        - '(declaration type: $T:qualified_identifier declarator: $N:identifier)': '(__binding @$N (__declaration) (__ssa_typed @$T | text(regex, "(?s)^.*::", "") $T))'
-        - '(declaration type: $T:type_identifier declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
-        - '(declaration type: $T:type_identifier declarator: (init_declarator declarator: $N:identifier value: $V))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs @$V $V))'
-        - '(declaration type: $T:type_identifier declarator: (init_declarator declarator: (pointer_declarator declarator: $N:identifier) value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
-        - '(declaration type: $T:type_identifier declarator: $N:identifier)': '(__binding @$N (__declaration) (__ssa_typed @$T))'
-        - '(declaration type: $T:type_identifier declarator: (pointer_declarator declarator: $N:identifier))': '(__binding @$N (__declaration) (__ssa_typed @$T))'
-        - use: c_statements
-        - '(for_range_loop type:? $T:type_identifier declarator: $N:identifier right: $V body: $B)': '(__scope (__ssa_loop $V (__binding @$N (__declaration) (__ssa_typed? @$T)) $B))'
-        - '(for_range_loop declarator: $N:identifier right: $V body: $B)': '(__scope (__ssa_loop $V (__binding @$N (__declaration)) $B))'
-        - '(for_range_loop right: $V body: $B)': '(__ssa_loop $V $B)'
-        - '(class_specifier name: $N:type_identifier $$$ANN body: $B)': '(__def (__defname @$N) (__class) $$$ANN $B)'
-        - '(struct_specifier name: $N:type_identifier $$$ANN body: $B)': '(__def (__defname @$N) (__struct) $$$ANN $B)'
-        - '(enum_specifier name: $N:type_identifier body: $B)': '(__def (__defname @$N) (__enum) $B)'
-        - '(union_specifier name: $N:type_identifier body: $B)': '(__def (__defname @$N) (__struct) $B) #flavor=union'
-        - '(type_definition type: $T declarator: $N:type_identifier)': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
-        - '(alias_declaration name: $N:type_identifier)': '(__def (__defname @$N) (__type_alias))'
-        - '(concept_definition name: $N:identifier)': '(__def (__defname @$N) (__interface)) #flavor=concept'
-        - '(namespace_definition name: $N body: $B)': '(__def (__defname @$N $N) (__class) $B) #flavor=namespace'
-    - use: c_ssa_cleanup
-    - stage: tag-defs
-      rewrite:
-        - use: function_def_tags
-        - use: class_def_tags
-        - use: callable_struct_def_tags
-    - use: tag_file_dir
-    - use: resolve_paths
-
+  - name: imports
+    rules:
+    - '(preproc_include path: $S:(string_literal))': '(__import (__source @$S $S) (__source_path @{$S | text(regex, "^.", "") | text(regex, ".$", "") | text(regex, "^", "./")}) (__name "*"))'
+    - '(preproc_include path: $S:(system_lib_string))': '(__import (__source @{$S | text(regex, "^<", "") | text(regex, ">$", "")}) (__source_path @{$S | text(regex, "^<", "") | text(regex, ">$", "")}) (__name "*"))'
+  - name: normalize
+    rules:
+    - '(lambda_expression $C*)': '(__lambda $C)'
+    - '(field_expression argument: (this) field: $F:(field_identifier))': '(__ivar @$F)'
+    - '(base_class_clause $S:(type_identifier)*)': '(base_class_clause {map($S, $x => (__supertype @$x))})'
+    - (template_type): 'if(specialization_name($ROOT), (type_identifier @$ROOT))'
+    - '(template_type name: $T:(type_identifier))': '(type_identifier @$T)'
+    - '(parameter_declaration type: $T:(type_identifier) declarator: $N:(identifier))': '{typed_param($N, $T)}'
+    - '(parameter_declaration type: $T:(type_identifier) declarator: (reference_declarator $N:(identifier)))': '{typed_param($N, $T)}'
+    - '(parameter_declaration type: $T:(type_identifier) declarator: (pointer_declarator declarator: $N:(identifier)))': '{typed_param($N, $T)}'
+    - '(parameter_declaration declarator: $N:(identifier))': '(__binding @$N)'
+    - '(parameter_declaration declarator: (pointer_declarator declarator: $N:(identifier)))': '(__binding @$N)'
+    - '(parameter_declaration declarator: (reference_declarator $N:(identifier)))': '(__binding @$N)'
+    - '(enumerator name: $N:(identifier))': '(__def (__defname @$N) (__enum_variant))'
+  - name: retag-refs
+    rules:
+    - '(field_expression argument: $O:(__ivar|__member) field: $F:(field_identifier))': '{member_node($F, $O)}'
+    - '(field_expression argument: $O field: (template_method name: $F:(field_identifier)))': '{member_text($F, $O)}'
+    - '(field_expression argument: $O field: $F:(field_identifier))': '{member_text($F, $O)}'
+  - name: retag-calls
+    rules:
+    - canonical_callee_calls
+    - ? '(call_expression function: (qualified_identifier scope: $S:(namespace_identifier) name: (qualified_identifier scope: $T:(namespace_identifier) name: (qualified_identifier scope: $U:(namespace_identifier) name: $N:(identifier)))) arguments: $A)'
+      : '(__call (__callee (__member @$N (__object (__member @$U (__object {member_text($T, $S)}))))) $A)'
+    - ? '(call_expression function: (qualified_identifier scope: $S:(namespace_identifier) name: (qualified_identifier scope: $T:(namespace_identifier) name: $N:(identifier))) arguments: $A)'
+      : '(__call (__callee (__member @$N (__object {member_text($T, $S)}))) $A)'
+    - ? '(call_expression function: (qualified_identifier scope: $S:(namespace_identifier|type_identifier) name: $N:(identifier)) arguments: $A)'
+      : '(__call (__callee {member_text($N, $S)}) $A)'
+    - '(call_expression function: (template_function name: $N:(identifier)) arguments: $A)': '{call($N, $A)}'
+    - '(call_expression function: $F:(identifier) arguments: $A)': '{call($F, $A)}'
+    - '(new_expression type: $T:(type_identifier) arguments: $A?)': '{call($T, $A)}'
+    - '(call_expression function: (parenthesized_expression) arguments: $A)': '(__call (__callee) $A)'
+  - name: classify
+    rules:
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (function_declarator declarator: (parenthesized_declarator (ms_call_modifier) $N:(identifier)) parameters: $P) body: $B)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (function_declarator declarator: (parenthesized_declarator $N:(identifier)) parameters: $P) body: $B)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (attributed_declarator (function_declarator declarator: $N:(identifier) parameters: $P)) body: $B)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (pointer_declarator declarator: (function_declarator declarator: $Q:(qualified_identifier) parameters: $P)) body: $B)'
+      : '(__def (__defname @$Q $Q) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (function_declarator declarator: $Q:(qualified_identifier) parameters: $P) body: $B)'
+      : '(__def (__defname @$Q $Q) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - '(function_definition declarator: $Q:(qualified_identifier) body: $B)': '(__def (__defname @{$Q | text(regex, "\s*\(\s*\)\s*(const)?\s*$", "") | text(regex, "\s*/\*[^*]*\*/\s*$", "")} $Q) (__function) $B)'
+    - '(function_definition declarator: $C:(operator_cast) body: $B)': '(__def (__defname @{$C | text(regex, "\s*\(\s*\)\s*(const)?\s*$", "") | text(regex, "\s*/\*[^*]*\*/\s*$", "")} $C) (__function) $B)'
+    - ? '(declaration type: $RT:(type_identifier)? declarator: (init_declarator declarator: (function_declarator declarator: $N:(identifier) parameters: $P) value: (initializer_list)))'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $P)'
+    - '(declaration declarator: (function_declarator declarator: $N:(identifier)))': '(__defname #exports=@$N @$N)'
+    - '(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: $N:(identifier))))': '(__defname #exports=@$N @$N)'
+    - ? '(field_declaration type: $RT:(type_identifier)? declarator: (function_declarator declarator: $N:(field_identifier) parameters: $P))'
+      : '(__def (__defname @$N) (__method) (__ssa_return_type @$RT)? $P)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (function_declarator declarator: $N:(field_identifier) parameters: $P) body: $B)'
+      : '(__def (__defname @$N) (__method) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (function_declarator declarator: $N:(operator_name) parameters: $P) body: $B)'
+      : '(__def (__defname @$N $N) (__method) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(field_declaration type: $RT:(type_identifier)? declarator: (function_declarator declarator: $N:(operator_name) parameters: $P))'
+      : '(__def (__defname @$N $N) (__method) (__ssa_return_type @$RT)? $P)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (function_declarator declarator: $N:(identifier) parameters: $P) body: $B)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (pointer_declarator declarator: (function_declarator declarator: $N:(identifier) parameters: $P)) body: $B)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - ? '(function_definition type: $RT:(type_identifier)? declarator: (reference_declarator (function_declarator declarator: $N:(identifier) parameters: $P)) body: $B)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$RT)? $P $B)'
+    - '(field_declaration type: $T:(struct_specifier|class_specifier) declarator: $N:(field_identifier))': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
+    - '(field_declaration type: $T:(type_identifier) declarator: $N:(field_identifier))': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+    - '(field_declaration declarator: $N:(field_identifier))': '(__def (__defname @$N) (__field_def))'
+    - '(field_declaration declarator: (pointer_declarator declarator: $N:(field_identifier)))': '(__def (__defname @$N) (__field_def))'
+    - '(declaration type: $T:(type_identifier) declarator: (function_declarator declarator: $N:(identifier) parameters: $A))': '(__binding @$N (__declaration) (__ssa_typed @$T) $A)'
+    - '(declaration type: $T:(qualified_identifier) declarator: (function_declarator declarator: $N:(identifier) parameters: $A))': '(__binding @$N (__declaration) (__ssa_typed @{$T | text(regex, "(?s)^.*::", "")}) $A)'
+    - '(declaration type: $T:(qualified_identifier) declarator: (init_declarator declarator: $N:(identifier) value: $V:(__call)))': '(__binding @$N (__declaration) (__ssa_typed @{$T | text(regex, "(?s)^.*::", "")} $T) (__rhs $V))'
+    - '(declaration type: $T:(qualified_identifier) declarator: $N:(identifier))': '(__binding @$N (__declaration) (__ssa_typed @{$T | text(regex, "(?s)^.*::", "")} $T))'
+    - '(declaration type: $T:(type_identifier) declarator: (init_declarator declarator: $N:(identifier) value: $V:(__call)))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
+    - '(declaration type: $T:(type_identifier) declarator: (init_declarator declarator: $N:(identifier) value: $V))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs @$V $V))'
+    - ? '(declaration type: $T:(type_identifier) declarator: (init_declarator declarator: (pointer_declarator declarator: $N:(identifier)) value: $V:(__call)))'
+      : '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
+    - '(declaration type: $T:(type_identifier) declarator: $N:(identifier))': '(__binding @$N (__declaration) (__ssa_typed @$T))'
+    - '(declaration type: $T:(type_identifier) declarator: (pointer_declarator declarator: $N:(identifier)))': '(__binding @$N (__declaration) (__ssa_typed @$T))'
+    - c_statements
+    - '(for_range_loop type: $T:(type_identifier)? declarator: $N:(identifier) right: $V body: $B)': '(__scope (__ssa_loop $V (__binding @$N (__declaration) (__ssa_typed @$T)?) $B))'
+    - '(for_range_loop declarator: $N:(identifier) right: $V body: $B)': '(__scope (__ssa_loop $V (__binding @$N (__declaration)) $B))'
+    - '(for_range_loop right: $V body: $B)': '(__ssa_loop $V $B)'
+    - '(class_specifier name: $N:(type_identifier) $ANN* body: $B)': '(__def (__defname @$N) (__class) $ANN $B)'
+    - '(struct_specifier name: $N:(type_identifier) $ANN* body: $B)': '(__def (__defname @$N) (__struct) $ANN $B)'
+    - '(enum_specifier name: $N:(type_identifier) body: $B)': '(__def (__defname @$N) (__enum) $B)'
+    - '(union_specifier name: $N:(type_identifier) body: $B)': '(__def #flavor="union" (__defname @$N) (__struct) $B)'
+    - '(type_definition type: $T declarator: $N:(type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
+    - '(alias_declaration name: $N:(type_identifier))': '(__def (__defname @$N) (__type_alias))'
+    - '(concept_definition name: $N:(identifier))': '(__def #flavor="concept" (__defname @$N) (__interface))'
+    - '(namespace_definition name: $N body: $B)': '(__def #flavor="namespace" (__defname @$N $N) (__class) $B)'
+  - c_ssa_cleanup
+  - name: tag-defs
+    rules:
+    - function_def_tags
+    - class_def_tags
+    - callable_struct_def_tags
+  - tag_file_dir
+  - resolve_paths
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: stem_file_fqn
-        - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
-        - use: def_fqn_except_impl
-    - use: def_types
-    - stage: def_type_names
-      rewrite:
-        - '(type_definition $ROOT:(__def (__type_alias)))': '#def_type=Typedef'
-        - '(__def (__enum_variant))': '#def_type=EnumConstant'
-        - '(__def (__struct))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
-        - '(__def (__interface))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^concept$", "Concept") or "Interface"'
-        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^namespace$", "Namespace") or "Class"'
-    - use: display_wildcard_imports
+  - name: fqn
+    before: language
+    rules:
+    - stem_file_fqn
+    - (__def (__impl)): '$ROOT{#fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
+    - def_fqn_except_impl
+  - def_types
+  - name: def_type_names
+    rules:
+    - '(type_definition $ROOT:(__def (__type_alias)))': '$ROOT{#def_type="Typedef"}'
+    - (__def (__enum_variant)): '$ROOT{#def_type="EnumConstant"}'
+    - (__def (__struct)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^union$", "Union") or "Struct"}}'
+    - (__def (__interface)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^concept$", "Concept") or "Interface"}}'
+    - (__def (__class)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^namespace$", "Namespace") or "Class"}}'
+  - display_wildcard_imports

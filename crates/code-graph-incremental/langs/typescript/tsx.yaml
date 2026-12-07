@@ -1,6 +1,14 @@
 module:
   name: tsx
   layer: languages
-  applies: { scope: tsx }
-  imports: [typescript]
-  files: { extensions: [tsx], grammar: tsx, aliases: [tsx], shares: js_ts }
+  applies:
+    scope: tsx
+  imports:
+  - typescript
+  files:
+    extensions:
+    - tsx
+    grammar: tsx
+    aliases:
+    - tsx
+    shares: js_ts

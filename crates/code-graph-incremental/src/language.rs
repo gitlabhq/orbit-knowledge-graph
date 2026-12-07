@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use tree_vm::ext::{Axis, Content, Input, NodeSpec, Stop, TreeBuilder, Vocab};
+use tree_vm::{Axis, Content, Input, NodeSpec, Stop, Tree, Vocabulary};
 
 use crate::frontend::Grammar;
 
@@ -217,7 +217,7 @@ pub struct CodeGraph {
     projects: rustc_hash::FxHashMap<String, crate::frontend::project::ProjectTree>,
 }
 
-impl tree_vm::ext::Frontend for CodeGraph {
+impl tree_vm::Frontend for CodeGraph {
     fn load(
         &mut self,
         set: &str,
@@ -237,10 +237,10 @@ impl tree_vm::ext::Frontend for CodeGraph {
         &self,
         grammar: &str,
         inputs: &[Input<'_>],
-        vocab: Vocab<'_>,
+        vocab: &Vocabulary,
         config: &tree_vm::Config,
         limits: &tree_vm::Meter,
-    ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
+    ) -> Result<(Tree, Option<Stop>), Stop> {
         if let Some(project) = self.projects.get(grammar) {
             return Ok((project.tree(inputs, vocab), None));
         }
@@ -260,7 +260,7 @@ impl tree_vm::ext::Frontend for CodeGraph {
     }
 }
 
-fn failed(input: &Input<'_>, vocab: Vocab<'_>) -> TreeBuilder {
+fn failed(input: &Input<'_>, vocab: &Vocabulary) -> Tree {
     let root = NodeSpec {
         kind: vocab.kind("__failed"),
         named: true,
@@ -268,7 +268,7 @@ fn failed(input: &Input<'_>, vocab: Vocab<'_>) -> TreeBuilder {
         end: input.bytes as u32,
         ..Default::default()
     };
-    let mut tree = TreeBuilder::new(1, root, input.name, "");
+    let mut tree = Tree::new(1, root, input.name, "");
     let at = tree.root();
     if let Content::Skipped(reason) = input.content
         && !reason.is_empty()

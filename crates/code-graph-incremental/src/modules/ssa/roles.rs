@@ -1,16 +1,13 @@
 macro_rules! roles {
-    ($name:ident: $id:ty { $($role:ident),* $(,)? }) => {
+    ($name:ident { $($role:ident = $kind:literal),* $(,)? }) => {
         #[derive(Clone, Copy, Default)]
         pub struct $name {
-            $(pub $role: $id,)*
+            $(pub $role: u32,)*
         }
 
         impl $name {
-            pub(crate) const NAMES: &'static [&'static str] = &[$(stringify!($role)),*];
-
-            pub(crate) fn bound(ids: &[$id]) -> Self {
-                let mut ids = ids.iter().copied();
-                Self { $($role: ids.next().unwrap_or_default(),)* }
+            pub(crate) fn bound() -> Self {
+                Self { $($role: tree_vm::intern($kind),)* }
             }
         }
     };

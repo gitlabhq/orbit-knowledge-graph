@@ -1,72 +1,114 @@
 module:
   name: c
   layer: languages
-  applies: { scope: c }
-  imports: [c_family, canonical, display_fragments, shapes]
-  files: { extensions: [c, h], grammar: c, shares: c_family }
-
+  applies:
+    scope: c
+  imports:
+  - c_family
+  - canonical
+  - display_fragments
+  - shapes
+  files:
+    extensions:
+    - c
+    - h
+    grammar: c
+    shares: c_family
 data:
-  stdlib:
-    extend: true
-    items: [assert.h, ctype.h, math.h, stdio.h, stdlib.h, string.h, time.h, fenv.h, locale.h, setjmp.h,
-      signal.h, inttypes.h, complex.h, errno.h, float.h, iso646.h, limits.h, stdalign.h, stdarg.h, stdatomic.h,
-      stdbit.h, stdbool.h, stdckdint.h, stddef.h, stdint.h, stdnoreturn.h, tgmath.h, threads.h, uchar.h,
-      wchar.h, wctype.h]
-  records: [struct_specifier, union_specifier]
-
-stages:
+  override stdlib:
+  - assert.h
+  - ctype.h
+  - math.h
+  - stdio.h
+  - stdlib.h
+  - string.h
+  - time.h
+  - fenv.h
+  - locale.h
+  - setjmp.h
+  - signal.h
+  - inttypes.h
+  - complex.h
+  - errno.h
+  - float.h
+  - iso646.h
+  - limits.h
+  - stdalign.h
+  - stdarg.h
+  - stdatomic.h
+  - stdbit.h
+  - stdbool.h
+  - stdckdint.h
+  - stddef.h
+  - stdint.h
+  - stdnoreturn.h
+  - tgmath.h
+  - threads.h
+  - uchar.h
+  - wchar.h
+  - wctype.h
+  - '%shared.stdlib'
+  records:
+  - struct_specifier
+  - union_specifier
+phases:
   canonicalize:
-    - stage: imports
-      rewrite:
-        - '(preproc_include path: $S:string_literal)': '(__import (__source @$S $S) (__source_path @$S | text(regex, "^.", "") | text(regex, ".$", "") | text(regex, "^", "./")) (__name "*"))'
-        - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S) (__source_path @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__name "*"))'
-    - stage: normalize
-      rewrite:
-        - '(parameter_declaration declarator: $N:identifier)': '(__binding @$N)'
-        - '(parameter_declaration declarator: (pointer_declarator declarator: $N:identifier))': '(__binding @$N)'
-        - '(enumerator name: $N:identifier)': '(__def (__defname @$N) (__enum_variant))'
-        - '(field_declaration type: $T:struct_specifier|union_specifier|enum_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
-        - '(field_declaration declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
-        - '(field_declaration declarator: (pointer_declarator|array_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'
-    - stage: retag-calls
-      rewrite:
-        - '(call_expression function: (field_expression argument: $O field: $F:field_identifier) arguments: $A)': '(__call (__callee %member_text($F, $O)) $A)'
-        - '(call_expression function: $F:identifier arguments: $A)': '%call($F, $A)'
-    - stage: classify
-      rewrite:
-        - '(preproc_function_def name: $N:identifier)': '(__def (__defname @$N) (__macro))'
-        - '(declaration declarator: (function_declarator declarator: $N:identifier))': '(__defname @$N) #exports=@$N'
-        - '(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier)))': '(__defname @$N) #exports=@$N'
-        - '(function_definition declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator (function_declarator declarator: $N:identifier parameters: $P)))) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
-        - '(function_definition declarator: (pointer_declarator declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P))) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
-        - '(function_definition declarator: (function_declarator declarator: (parenthesized_declarator $N:identifier) parameters: $P) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
-        - '(function_definition declarator: (attributed_declarator (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
-        - '(function_definition declarator: (function_declarator declarator: $N:identifier parameters: $P) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
-        - '(function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
-        - use: c_statements
-        - '(%records name: $N:type_identifier body: $B)': '(__def (__defname @$N) (__struct) $B)'
-        - '(enum_specifier name: $N:type_identifier body: $B)': '(__def (__defname @$N) (__enum) $B)'
-        - '(type_definition type: $T declarator: $N:type_identifier)': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
-        - '(type_definition type: $T declarator: (pointer_declarator|array_declarator declarator: $N:type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
-        - '(type_definition type: $T declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: $N:type_identifier))))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
-    - use: c_ssa_cleanup
-    - stage: tag-defs
-      rewrite:
-        - use: function_def_tags
-        - use: class_def_tags
-    - use: tag_file_dir
-    - use: resolve_paths
-
+  - name: imports
+    rules:
+    - '(preproc_include path: $S:(string_literal))': '(__import (__source @$S $S) (__source_path @{$S | text(regex, "^.", "") | text(regex, ".$", "") | text(regex, "^", "./")}) (__name "*"))'
+    - '(preproc_include path: $S:(system_lib_string))': '(__import (__source @$S) (__source_path @{$S | text(regex, "^<", "") | text(regex, ">$", "")}) (__name "*"))'
+  - name: normalize
+    rules:
+    - '(parameter_declaration declarator: $N:(identifier))': '(__binding @$N)'
+    - '(parameter_declaration declarator: (pointer_declarator declarator: $N:(identifier)))': '(__binding @$N)'
+    - '(enumerator name: $N:(identifier))': '(__def (__defname @$N) (__enum_variant))'
+    - '(field_declaration type: $T:(struct_specifier|union_specifier|enum_specifier) declarator: $N:(field_identifier))': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
+    - '(field_declaration declarator: $N:(field_identifier))': '(__def (__defname @$N) (__field_def))'
+    - '(field_declaration declarator: (pointer_declarator|array_declarator declarator: $N:(field_identifier)))': '(__def (__defname @$N) (__field_def))'
+  - name: retag-calls
+    rules:
+    - '(call_expression function: (field_expression argument: $O field: $F:(field_identifier)) arguments: $A)': '(__call (__callee {member_text($F, $O)}) $A)'
+    - '(call_expression function: $F:(identifier) arguments: $A)': '{call($F, $A)}'
+  - name: classify
+    rules:
+    - '(preproc_function_def name: $N:(identifier))': '(__def (__defname @$N) (__macro))'
+    - '(declaration declarator: (function_declarator declarator: $N:(identifier)))': '(__defname #exports=@$N @$N)'
+    - '(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: $N:(identifier))))': '(__defname #exports=@$N @$N)'
+    - ? '(function_definition declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator (function_declarator declarator: $N:(identifier) parameters: $P)))) body: $B)'
+      : '(__def (__defname @$N) (__function) $P $B)'
+    - ? '(function_definition declarator: (pointer_declarator declarator: (pointer_declarator declarator: (function_declarator declarator: $N:(identifier) parameters: $P))) body: $B)'
+      : '(__def (__defname @$N) (__function) $P $B)'
+    - ? '(function_definition declarator: (function_declarator declarator: (parenthesized_declarator $N:(identifier)) parameters: $P) body: $B)'
+      : '(__def (__defname @$N) (__function) $P $B)'
+    - ? '(function_definition declarator: (attributed_declarator (function_declarator declarator: $N:(identifier) parameters: $P)) body: $B)'
+      : '(__def (__defname @$N) (__function) $P $B)'
+    - '(function_definition declarator: (function_declarator declarator: $N:(identifier) parameters: $P) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
+    - ? '(function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: $N:(identifier) parameters: $P)) body: $B)'
+      : '(__def (__defname @$N) (__function) $P $B)'
+    - c_statements
+    - '(%records name: $N:(type_identifier) body: $B)': '(__def (__defname @$N) (__struct) $B)'
+    - '(enum_specifier name: $N:(type_identifier) body: $B)': '(__def (__defname @$N) (__enum) $B)'
+    - '(type_definition type: $T declarator: $N:(type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
+    - '(type_definition type: $T declarator: (pointer_declarator|array_declarator declarator: $N:(type_identifier)))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
+    - ? '(type_definition type: $T declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: $N:(type_identifier)))))'
+      : '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
+  - c_ssa_cleanup
+  - name: tag-defs
+    rules:
+    - function_def_tags
+    - class_def_tags
+  - tag_file_dir
+  - resolve_paths
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: stem_file_fqn
-        - use: def_fqn_except_impl
-    - use: def_types
-    - stage: def_type_names
-      rewrite:
-        - '(__def (__type_alias))': '#def_type=Typedef'
-        - '(__def (__enum_variant))': '#def_type=EnumConstant'
-        - '(__def (__macro))': '#def_type=Macro'
-    - use: display_wildcard_imports
+  - name: fqn
+    before: language
+    rules:
+    - stem_file_fqn
+    - def_fqn_except_impl
+  - def_types
+  - name: def_type_names
+    rules:
+    - (__def (__type_alias)): '$ROOT{#def_type="Typedef"}'
+    - (__def (__enum_variant)): '$ROOT{#def_type="EnumConstant"}'
+    - (__def (__macro)): '$ROOT{#def_type="Macro"}'
+  - display_wildcard_imports

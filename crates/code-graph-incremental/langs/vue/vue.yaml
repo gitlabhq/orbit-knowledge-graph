@@ -1,51 +1,78 @@
 module:
   name: vue
   layer: languages
-  applies: { scope: vue }
-  imports: [shapes]
-  files: { extensions: [vue], grammar: vue, aliases: [vue], shares: js_ts, embeds: [typescript, tsx, javascript] }
-
+  applies:
+    scope: vue
+  imports:
+  - shapes
+  files:
+    extensions:
+    - vue
+    grammar: vue
+    aliases:
+    - vue
+    shares: js_ts
+    embeds:
+    - typescript
+    - tsx
+    - javascript
 data:
-  lifecycle_hooks: [beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeDestroy, destroyed,
-    beforeUnmount, unmounted, activated, deactivated, errorCaptured, serverPrefetch]
-
-stages:
+  lifecycle_hooks:
+  - beforeCreate
+  - created
+  - beforeMount
+  - mounted
+  - beforeUpdate
+  - updated
+  - beforeDestroy
+  - destroyed
+  - beforeUnmount
+  - unmounted
+  - activated
+  - deactivated
+  - errorCaptured
+  - serverPrefetch
+phases:
   canonicalize:
-    - stage: embed
-      rewrite:
-        # parse() mounts a <script> body in the language its lang attribute names
-        - '(script_element (start_tag (attribute (attribute_name "lang") (quoted_attribute_value $L:attribute_value))) $R:raw_text)': 'parse($R, @$L)'
-        - '(script_element (start_tag (attribute (attribute_name "lang") $L:attribute_value)) $R:raw_text)': 'parse($R, @$L)'
-        # parse() mounts a <script> body without a lang attribute as JavaScript
-        - '(script_element (start_tag !(attribute (attribute_name "lang"))) $R:raw_text)': 'parse($R, "js")'
-    - stage: options-unwrap
-      mounted: true
-      rewrite:
-        - '(export_statement $$$P value: (call_expression function: (identifier "/^define(Async|Nuxt)?Component$/") arguments: (arguments $O:object)))': '(export_statement $$$P value: $O)'
-    - stage: options-members
-      repeat: true
-      mounted: true
-      rewrite:
-        - '(export_statement $$$P value: (object $$$A (pair key: (property_identifier "/^(methods|computed)$/") value: (object $$$M)) $$$B))': '(export_statement $$$P value: (object $$$A $$$M $$$B))'
-    - stage: options-hooks
-      mounted: true
-      rewrite:
-        - '(export_statement value: (object $ROOT:(method_definition name: $N:(property_identifier %lifecycle_hooks) body: $B)))': '(__def (__defname @$N) (__method) $B) #flavor=LifecycleHook'
-    - stage: options-component
-      mounted: true
-      rewrite:
-        - '(export_statement $$$P value: (object $$$A (pair key: (property_identifier "name") value: (string $S:string_fragment)) $$$B))': '(export_statement $$$P (class_declaration name: (type_identifier @$S) body: (class_body $$$A $$$B)))'
-        - '(export_statement $$$P value: (object $$$A))': '(export_statement $$$P (class_declaration name: (type_identifier @$ROOT | file | text(regex, "^.*/", "") | text(regex, "[.].*$", "")) body: (class_body $$$A)))'
-    - stage: options-this
-      mounted: true
-      rewrite:
-        - '(variable_declarator name: $N value: (this)) when $ROOT | up_child("type_identifier")': '(variable_declarator name: $N value: (identifier @$ROOT | up_child("type_identifier")))'
-    - stage: options-collide
-      mounted: true
-      rewrite:
-        - '(program $$$A (export_statement (class_declaration name: $N)) $$$B (export_statement (default) $ROOT:(class_declaration name: $M body: $C))) when intersect(text(@$N), text(@$M))': '(__def (__defname @$M) (__class) $C) #fqn_scope=<vue>'
-        - '(program $$$A (export_statement (default) $ROOT:(class_declaration name: $M body: $C)) $$$B (export_statement (class_declaration name: $N))) when intersect(text(@$N), text(@$M))': '(__def (__defname @$M) (__class) $C) #fqn_scope=<vue>'
-    - stage: script-root
-      mounted: true
-      rewrite:
-        - '(_ #mount_root $ROOT:(_ $$$C))': '%source_file($$$C)'
+  - name: embed
+    rules:
+    - ? '(script_element (start_tag (attribute (attribute_name "lang") (quoted_attribute_value $L:(attribute_value)))) $R:(raw_text))'
+      : 'parse($R, text($L))'
+    - '(script_element (start_tag (attribute (attribute_name "lang") $L:(attribute_value))) $R:(raw_text))': 'parse($R, text($L))'
+    - '(script_element (start_tag !(attribute (attribute_name "lang"))) $R:(raw_text))': 'parse($R, "js")'
+  - name: options-unwrap
+    mounted: true
+    rules:
+    - ? '(export_statement $P* value: (call_expression function: (identifier /^define(Async|Nuxt)?Component$/) arguments: (arguments $O:(object))))'
+      : '(export_statement $P value: $O)'
+  - name: options-members
+    repeat: true
+    mounted: true
+    rules:
+    - ? '(export_statement $P* value: (object $A* (pair key: (property_identifier /^(methods|computed)$/) value: (object $M*)) $B*))'
+      : '(export_statement $P value: (object $A $M $B))'
+  - name: options-hooks
+    mounted: true
+    rules:
+    - '(export_statement value: (object $ROOT:(method_definition name: $N:(property_identifier %lifecycle_hooks) body: $B)))': '(__def #flavor="LifecycleHook" (__defname @$N) (__method) $B)'
+  - name: options-component
+    mounted: true
+    rules:
+    - ? '(export_statement $P* value: (object $A* (pair key: (property_identifier "name") value: (string $S:(string_fragment))) $B*))'
+      : '(export_statement $P (class_declaration name: (type_identifier @$S) body: (class_body $A $B)))'
+    - '(export_statement $P* value: (object $A*))': '(export_statement $P (class_declaration name: (type_identifier @{$ROOT | file | text(regex, "^.*/", "") | text(regex, "[.].*$", "")}) body: (class_body $A)))'
+  - name: options-this
+    mounted: true
+    rules:
+    - '(variable_declarator name: $N value: (this))': 'if($ROOT | up_child("type_identifier"), (variable_declarator name: $N value: (identifier @{$ROOT | up_child("type_identifier")})))'
+  - name: options-collide
+    mounted: true
+    rules:
+    - ? '(program $A* (export_statement (class_declaration name: $N)) $B* (export_statement (default) $ROOT:(class_declaration name: $M body: $C)))'
+      : 'if(intersect(text(text($N)), text(text($M))), (__def #fqn_scope="<vue>" (__defname @$M) (__class) $C))'
+    - ? '(program $A* (export_statement (default) $ROOT:(class_declaration name: $M body: $C)) $B* (export_statement (class_declaration name: $N)))'
+      : 'if(intersect(text(text($N)), text(text($M))), (__def #fqn_scope="<vue>" (__defname @$M) (__class) $C))'
+  - name: script-root
+    mounted: true
+    rules:
+    - '(_ #mount_root $ROOT:(_ $C*))': '{source_file_node($ROOT, $C)}'

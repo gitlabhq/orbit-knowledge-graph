@@ -1,17 +1,20 @@
 module:
   name: jsx
   layer: languages
-  applies: { scope: [tsx, javascript] }
-  imports: [typescript]
-
-stages:
+  applies:
+    scope:
+    - tsx
+    - javascript
+  imports:
+  - typescript
+phases:
   canonicalize:
-    - stage: jsx
-      after: retag-refs
-      rewrite:
-        - '(jsx_self_closing_element name: (identifier "/^[a-z]/") $$$A)': '(jsx_intrinsic $$$A)'
-        - '(jsx_opening_element name: (identifier "/^[a-z]/") $$$A)': '(jsx_intrinsic_open $$$A)'
-        - '(jsx_self_closing_element name: $N:__member $$$A)': '(__call (__callee $N) $$$A)'
-        - '(jsx_self_closing_element name: $N:identifier $$$A)': '%call($N, $$$A)'
-        - '(jsx_element open_tag: (jsx_opening_element name: $N:__member $$$A) $$$C)': '(__call (__callee $N) $$$A $$$C)'
-        - '(jsx_element open_tag: (jsx_opening_element name: $N:identifier $$$A) $$$C)': '(__call (__callee @$N $N) $$$A $$$C)'
+  - name: jsx
+    after: retag-refs
+    rules:
+    - '(jsx_self_closing_element name: (identifier /^[a-z]/) $A*)': '(jsx_intrinsic $A)'
+    - '(jsx_opening_element name: (identifier /^[a-z]/) $A*)': '(jsx_intrinsic_open $A)'
+    - '(jsx_self_closing_element name: $N:(__member) $A*)': '(__call (__callee $N) $A)'
+    - '(jsx_self_closing_element name: $N:(identifier) $A*)': '{call($N, $A)}'
+    - '(jsx_element open_tag: (jsx_opening_element name: $N:(__member) $A*) $C*)': '(__call (__callee $N) $A $C)'
+    - '(jsx_element open_tag: (jsx_opening_element name: $N:(identifier) $A*) $C*)': '(__call (__callee @$N $N) $A $C)'

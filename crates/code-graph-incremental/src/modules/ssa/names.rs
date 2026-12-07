@@ -1,7 +1,7 @@
 use super::{BlockId, Build, Frame, Key, Kinds, Read, Value};
-use tree_vm::Node;
+use tree_vm::{Node, intern};
 
-impl<'t> Build<'_, '_, 't> {
+impl<'t> Build<'t> {
     pub(super) fn key(&mut self, key: Key) -> u32 {
         if key == Key::Name(0) {
             return 0;
@@ -29,7 +29,7 @@ impl<'t> Build<'_, '_, 't> {
         let k = self.k;
         let binding = match node.child_sym(k.declaration) {
             Some(_) => self.binding(name),
-            None => self.key(Key::Declaration(self.ids.id(node), name)),
+            None => self.key(Key::Declaration(self.id(node), name)),
         };
         self.bind_name(name, binding);
         binding
@@ -210,17 +210,16 @@ impl<'t> Build<'_, '_, 't> {
 
     fn inline_module(&mut self, import: Node<'t>) -> Option<Node<'t>> {
         let k = self.k;
-        let syms = self.cx.vocab();
-        let path = import.child_sym(k.source_path).map_or("", |p| syms.text(p));
+        let path = import.child_sym(k.source_path).map_or("", tree_vm::resolve);
         let mut segments = path.split('/').filter(|s| !s.is_empty());
         let Some(first) = segments.next() else {
-            return Some(self.cx.root().host_root());
+            return Some(self.root.host_root());
         };
-        let mut module = (self.lookup(syms.known_sym(first)).into_iter())
+        let mut module = (self.lookup(intern(first)).into_iter())
             .map(|n| self.at(n))
             .find(|n| n.is(k.def))?;
         for segment in segments {
-            module = child_def(k, module, syms.known_sym(segment))?;
+            module = child_def(k, module, intern(segment))?;
         }
         Some(module)
     }

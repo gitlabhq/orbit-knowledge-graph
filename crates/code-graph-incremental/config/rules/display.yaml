@@ -2,16 +2,15 @@ module:
   name: display
   layer: core
   applies: all
-
-stages:
+phases:
   placeholders:
-    - stage: placeholder
-      rewrite:
-        - '(__failed)': '(__source_file @$ROOT) #reason=$ROOT | attr(tag: reason) #language=$ROOT | attr(tag: language) or @$ROOT | text(regex, "(?s)^.*\.", "")'
+  - name: placeholder
+    rules:
+    - (__failed): '(__source_file #language={$ROOT | attr(tag: language) or text($ROOT) | text(regex, "(?s)^.*\.", "")} #reason={$ROOT | attr(tag: reason)} @$ROOT)'
   display:
-    - stage: file
-      rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
-    - stage: language
-      rewrite:
-        - '$M:__source_file': '#language=$M | attr(tag: language) or $M | grammar or @$M | text(regex, "(?s)^.*\.", "")'
+  - name: file
+    rules:
+    - '$M:(__source_file)': '$ROOT{#entity="File" #file_path=@$M}'
+  - name: language
+    rules:
+    - '$M:(__source_file)': '$ROOT{#language={$M | attr(tag: language) or $M | grammar or text($M) | text(regex, "(?s)^.*\.", "")}}'

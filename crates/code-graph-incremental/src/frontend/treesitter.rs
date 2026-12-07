@@ -1,8 +1,8 @@
 use std::ops::ControlFlow;
 
-use tree_vm::ext::Vocab;
-use tree_vm::ext::{Axis, Stop};
-use tree_vm::ext::{NodeSpec, TreeBuilder};
+use tree_vm::Vocabulary;
+use tree_vm::{Axis, Stop};
+use tree_vm::{NodeSpec, Tree};
 
 pub struct Grammar {
     name: &'static str,
@@ -17,11 +17,11 @@ impl Grammar {
     pub fn parse(
         &self,
         source: &str,
-        lang: Vocab<'_>,
+        lang: &Vocabulary,
         label: &str,
         sentinel: &tree_vm::Meter,
         max_depth: usize,
-    ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
+    ) -> Result<(Tree, Option<Stop>), Stop> {
         sentinel.spend()?;
         CACHE.with(|cache| {
             let mut c = cache.borrow_mut();
@@ -63,7 +63,7 @@ impl Grammar {
     }
 }
 
-fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> NodeSpec {
+fn node(ts: tree_sitter::Node, kind: u32, field: u32, sym: u32) -> NodeSpec {
     let (sp, ep) = (ts.start_position(), ts.end_position());
     NodeSpec {
         kind,
@@ -83,12 +83,12 @@ fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> NodeSpec {
 fn from_tree_sitter(
     source: &str,
     ts_tree: &tree_sitter::Tree,
-    lang: Vocab<'_>,
-    kind_map: &[u16],
-    field_map: &[u16],
+    lang: &Vocabulary,
+    kind_map: &[u32],
+    field_map: &[u32],
     label: &str,
     max_depth: usize,
-) -> (TreeBuilder, Option<usize>) {
+) -> (Tree, Option<usize>) {
     let ts_root = ts_tree.root_node();
     let mut cursor = ts_root.walk();
 
@@ -106,7 +106,7 @@ fn from_tree_sitter(
     } else {
         0
     };
-    let mut tree = TreeBuilder::new(
+    let mut tree = Tree::new(
         ts_root.descendant_count(),
         node(ts_root, kind, 0, root_sym),
         label,
@@ -151,15 +151,15 @@ fn from_tree_sitter(
 }
 
 struct TsCache {
-    lang: Option<(&'static str, u64)>,
-    kinds: Vec<u16>,
-    fields: Vec<u16>,
+    lang: Option<&'static str>,
+    kinds: Vec<u32>,
+    fields: Vec<u32>,
     parser: tree_sitter::Parser,
 }
 
 impl TsCache {
-    fn ensure(&mut self, grammar: &Grammar, lang: Vocab<'_>) {
-        let key = (grammar.name, lang.id());
+    fn ensure(&mut self, grammar: &Grammar, lang: &Vocabulary) {
+        let key = grammar.name;
         if self.lang == Some(key) {
             return;
         }
@@ -203,7 +203,7 @@ fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Axis, u64, u
         }
         stalled += 1;
         match stalled > MAX_STALL {
-            true => ControlFlow::Break(("parse", Axis::Count, stalled as u64, MAX_STALL as u64)),
+            true => ControlFlow::Break(("parse", Axis::Steps, stalled as u64, MAX_STALL as u64)),
             false => ControlFlow::Continue(()),
         }
     }
@@ -226,7 +226,7 @@ mod tests {
         }
     }
 
-    fn parse(source: &str, name: &str, label: &str) -> Result<TreeBuilder, Stop> {
+    fn parse(source: &str, name: &str, label: &str) -> Result<Tree, Stop> {
         let vocab = tree_vm::Vocabulary::default();
         (grammar(name).parse(source, vocab.vocab(), label, &tree_vm::Meter::none(), 0))
             .map(|(tree, _)| tree)

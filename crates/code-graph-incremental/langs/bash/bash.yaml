@@ -1,45 +1,57 @@
 module:
   name: bash
   layer: languages
-  applies: { scope: bash }
-  imports: [canonical, display_fragments, shapes]
-  files: { extensions: [sh, bash, zsh], grammar: bash, aliases: [bash, shell] }
-
+  applies:
+    scope: bash
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  files:
+    extensions:
+    - sh
+    - bash
+    - zsh
+    grammar: bash
+    aliases:
+    - bash
+    - shell
 data:
-  loops: [for_statement, c_style_for_statement, while_statement]
-
-stages:
+  loops:
+  - for_statement
+  - c_style_for_statement
+  - while_statement
+phases:
   canonicalize:
-    - stage: imports
-      rewrite:
-        - '(command name: (command_name (word "source")) argument: $P:word)': '%wildcard_import($P)'
-        - '(command name: (command_name (word ".")) argument: $P:word)': '%wildcard_import($P)'
-        - '(command name: (command_name (word "source")) argument: (string $P:string_content))': '%wildcard_import($P)'
-    - stage: retag-calls
-      rewrite:
-        - '(command name: (command_name $W:word) $$$A)': '%call($W, $$$A)'
-    - stage: classify
-      rewrite:
-        - '(variable_assignment name: $N:variable_name value: $V:__call)': '(__binding @$N | text(regex, "^", "$$") (__rhs $V))'
-        - '(variable_assignment name: $N:variable_name value: $V)': '(__binding @$N | text(regex, "^", "$$") (__rhs @$V $V))'
-        - '(if_statement $$$X)': '(__ssa_branch (__ssa_arm $$$X))'
-        - '(case_statement value: $V $$$X:case_item)': '(__ssa_branch $V $$$X->__ssa_arm)'
-        - '(function_definition name: $N:word body: $B)': '(__def (__defname @$N) (__function) $B)'
-    - stage: tag-defs
-      rewrite:
-        - use: function_def_tags
-    - use: tag_file_dir
-    - use: resolve_paths
-
+  - name: imports
+    rules:
+    - '(command name: (command_name (word "source")) argument: $P:(word))': '{wildcard_import($P)}'
+    - '(command name: (command_name (word ".")) argument: $P:(word))': '{wildcard_import($P)}'
+    - '(command name: (command_name (word "source")) argument: (string $P:(string_content)))': '{wildcard_import($P)}'
+  - name: retag-calls
+    rules:
+    - '(command name: (command_name $W:(word)) $A*)': '{call($W, $A)}'
+  - name: classify
+    rules:
+    - '(variable_assignment name: $N:(variable_name) value: $V:(__call))': '(__binding @{$N | text(regex, "^", "$$")} (__rhs $V))'
+    - '(variable_assignment name: $N:(variable_name) value: $V)': '(__binding @{$N | text(regex, "^", "$$")} (__rhs @$V $V))'
+    - '(if_statement $X*)': '(__ssa_branch (__ssa_arm $X))'
+    - '(case_statement value: $V $X:(case_item)*)': '(__ssa_branch $V $X->__ssa_arm)'
+    - '(function_definition name: $N:(word) body: $B)': '(__def (__defname @$N) (__function) $B)'
+  - name: tag-defs
+    rules:
+    - function_def_tags
+  - tag_file_dir
+  - resolve_paths
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: stem_file_fqn
-        - use: def_fqn_except_impl
-    - use: def_types
-    - stage: imports
-      rewrite:
-        - use: import_entity
-        - '(__import)': '#import_type=Source'
-        - use: aliased_import_type
+  - name: fqn
+    before: language
+    rules:
+    - stem_file_fqn
+    - def_fqn_except_impl
+  - def_types
+  - name: imports
+    rules:
+    - import_entity
+    - (__import): '$ROOT{#import_type="Source"}'
+    - aliased_import_type

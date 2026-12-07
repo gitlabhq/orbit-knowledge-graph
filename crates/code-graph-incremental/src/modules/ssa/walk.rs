@@ -17,10 +17,10 @@ enum Step {
     Do(Act),
 }
 
-impl<'t> Build<'_, '_, 't> {
+impl<'t> Build<'t> {
     pub(super) fn walk(&mut self) {
         let k = self.k;
-        let root = self.cx.root().host_root();
+        let root = self.root.host_root();
         let mut stack: Vec<Step> = root
             .children_rev()
             .map(|c| Step::Visit(self.id(c)))
@@ -87,9 +87,7 @@ impl<'t> Build<'_, '_, 't> {
         let mut exits: SmallVec<[Act; 2]> = SmallVec::new();
         let mut children: Option<Vec<Vec<u32>>> = None;
         let mut between: Option<Act> = None;
-        let ids = self.ids.clone();
-        let nodes =
-            |it: &mut dyn Iterator<Item = Node<'t>>| it.map(|n| ids.id(n)).collect::<Vec<_>>();
+        let nodes = |it: &mut dyn Iterator<Item = Node<'t>>| it.map(|n| n.id).collect::<Vec<_>>();
         let named = c.is(k.def) && c.child_sym(k.defname).is_some();
 
         if c.is(k.import) || c.is(k.import_type) {
@@ -126,7 +124,15 @@ impl<'t> Build<'_, '_, 't> {
                 }
             }
             let scoped = c.has_tag(t.scoped);
-            self.enter_def(c, scoped.then(|| c.tag(t.scoped)));
+            self.enter_def(
+                c,
+                scoped.then(|| {
+                    c.tag(t.scoped).map(|v| match v {
+                        tree_vm::Val::Sym(s) => s,
+                        _ => 0,
+                    })
+                }),
+            );
             if scoped {
                 exits.push(Act::Leave);
             } else {
@@ -149,7 +155,15 @@ impl<'t> Build<'_, '_, 't> {
             children = Some(steer);
         }
         if c.is(k.scope) {
-            self.scope(c, c.tag(t.scoped), c.has_tag(t.hoisted), None);
+            self.scope(
+                c,
+                c.tag(t.scoped).map(|v| match v {
+                    tree_vm::Val::Sym(s) => s,
+                    _ => 0,
+                }),
+                c.has_tag(t.hoisted),
+                None,
+            );
             exits.push(Act::Leave);
         }
         if c.is(k.lambda) {
@@ -183,9 +197,9 @@ impl<'t> Build<'_, '_, 't> {
             });
             match lifted {
                 Some(b) => {
-                    let b = ids.id(b);
-                    let head = nodes(&mut c.children().take_while(|n| ids.id(*n) != b));
-                    let rest = nodes(&mut c.children().skip_while(|n| ids.id(*n) != b).skip(1));
+                    let b = b.id;
+                    let head = nodes(&mut c.children().take_while(|n| n.id != b));
+                    let rest = nodes(&mut c.children().skip_while(|n| n.id != b).skip(1));
                     children = Some(vec![head, vec![b], rest]);
                     between = Some(Act::LoopHeader(self.id(c)));
                 }
@@ -195,7 +209,7 @@ impl<'t> Build<'_, '_, 't> {
         }
 
         if let Some(groups) = &children {
-            let visited = |n: Node<'t>| groups.iter().flatten().any(|&g| g == ids.id(n));
+            let visited = |n: Node<'t>| groups.iter().flatten().any(|&g| g == n.id);
             let phi = k.phi;
             let mut skipped: Vec<_> = c
                 .children()
@@ -208,7 +222,7 @@ impl<'t> Build<'_, '_, 't> {
         }
         stack.extend(exits.into_iter().rev().map(Step::Do));
         match children {
-            None => stack.extend(c.children_rev().map(|n| Step::Visit(ids.id(n)))),
+            None => stack.extend(c.children_rev().map(|n| Step::Visit(n.id))),
             Some(groups) => {
                 for (at, group) in groups.iter().enumerate().rev() {
                     stack.extend(group.iter().rev().map(|&n| Step::Visit(n)));

@@ -1,66 +1,71 @@
 module:
   name: hcl
   layer: languages
-  applies: { scope: hcl }
-  imports: [canonical, display_fragments]
-  files: { extensions: [tf, tfvars, hcl], grammar: hcl }
-
+  applies:
+    scope: hcl
+  imports:
+  - canonical
+  - display_fragments
+  files:
+    extensions:
+    - tf
+    - tfvars
+    - hcl
+    grammar: hcl
 define:
-  override other_parts(ROOT): 'type_parts($ROOT)'
-  override single_role(ROOT):
-    '(__def (__impl))': '$ROOT'
-    '_': 'single_role_shared(ROOT)'
-
-stages:
+  'override other_parts($ROOT)': 'type_parts($ROOT)'
+  'override single_role($ROOT)':
+    (__def (__impl)): '$ROOT or none'
+    _: 'shared.single_role($ROOT)'
+phases:
   canonicalize:
-    - stage: normalize
-      rewrite:
-        - '(__source_file #root)': '+ (__module_export (__import (__source ".") (__source_path "./*") (__name "*")))'
-        - '(string_lit $T:template_literal)': '(hcl_label @$T)'
-    - stage: retag-expressions
-      rewrite:
-        - '(expression (variable_expr (identifier "/^(count|each|self|path|terraform)$/")) $$$R)': '(hcl_ref $$$R)'
-        - '(expression (variable_expr (identifier "var")) (get_attr $N:identifier) $$$R)': '(hcl_ref (__call (__callee @$N)) $$$R)'
-        - '(expression (variable_expr (identifier "module")) (get_attr $N:identifier) $$$R)': '(hcl_ref (__call (__callee @$N)) $$$R)'
-        - '(expression (variable_expr (identifier "local")) (get_attr $N:identifier) $$$R)': '(hcl_ref (__call (__callee (__member @$N (__object "locals")))) $$$R)'
-        - '(expression (variable_expr (identifier "data")) (get_attr $T:identifier) (get_attr $N:identifier) $$$R)': '(hcl_ref (__call (__callee (__member @$N (__object @$T $T)))) $$$R)'
-        - '(expression (variable_expr $T:identifier) (get_attr $N:identifier) $$$R)': '(hcl_ref (__call (__callee (__member @$N (__object @$T $T)))) $$$R)'
-    - stage: classify
-      rewrite:
-        - '(block (identifier "resource") $A:hcl_label $B:hcl_label $BODY?:body)': '(__def (__defname @$A) (__impl) (hcl_kind "Resource") (__def (__defname @$B) (__class) (hcl_kind "Resource")) $BODY)'
-        - '(block (identifier "data") $A:hcl_label $B:hcl_label $BODY?:body)': '(__def (__defname @$A) (__impl) (hcl_kind "DataSource") (__def (__defname @$B) (__class) (hcl_kind "DataSource")) $BODY)'
-        - '(block (identifier "variable") $A:hcl_label $BODY?:body)': '(__def (__defname @$A) (__variable) (hcl_kind "Variable") $BODY)'
-        - '(block (identifier "output") $A:hcl_label $BODY?:body)': '(__def (__defname @$A) (__variable) (hcl_kind "Output") $BODY)'
-        - '(block (identifier "module") $A:hcl_label $BODY?:body)': '(__def (__defname @$A) (__variable) (hcl_kind "Module") $BODY)'
-        - '(block (identifier "provider") $A:hcl_label $BODY?:body)': '(__def (__defname @$A) (__variable) (hcl_kind "Provider") $BODY)'
-        - '(block (identifier "dynamic") $A:hcl_label $BODY?:body)': '(__def (__defname @$A) (__class) (hcl_kind "Dynamic") $BODY)'
-        - '(block (identifier "terraform") $BODY?:body)': '(__def (__defname "terraform") (__variable) (hcl_kind "Terraform") $BODY)'
-        - '(block (identifier "locals") (body $$$ATTRS:attribute))': '(__def (__defname "locals") (__impl) (hcl_kind "Locals") $$$ATTRS->hcl_local)'
-    - stage: locals
-      rewrite:
-        - '(hcl_local $N:identifier $E:expression)': '(hcl_local (__def (__defname @$N) (__variable) (hcl_kind "Local")) $E)'
-    - stage: tag-defs
-      rewrite:
-        - '(__source_file)': '#scoped=module'
-        - use: class_def_tags
-        - '(__def (__variable))': '#callable=true #value=true #scoped=true'
-        - '(__def (__impl))': '#callable=true #value=true'
-        - '(__def (hcl_kind "Resource"))': '#def_type=Resource'
-        - '(__def (hcl_kind "DataSource"))': '#def_type=DataSource'
-        - '(__def (hcl_kind "Variable"))': '#def_type=Variable #namespace=var'
-        - '(__def (hcl_kind "Output"))': '#def_type=Output'
-        - '(__def (hcl_kind "Module"))': '#def_type=Module #namespace=module'
-        - '(__def (hcl_kind "Provider"))': '#def_type=Provider'
-        - '(__def (hcl_kind "Dynamic"))': '#def_type=Dynamic'
-        - '(__def (hcl_kind "Terraform"))': '#def_type=Terraform'
-        - '(__def (hcl_kind "Locals"))': '#def_type=Locals'
-        - '(__def (hcl_kind "Local"))': '#def_type=Local'
-    - use: tag_file_dir
-    - use: resolve_paths
-
+  - name: normalize
+    rules:
+    - '(__source_file #root)': '$ROOT{(__module_export (__import (__source ".") (__source_path "./*") (__name "*")))}'
+    - '(string_lit $T:(template_literal))': '(hcl_label @$T)'
+  - name: retag-expressions
+    rules:
+    - '(expression (variable_expr (identifier /^(count|each|self|path|terraform)$/)) $R*)': '(hcl_ref $R)'
+    - '(expression (variable_expr (identifier "var")) (get_attr $N:(identifier)) $R*)': '(hcl_ref (__call (__callee @$N)) $R)'
+    - '(expression (variable_expr (identifier "module")) (get_attr $N:(identifier)) $R*)': '(hcl_ref (__call (__callee @$N)) $R)'
+    - '(expression (variable_expr (identifier "local")) (get_attr $N:(identifier)) $R*)': '(hcl_ref (__call (__callee (__member @$N (__object "locals")))) $R)'
+    - '(expression (variable_expr (identifier "data")) (get_attr $T:(identifier)) (get_attr $N:(identifier)) $R*)': '(hcl_ref (__call (__callee (__member @$N (__object @$T $T)))) $R)'
+    - '(expression (variable_expr $T:(identifier)) (get_attr $N:(identifier)) $R*)': '(hcl_ref (__call (__callee (__member @$N (__object @$T $T)))) $R)'
+  - name: classify
+    rules:
+    - '(block (identifier "resource") $A:(hcl_label) $B:(hcl_label) $BODY:(body)?)': '(__def (__defname @$A) (__impl) (hcl_kind "Resource") (__def (__defname @$B) (__class) (hcl_kind "Resource")) $BODY)'
+    - '(block (identifier "data") $A:(hcl_label) $B:(hcl_label) $BODY:(body)?)': '(__def (__defname @$A) (__impl) (hcl_kind "DataSource") (__def (__defname @$B) (__class) (hcl_kind "DataSource")) $BODY)'
+    - '(block (identifier "variable") $A:(hcl_label) $BODY:(body)?)': '(__def (__defname @$A) (__variable) (hcl_kind "Variable") $BODY)'
+    - '(block (identifier "output") $A:(hcl_label) $BODY:(body)?)': '(__def (__defname @$A) (__variable) (hcl_kind "Output") $BODY)'
+    - '(block (identifier "module") $A:(hcl_label) $BODY:(body)?)': '(__def (__defname @$A) (__variable) (hcl_kind "Module") $BODY)'
+    - '(block (identifier "provider") $A:(hcl_label) $BODY:(body)?)': '(__def (__defname @$A) (__variable) (hcl_kind "Provider") $BODY)'
+    - '(block (identifier "dynamic") $A:(hcl_label) $BODY:(body)?)': '(__def (__defname @$A) (__class) (hcl_kind "Dynamic") $BODY)'
+    - '(block (identifier "terraform") $BODY:(body)?)': '(__def (__defname "terraform") (__variable) (hcl_kind "Terraform") $BODY)'
+    - '(block (identifier "locals") (body $ATTRS:(attribute)*))': '(__def (__defname "locals") (__impl) (hcl_kind "Locals") $ATTRS->hcl_local)'
+  - name: locals
+    rules:
+    - '(hcl_local $N:(identifier) $E:(expression))': '(hcl_local (__def (__defname @$N) (__variable) (hcl_kind "Local")) $E)'
+  - name: tag-defs
+    rules:
+    - (__source_file): '$ROOT{#scoped="module"}'
+    - class_def_tags
+    - (__def (__variable)): '$ROOT{#callable #value #scoped}'
+    - (__def (__impl)): '$ROOT{#callable #value}'
+    - '(__def (hcl_kind "Resource"))': '$ROOT{#def_type="Resource"}'
+    - '(__def (hcl_kind "DataSource"))': '$ROOT{#def_type="DataSource"}'
+    - '(__def (hcl_kind "Variable"))': '$ROOT{#def_type="Variable" #namespace="var"}'
+    - '(__def (hcl_kind "Output"))': '$ROOT{#def_type="Output"}'
+    - '(__def (hcl_kind "Module"))': '$ROOT{#def_type="Module" #namespace="module"}'
+    - '(__def (hcl_kind "Provider"))': '$ROOT{#def_type="Provider"}'
+    - '(__def (hcl_kind "Dynamic"))': '$ROOT{#def_type="Dynamic"}'
+    - '(__def (hcl_kind "Terraform"))': '$ROOT{#def_type="Terraform"}'
+    - '(__def (hcl_kind "Locals"))': '$ROOT{#def_type="Locals"}'
+    - '(__def (hcl_kind "Local"))': '$ROOT{#def_type="Local"}'
+  - tag_file_dir
+  - resolve_paths
   display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - use: def_fqn
-        - '(__def #namespace)': '#fqn=$ROOT | attr(tag: namespace) | union($ROOT | child("__defname")) | text(join, ".")'
+  - name: fqn
+    before: language
+    rules:
+    - def_fqn
+    - '(__def #namespace)': '$ROOT{#fqn={$ROOT | attr(tag: namespace) | union($ROOT | child("__defname")) | text(join, ".")}}'

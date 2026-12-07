@@ -2,8 +2,8 @@ use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
 
-use tree_vm::ext::TreeBuilder;
-use tree_vm::ext::Vocab;
+use tree_vm::Tree;
+use tree_vm::Vocabulary;
 
 static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
@@ -12,11 +12,11 @@ static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("a valid pattern")
 });
 
-pub fn parse(source: &str, lang: Vocab<'_>, label: &str) -> TreeBuilder {
+pub fn parse(source: &str, lang: &Vocabulary, label: &str) -> Tree {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = lang.kind("graphql_document");
-    let mut tree = TreeBuilder::new(
+    let mut tree = Tree::new(
         1,
         node(document, lang.sym(label), 0, source.len()),
         label,

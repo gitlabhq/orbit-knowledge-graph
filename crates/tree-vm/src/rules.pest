@@ -1,0 +1,46 @@
+WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
+word    = _{ ASCII_ALPHANUMERIC | "_" }
+name    = @{ word+ }
+path    = @{ name ~ ("." ~ name)* }
+kind    = @{ (word | "." | "*")+ }
+string  = @{ "\"" ~ (!"\"" ~ ANY)* ~ "\"" }
+regex   = @{ "/" ~ ("\\/" | !"/" ~ ANY)* ~ "/" }
+number  = @{ ASCII_DIGIT+ ~ !word }
+literal = @{ ("true" | "false" | "none" | "opaque") ~ !word }
+var     = ${ "$" ~ name }
+data    = ${ "%" ~ path }
+
+term    = { node ~ ("|" ~ node)* }
+node    = { "(" ~ head ~ item* ~ ")" }
+head    = { (any | var | head_kind) ~ ("|" ~ head_kind)* }
+head_kind = _{ string | data | kind }
+item    = { neg? ~ (field | elem) ~ quant? }
+neg     = { "!" }
+quant   = { "?" | "*" }
+field   = { name ~ ":" ~ elem }
+elem    = _{ extend | capture | hole | term | any | tag | text }
+any     = @{ "_" ~ !word }
+extend  = { ext_open ~ item* ~ "}" }
+ext_open = ${ "$" ~ name ~ "{" }
+capture = { var ~ (":" ~ (neg_term | term))? ~ rekind? }
+neg_term = { "!" ~ term }
+hole    = { "{" ~ expr ~ "}" ~ rekind? }
+rekind  = { "->" ~ kind }
+tag     = { tag_key ~ ("=" ~ (literal | string | number | var | hole | splice))? }
+tag_key = ${ "#" ~ name }
+splice  = ${ "@" ~ (var | hole) }
+text    = { string | regex | data | splice }
+
+expr    = { pipe ~ ("or" ~ !word ~ pipe)* }
+pipe    = { atom ~ ("|" ~ call)* }
+atom    = _{ lambda | &(path ~ "(") ~ call | term | var | data | string | number | literal | path }
+call    = ${ path ~ args? }
+args    = !{ "(" ~ (arg ~ ("," ~ arg)*)? ~ ")" }
+arg     = _{ named | expr }
+named   = { name ~ ":" ~ expr }
+lambda  = { var ~ "=>" ~ expr }
+
+pattern = { SOI ~ (item ~ ("|" ~ item)*) ~ EOI }
+value   = { SOI ~ expr ~ EOI }
+sig     = { SOI ~ override_kw? ~ name ~ ("(" ~ (var ~ ("," ~ var)*)? ~ ")")? ~ EOI }
+override_kw = @{ "override" ~ !word }

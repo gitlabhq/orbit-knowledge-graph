@@ -4,7 +4,7 @@ pub use repository::{Options, WORKER_STACK_BYTES, repository};
 pub use tree_vm::Report;
 
 use orbit_utils::vfs::{Decision, File, Vfs};
-use tree_vm::ext::{Content, Input};
+use tree_vm::{Content, Input};
 use tree_vm::{Engine, Fingerprint, Meter, Session};
 
 use crate::error::Error;
