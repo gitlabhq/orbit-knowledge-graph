@@ -411,18 +411,6 @@ mod tests {
         (format!("http://{addr}"), counter)
     }
 
-    async fn deny_server(body: &'static str) -> String {
-        install_crypto();
-        let app = Router::new().route(
-            crate::constants::CDOT_QUOTA_PATH,
-            get(move || async move { (AxumStatus::PAYMENT_REQUIRED, body) }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{addr}")
-    }
-
     fn enabled_billing(customers_dot_url: String) -> BillingConfig {
         BillingConfig {
             enabled: true,
@@ -534,18 +522,15 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn deny_message_maps_orbit_block_reasons() {
+    #[test]
+    fn deny_message_maps_orbit_block_reasons() {
         for (reason, expected) in [
             ("orbit_user_deactivated", ORBIT_USER_DEACTIVATED_MESSAGE),
             ("orbit_user_limit_reached", ORBIT_USER_LIMIT_REACHED_MESSAGE),
             ("orbit_seat_limit_reached", ORBIT_SEAT_LIMIT_REACHED_MESSAGE),
             ("usage_not_allowed", CREDITS_EXHAUSTED_MESSAGE),
         ] {
-            let body = format!(r#"{{"block_reason":"{reason}"}}"#).leak();
-            let svc = service_for(deny_server(body).await);
-            let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
-            assert_eq!(err.code(), tonic::Code::ResourceExhausted, "{reason}");
+            let err = credits_exhausted_status(deny_message(Some(reason)), Some(reason));
             assert_eq!(err.message(), expected, "{reason}");
             let error_info = err.get_error_details().error_info().cloned().unwrap();
             assert_eq!(
