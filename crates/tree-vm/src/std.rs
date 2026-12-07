@@ -21,6 +21,7 @@ impl Module for Std {
             ("find", find),
             ("group", group),
             ("count", count),
+            ("only", only),
             ("min_by", min_by),
             ("max_by", max_by),
             ("reach", reach),
@@ -60,28 +61,25 @@ fn term_arg(c: &Call, i: usize) -> Option<&Elem> {
 }
 
 fn filter(cx: &mut Cx<'_>, c: &Call, env: &Env, keep: bool) -> Vals {
-    let a = live(&cx.arg(c, 0, env));
-    if let Some(t) = term_arg(c, 1) {
-        let t = t.clone();
-        return a
-            .into_iter()
-            .filter(|v| match v {
-                Val::Node(l) => {
-                    let mut e = env.clone();
-                    cx.matches(&t, *l, &mut e) == keep
-                }
-                _ => !keep,
-            })
-            .collect();
+    let mut a = dedup(live(&cx.arg(c, 0, env)));
+    for i in 1..c.args.len() {
+        if a.is_empty() {
+            break;
+        }
+        a = match term_arg(c, i).cloned() {
+            Some(t) => a
+                .into_iter()
+                .filter(
+                    |v| matches!(v, Val::Node(l) if cx.matches(&t, *l, &mut env.clone()) == keep),
+                )
+                .collect(),
+            None => {
+                let b = cx.arg(c, i, env);
+                a.into_iter().filter(|v| b.contains(v) == keep).collect()
+            }
+        };
     }
-    let b = cx.arg(c, 1, env);
-    let bt: Vec<String> = b.iter().map(|x| cx.text(*x)).collect();
-    a.into_iter()
-        .filter(|v| {
-            let hit = b.contains(v) || (!matches!(v, Val::Node(_)) && bt.contains(&cx.text(*v)));
-            hit == keep
-        })
-        .collect()
+    a
 }
 
 fn intersect(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
@@ -116,83 +114,81 @@ fn find(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 }
 
 fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    let set = live(&cx.arg(c, 0, env));
-    if c.args.len() < 2 {
-        return set;
-    }
     let mut groups: Vec<(String, Vals)> = Vec::new();
-    for v in set {
-        let k = cx.apply(c, 1, env, v.one());
-        let key = k
-            .iter()
-            .map(|x| cx.text(*x))
-            .collect::<Vec<_>>()
-            .join("\u{0}");
-        match groups.iter_mut().find(|g| g.0 == key) {
-            Some(g) => g.1.push(v),
-            None => groups.push((key, v.one())),
+    for v in live(&cx.arg(c, 0, env)) {
+        for k in cx.apply(c, 1, env, v.one()) {
+            let key = cx.text(k);
+            if key.is_empty() {
+                continue;
+            }
+            match groups.iter_mut().find(|g| g.0 == key) {
+                Some(g) if !g.1.contains(&v) => g.1.push(v),
+                Some(_) => {}
+                None => groups.push((key, v.one())),
+            }
         }
     }
+    let reduce = match c.args.get(2) {
+        Some(Expr::Call(m)) => Some((m.f, m.args.clone())),
+        Some(Expr::Lit(v)) => v.first().map(|x| (intern(&cx.text(*x)), Vec::new())),
+        _ => None,
+    };
     let mut out = Vals::new();
     for (_, g) in groups {
-        match c.args.get(2) {
-            Some(Expr::Lit(_)) => {
-                if g.len() == 1 {
-                    out.extend(g);
-                }
+        match &reduce {
+            Some((f, args)) => {
+                let call = Call {
+                    f: *f,
+                    args: std::iter::once(Expr::Lit(g))
+                        .chain(args.iter().cloned())
+                        .collect(),
+                    named: Vec::new(),
+                };
+                out.extend(cx.eval(&Expr::Call(call.into()), env));
             }
-            Some(Expr::Call(m)) => {
-                let max = m.f == intern("max_by");
-                let Some(f) = m.args.first() else { continue };
-                out.extend(pick(cx, g, f, env, max));
-            }
-            _ => out.push(g[0]),
+            None => out.extend(g),
         }
     }
-    out
+    dedup(out)
+}
+
+fn only(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    let v = dedup(live(&cx.arg(c, 0, env)));
+    if v.len() == 1 { v } else { Vals::new() }
 }
 
 fn count(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     Val::Int(live(&cx.arg(c, 0, env)).len() as i64).one()
 }
 
-fn best(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
-    let set = live(&cx.arg(c, 0, env));
-    match c.args.get(1) {
-        Some(f) => pick(cx, set, &f.clone(), env, max),
-        None => Vals::new(),
-    }
-}
-
-fn pick(cx: &mut Cx<'_>, set: Vals, f: &Expr, env: &Env, max: bool) -> Vals {
-    let mut best: Option<(String, i64, Val)> = None;
-    for v in set {
-        let k = cx.apply_expr(f, env, v.one());
-        let Some(k) = k.first().copied() else {
-            continue;
-        };
-        let t = cx.text(k);
-        let n = t.parse::<i64>().unwrap_or(0);
-        let better = match &best {
+fn pick(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
+    let mut best: Option<(Option<Val>, Val)> = None;
+    for v in live(&cx.arg(c, 0, env)) {
+        let k = cx.apply(c, 1, env, v.one()).first().copied();
+        let better = match best {
             None => true,
-            Some((bt, bn, _)) => {
-                let ord = n.cmp(bn).then(t.cmp(bt));
-                if max { ord.is_gt() } else { ord.is_lt() }
+            Some((b, _)) => {
+                let o = match (k, b) {
+                    (Some(Val::Int(x)), Some(Val::Int(y))) => x.cmp(&y),
+                    (Some(x), Some(y)) => cx.text(x).cmp(&cx.text(y)),
+                    (x, y) => y.is_some().cmp(&x.is_some()),
+                };
+                if max { o.is_gt() } else { o.is_lt() }
             }
         };
         if better {
-            best = Some((t, n, v));
+            best = Some((k, v));
         }
     }
-    best.map(|b| b.2.one()).unwrap_or_default()
+    best.map(|b| b.1.one()).unwrap_or_default()
 }
 
 fn min_by(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    best(cx, c, env, false)
+    pick(cx, c, env, false)
 }
 
 fn max_by(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    best(cx, c, env, true)
+    pick(cx, c, env, true)
 }
 
 fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
