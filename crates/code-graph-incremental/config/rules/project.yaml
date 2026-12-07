@@ -13,6 +13,3 @@ stages:
     - stage: source_roots
       rewrite:
         - '(__dir %source_roots $$$REST)': '(__dir @$ROOT (__source_root) $$$REST)'
-    - stage: lookup
-      rewrite:
-        - '(__root $ROOT:(__dir !(__package) !(__source_root)))': '+ (__source_root)'

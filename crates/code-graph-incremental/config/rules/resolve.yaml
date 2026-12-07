@@ -39,9 +39,9 @@ define:
       '_ when path | text(match, "(^|/)[*]$")': >-
         source_of(reach(project, '(__file)' by rooted_keys($ROOT) | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")))
       '_': >-
-        first(source_of(group(reach(project, '(__file)' by rooted_keys($ROOT) | stem, key: path), ex => "k", min_by(ey => attr(ey, start_byte)))),
-        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path), ex => "k", min_by(ey => attr(ey, start_byte)))),
-        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT) | collapse_index(%index_files), key: path), ex => "k", min_by(ey => attr(ey, start_byte)))))
+        first(source_of(group(reach(project, '(__file)' by rooted_keys($ROOT) | stem, key: path), ex => "k", only)),
+        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path), ex => "k", only)),
+        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT) | collapse_index(%index_files), key: path), ex => "k", only)))
   rooted_keys(ROOT): 'parent($ROOT) | dir_prefixes | joined($ROOT)'
   dir_prefixes(ROOT):
     '$P:(_ $ROOT:(_ (__source_root)))': 'union("", $P | dir_prefixes | joined($ROOT))'

@@ -7,7 +7,7 @@ module:
 
 data:
   fqn_separator: '::'
-  source_roots: { extend: true, items: [lib] }
+  source_roots: { extend: true, items: [lib, spec] }
   stdlib: [kernel, pp, abbrev, base64, benchmark, bigdecimal, bundler, cgi, csv, date, delegate, digest,
     drb, erb, etc, fcntl, fiddle, fileutils, find, forwardable, getoptlong, io, ipaddr, irb, json, logger,
     monitor, mutex_m, net, nkf, objspace, observer, open-uri, open3, openssl, optparse, ostruct, pathname,

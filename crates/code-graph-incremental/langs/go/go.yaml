@@ -12,6 +12,7 @@ data:
     sync, syscall, testing, text, time, unicode, unique, unsafe, weak]
   parse_files:
   - [go.mod, raw, '(?m)^(module)\s+(\S+)']
+  - [modules.txt, raw, '(?m)^#\s+(\S+)\s+(\S+)']
   params: [parameter_declaration, variadic_parameter_declaration]
   type_specs: [type_spec, type_alias]
 
@@ -95,6 +96,7 @@ stages:
       before: source_roots
       rewrite:
         - '(__file "go.mod" (__field "module" $V:__str))': '(__file "go.mod" (__alias @$V | text(regex, "$", "/*") (__str @$ROOT | tree_path | text(regex, "go\.mod$", "*"))))'
+        - '(__file "modules.txt") when $ROOT | tree_path | text(match, "(^|/)vendor/modules[.]txt$")': '(__file "modules.txt" (__alias "*" (__str @$ROOT | tree_path | text(regex, "modules\.txt$", "*"))))'
 
   display:
     - stage: fqn
