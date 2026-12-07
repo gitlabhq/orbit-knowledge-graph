@@ -473,60 +473,83 @@ pub fn walk(
         }
     }
     for (pi, phase) in plan.phases.iter().enumerate() {
-        let mut seen: Vec<Option<Reads>> = vec![None; store.files.len()];
-        let mut chunks = vec![Vec::new(); seen.len()];
-        let mut wrote: Vec<Vec<_>> = vec![Vec::new(); seen.len()];
-        while let Some(f) = (0..seen.len()).find(|&f| {
-            phase.walks.contains(&store.files[f].set)
-                && seen[f]
-                    .as_ref()
-                    .is_none_or(|r| r.iter().any(|(b, v)| store.version(*b) != *v))
-        }) {
-            meter.spend()?;
-            let host = store.files[f].scope as usize;
-            let mut reads = Reads::default();
-            chunks[f].clear();
-            let old = std::mem::take(&mut wrote[f]);
-            let mut regions = vec![(NONE, host, None)];
-            let mut i = 0;
-            while let Some(&(start, scope, outer)) = regions.get(i) {
-                let own = plan.passes[scope][pi].iter().filter(|p| !p.mounted);
-                let hosted = outer
-                    .map(|o: usize| plan.passes[o][pi].iter().filter(|p| p.mounted))
-                    .into_iter()
-                    .flatten();
-                for pass in hosted.chain(own) {
-                    while run_pass(
-                        plan,
-                        store,
-                        (&mut chunks[f], &mut wrote[f]),
-                        mount,
-                        (f as u32, start, scope),
-                        pass,
-                        phase.children_first,
-                        &mut reads,
-                    ) && pass.repeat
-                    {}
-                }
-                if i == 0 {
-                    let mounts = &store.files[f].tree.mounts;
-                    regions.extend(mounts.iter().map(|&(m, s)| (m, s as usize, Some(host))));
-                }
-                i += 1;
+        let n = store.files.len();
+        let mut seen: Vec<Option<Reads>> = vec![None; n];
+        let mut chunks = vec![Vec::new(); n];
+        let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
+        loop {
+            let stale: Vec<usize> = (0..n)
+                .filter(|&f| {
+                    phase.walks.contains(&store.files[f].set)
+                        && seen[f]
+                            .as_ref()
+                            .is_none_or(|r| r.iter().any(|(b, v)| store.version(*b) != *v))
+                })
+                .collect();
+            if stale.is_empty() {
+                break;
             }
-            let new: FxHashSet<_> = wrote[f].iter().copied().collect();
-            let old: FxHashSet<_> = old.into_iter().collect();
-            for w in new.difference(&old) {
-                *store.owners.entry(*w).or_default() += 1;
+            let mut changes = Vec::new();
+            for f in stale {
+                meter.spend()?;
+                let host = store.files[f].scope as usize;
+                let mut reads = Reads::default();
+                chunks[f].clear();
+                let old = std::mem::take(&mut wrote[f]);
+                let mut regions = vec![(NONE, host, None)];
+                let mut i = 0;
+                while let Some(&(start, scope, outer)) = regions.get(i) {
+                    let own = plan.passes[scope][pi].iter().filter(|p| !p.mounted);
+                    let hosted = outer
+                        .map(|o: usize| plan.passes[o][pi].iter().filter(|p| p.mounted))
+                        .into_iter()
+                        .flatten();
+                    for pass in hosted.chain(own) {
+                        while run_pass(
+                            plan,
+                            store,
+                            (&mut chunks[f], &mut wrote[f]),
+                            mount,
+                            (f as u32, start, scope),
+                            pass,
+                            phase.children_first,
+                            &mut reads,
+                        ) && pass.repeat
+                        {}
+                    }
+                    if i == 0 {
+                        let mounts = &store.files[f].tree.mounts;
+                        regions.extend(mounts.iter().map(|&(m, s)| (m, s as usize, Some(host))));
+                    }
+                    i += 1;
+                }
+                let new: FxHashSet<_> = wrote[f].iter().copied().collect();
+                let had: FxHashSet<_> = old.iter().copied().collect();
+                changes.extend(
+                    wrote[f]
+                        .iter()
+                        .filter(|w| !had.contains(w))
+                        .map(|&w| (w, true)),
+                );
+                changes.extend(
+                    old.into_iter()
+                        .filter(|w| !new.contains(w))
+                        .map(|w| (w, false)),
+                );
+                seen[f] = Some(reads);
             }
-            for &(k, from, e) in old.difference(&new) {
+            for ((k, from, e), add) in changes {
                 let n = store.owners.entry((k, from, e)).or_default();
-                *n = n.saturating_sub(1);
-                if *n == 0 {
-                    store.unlink(k, from, e);
+                if add {
+                    *n += 1;
+                    store.link(k, from, e);
+                } else {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        store.unlink(k, from, e);
+                    }
                 }
             }
-            seen[f] = Some(reads);
         }
         out.extend(chunks.concat());
     }

@@ -115,7 +115,6 @@ impl Cx<'_> {
             site,
             resolution,
         };
-        self.store.link(kind, from, e);
         self.wrote.push((kind, from, e));
     }
     pub fn apply_staged(&mut self) {
@@ -261,9 +260,6 @@ impl Cx<'_> {
         let key = Key::Call(f, key);
         if let Some(row) = self.store.row(&key).cloned() {
             self.merge(&row.reads);
-            for &(k, from, edge) in &row.wrote {
-                self.store.link(k, from, edge);
-            }
             self.wrote.extend(row.wrote);
             self.out.extend(row.out);
             return row.vals;
