@@ -151,6 +151,13 @@ where
                     let holder = input.entity_of(&node)?;
                     model.entity_table(holder)?;
                     let type_filter = match foreign_key.type_filter {
+                        Some(_)
+                            if nodes
+                                .get(&node)
+                                .is_none_or(|holder| endpoint_selectivity(holder) == 0) =>
+                        {
+                            return None;
+                        }
                         Some(filter) => Some(type_filter(model, holder, &node, filter)?),
                         None => None,
                     };
@@ -262,20 +269,6 @@ pub(super) fn linearize_relations(
         reached.insert(relations[index].to_node.clone());
     }
     Ok(())
-}
-
-pub(super) fn route_typed_keys(relations: &mut [EdgeRelation], nodes: &HashMap<String, NodePlan>) {
-    for relation in relations {
-        let parent_driven = relation.fk.as_ref().is_some_and(|key| {
-            key.type_filter.is_some()
-                && !nodes
-                    .get(&key.node)
-                    .is_some_and(|holder| endpoint_selectivity(holder) > 0)
-        });
-        if parent_driven {
-            relation.fk = None;
-        }
-    }
 }
 
 fn endpoint_selectivity(node: &NodePlan) -> u8 {

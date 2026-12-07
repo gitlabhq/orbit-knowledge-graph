@@ -2976,7 +2976,7 @@ properties:
     }
 
     #[test]
-    fn fk_type_loaded_from_edge_yaml() {
+    fn fk_type_derived_from_holder_pipeline() {
         let ontology = Ontology::load_embedded().expect("should load");
         let has_note = |source: &str| {
             ontology

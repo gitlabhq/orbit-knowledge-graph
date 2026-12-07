@@ -3,8 +3,9 @@ migrations:
 - version: 139
   scope: none
   note: >-
-    HAS_NOTE variants declare fk_type on noteable_type so the planner can route
-    child-driven hops through note keys; no table changes.
+    HAS_NOTE variants declare fk_column noteable_id; the loader derives the
+    noteable_type filter from the Note pipeline so the planner can route child-driven hops
+    through note keys; no table changes.
 - version: 138
   scope: sdlc
   entities:

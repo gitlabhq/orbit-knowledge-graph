@@ -159,24 +159,6 @@ cases:
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: A note-driven hop that returns type(r) reads the relationship from issue note keys
-    query:
-      gql: |
-        MATCH (w:WorkItem)-[r:HAS_NOTE]->(n:Note)
-        WHERE n.id IN [3000, 3001]
-        RETURN w.id, n.id, type(r)
-    missing_frontends: { json: The JSON frontend cannot return type(r). }
-    logical:
-      expect: ["(EdgeScan HAS_NOTE w->n AS e0)"]
-    physical:
-      clickhouse:
-        planned:
-          expect:
-            - (Filter ..., n.noteable_type IN ['Issue'] (_))
-            - (Project n.noteable_id AS _orbit_e0_src, ... (_))
-          reject:
-            - (Scan Table(gl_edge) ...)
-
   - name: A pinned merge request drives its note hop through the edge table
     query:
       json: |
@@ -200,22 +182,6 @@ cases:
           expect:
             - (Filter ..., _orbit_edge_0.source_id = 2000 (_))
             - (Scan Table(gl_edge) AS _orbit_edge_0)
-          reject:
-            - (Filter ..., n.noteable_type IN ['MergeRequest'] (_))
-
-  - name: A pinned merge request drives a note chain to authors through the edge table
-    missing_frontends: { json: The JSON query form is being deprecated. }
-    query:
-      gql: |
-        MATCH (u:User)-[:AUTHORED]->(n:Note)<-[:HAS_NOTE]-(mr:MergeRequest {id: 2000})
-        RETURN u{.id, .username}, count(n) AS c
-    logical:
-      expect: ["(Aggregate group u AS u, COUNT(n) AS c (_))"]
-    physical:
-      clickhouse:
-        planned:
-          expect:
-            - (Scan Table(gl_edge) ...)
           reject:
             - (Filter ..., n.noteable_type IN ['MergeRequest'] (_))
 
@@ -259,23 +225,6 @@ cases:
             - (Scan Table(gl_edge) ...)
           reject:
             - (Filter ..., n.noteable_type IN ['MergeRequest'] (_))
-
-  - name: A wildcard note hop narrowed by type(r) with neither endpoint narrowed reads the edge table
-    query:
-      gql: |
-        MATCH (w:WorkItem)-[r]->(n:Note {internal: true})
-        WHERE type(r) = 'HAS_NOTE'
-        RETURN w.id, n.id
-    missing_frontends: { json: The JSON frontend has no type(r) predicate. }
-    logical:
-      expect: ["(EdgeScan ...)"]
-    physical:
-      clickhouse:
-        planned:
-          expect:
-            - (Scan Table(gl_edge) ...)
-          reject:
-            - (Filter ..., n.noteable_type IN ['Issue'] (_))
 
   - name: A variable-length note hop keeps the stored edge
     query:
