@@ -111,7 +111,7 @@ async fn a_run_longer_than_the_ack_wait_is_delivered_once() {
         .expect("the submit reaches NATS");
     let serving = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.serve().await }
+        async move { engine.serve(std::future::pending()).await }
     });
     wait_until_finished(&steps).await;
     serving.abort();

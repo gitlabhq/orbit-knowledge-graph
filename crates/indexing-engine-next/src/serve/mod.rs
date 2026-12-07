@@ -10,13 +10,13 @@ pub use submit::SubmitTask;
 pub(crate) use triggers::list_event_sources;
 
 use std::collections::HashMap;
-use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use parking_lot::Mutex;
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinError, JoinSet};
 
 use crate::backend::Backend;
@@ -43,27 +43,44 @@ struct Runner {
 }
 
 impl Engine {
-    pub async fn serve(&self) -> anyhow::Result<()> {
+    pub async fn serve(&self, shutdown: impl Future<Output = ()> + Send) -> anyhow::Result<()> {
         let queue = Arc::clone(&self.backend.queue);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let serving = self.serve_until_stopped(stop_rx);
+        tokio::pin!(serving);
+        tokio::pin!(shutdown);
+        let closed = queue.wait_until_closed();
+        tokio::pin!(closed);
+
         tokio::select! {
-            never = self.serve_until_stopped() => match never {},
-            closed = queue.wait_until_closed() => Err(closed),
+            () = &mut serving => Ok(()),
+            error = &mut closed => Err(error),
+            () = &mut shutdown => {
+                let _ = stop_tx.send(true);
+                tokio::select! {
+                    () = &mut serving => Ok(()),
+                    error = &mut closed => Err(error),
+                }
+            }
         }
     }
 
-    async fn serve_until_stopped(&self) -> Infallible {
-        let lanes = serve_lanes(self);
+    async fn serve_until_stopped(&self, stop: watch::Receiver<bool>) {
+        let mut stopped = stop.clone();
+        let lanes = serve_lanes(self, stop.clone());
         let triggers = async {
             if self.config.planner {
-                tokio::join!(self.serve_triggers(), self.serve_reconcilers());
+                tokio::join!(
+                    self.serve_triggers(stop.clone()),
+                    self.serve_reconcilers(stop.clone())
+                );
             }
         };
-        tokio::join!(lanes, triggers);
-        std::future::pending().await
+        tokio::join!(lanes, triggers, wait_for_stop(&mut stopped));
     }
 }
 
-async fn serve_lanes(engine: &Engine) {
+async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
     let observer = Arc::clone(&engine.observer);
     let pools = Pools::new(
         engine.registry.list_registered_pools().clone(),
@@ -91,6 +108,7 @@ async fn serve_lanes(engine: &Engine) {
             Arc::clone(&runner),
             lane.clone(),
             Arc::new(config.clone()),
+            stop.clone(),
         ));
     }
     while let Some(joined) = lanes.join_next().await {
@@ -98,15 +116,22 @@ async fn serve_lanes(engine: &Engine) {
     }
 }
 
-async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) {
+async fn serve_lane(
+    runner: Arc<Runner>,
+    lane: LaneId,
+    config: Arc<LaneConfig>,
+    mut stop: watch::Receiver<bool>,
+) {
     let slot_count = usize::try_from(config.slots.get()).unwrap_or(Semaphore::MAX_PERMITS);
     let slots = Arc::new(Semaphore::new(slot_count));
     let mut runs = JoinSet::new();
-    loop {
+
+    while !*stop.borrow() {
         let free = take_free_slots(&slots);
         if free.is_empty() {
             tokio::select! {
                 biased;
+                () = wait_for_stop(&mut stop) => break,
                 Some(joined) = runs.join_next() => resume_if_panicked(joined),
                 _freed = slots.acquire() => {}
             }
@@ -115,7 +140,11 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
 
         let now = runner.backend.clock.now().await;
         if let Some(paused) = runner.find_pause(&lane, now) {
-            runner.backend.clock.sleep(paused).await;
+            tokio::select! {
+                biased;
+                () = wait_for_stop(&mut stop) => break,
+                () = runner.backend.clock.sleep(paused) => {}
+            }
             continue;
         }
 
@@ -128,7 +157,11 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
                     step: LaneStep::PullFailed(Failure::new("pull_failed", error)),
                 };
                 runner.observer.observe(&EngineEvent::Lane(pull_failed));
-                runner.backend.clock.sleep(PULL_RETRY).await;
+                tokio::select! {
+                    biased;
+                    () = wait_for_stop(&mut stop) => break,
+                    () = runner.backend.clock.sleep(PULL_RETRY) => {}
+                }
                 continue;
             }
         };
@@ -136,6 +169,7 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
         if deliveries.is_empty() {
             tokio::select! {
                 biased;
+                () = wait_for_stop(&mut stop) => break,
                 Some(joined) = runs.join_next() => resume_if_panicked(joined),
                 () = runner.backend.queue.wait_for_ready(&lane) => {}
             }
@@ -149,6 +183,14 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
             runs.spawn(run);
         }
     }
+
+    while let Some(joined) = runs.join_next().await {
+        resume_if_panicked(joined);
+    }
+}
+
+pub(super) async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
 }
 
 fn take_free_slots(slots: &Arc<Semaphore>) -> Vec<OwnedSemaphorePermit> {

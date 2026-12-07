@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio::sync::watch;
+
+use super::wait_for_stop;
 use crate::builder::{Engine, ErasedPlanner, Registry};
 use crate::config::EngineConfig;
 use crate::event::{Failure, TriggerStep};
@@ -42,11 +45,15 @@ pub(crate) fn list_timer_sources(registry: &Registry, config: &EngineConfig) -> 
 }
 
 impl Engine {
-    pub(super) async fn serve_timer(&self, source: &TimerSource) {
-        loop {
+    pub(super) async fn serve_timer(&self, source: &TimerSource, mut stop: watch::Receiver<bool>) {
+        while !*stop.borrow() {
             let now = self.backend.clock.now().await;
             let (tick_at_millis, wait) = find_next_tick(now, source.every);
-            self.backend.clock.sleep(wait).await;
+            tokio::select! {
+                biased;
+                () = wait_for_stop(&mut stop) => break,
+                () = self.backend.clock.sleep(wait) => {}
+            }
             match self.claim_tick(&source.key, tick_at_millis).await {
                 Ok(true) => self.fire_timer(source).await,
                 Ok(false) => {}

@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use tokio::sync::watch;
 
 use crate::builder::{Engine, ReconcilerEntry};
 use crate::event::{EngineEvent, Failure, ReconcileEvent, ReconcileStep};
@@ -12,13 +13,14 @@ use crate::reconciler::{ReconcileContext, ReconcileHost, TICK_LIMIT};
 use crate::trigger::{Fired, TimerKey};
 
 use super::timers::{find_current_tick, find_next_tick};
+use super::wait_for_stop;
 
 impl Engine {
-    pub(super) async fn serve_reconcilers(&self) {
+    pub(super) async fn serve_reconcilers(&self, stop: watch::Receiver<bool>) {
         let loops = self
             .registry
             .list_reconcilers()
-            .map(|entry| self.serve_reconciler(entry));
+            .map(|entry| self.serve_reconciler(entry, stop.clone()));
         futures::future::join_all(loops).await;
     }
 
@@ -31,14 +33,18 @@ impl Engine {
             .map_err(|error| anyhow!("{error}"))
     }
 
-    async fn serve_reconciler(&self, entry: &ReconcilerEntry) {
+    async fn serve_reconciler(&self, entry: &ReconcilerEntry, mut stop: watch::Receiver<bool>) {
         let key = TimerKey::Reconciler {
             reconciler: entry.name.to_owned(),
         };
         let started = self.backend.clock.now().await;
         let (mut tick_at_millis, mut wait) = find_start_tick(started, entry.every);
-        loop {
-            self.backend.clock.sleep(wait).await;
+        while !*stop.borrow() {
+            tokio::select! {
+                biased;
+                () = wait_for_stop(&mut stop) => break,
+                () = self.backend.clock.sleep(wait) => {}
+            }
             match self.claim_tick(&key, tick_at_millis).await {
                 Ok(true) => self.reconcile_once(entry).await,
                 Ok(false) => {}

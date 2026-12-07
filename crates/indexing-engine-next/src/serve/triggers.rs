@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::watch;
+
 use crate::builder::{Engine, ErasedPlanner, Registry};
 use crate::event::{EngineEvent, Failure, TriggerEvent, TriggerStep};
 use crate::lane::Lane;
@@ -9,6 +11,7 @@ use crate::planner::PlanError;
 use crate::stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
 
 use super::timers::list_timer_sources;
+use super::wait_for_stop;
 use crate::trigger::{EventBatch, Fired};
 
 const PULL_RETRY: Duration = Duration::from_secs(1);
@@ -37,31 +40,47 @@ pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
 }
 
 impl Engine {
-    pub(crate) async fn serve_triggers(&self) {
+    pub(crate) async fn serve_triggers(&self, stop: watch::Receiver<bool>) {
         let events = list_event_sources(&self.registry);
         let timers = list_timer_sources(&self.registry, &self.config);
         let event_loops = match &self.backend.events {
             Some(stream) => events
                 .iter()
-                .map(|source| self.serve_event_source(stream.as_ref(), source))
+                .map(|source| self.serve_event_source(stream.as_ref(), source, stop.clone()))
                 .collect(),
             None => Vec::new(),
         };
-        let timer_loops = timers.iter().map(|source| self.serve_timer(source));
+        let timer_loops = timers
+            .iter()
+            .map(|source| self.serve_timer(source, stop.clone()));
         tokio::join!(
             futures::future::join_all(event_loops),
             futures::future::join_all(timer_loops)
         );
     }
 
-    async fn serve_event_source(&self, stream: &dyn EventStream, source: &EventSource) {
-        loop {
-            match stream.pull(&source.consumer).await {
+    async fn serve_event_source(
+        &self,
+        stream: &dyn EventStream,
+        source: &EventSource,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        while !*stop.borrow() {
+            let pulled = tokio::select! {
+                biased;
+                () = wait_for_stop(&mut stop) => break,
+                pulled = stream.pull(&source.consumer) => pulled,
+            };
+            match pulled {
                 Ok(delivery) => self.plan_and_settle(source, delivery).await,
                 Err(error) => {
                     let failed = TriggerStep::PullFailed(Failure::new("pull_failed", error));
                     self.observe_trigger(source.planner_name, failed).await;
-                    self.backend.clock.sleep(PULL_RETRY).await;
+                    tokio::select! {
+                        biased;
+                        () = wait_for_stop(&mut stop) => break,
+                        () = self.backend.clock.sleep(PULL_RETRY) => {}
+                    }
                 }
             }
         }

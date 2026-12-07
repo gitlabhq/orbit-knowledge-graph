@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::sync::watch;
 
 use crate::backend::Backend;
 use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
@@ -49,6 +50,13 @@ struct KitPod {
     backend: Backend,
     memory: MemoryBackend,
     timeline: Arc<Timeline>,
+    stop: watch::Sender<bool>,
+}
+
+impl Drop for KitPod {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+    }
 }
 
 impl Testkit {
@@ -73,8 +81,15 @@ impl Testkit {
             Ok(engine) => engine,
             Err(error) => panic!("the testkit engine failed to build: {error}"),
         };
+        let (stop, mut stopped) = watch::channel(false);
         let serving = engine.clone();
-        tokio::spawn(async move { serving.serve().await });
+        tokio::spawn(async move {
+            serving
+                .serve(async move {
+                    let _ = stopped.wait_for(|done| *done).await;
+                })
+                .await
+        });
 
         let pod = KitPod {
             consumers: list_event_sources(&engine.registry)
@@ -85,6 +100,7 @@ impl Testkit {
             backend,
             memory,
             timeline,
+            stop,
         };
         Self { pod: Arc::new(pod) }
     }

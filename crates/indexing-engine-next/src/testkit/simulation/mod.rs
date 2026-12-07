@@ -253,7 +253,7 @@ impl Cluster {
             EngineConfig::default().with_lane(lane, LaneConfig::new(NonZeroU32::MIN, LANE_TIMEOUT));
         let engine = build_engine(&self.world, actor, process, config, &self.observers, holder);
         tokio::spawn(async move {
-            if let Err(error) = engine.serve().await {
+            if let Err(error) = engine.serve(std::future::pending()).await {
                 panic!("the simulated task queue never closes, yet it did: {error:#}");
             }
         })
