@@ -188,5 +188,6 @@ rm -rf scripts/linting .gitlab/ci/linting.yml
 #   - the `- local: .gitlab/ci/linting.yml` line in .gitlab-ci.yml
 #   - the `comments`, `prose`, and `yaml-suites` pre-commit jobs in lefthook.yml
 #   - the `lint:comments*`, `lint:prose*`, and `lint:yaml*` tasks in mise.toml
+#   - the `scripts/linting/*` entries in sgconfig.yml (ast-grep fails on a missing rule dir)
 #   - the `prettier` dev dependency and `.prettierrc.yaml`
 ```
