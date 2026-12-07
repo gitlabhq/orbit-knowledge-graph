@@ -62,6 +62,19 @@ cases:
         - { a_name: compile, callees: 2, files: 1 }
         - { a_name: helper, callees: 1, files: 1 }
 
+  - name: filtered_measures_per_caller
+    description: Per caller, sum, average, minimum, and maximum of callee start lines under the relationship filter
+    query:
+      json: |
+        {"query_type":"aggregation","nodes":[{"id":"a","entity":"Definition","node_ids":[12000,12001]},{"id":"b","entity":"Definition"}],"relationships":[{"type":"CALLS","from":"a","to":"b"}],"group_by":["a.name"],"aggregations":[{"sum":"b.start_line","as":"total"},{"avg":"b.start_line","as":"mean"},{"min":"b.start_line","as":"low"},{"max":"b.start_line","as":"high"}],"aggregation_sort":"a_name"}
+      gql: |
+        MATCH (a:Definition)-[:CALLS]->(b:Definition) WHERE a.id IN [12000, 12001] RETURN a.name, sum(b.start_line) AS total, avg(b.start_line) AS mean, min(b.start_line) AS low, max(b.start_line) AS high ORDER BY a.name
+    expect:
+      row_count: 2
+      row_values:
+        - { a_name: compile, total: 54, mean: 27.0, low: 22, high: 32 }
+        - { a_name: helper, total: 40, mean: 40.0, low: 40, high: 40 }
+
   - name: counts_skip_null
     description: Counting a property skips the null row, and sum and distinct count ignore it
     config:

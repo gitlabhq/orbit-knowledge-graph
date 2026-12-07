@@ -22,7 +22,7 @@ cases:
       gql: |
         MATCH (wi:WorkItem {id: 4000}) WHERE 'private-query-literal' = 'private-query-literal' RETURN wi.id
     expect:
-      compile_error: schema
+      compile_error: parse
 
   - name: negated_ids_need_anchor
     description: Negated ID bounds do not become a selective positive anchor
@@ -65,7 +65,7 @@ cases:
       gql: |
         MATCH (wi:WorkItem {id: 4000}) WHERE NOT ('private-query-literal' = 'x' AND wi.weight = 1) RETURN wi.id
     expect:
-      compile_error: schema
+      compile_error: parse
 
   - name: not_group_neighbors_rejected
     description: Neighbors queries reject NOT over a grouped condition
@@ -111,7 +111,7 @@ cases:
       gql: |
         MATCH (wi:WorkItem {id: 4000}) WHERE NOT 'private-query-literal' < wi.title RETURN wi.id
     expect:
-      compile_error: schema
+      compile_error: parse
 
   - name: not_virtual_contains_rejected
     description: NOT cannot wrap a condition on a virtual column

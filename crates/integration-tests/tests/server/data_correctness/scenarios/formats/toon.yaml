@@ -222,3 +222,141 @@ cases:
           value:
             rows:
               - { total: 3 }
+
+  - name: neighbors_list_relationships_by_label
+    description: Neighbors list each relationship group under the center with the neighbors' labels, quoting labels that look like numbers or hold commas, and fall back to the id for a neighbor without a stored row
+    config:
+      redaction:
+        allow:
+          user: [504, 505]
+          group: [500]
+          project: [5502]
+      extra_seed:
+        gl_group:
+          - { id: 500, name: Public Group, visibility_level: public, traversal_path: "1/500/" }
+        gl_user:
+          - { id: 504, username: "1234", name: Numeric Name, state: active, user_type: human }
+          - { id: 505, username: "front, end", name: Comma Name, state: active, user_type: human }
+        gl_edge:
+          - { traversal_path: "1/500/", source_id: 504, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 505, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5502, target_kind: Project, source_tags: [], target_tags: [] }
+    query:
+      gql: |
+        MATCH (g:Group {id: 500})-[r]-(n) RETURN g, n LIMIT 10
+    expect:
+      edges:
+        MEMBER_OF: [[504, 500], [505, 500]]
+        CONTAINS: [[500, 5502]]
+      format:
+        toon:
+          contains:
+            - "query_type: neighbors\nrelationships:\n"
+            - "\n  \"MEMBER_OF <- User\"[2]: \"1234\",\"front, end\"\n"
+            - "\n  \"CONTAINS -> Project\"[1]: 5502\n"
+
+  - name: node_tables_fill_nulls_keep_long_text_and_drop_control_characters
+    description: Node rows fill a null column, keep a 250-character title whole, and drop control characters but keep tabs
+    config:
+      redaction:
+        allow:
+          merge_request: [5002, 5003]
+      extra_seed:
+        gl_merge_request:
+          - { id: 5002, iid: 503, title: { sql: "concat(repeat('t', 250), char(27), '[31m')" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
+          - { id: 5003, iid: 504, title: { sql: "concat('a', char(127), 'b', char(9), 'c')" }, state: merged, merged_at: { sql: "toDateTime64('2024-03-15 12:00:00.000000', 6, 'UTC')" }, source_branch: ctrl, target_branch: main, traversal_path: "1/500/5003/" }
+    query:
+      json: |
+        {"query_type": "traversal",
+         "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [5002, 5003], "columns": ["title", "merged_at"]}],
+         "order_by": "mr.id",
+         "limit": 10}
+    expect:
+      nodes:
+        MergeRequest:
+          order: [5002, 5003]
+          rows:
+            - { id: 5002, title: { repeat: t, count: 250, suffix: "\e[31m" }, merged_at: null }
+            - { id: 5003, title: "a\x7Fb\tc", merged_at: "2024-03-15T12:00:00Z" }
+      format:
+        toon:
+          value:
+            nodes:
+              MergeRequest:
+                - { id: 5002, title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt[31m", merged_at: null }
+                - { id: 5003, title: "ab\tc", merged_at: "2024-03-15T12:00:00Z" }
+
+  - name: edge_tables_list_only_columns_an_edge_carries
+    description: A traversal edge table lists only the columns its edges carry, so a one-hop variable-length edge adds no depth column
+    config:
+      redaction:
+        allow:
+          user: [501]
+          group: [500]
+          project: [5500]
+      extra_seed:
+        gl_project:
+          - { id: 5500, name: Toon Project, full_path: public-group/toon-project, visibility_level: public, traversal_path: "1/500/5500/" }
+        gl_edge:
+          - { traversal_path: "1/500/", source_id: 501, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5500, target_kind: Project, source_tags: ["visibility_level:public"], target_tags: ["visibility_level:public"] }
+    query:
+      gql: |
+        MATCH (u:User {id: 501})-[:MEMBER_OF]->(g:Group)-[:CONTAINS*1..2]->(p:Project) RETURN u, g, p LIMIT 10
+    expect:
+      edges:
+        MEMBER_OF: [[501, 500]]
+        CONTAINS: [[500, 5500]]
+      format:
+        toon:
+          contains:
+            - "edges[2]{from,from_id,type,to,to_id}:\n"
+            - "User,501,MEMBER_OF,Group,500\n"
+            - "Group,500,CONTAINS,Project,5500\n"
+
+  - name: aggregation_rows_keep_long_text_whole
+    description: A 250-character group key stays whole in TOON aggregation rows
+    config:
+      redaction:
+        allow:
+          merge_request: [5002]
+      extra_seed:
+        gl_merge_request:
+          - { id: 5002, iid: 503, title: { sql: "repeat('t', 250)" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
+    query:
+      json: |
+        {"query_type": "aggregation",
+         "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [5002]}],
+         "group_by": ["mr.title"],
+         "aggregations": [{"count": "mr", "as": "n"}],
+         "limit": 10}
+    expect:
+      row_values:
+        - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
+      format:
+        toon:
+          value:
+            rows:
+              - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
+
+  - name: ids_beyond_two_to_the_53_keep_full_precision
+    description: A node id above 2^53 survives every format without rounding
+    config:
+      redaction:
+        allow:
+          user: [9007199254740993]
+      extra_seed:
+        gl_user:
+          - { id: 9007199254740993, username: big, name: Big Id, state: active, user_type: human }
+    query:
+      json: |
+        {"query_type": "traversal", "nodes": [{"id": "u", "entity": "User", "node_ids": [9007199254740993], "columns": ["username"]}], "limit": 10}
+    expect:
+      nodes:
+        User: { ids: [9007199254740993] }
+      format:
+        toon:
+          value:
+            nodes:
+              User:
+                - { id: 9007199254740993, username: big }

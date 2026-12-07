@@ -1,0 +1,461 @@
+cases:
+  - name: Selecting User.email needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["email"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.email
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["email", administrator]
+
+  - name: Selecting User.first_name needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["first_name"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.first_name
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["first_name", administrator]
+
+  - name: Selecting User.last_name needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["last_name"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.last_name
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["last_name", administrator]
+
+  - name: Selecting User.preferred_language needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["preferred_language"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.preferred_language
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["preferred_language", administrator]
+
+  - name: Selecting User.private_profile needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["private_profile"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.private_profile
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["private_profile", administrator]
+
+  - name: Selecting User.is_external needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["is_external"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.is_external
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_external", administrator]
+
+  - name: Selecting User.is_admin needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["is_admin"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.is_admin
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_admin", administrator]
+
+  - name: Selecting User.is_auditor needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["is_auditor"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.is_auditor
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_auditor", administrator]
+
+  - name: Selecting User.updated_at needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["updated_at"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.updated_at
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["updated_at", administrator]
+
+  - name: Filtering on User.email needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"email":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.email = 'xyz' RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["email", administrator]
+
+  - name: Filtering on User.first_name needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"first_name":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.first_name = 'xyz' RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["first_name", administrator]
+
+  - name: Filtering on User.last_name needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"last_name":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.last_name = 'xyz' RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["last_name", administrator]
+
+  - name: Filtering on User.preferred_language needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"preferred_language":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.preferred_language = 'xyz' RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["preferred_language", administrator]
+
+  - name: Filtering on User.private_profile needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"private_profile":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.private_profile = true RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["private_profile", administrator]
+
+  - name: Filtering on User.is_external needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"is_external":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.is_external = true RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_external", administrator]
+
+  - name: Filtering on User.is_admin needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"is_admin":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.is_admin = true RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_admin", administrator]
+
+  - name: Filtering on User.is_auditor needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"is_auditor":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.is_auditor = true RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_auditor", administrator]
+
+  - name: Filtering on User.updated_at needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"updated_at":"2026-01-01T00:00:00Z"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.updated_at = datetime('2026-01-01T00:00:00Z') RETURN u.username
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["updated_at", administrator]
+
+  - name: Ordering by User.email needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.email"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.email DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["email", administrator]
+
+  - name: Ordering by User.first_name needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.first_name"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.first_name DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["first_name", administrator]
+
+  - name: Ordering by User.last_name needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.last_name"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.last_name DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["last_name", administrator]
+
+  - name: Ordering by User.preferred_language needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.preferred_language"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.preferred_language DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["preferred_language", administrator]
+
+  - name: Ordering by User.private_profile needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.private_profile"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.private_profile DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["private_profile", administrator]
+
+  - name: Ordering by User.is_external needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.is_external"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.is_external DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_external", administrator]
+
+  - name: Ordering by User.is_admin needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.is_admin"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.is_admin DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_admin", administrator]
+
+  - name: Ordering by User.is_auditor needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.is_auditor"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.is_auditor DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["is_auditor", administrator]
+
+  - name: Ordering by User.updated_at needs administrator access
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"username":"alice"}}],"order_by":"-u.updated_at"}
+      gql: |
+        MATCH (u:User {username: 'alice'}) RETURN u.username ORDER BY u.updated_at DESC
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: restrict
+          contains: ["updated_at", administrator]
+
+  - name: An administrator selects every administrator-only User column
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["email","first_name","last_name","preferred_language","private_profile","is_external","is_admin","is_auditor","updated_at"]}]}
+      gql: |
+        MATCH (u:User {id: 1}) RETURN u.email, u.first_name, u.last_name, u.preferred_language, u.private_profile, u.is_external, u.is_admin, u.is_auditor, u.updated_at
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: [" AS u_email,", " AS u_first_name,", " AS u_last_name,", " AS u_preferred_language,", " AS u_private_profile,", " AS u_is_external,", " AS u_is_admin,", " AS u_is_auditor,", " AS u_updated_at,"] }
+
+  - name: An administrator filters on User.email
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"email":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.email = 'xyz' RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.email = "] }
+
+  - name: An administrator filters on User.first_name
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"first_name":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.first_name = 'xyz' RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.first_name = "] }
+
+  - name: An administrator filters on User.last_name
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"last_name":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.last_name = 'xyz' RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.last_name = "] }
+
+  - name: An administrator filters on User.preferred_language
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"preferred_language":"xyz"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.preferred_language = 'xyz' RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.preferred_language = "] }
+
+  - name: An administrator filters on User.private_profile
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"private_profile":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.private_profile = true RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.private_profile = "] }
+
+  - name: An administrator filters on User.is_external
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"is_external":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.is_external = true RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.is_external = "] }
+
+  - name: An administrator filters on User.is_admin
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"is_admin":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.is_admin = true RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.is_admin = "] }
+
+  - name: An administrator filters on User.is_auditor
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"is_auditor":true}}]}
+      gql: |
+        MATCH (u:User) WHERE u.is_auditor = true RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.is_auditor = "] }
+
+  - name: An administrator filters on User.updated_at
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","columns":["username"],"filters":{"updated_at":"2026-01-01T00:00:00Z"}}]}
+      gql: |
+        MATCH (u:User) WHERE u.updated_at = datetime('2026-01-01T00:00:00Z') RETURN u.username
+    security: { admin: true }
+    physical:
+      clickhouse:
+        sql: { contains: ["u.updated_at = "] }

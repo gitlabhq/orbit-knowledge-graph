@@ -20,3 +20,7 @@ physical:
       expect: ["(Filter f.traversal_path PREFIX UNION ['1/100/'], f.id IN [1] (_))"]
     emitted:
       expect: ["(Filter StartsWith(f.traversal_path, '1/100/'), f.id = 1 (Scan Table(gl_file) AS f))"]
+    sql:
+      contains:
+        - "(startsWith(f.traversal_path, '1/100/') AND (f.id = 1))"
+        - "FROM (SELECT f.id AS id, f._deleted AS _deleted, f.path AS path FROM gl_file AS f WHERE"

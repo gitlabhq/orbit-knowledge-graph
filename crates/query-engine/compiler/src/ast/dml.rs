@@ -1,6 +1,3 @@
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::Value;
 
 pub use orbit_utils::query_types::{ScalarType, SqlType, TimeZone};
@@ -183,7 +180,6 @@ pub enum TableRef {
 pub enum JoinType {
     Inner,
     Left,
-    Cross,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -233,7 +229,6 @@ impl OrderExpr {
 pub struct Cte {
     pub name: String,
     pub query: Box<Query>,
-    pub recursive: bool,
     pub materialized: bool,
 }
 
@@ -242,7 +237,6 @@ impl Cte {
         Self {
             name: name.into(),
             query: Box::new(query),
-            recursive: false,
             materialized: false,
         }
     }
@@ -256,7 +250,6 @@ pub struct Query {
     pub from: TableRef,
     pub where_clause: Option<Expr>,
     pub group_by: Vec<Expr>,
-    pub having: Option<Expr>,
     pub order_by: Vec<OrderExpr>,
     pub limit_by: Option<(u32, Vec<Expr>)>,
     pub limit: Option<u32>,
@@ -291,7 +284,6 @@ impl Default for Query {
             },
             where_clause: None,
             group_by: vec![],
-            having: None,
             order_by: vec![],
             limit_by: None,
             limit: None,
@@ -301,53 +293,9 @@ impl Default for Query {
     }
 }
 
-static SAFE_IDENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*$").expect("valid regex"));
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Insert {
-    table: String,
-    columns: Vec<String>,
-    values: Vec<Vec<Expr>>,
-}
-
-impl Insert {
-    pub fn new(table: impl Into<String>, columns: Vec<String>, values: Vec<Vec<Expr>>) -> Self {
-        let table = table.into();
-        debug_assert!(
-            SAFE_IDENT.is_match(&table),
-            "INSERT table name is not a safe identifier: {table:?}"
-        );
-        for col in &columns {
-            debug_assert!(
-                SAFE_IDENT.is_match(col),
-                "INSERT column name is not a safe identifier: {col:?}"
-            );
-        }
-        Self {
-            table,
-            columns,
-            values,
-        }
-    }
-
-    pub fn table(&self) -> &str {
-        &self.table
-    }
-
-    pub fn columns(&self) -> &[String] {
-        &self.columns
-    }
-
-    pub fn values(&self) -> &[Vec<Expr>] {
-        &self.values
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Query(Box<Query>),
-    Insert(Box<Insert>),
 }
 
 impl Expr {
