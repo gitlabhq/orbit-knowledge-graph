@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::{Error, Loc, Val, intern};
 use crate::eval::{Body, Case, Cx, Function, Native, Program, Scope};
 use crate::load::{self, Y};
-use crate::store::{Block, Store};
+use crate::store::{Block, Edge, Store};
 use crate::term::Elem;
 use crate::tree::{NONE, Tree};
 use crate::{Meter, Stop};
@@ -428,6 +428,8 @@ fn cx<'a>(plan: &'a Plan, store: &'a mut Store, out: &'a mut Vec<u8>, scope: usi
         cyclic: usize::MAX,
         out,
         mounts: Vec::new(),
+        staged: Vec::new(),
+        wrote: Vec::new(),
         steps: 0,
     }
 }
@@ -473,6 +475,7 @@ pub fn walk(
     for (pi, phase) in plan.phases.iter().enumerate() {
         let mut seen: Vec<Option<Vec<(Block, u64)>>> = vec![None; store.files.len()];
         let mut chunks = vec![Vec::new(); seen.len()];
+        let mut wrote: Vec<Vec<_>> = vec![Vec::new(); seen.len()];
         while let Some(f) = (0..seen.len()).find(|&f| {
             phase.walks.contains(&store.files[f].set)
                 && seen[f]
@@ -483,6 +486,7 @@ pub fn walk(
             let host = store.files[f].scope as usize;
             let mut reads = Vec::new();
             chunks[f].clear();
+            let old = std::mem::take(&mut wrote[f]);
             let mut regions = vec![(NONE, host, None)];
             let mut i = 0;
             while let Some(&(start, scope, outer)) = regions.get(i) {
@@ -495,7 +499,7 @@ pub fn walk(
                     while run_pass(
                         plan,
                         store,
-                        &mut chunks[f],
+                        (&mut chunks[f], &mut wrote[f]),
                         mount,
                         (f as u32, start, scope),
                         pass,
@@ -510,6 +514,12 @@ pub fn walk(
                 }
                 i += 1;
             }
+            let new: FxHashSet<_> = wrote[f].iter().collect();
+            for (k, from, e) in old {
+                if !new.contains(&(k, from, e)) {
+                    store.unlink(k, from, e);
+                }
+            }
             seen[f] = Some(reads);
         }
         out.extend(chunks.concat());
@@ -521,7 +531,7 @@ pub fn walk(
 fn run_pass(
     plan: &Plan,
     store: &mut Store,
-    out: &mut Vec<u8>,
+    (out, wrote): (&mut Vec<u8>, &mut Vec<(u16, Loc, Edge)>),
     mount: &Mount<'_>,
     (f, start, scope): (u32, u32, usize),
     pass: &Pass,
@@ -558,10 +568,12 @@ fn run_pass(
             if new.is_empty() || new == [n] {
                 continue;
             }
+            cx.apply_staged();
             cx.store.tree_mut(f).replace(n, &new);
             changed = true;
             break;
         }
+        cx.apply_staged();
         for (seat, text, grammar) in std::mem::take(&mut cx.mounts) {
             let name = cx.store.files[seat.tree as usize].tree.name.clone();
             if let Some((t, s)) = mount(scope as u32, &grammar, &name, &text) {
@@ -570,6 +582,7 @@ fn run_pass(
             }
         }
     }
+    wrote.append(&mut cx.wrote);
     reads.extend(
         cx.reads
             .pop()

@@ -81,6 +81,8 @@ pub struct Cx<'a> {
     pub cyclic: usize,
     pub out: &'a mut Vec<u8>,
     pub mounts: Vec<(Loc, String, String)>,
+    pub staged: Vec<(Loc, u32)>,
+    pub wrote: Vec<(u16, Loc, Edge)>,
     pub steps: u64,
 }
 
@@ -102,15 +104,25 @@ impl Cx<'_> {
         self.store.edges(kind, at, reverse).to_vec()
     }
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, site: Option<Loc>, resolution: u32) {
-        self.store.link(
-            kind,
-            from,
-            Edge {
-                other: to,
-                site,
-                resolution,
-            },
-        );
+        let e = Edge {
+            other: to,
+            site,
+            resolution,
+        };
+        self.store.link(kind, from, e);
+        self.wrote.push((kind, from, e));
+    }
+    pub fn apply_staged(&mut self) {
+        for (at, holder) in std::mem::take(&mut self.staged) {
+            let t = self.store.tree_mut(at.tree);
+            for k in std::mem::take(&mut t.nodes[holder as usize].kids) {
+                t.nodes[k as usize].parent = at.node;
+                t.nodes[at.node as usize].kids.push(k);
+            }
+            for (k, v) in std::mem::take(&mut t.nodes[holder as usize].tags) {
+                t.set_tag(at.node, k, v);
+            }
+        }
     }
     pub fn arg(&mut self, c: &Call, i: usize, env: &Env) -> Vals {
         match c.args.get(i) {

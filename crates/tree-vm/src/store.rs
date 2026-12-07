@@ -9,7 +9,7 @@ pub enum Block {
     Edge(u32, u16, bool),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Edge {
     pub other: Loc,
     pub site: Option<Loc>,
@@ -82,11 +82,11 @@ impl Store {
         file.version += 1;
         &mut file.tree
     }
-    pub fn link(&mut self, kind: u16, from: Loc, e: Edge) -> bool {
+    pub fn link(&mut self, kind: u16, from: Loc, e: Edge) {
         let fwd = &mut self.files[from.tree as usize].edges[kind as usize][0];
         let list = fwd.out.entry(from.node).or_default();
         if list.contains(&e) {
-            return false;
+            return;
         }
         list.push(e);
         fwd.version += 1;
@@ -96,7 +96,18 @@ impl Store {
             .or_default()
             .push(Edge { other: from, ..e });
         rev.version += 1;
-        true
+    }
+    pub fn unlink(&mut self, kind: u16, from: Loc, e: Edge) {
+        let fwd = &mut self.files[from.tree as usize].edges[kind as usize][0];
+        fwd.out.entry(from.node).or_default().retain(|x| *x != e);
+        fwd.version += 1;
+        let rev = &mut self.files[e.other.tree as usize].edges[kind as usize][1];
+        let back = Edge { other: from, ..e };
+        rev.out
+            .entry(e.other.node)
+            .or_default()
+            .retain(|x| *x != back);
+        rev.version += 1;
     }
     pub fn edges(&self, kind: u16, at: Loc, reverse: bool) -> &[Edge] {
         let a = &self.files[at.tree as usize].edges[kind as usize][reverse as usize];
