@@ -5,17 +5,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tree_vm::{Event, Observer, Outcome};
 
-const STREAMS: [(&str, &str); 3] = [
+const STREAMS: [(&str, &str); 4] = [
     (
         "rows",
         "phase\tfile\tname\toutcome\tkey\treads\tsize\tself_ns",
     ),
     ("phases", "phase\tns\titems\treruns\trows\tedges"),
     ("kills", "file\treason\tlabel\taxis\tspent\tlimit"),
+    (
+        "rules",
+        "phase\tfile\tpass\trule\tattempts\tmatches\tbuilds\tmatch_ns\tbuild_ns",
+    ),
 ];
 
-/// Writes every engine event as one line of `rows.tsv`, `phases.tsv` or `kills.tsv` in a directory.
-pub struct Tsv(Mutex<[BufWriter<File>; 3]>);
+/// Writes every engine event as one line of `rows.tsv`, `phases.tsv`, `kills.tsv` or `rules.tsv` in a directory.
+pub struct Tsv(Mutex<[BufWriter<File>; 4]>);
 
 impl Tsv {
     pub fn new(dir: &Path) -> std::io::Result<Arc<Self>> {
@@ -25,8 +29,13 @@ impl Tsv {
             writeln!(w, "{header}")?;
             Ok(w)
         };
-        let [a, b, c] = STREAMS;
-        Ok(Arc::new(Tsv(Mutex::new([open(a)?, open(b)?, open(c)?]))))
+        let [a, b, c, d] = STREAMS;
+        Ok(Arc::new(Tsv(Mutex::new([
+            open(a)?,
+            open(b)?,
+            open(c)?,
+            open(d)?,
+        ]))))
     }
 
     pub fn flush(&self) -> std::io::Result<()> {
@@ -64,6 +73,18 @@ impl Observer for Tsv {
                     "{phase}\t{ns}\t{items}\t{reruns}\t{rows}\t{edges}"
                 )
             }
+            Event::Rule {
+                phase,
+                file,
+                pass,
+                rule,
+                counts: [attempts, matches, builds],
+                ns: [matched, built],
+            } => writeln!(
+                files[3],
+                "{phase}\t{file}\t{pass}\t{}\t{attempts}\t{matches}\t{builds}\t{matched}\t{built}",
+                rule.escape_debug()
+            ),
             Event::Killed(s) => writeln!(
                 files[2],
                 "{}\t{}\t{}\t{:?}\t{}\t{}",

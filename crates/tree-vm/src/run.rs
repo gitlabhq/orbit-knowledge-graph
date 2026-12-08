@@ -121,6 +121,14 @@ pub enum Event<'a> {
         ns: u64,
         outcome: Outcome,
     },
+    Rule {
+        phase: &'a str,
+        file: &'a str,
+        pass: &'a str,
+        rule: &'a str,
+        counts: [u64; 3],
+        ns: [u64; 2],
+    },
     Phase {
         phase: &'a str,
         ns: u64,
@@ -335,8 +343,11 @@ fn run_pass(
     let mut cx = cx(plan, store, out, (scope, phase, observer));
     cx.deadline = deadline;
     let root = plan.program.root;
+    let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())
+        .flat_map(|_| pass.groups.iter().map(|g| vec![[0; 5]; g.len()]))
+        .collect();
     for n in order {
-        for g in &pass.groups {
+        for (gi, g) in pass.groups.iter().enumerate() {
             let tree = &cx.store.files[f as usize].tree;
             let node = &tree.nodes[n as usize];
             if node.parent == NONE && tree.root != n {
@@ -351,7 +362,7 @@ fn run_pass(
             let at = Loc { tree: f, node: n };
             cx.anchor = at;
             let env = vec![(root, Val::Node(at).one())];
-            let v = cx.cases(g, &env);
+            let v = cx.cases(g, &env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
             let new: Vec<u32> = v
                 .iter()
                 .filter_map(|x| x.loc())
@@ -373,6 +384,24 @@ fn run_pass(
                 let tree = cx.store.tree_mut(seat.tree);
                 tree.graft(seat.node, plan.mount_kind, &t, s);
             }
+        }
+    }
+    let cases = pass
+        .groups
+        .iter()
+        .zip(&stats)
+        .flat_map(|(g, s)| g.iter().zip(s));
+    for (c, &[a, m, b, mns, bns]) in cases.filter(|x| x.1[0] > 0) {
+        if let Some(o) = observer {
+            let (file, pass, rule) = (&cx.store.files[f as usize].tree.name, &pass.name, &c.name);
+            o.on(Event::Rule {
+                phase,
+                file,
+                pass,
+                rule,
+                counts: [a, m, b],
+                ns: [mns, bns],
+            });
         }
     }
     *cut = cx.cut;

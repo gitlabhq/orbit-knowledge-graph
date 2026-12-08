@@ -18,6 +18,7 @@ pub enum Body {
 
 #[derive(Debug, Clone)]
 pub struct Case {
+    pub name: String,
     pub kinds: Option<Vec<u32>>,
     pub term: Elem,
     pub depth: usize,
@@ -109,11 +110,10 @@ impl Cx<'_> {
         sizes: [usize; 3],
         outcome: Outcome,
     ) {
-        let (Some(o), Some((t, outer))) = (self.observer, timer) else {
+        let Some(o) = self.observer else {
             return;
         };
-        let total = t.elapsed().as_nanos() as u64;
-        let ns = total.saturating_sub(std::mem::replace(&mut self.nested_ns, outer + total));
+        let ns = self.spent(timer);
         let (phase, file) = (
             self.phase,
             &self.store.files[self.anchor.tree as usize].tree.name,
@@ -126,6 +126,13 @@ impl Cx<'_> {
             ns,
             outcome,
         });
+    }
+    pub fn spent(&mut self, timer: Option<(Instant, u64)>) -> u64 {
+        let Some((t, outer)) = timer else {
+            return 0;
+        };
+        let total = t.elapsed().as_nanos() as u64;
+        total.saturating_sub(std::mem::replace(&mut self.nested_ns, outer + total))
     }
     pub fn node(&mut self, at: Loc) -> Node<'_> {
         self.read(Block::Tree(at.tree));
@@ -307,7 +314,7 @@ impl Cx<'_> {
                 self.reads.push(Deps::default());
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
-                    Body::Cases(cases) => self.cases(cases, &env),
+                    Body::Cases(cases) => self.cases(cases, &env, None),
                 };
                 let deps = self.reads.pop().unwrap_or_default();
                 let b = self.busy.get_mut(&key).expect("open call");
@@ -332,28 +339,41 @@ impl Cx<'_> {
         self.observe(timer, &d.name, sizes, Outcome::Miss);
         vals
     }
-    pub fn cases(&mut self, cases: &[Case], env: &Env) -> Vals {
+    pub fn cases(&mut self, cases: &[Case], env: &Env, mut stats: Option<&mut [[u64; 5]]>) -> Vals {
         let at = env.first().and_then(|v| v.1.first().copied());
         let mut env = env.clone();
         let mark = env.len();
-        for c in cases {
+        for (i, c) in cases.iter().enumerate() {
             env.truncate(mark);
-            if let (Some(ks), Some(Val::Node(l))) = (&c.kinds, at) {
-                if !ks.contains(&self.node(l).kind()) {
-                    continue;
-                }
-            }
+            let timer = self.timer();
             let ok = match at {
-                Some(Val::Node(l)) => match self.up(l, c.depth) {
-                    Some(anchor) => term::matches(self, &c.term, anchor, &mut env),
-                    None => false,
-                },
+                Some(Val::Node(l)) => {
+                    c.kinds
+                        .as_ref()
+                        .is_none_or(|ks| ks.contains(&self.node(l).kind()))
+                        && self
+                            .up(l, c.depth)
+                            .is_some_and(|anchor| term::matches(self, &c.term, anchor, &mut env))
+                }
                 _ => matches!(c.term, Elem::Any),
             };
-            if !ok {
-                continue;
+            let matched = self.spent(timer);
+            let timer = ok.then(|| self.timer()).flatten();
+            let v = if ok {
+                self.eval(&c.body, &env)
+            } else {
+                Vals::new()
+            };
+            if let Some(s) = stats.as_deref_mut() {
+                let d = [
+                    1,
+                    ok as u64,
+                    !v.is_empty() as u64,
+                    matched,
+                    self.spent(timer),
+                ];
+                s[i].iter_mut().zip(d).for_each(|(a, b)| *a += b);
             }
-            let v = self.eval(&c.body, &env);
             if !v.is_empty() {
                 return v.into_iter().filter(|x| *x != Val::Stop).collect();
             }

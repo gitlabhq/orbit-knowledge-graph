@@ -381,6 +381,7 @@ pub fn cases(m: &[(String, Y)], root: u32) -> Result<Vec<Case>, Error> {
             let term = pattern(k)?;
             let (depth, kinds) = root_path(&term, root);
             Ok(Case {
+                name: k.clone(),
                 kinds,
                 term,
                 depth,
