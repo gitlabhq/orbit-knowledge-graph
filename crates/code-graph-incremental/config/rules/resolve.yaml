@@ -124,7 +124,7 @@ phases:
     - (__call (__callee /./)): 'if($ROOT | reach(type_flow.site, 1) | reach(imports.site, 1), union(edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | reach(imports.site, 1) | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT), edge(imports, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | reach(imports.site, 1), site: $ROOT)))'
   - name: bound_import
     rules:
-    - '(__binding (__rhs !_))': 'if($ROOT | reach(imports.site, 1), edge(calls, reach($ROOT, scope, 1), $ROOT | reach(imports.site, 1) | reach(imports, 1) | initialized | elsewhere(file($ROOT)), site: $ROOT))'
+    - '(__binding (__rhs !(%kinds)))': 'if($ROOT | reach(imports.site, 1), edge(calls, reach($ROOT, scope, 1), $ROOT | reach(imports.site, 1) | reach(imports, 1) | initialized | elsewhere(file($ROOT)), site: $ROOT))'
   - name: decorator
     rules:
     - '$D:(__def $ROOT:(__decorator))': 'edge(calls, $D, $ROOT | type | is_def | elsewhere(file($ROOT)))'

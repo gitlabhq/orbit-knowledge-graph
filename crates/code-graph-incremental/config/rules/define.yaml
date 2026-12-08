@@ -75,8 +75,8 @@ define:
   'phi_targets($ROOT)': 'group(reach($ROOT, child, (__def|__lambda|__ssa_branch|__ssa_loop)) | phi_target, $x => text($x), min_by($y => attr($y, start_byte)))'
   'phi_target($ROOT)':
     '(__ssa_branch|__ssa_loop $P:(__phi)*)': '$P or none'
-    '(__binding $M:(__member (__object !(_))))': '$M or none'
-    '(__binding $M:(__ivar (__object !(_))))': '$M or none'
+    '(__binding $M:(__member (__object !(%kinds))))': '$M or none'
+    '(__binding $M:(__ivar (__object !(%kinds))))': '$M or none'
     (__binding (__member)): 'none'
     (__binding (__ivar)): 'none'
     '(__binding (__declaration "function"))': '$ROOT or none'
@@ -103,7 +103,7 @@ define:
   'value_of($ROOT)':
     (__ssa_arm): 'difference(value(tail($ROOT)), opaque) or none'
     (__binding (__ssa_typed)): '$ROOT or none'
-    '(_ $R:(__rhs !(_)))': 'if(read($R) | imported, $ROOT or none)'
+    '(_ $R:(__rhs !(%kinds)))': 'if(read($R) | imported, $ROOT or none)'
     '(__binding $R:(__rhs))': 'if(tail($R) | unread_member, $ROOT or none) or value(tail($R)) or none'
     (__binding): opaque or none
     _: 'value($ROOT)'
