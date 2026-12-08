@@ -291,8 +291,7 @@ impl Cx<'_> {
         let size = key.len();
         let key = Key::Call(f, key);
         let timer = self.timer();
-        let found = self.store.row(&key);
-        if let Some(&i) = self.calls.get(&key).filter(|_| found.is_none()) {
+        if let Some(&i) = self.calls.get(&key) {
             self.busy[i].1 = true;
             self.cyclic = self.cyclic.min(i);
             let vals = self.busy[i].0.clone();
@@ -300,7 +299,7 @@ impl Cx<'_> {
             self.observe(timer, &d.name, sizes, Outcome::Cycle, u32::MAX);
             return vals;
         }
-        if let Some(id) = found {
+        if let Some(id) = self.store.row(&key) {
             self.depend(id);
             let row = self.store.rows[id as usize].as_ref().expect("valid row");
             self.wrote.extend(row.wrote.iter().cloned());
