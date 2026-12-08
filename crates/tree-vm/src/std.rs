@@ -2,8 +2,9 @@ use regex::Regex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::{Loc, Val, Vals, dedup, intern, live, preorder};
+use crate::base::{Loc, Val, Vals, dedup, intern, live, preorder, resolve};
 use crate::eval::{Cx, Module, Native};
+use crate::run::Outcome;
 use crate::store::{Block, Key, Row};
 use crate::term::{Call, Elem, Env, Expr};
 
@@ -331,8 +332,11 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             args.extend(vals.iter().copied());
             args.push(Val::Stop);
         }
+        let size = args.len();
         let id = Key::Index(c as *const Call as usize, args);
-        if cx.store.row(&id).is_none() {
+        let timer = cx.timer();
+        let hit = cx.store.row(&id).is_some();
+        if !hit {
             cx.reads.push(Default::default());
             let (mut vals, mut map) = (Vals::new(), FxHashMap::<u32, Vec<Loc>>::default());
             for r in roots(cx, &v.one()) {
@@ -358,6 +362,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         }
         let row = &cx.store.derived[&id];
         let reads = row.reads.clone();
+        let before = out.len();
         match &key {
             None => out.extend(row.vals.iter().copied()),
             Some(want) => {
@@ -367,6 +372,9 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             }
         }
         cx.merge(&reads);
+        let outcome = if hit { Outcome::Hit } else { Outcome::Miss };
+        let sizes = [size, reads.len(), out.len() - before];
+        cx.observe(timer, resolve(c.f), sizes, outcome);
     }
     dedup(out)
 }

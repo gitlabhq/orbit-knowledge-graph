@@ -13,36 +13,15 @@ use tree_vm::Config;
 static HEAP: heap_count::Counting = heap_count::Counting;
 
 #[cfg(feature = "profile")]
-const STEPS: [&str; 8] = ["open", "call", "apply", "close", "drop", "", "", "other"];
-
-#[cfg(feature = "profile")]
-struct Tagged(Arc<dyn tree_vm::Observer>);
-
-#[cfg(feature = "profile")]
-impl tree_vm::Observer for Tagged {
-    fn on(&self, group: &str, e: tree_vm::Event<'_>) {
-        if let tree_vm::Event::Started { node, step } = e {
-            let step = STEPS.iter().position(|s| *s == step).unwrap_or(7);
-            heap_count::set_tag(1 + node as u16 * 8 + step as u16);
-        }
-        self.0.on(group, e);
-    }
-}
-
-#[cfg(feature = "profile")]
 fn sample_heap(dir: PathBuf, started: Instant) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut out = std::io::BufWriter::new(OutputFile::create(dir.join("heap.tsv"))?);
-    writeln!(out, "ts_ms\tnode\tstep\tclass\tbytes\tcount")?;
+    writeln!(out, "ts_ms\ttag\tclass\tbytes\tcount")?;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let ts = started.elapsed().as_millis();
         for (tag, class, bytes, count) in heap_count::live() {
-            let (node, step) = match tag {
-                0 => (-1, "none"),
-                t => ((t as i64 - 1) / 8, STEPS[(t as usize - 1) % 8]),
-            };
-            writeln!(out, "{ts}\t{node}\t{step}\t{class}\t{bytes}\t{count}")?;
+            writeln!(out, "{ts}\t{tag}\t{class}\t{bytes}\t{count}")?;
         }
         out.flush()?;
         for trace in heap_count::take_big() {
@@ -76,24 +55,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(default)
     };
-    #[cfg(feature = "profile")]
-    let observer: Arc<dyn tree_vm::Observer> = match std::env::var_os("CGI_OBSERVE_DIR") {
+    let observer = match std::env::var_os("CGI_OBSERVE_DIR") {
         Some(dir) => {
             let dir = PathBuf::from(dir);
-            let observer = driver::observe(&dir)?;
-            if let Some(bytes) = std::env::var("CGI_HEAP_TRACE_BYTES")
-                .ok()
-                .and_then(|b| b.parse().ok())
+            #[cfg(feature = "profile")]
             {
-                heap_count::trace_from(bytes);
+                if let Some(bytes) = std::env::var("CGI_HEAP_TRACE_BYTES")
+                    .ok()
+                    .and_then(|b| b.parse().ok())
+                {
+                    heap_count::trace_from(bytes);
+                }
+                let dir = dir.clone();
+                std::thread::spawn(move || sample_heap(dir, started));
             }
-            std::thread::spawn(move || sample_heap(dir, started));
-            Arc::new(Tagged(observer))
+            Some(driver::Tsv::new(&dir)?)
         }
-        None => Arc::new(()),
+        None => None,
     };
-    #[cfg(not(feature = "profile"))]
-    let observer: Arc<dyn tree_vm::Observer> = Arc::new(());
     let options = driver::Options {
         limits: Config::UNLIMITED,
         threads: setting("CGI_WORKER_THREADS", 0),
@@ -114,7 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ))
             );
         }),
-        observer,
+        observer: observer.clone().map(|o| o as Arc<dyn tree_vm::Observer>),
     };
     let routing = code_graph_incremental::language::routing(&[]);
     let selected_files =
@@ -146,6 +125,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         },
     )?;
+    if let Some(o) = &observer {
+        o.flush()?;
+    }
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(
         "{}",

@@ -17,7 +17,7 @@ pub struct Options {
     pub cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub family_finished: Arc<dyn Fn() + Send + Sync>,
     pub phase_started: PhaseHook,
-    pub observer: Arc<dyn tree_vm::Observer>,
+    pub observer: Option<Arc<dyn tree_vm::Observer>>,
 }
 
 pub fn repository<E: std::fmt::Display>(
@@ -36,10 +36,11 @@ pub fn repository<E: std::fmt::Display>(
         .build()
         .map_err(|e| Error::Load(tree_vm::Error::new("thread_pool", e.to_string())))?;
     let work = || -> Result<Report, Error> {
-        let engine = crate::engine(&[])
-            .config(options.limits.clone())
-            .observer(options.observer.clone())
-            .build()?;
+        let mut engine = crate::engine(&[]).config(options.limits.clone());
+        if let Some(o) = &options.observer {
+            engine = engine.observer(o.clone());
+        }
+        let engine = engine.build()?;
         let files = repository.usage().files;
         (options.phase_started)("all", "index", files);
         // No session outlives this run, so no print is ever compared.

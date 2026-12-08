@@ -1,6 +1,9 @@
 use rustc_hash::FxHashMap;
 
+use std::time::Instant;
+
 use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
+use crate::run::{Event, Outcome};
 use crate::store::{Block, Edge, Key, Reads, Row, Store};
 use crate::term::{self, Build, Call, Elem, Env, Expr};
 use crate::tree::{NONE, Node};
@@ -54,6 +57,9 @@ pub struct Program {
 }
 
 pub struct Cx<'a> {
+    pub observer: Option<&'a dyn crate::Observer>,
+    pub phase: &'a str,
+    pub nested_ns: u64,
     pub program: &'a Program,
     pub store: &'a mut Store,
     pub anchor: Loc,
@@ -83,6 +89,35 @@ impl Cx<'_> {
                 top.entry(*b).or_insert(*v);
             }
         }
+    }
+    pub fn timer(&mut self) -> Option<(Instant, u64)> {
+        self.observer?;
+        Some((Instant::now(), std::mem::take(&mut self.nested_ns)))
+    }
+    pub fn observe(
+        &mut self,
+        timer: Option<(Instant, u64)>,
+        name: &str,
+        sizes: [usize; 3],
+        outcome: Outcome,
+    ) {
+        let (Some(o), Some((t, outer))) = (self.observer, timer) else {
+            return;
+        };
+        let total = t.elapsed().as_nanos() as u64;
+        let ns = total.saturating_sub(std::mem::replace(&mut self.nested_ns, outer + total));
+        let (phase, file) = (
+            self.phase,
+            &self.store.files[self.anchor.tree as usize].tree.name,
+        );
+        o.on(Event::Evaluated {
+            phase,
+            file,
+            name,
+            sizes,
+            ns,
+            outcome,
+        });
     }
     pub fn node(&mut self, at: Loc) -> Node<'_> {
         self.read(Block::Tree(at.tree));
@@ -234,17 +269,23 @@ impl Cx<'_> {
             key.extend(a.iter().copied());
             key.push(Val::Stop);
         }
+        let size = key.len();
         let key = Key::Call(f, key);
+        let timer = self.timer();
         if let Some(row) = self.store.row(&key).cloned() {
             self.merge(&row.reads);
             self.wrote.extend(row.wrote);
             self.out.extend(row.out);
+            let sizes = [size, row.reads.len(), row.vals.len()];
+            self.observe(timer, &d.name, sizes, Outcome::Hit);
             return row.vals;
         }
         if let Some(b) = self.busy.get_mut(&key) {
             b.2 = true;
             self.cyclic = self.cyclic.min(b.0);
-            return b.1.clone();
+            let vals = b.1.clone();
+            self.observe(timer, &d.name, [size, 0, vals.len()], Outcome::Cycle);
+            return vals;
         }
         let (wrote, out) = (self.wrote.len(), self.out.len());
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
@@ -283,6 +324,12 @@ impl Cx<'_> {
         }
         self.cyclic = self.cyclic.min(saved);
         self.merge(&reads);
+        self.observe(
+            timer,
+            &d.name,
+            [size, reads.len(), vals.len()],
+            Outcome::Miss,
+        );
         vals
     }
     pub fn cases(&mut self, cases: &[Case], env: &Env) -> Vals {

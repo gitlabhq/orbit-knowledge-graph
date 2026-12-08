@@ -1,4 +1,7 @@
+mod observe;
 mod repository;
+
+pub use observe::Tsv;
 
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
 pub use tree_vm::Report;
@@ -23,19 +26,6 @@ pub fn candidates<'a>(
         } else {
             max_files
         })
-}
-
-/// TSV observer writing to `dir`, sampling memory and flushing every `CGI_OBSERVE_SAMPLE_MS`.
-#[cfg(feature = "profile")]
-pub fn observe(dir: &std::path::Path) -> std::io::Result<std::sync::Arc<dyn tree_vm::Observer>> {
-    let every = std::env::var("CGI_OBSERVE_SAMPLE_MS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1000);
-    Ok(tree_vm::Tsv::new(
-        dir,
-        std::time::Duration::from_millis(every),
-    )?)
 }
 
 /// Every input the session holds: those with a tree and those that failed.

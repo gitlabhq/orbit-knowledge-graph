@@ -52,10 +52,6 @@ ontology = { path = "../ontology" }
 orbit-utils = { path = "../utils", features = ["markdown"] }
 orbit-arrow = { path = "../utils/arrow" }
 
-[[test]]
-name = "trace"
-required-features = ["profile"]
-
 [dev-dependencies]
 heap-count = { path = "heap-count" }
 tree-vm = { path = "../tree-vm", features = ["testkit"] }
