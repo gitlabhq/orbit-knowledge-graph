@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::base::{Loc, Val, intern, preorder, resolve};
+use crate::base::{Loc, NAMED, Val, intern, preorder, resolve};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeKind(pub u16);
@@ -20,7 +20,6 @@ pub struct NodeSpec {
     pub end_col: u32,
     pub synth: bool,
     pub named: bool,
-    pub lifted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -263,6 +262,9 @@ impl<'a> Node<'a> {
         self.at(self.tree.root)
     }
     pub fn tag(&self, k: u32) -> Option<Val> {
+        if k == NAMED {
+            return self.spec().named.then(|| Val::sym("true"));
+        }
         self.n().tags.iter().find(|t| t.0 == k).map(|t| t.1)
     }
     pub fn child(&self, kind: u32) -> Option<Node<'a>> {
@@ -279,9 +281,6 @@ impl<'a> Node<'a> {
     }
     pub fn has_tag(&self, k: u32) -> bool {
         self.tag(k).is_some()
-    }
-    pub fn named(&self) -> bool {
-        self.spec().named
     }
     pub fn children(self) -> impl DoubleEndedIterator<Item = Node<'a>> + 'a {
         let s = self;

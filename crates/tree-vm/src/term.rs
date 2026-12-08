@@ -26,7 +26,6 @@ pub struct Call {
 #[derive(Debug, Clone)]
 pub enum Head {
     Any,
-    Named,
     Kind(u32),
     Hole(Expr),
 }
@@ -82,10 +81,9 @@ fn text_ok(cx: &mut Cx<'_>, t: &Text, s: &str, env: &Env) -> bool {
     }
 }
 
-fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, named: bool, env: &Env) -> bool {
+fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
     heads.iter().any(|hd| match hd {
         Head::Any => true,
-        Head::Named => named,
         Head::Kind(k) => kind == *k,
         Head::Hole(e) => text_ok(cx, &Text::Hole(e.clone()), resolve(kind), env),
     })
@@ -120,9 +118,8 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
             true
         }
         Elem::Node(heads, items) => {
-            let n = cx.node(at);
-            let (kind, named) = (n.kind(), n.named());
-            if !head_ok(cx, heads, kind, named, env) {
+            let kind = cx.node(at).kind();
+            if !head_ok(cx, heads, kind, env) {
                 return false;
             }
             let mark = env.len();

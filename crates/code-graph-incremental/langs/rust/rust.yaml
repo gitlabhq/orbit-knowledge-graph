@@ -100,7 +100,7 @@ phases:
     - '(binary_expression left: $L operator: $OP right: $R)': '(__call (__callee (__member @{$OP | attr(kind) | text(regex, "^\+$", "add") | text(regex, "^\-$", "sub") | text(regex, "^\*$", "mul") | text(regex, "^/$", "div") | text(regex, "^%$", "rem") | text(regex, "^\&$", "bitand") | text(regex, "^\|$", "bitor") | text(regex, "^\^$", "bitxor") | text(regex, "^<<$", "shl") | text(regex, "^>>$", "shr") | text(regex, "^==$", "eq") | text(regex, "^!=$", "ne") | text(regex, "^<$", "lt") | text(regex, "^<=$", "le") | text(regex, "^>$", "gt") | text(regex, "^>=$", "ge")} (__object @$L $L))) $R)'
     - '(compound_assignment_expr left: $L operator: $OP right: $R)': '(__call (__callee (__member @{$OP | attr(kind) | text(regex, "^\+=$", "add_assign") | text(regex, "^\-=$", "sub_assign") | text(regex, "^\*=$", "mul_assign") | text(regex, "^/=$", "div_assign") | text(regex, "^%=$", "rem_assign") | text(regex, "^\&=$", "bitand_assign") | text(regex, "^\|=$", "bitor_assign") | text(regex, "^\^=$", "bitxor_assign") | text(regex, "^<<=$", "shl_assign") | text(regex, "^>>=$", "shr_assign")} (__object @$L $L))) $R)'
     - '(unary_expression $OP $E)': '(__call (__callee (__member @{$OP | attr(kind) | text(regex, "^\-$", "neg") | text(regex, "^!$", "not") | text(regex, "^\*$", "deref")} (__object @$E $E))))'
-    - '(index_expression $E:(_*_named) $I:(_*_named))': '(__call (__callee (__member "index" (__object @$E $E))) $I)'
+    - '(index_expression $E:(_ #named) $I:(_ #named))': '(__call (__callee (__member "index" (__object @$E $E))) $I)'
     - '(try_expression $E:(__call))': '$E'
     - '(await_expression $E:(__call))': '$E'
     - '(try_expression $E)': '(__call (__callee (__member "branch" (__object @$E $E))))'
@@ -132,8 +132,8 @@ phases:
     - '(use_declaration argument: (use_wildcard $P))': '(__import #import_type="GlobUse" (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name "*"))'
     - '(use_declaration (__visibility !(crate)) argument: (use_as_clause path: $P alias: $A))': '(__import #import_type="ReExportAliased" (__source @$P $P) (__source_path @{$P | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$P | field_name} (__alias @$A)))'
     - '(use_declaration argument: (use_as_clause path: $P alias: $A))': '(__import #import_type="AliasedUse" (__source @$P $P) (__source_path @{$P | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$P | field_name} (__alias @$A)))'
-    - '(use_declaration (__visibility !(crate)) argument: (scoped_use_list path: $P list: (use_list $E*)))': '(use_group (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) {intersect($E, (_*_named))}->pub_use_entry)'
-    - '(use_declaration argument: (scoped_use_list path: $P list: (use_list $E*)))': '(use_group (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) {intersect($E, (_*_named))}->use_entry)'
+    - '(use_declaration (__visibility !(crate)) argument: (scoped_use_list path: $P list: (use_list $E*)))': '(use_group (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) {intersect($E, (_ #named))}->pub_use_entry)'
+    - '(use_declaration argument: (scoped_use_list path: $P list: (use_list $E*)))': '(use_group (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) {intersect($E, (_ #named))}->use_entry)'
     - '(use_declaration (__visibility !(crate)) argument: $A:(scoped_identifier))': '(__import #import_type="PubUse" (__source @$A $A) (__source_path @{$A | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$A | field_name}))'
     - '(use_declaration argument: $A:(scoped_identifier))': '(__import #import_type="Use" (__source @$A $A) (__source_path @{$A | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$A | field_name}))'
     - '(use_declaration argument: $A:(identifier))': '(__import #import_type="Use" (__source @$A) (__source_path "") (__name @$A))'
@@ -150,8 +150,8 @@ phases:
     - '(use_group $I:(__import)*)': '$I'
   - name: patterns
     rules:
-    - '(tuple_struct_pattern type: $T !(remaining_field_pattern) $P:(_*_named)*)': '(unpack_pattern (__object @{$ROOT | attr(id) | text(regex, "^", "$$binding:")}) (unpack_positions {intersect($P, (_*_named))}->unpack_position))'
-    - '(tuple_pattern !(remaining_field_pattern) $P:(_*_named)*)': '(unpack_pattern (__object @{$ROOT | attr(id) | text(regex, "^", "$$binding:")}) (unpack_positions {intersect($P, (_*_named))}->unpack_position))'
+    - '(tuple_struct_pattern type: $T !(remaining_field_pattern) $P:(_ #named)*)': '(unpack_pattern (__object @{$ROOT | attr(id) | text(regex, "^", "$$binding:")}) (unpack_positions {intersect($P, (_ #named))}->unpack_position))'
+    - '(tuple_pattern !(remaining_field_pattern) $P:(_ #named)*)': '(unpack_pattern (__object @{$ROOT | attr(id) | text(regex, "^", "$$binding:")}) (unpack_positions {intersect($P, (_ #named))}->unpack_position))'
     - '(field_pattern name: $N pattern: $P:(unpack_pattern))': '(unpack_field (__name @$N) $P)'
     - '(field_pattern name: $N pattern: $P)': '(unpack_field @$P $P (__name @$N))'
     - '(field_pattern name: $N)': '(unpack_field @$N (__name @$N))'
@@ -161,7 +161,7 @@ phases:
     - '(reference_expression value: $V:(__call))': '$V'
     - '(parenthesized_expression $V:(__call))': '$V'
     - '(let_declaration pattern: $P:(unpack_pattern) value: $V)': '(unpack (__binding @{$P | child("__object")} (__rhs @$V $V)) $P)'
-    - '(tuple_expression $V:(_*_named)*)': '(__obj {intersect($V, (_*_named))}->tuple_value)'
+    - '(tuple_expression $V:(_ #named)*)': '(__obj {intersect($V, (_ #named))}->tuple_value)'
     - '(let_declaration pattern: $N value: $V:(__ssa_branch|block|__call|__member|__obj))': '(__binding @$N $N (__declaration) (__rhs $V))'
     - '(let_declaration pattern: $N value: $V)': '(__binding @$N $N (__declaration) (__rhs @$V $V))'
     - '(let_declaration pattern: $N)': '(__binding @$N $N (__declaration))'
@@ -218,7 +218,7 @@ phases:
     - '(impl_item type: $T body: $B)': '(__def (__defname @$T $T) (__impl) (__alias "Self") $B)'
   - name: return-type-args
     rules:
-    - '(__ssa_return_type $G:(generic_type type_arguments: (type_arguments $A:(_*_named) $REST*)))': '(__ssa_return_type @$ROOT $G (__type_arg @$A $A))'
+    - '(__ssa_return_type $G:(generic_type type_arguments: (type_arguments $A:(_ #named) $REST*)))': '(__ssa_return_type @$ROOT $G (__type_arg @$A $A))'
   - name: scoped-supertypes
     rules:
     - '(__object $T:(scoped_type_identifier))': '(__object (__member @{$T | field_name} $T (__object @{$T | field_path})))'
@@ -233,7 +233,7 @@ phases:
     rules:
     - '(unpack_field $N:(__name) $P:(unpack_pattern))': '(unpack (__binding @{$P | child("__object")} (__rhs (__member @$N $N (__object @{$ROOT | up_child("__object")})))) $P)'
     - '(unpack_field $N:(__name))': '(__binding @$ROOT (__declaration) (__rhs (__member @$N $N (__object @{$ROOT | up_child("__object")}))))'
-    - '(arguments $V:(_*_named)*)': '(__args {intersect($V, (_*_named))}->tuple_value)'
+    - '(arguments $V:(_ #named)*)': '(__args {intersect($V, (_ #named))}->tuple_value)'
   - name: positional-fields
     rules:
     - '(tuple_value $F:(__field) $REST:(__field)*)': '(__field @{$ROOT | attr(sibling)} (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs (__obj $F $REST))))'

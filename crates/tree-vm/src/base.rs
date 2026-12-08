@@ -10,9 +10,12 @@ fn rodeo() -> &'static ThreadedRodeo {
     R.get_or_init(|| {
         let r = ThreadedRodeo::new();
         r.get_or_intern("");
+        r.get_or_intern("named");
         r
     })
 }
+
+pub const NAMED: u32 = 1;
 
 pub fn intern(s: &str) -> u32 {
     lasso::Key::into_usize(rodeo().get_or_intern(s)) as u32

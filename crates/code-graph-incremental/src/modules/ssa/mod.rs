@@ -484,7 +484,7 @@ fn is_class(k: Kinds, c: Node<'_>) -> bool {
 
 fn tail_child(k: Kinds, node: Node<'_>) -> Option<Node<'_>> {
     node.children()
-        .filter(|c| c.named() && !c.is(k.side_effect) && !c.is(k.phi))
+        .filter(|c| c.spec().named && !c.is(k.side_effect) && !c.is(k.phi))
         .last()
-        .filter(|c| !(!node.text().is_empty() && c.spec().lifted))
+        .filter(|c| !(!node.text().is_empty() && c.has_tag(intern("lifted"))))
 }

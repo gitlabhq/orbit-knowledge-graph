@@ -137,7 +137,6 @@ fn node(p: Pair<'_, Rule>) -> Elem {
             Rule::string => Head::Kind(intern(unquote(h.as_str()))),
             _ => match h.as_str() {
                 "_" => Head::Any,
-                "_*_named" => Head::Named,
                 k => Head::Kind(intern(k)),
             },
         });

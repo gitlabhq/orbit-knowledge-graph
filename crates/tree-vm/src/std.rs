@@ -530,7 +530,7 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 let i = p
                     .children()
                     .take_while(|k| k.id != l.node)
-                    .filter(|k| k.named())
+                    .filter(|k| k.spec().named)
                     .count();
                 Val::Int(i as i64)
             }),

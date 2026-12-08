@@ -193,7 +193,7 @@ phases:
     - '(if_statement condition: $COND consequence: $C $ALTS:(elif_clause|else_clause)*)': '(__ssa_branch $COND (__ssa_arm $C) $ALTS->__ssa_arm)'
     - '(try_statement body: $B $ALTS:(except_clause|finally_clause)*)': '(__ssa_branch (__ssa_arm $B) $ALTS->__ssa_arm)'
     - '(match_statement subject: $S body: (block $CASES:(case_clause)*))': '(__ssa_branch $S $CASES->__ssa_arm)'
-    - '(conditional_expression $A:(_*_named) $COND:(_*_named) $B:(_*_named))': '(__ssa_branch $COND (__ssa_arm $A) (__ssa_arm $B))'
+    - '(conditional_expression $A:(_ #named) $COND:(_ #named) $B:(_ #named))': '(__ssa_branch $COND (__ssa_arm $A) (__ssa_arm $B))'
     - '(for_statement left: $N:(identifier) right: (tuple|list|expression_list $E*) body: $B)': '(__ssa_loop (__arr $E) (__binding @$N (__declaration "function")) $B)'
     - '(for_statement left: $N:(identifier) right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function")) $B)'
     - '(%comprehensions $BODY*)': '{loop($BODY)}'
