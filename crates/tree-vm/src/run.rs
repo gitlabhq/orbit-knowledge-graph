@@ -324,7 +324,7 @@ pub fn walk(
             for ((k, from, e), add) in changes {
                 let n = store.owners.entry((k, from, e.clone())).or_default();
                 *n = if add { *n + 1 } else { n.saturating_sub(1) };
-                if add || *n == 0 {
+                if *n == add as u32 {
                     store.link(k, from, e, add);
                 }
             }
