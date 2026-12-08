@@ -343,7 +343,7 @@ pub fn walk(
         }
         out.extend(chunks.concat());
         report(store, "", [items, reruns, edges]);
-        (store.rows, store.derived) = Default::default();
+        store.reset();
     }
     Ok(cuts)
 }

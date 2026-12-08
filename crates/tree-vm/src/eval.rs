@@ -273,7 +273,7 @@ impl Cx<'_> {
         let size = key.len();
         let boxed = key.as_slice().into();
         self.key = key;
-        let key = Key::Call(f, boxed);
+        let key = Key(f, boxed);
         let timer = self.timer();
         if let Some(&i) = self.calls.get(&key) {
             self.busy[i].1 = true;

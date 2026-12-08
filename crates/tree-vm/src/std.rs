@@ -288,14 +288,18 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     let root = cx.program.root;
     let mut out = Vals::new();
     for v in live(from) {
-        let mut args = vec![v, Val::Int(cx.scope as i64)];
+        let mut args = vec![
+            Val::Int(c as *const Call as i64),
+            v,
+            Val::Int(cx.scope as i64),
+        ];
         for (name, vals) in env.iter().filter(|x| x.0 != root && c.free.contains(&x.0)) {
             args.push(Val::Sym(*name));
             args.extend(vals.iter().copied());
             args.push(Val::Stop);
         }
         let size = args.len();
-        let id = Key::Index(c as *const Call as usize, args.into());
+        let id = Key(u32::MAX, args.into());
         let timer = cx.timer();
         let hit = cx.store.row(&id);
         let rid = hit.unwrap_or_else(|| {

@@ -20,14 +20,14 @@ pub struct Edge {
 
 #[derive(Clone, Default)]
 pub struct Adjacency {
-    pub version: u64,
+    pub version: u32,
     pub out: FxHashMap<u32, Vec<Edge>>,
 }
 
 #[derive(Clone)]
 pub struct File {
     pub tree: Tree,
-    pub version: u64,
+    pub version: u32,
     pub edges: std::collections::BTreeMap<(u16, usize), Adjacency>,
     pub set: u32,
     pub scope: u32,
@@ -35,14 +35,11 @@ pub struct File {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub enum Key {
-    Call(u32, Box<[Val]>),
-    Index(usize, Box<[Val]>),
-}
+pub struct Key(pub u32, pub Box<[Val]>);
 
 #[derive(Clone, Default)]
 pub struct Deps {
-    pub reads: FxHashMap<Block, u64>,
+    pub reads: FxHashMap<Block, u32>,
     pub rows: FxHashSet<u32>,
 }
 
@@ -50,7 +47,7 @@ pub struct Deps {
 pub struct Row {
     pub key: Key,
     pub vals: Box<[Val]>,
-    pub reads: Box<[(Block, u64)]>,
+    pub reads: Box<[(Block, u32)]>,
     pub rows: Box<[u32]>,
     pub extra: Option<Box<Extra>>,
     pub checked: u64,
@@ -69,7 +66,7 @@ pub struct Store {
     pub derived: hashbrown::HashTable<u32>,
     pub rows: Vec<Option<Box<Row>>>,
     pub epoch: u64,
-    pub sets: FxHashMap<u32, u64>,
+    pub sets: FxHashMap<u32, u32>,
     pub owners: FxHashMap<(u16, Loc, Edge), u32>,
     pub regexes: FxHashMap<&'static str, std::sync::Arc<regex::Regex>>,
     pub bits: std::sync::Arc<[u32]>,
@@ -97,7 +94,7 @@ impl Store {
             ti: at.tree,
         }
     }
-    pub fn version(&self, b: Block) -> u64 {
+    pub fn version(&self, b: Block) -> u32 {
         match b {
             Block::Tree(f) => self.files[f as usize].version,
             Block::Edge(f, k, d) => {
@@ -196,6 +193,13 @@ impl Store {
         });
         memo.insert(id, c);
         c
+    }
+    pub fn reset(&mut self) {
+        (self.rows, self.derived, self.sets) = Default::default();
+        for file in &mut self.files {
+            file.version = 0;
+            file.edges.values_mut().for_each(|a| a.version = 0);
+        }
     }
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];
