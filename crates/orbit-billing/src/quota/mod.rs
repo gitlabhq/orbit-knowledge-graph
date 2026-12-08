@@ -22,10 +22,7 @@ const ERROR_DOMAIN: &str = "BILLING";
 const REASON_GITLAB_CREDITS_EXHAUSTED: &str = "GITLAB_CREDITS_EXHAUSTED";
 const CREDITS_EXHAUSTED_MESSAGE: &str = "GitLab credits exhausted";
 const CHECK_FAILED_MESSAGE: &str = "Unable to verify GitLab credits";
-const ORBIT_USER_DEACTIVATED_MESSAGE: &str =
-    "Your GitLab Orbit limit is 0. Ask your administrator.";
-const ORBIT_USER_LIMIT_REACHED_MESSAGE: &str =
-    "Your monthly GitLab Orbit limit is used up. Ask your administrator.";
+const ORBIT_SEAT_LIMIT_REACHED_REASON: &str = "orbit_seat_limit_reached";
 const ORBIT_SEAT_LIMIT_REACHED_MESSAGE: &str =
     "No GitLab Orbit seats are available. Ask your administrator.";
 
@@ -238,10 +235,7 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: fail_closed"
                 );
-                Err(credits_exhausted_status(
-                    CHECK_FAILED_MESSAGE,
-                    block_reason.as_deref(),
-                ))
+                Err(credits_exhausted_status(CHECK_FAILED_MESSAGE, None))
             }
             QuotaGateDecision::Deny(block_reason) => {
                 info!(
@@ -257,21 +251,19 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: denied"
                 );
-                Err(credits_exhausted_status(
-                    deny_message(block_reason.as_deref()),
-                    block_reason.as_deref(),
-                ))
+                Err(deny_status(block_reason.as_deref()))
             }
         }
     }
 }
 
-fn deny_message(block_reason: Option<&str>) -> &'static str {
+fn deny_status(block_reason: Option<&str>) -> Status {
     match block_reason {
-        Some("orbit_user_deactivated") => ORBIT_USER_DEACTIVATED_MESSAGE,
-        Some("orbit_user_limit_reached") => ORBIT_USER_LIMIT_REACHED_MESSAGE,
-        Some("orbit_seat_limit_reached") => ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
-        _ => CREDITS_EXHAUSTED_MESSAGE,
+        Some(ORBIT_SEAT_LIMIT_REACHED_REASON) => credits_exhausted_status(
+            ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
+            Some(ORBIT_SEAT_LIMIT_REACHED_REASON),
+        ),
+        _ => credits_exhausted_status(CREDITS_EXHAUSTED_MESSAGE, None),
     }
 }
 
@@ -522,22 +514,63 @@ mod tests {
         );
     }
 
-    #[test]
-    fn deny_message_maps_orbit_block_reasons() {
-        for (reason, expected) in [
-            ("orbit_user_deactivated", ORBIT_USER_DEACTIVATED_MESSAGE),
-            ("orbit_user_limit_reached", ORBIT_USER_LIMIT_REACHED_MESSAGE),
-            ("orbit_seat_limit_reached", ORBIT_SEAT_LIMIT_REACHED_MESSAGE),
-            ("usage_not_allowed", CREDITS_EXHAUSTED_MESSAGE),
-        ] {
-            let err = credits_exhausted_status(deny_message(Some(reason)), Some(reason));
-            assert_eq!(err.message(), expected, "{reason}");
-            let error_info = err.get_error_details().error_info().cloned().unwrap();
-            assert_eq!(
-                error_info.metadata.get("block_reason").map(String::as_str),
-                Some(reason)
-            );
-        }
+    async fn body_server(status: AxumStatus, body: &'static str) -> String {
+        install_crypto();
+        let app = Router::new().route(
+            crate::constants::CDOT_QUOTA_PATH,
+            get(move || async move { (status, body) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn seat_limit_reached_returns_orbit_message_and_block_reason_metadata() {
+        let url = body_server(
+            AxumStatus::PAYMENT_REQUIRED,
+            r#"{"block_reason":"orbit_seat_limit_reached"}"#,
+        )
+        .await;
+        let svc = service_for(url);
+        let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::ResourceExhausted);
+        assert_eq!(err.message(), ORBIT_SEAT_LIMIT_REACHED_MESSAGE);
+        let error_info = err.get_error_details().error_info().cloned().unwrap();
+        assert_eq!(error_info.reason, REASON_GITLAB_CREDITS_EXHAUSTED);
+        assert_eq!(
+            error_info.metadata.get("block_reason").map(String::as_str),
+            Some(ORBIT_SEAT_LIMIT_REACHED_REASON)
+        );
+    }
+
+    #[tokio::test]
+    async fn non_orbit_block_reason_keeps_default_message_without_metadata() {
+        let url = body_server(
+            AxumStatus::PAYMENT_REQUIRED,
+            r#"{"block_reason":"usage_not_allowed"}"#,
+        )
+        .await;
+        let svc = service_for(url);
+        let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
+        assert_eq!(err.message(), CREDITS_EXHAUSTED_MESSAGE);
+        let error_info = err.get_error_details().error_info().cloned().unwrap();
+        assert!(!error_info.metadata.contains_key("block_reason"));
+    }
+
+    #[tokio::test]
+    async fn fail_closed_omits_block_reason_metadata() {
+        let url = body_server(
+            AxumStatus::FORBIDDEN,
+            r#"{"block_reason":"resolution_error"}"#,
+        )
+        .await;
+        let svc = service_for(url);
+        let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
+        assert_eq!(err.message(), CHECK_FAILED_MESSAGE);
+        let error_info = err.get_error_details().error_info().cloned().unwrap();
+        assert!(!error_info.metadata.contains_key("block_reason"));
     }
 
     #[tokio::test]
