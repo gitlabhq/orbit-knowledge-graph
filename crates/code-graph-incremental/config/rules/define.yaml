@@ -34,7 +34,7 @@ define:
     '(__call (__type) $ROOT)': 'resolved($ROOT) or reach($ROOT, holds, 1) | value_at | imported or none'
     _: 'if(reach($ROOT, frees, 1), resolved($ROOT) | elsewhere(file($ROOT)) or none) or if(reach($ROOT, opaques, 1), union(reach($ROOT, holds, 1) | value_at, opaque) or none) or reach($ROOT, holds, 1) | value_at'
   'value_at($ROOT)':
-    (__phi): 'read($ROOT) or none'
+    (__phi): 'if(difference(read($ROOT), intersect(read($ROOT), (__call|__phi))), read($ROOT) or none) or if(read($ROOT), $ROOT or none)'
     (__name): 'if(reach($ROOT, imports, 1), reach($ROOT, imports, 1) or none)'
     (__binding (__qualifier)): '$ROOT or none'
     '(__destructure $ROOT:(__binding))': '$ROOT or none'
@@ -348,6 +348,7 @@ define:
     '(__def $B:(__binding))': 'if(stored_typed($ROOT, $B), lookup($name, $role, $ROOT) or lookup($name, $role, $B | type_node | type) or none)'
     (__def): 'lookup($name, $role, $ROOT) or none'
     (__name): 'none'
+    (__phi): 'read($ROOT) | member($name, $role)'
     _: '$ROOT | type_node | type | member($name, $role)'
   'unaliased($ROOT)':
     '(__def (__type_alias) $T:(__ssa_typed))': 'difference($T | type, $ROOT) | unaliased or visible(text($T), boundary($ROOT)) | unaliased or none'

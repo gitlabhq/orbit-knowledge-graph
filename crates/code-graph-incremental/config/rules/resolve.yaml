@@ -76,6 +76,7 @@ define:
     '(__call (__callee $M:(__member)))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type or none'
     (__call): '$ROOT | reach(calls.site, 1) | returned or $ROOT | type or none'
     '(__binding $R:(__rhs))': '$R | tail | producing or none'
+    (__phi): 'read($ROOT) | producing'
     '(__binding $T:(__ssa_typed))': '$T | type or none'
     _: '$ROOT | type'
   'chained($ROOT, $M)': 'lub($ROOT, $ROOT | reach(type_flow.site, 1) | producing) | member(text($M), site_role($M)) or $ROOT | reach(type_flow.site, 1) | producing | member(text($M), site_role($M))'
@@ -90,6 +91,9 @@ define:
   'linked_section($ROOT, $anchor)': 'reach(linked_file($ROOT), (__def $N:(__anchor)), key: text($anchor))'
   'unwrapped_return($ROOT)':
     '(__def (__ssa_return_type $A:(__type_arg)))': '$A | type'
+  'site_imports($ROOT)':
+    (__phi): 'read($ROOT) | site_imports'
+    _: 'reach($ROOT, imports.site, 1)'
   'returned($ROOT)':
     _: 'if($ROOT | returns | is_class, $ROOT | returns or none) or visible($ROOT | returns, $ROOT | returns)'
 phases:
@@ -133,7 +137,7 @@ phases:
     - (__call (__callee /./)): 'if($ROOT | reach(type_flow.site, 1) | producing, edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | producing | called, site: $ROOT))'
   - name: bound_import_call
     rules:
-    - (__call (__callee /./)): 'if($ROOT | reach(type_flow.site, 1) | reach(imports.site, 1), union(edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | reach(imports.site, 1) | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT), edge(imports, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | reach(imports.site, 1), site: $ROOT)))'
+    - (__call (__callee /./)): 'if($ROOT | reach(type_flow.site, 1) | site_imports, union(edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | site_imports | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT), edge(imports, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | site_imports, site: $ROOT)))'
   - name: bound_import
     rules:
     - '(__binding (__rhs !(%kinds)))': 'if($ROOT | reach(imports.site, 1), edge(calls, reach($ROOT, scope, 1), $ROOT | reach(imports.site, 1) | reach(imports, 1) | initialized | elsewhere(file($ROOT)), site: $ROOT))'
