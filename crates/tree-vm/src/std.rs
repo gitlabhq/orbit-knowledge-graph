@@ -237,7 +237,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         _ => "",
     };
     let (lambda, depth, stop) = options(c, field.map_or(usize::MAX, |_| 1));
-    let (edge, attr) = step.split_once('.').unwrap_or((&step, ""));
+    let (edge, attr) = step.split_once('.').unwrap_or((step, ""));
     let kind = cx.program.edges.iter().position(|e| e == edge);
     let attr_at = |a: &str| cx.program.attrs.iter().position(|x| x == a);
     let slot = attr_at(attr).map_or(0, |i| i + 1);
@@ -252,10 +252,10 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         let first = i == 0;
         let mut next = Vec::new();
         for s in level {
-            if let Some(t) = stop.as_ref().filter(|_| !first) {
-                if crate::term::matches(cx, t, s, &mut env.clone()) {
-                    continue;
-                }
+            if let Some(t) = stop.as_ref().filter(|_| !first)
+                && crate::term::matches(cx, t, s, &mut env.clone())
+            {
+                continue;
             }
             let got: Vec<Loc> = match (field, step, kind) {
                 (Some(f), ..) => {
@@ -301,7 +301,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     let key = match cx.named(c, "key") {
         Some(k) => {
-            let v = cx.eval(&k, env);
+            let v = cx.eval(k, env);
             Some(v.iter().map(|x| cx.symbol(*x)).collect::<Vec<_>>())
         }
         None => None,

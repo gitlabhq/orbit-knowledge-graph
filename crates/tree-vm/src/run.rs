@@ -279,8 +279,7 @@ pub fn walk(
                                     (&mut chunks[f], &mut wrote[f]),
                                     mount,
                                     (f as u32, start, scope),
-                                    (pass, &phase.name, observer),
-                                    phase.bottom_up,
+                                    (pass, phase, observer),
                                     (&mut reads, deadline, &mut cut),
                                 )
                                 && pass.repeat
@@ -342,15 +341,13 @@ pub fn walk(
     Ok(cuts)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_pass(
     plan: &Plan,
     store: &mut Store,
     (out, wrote): (&mut Vec<u8>, &mut Vec<(u16, Loc, Edge)>),
     mount: &Mount<'_>,
     (f, start, scope): (u32, u32, usize),
-    (pass, phase, observer): (&Pass, &str, Option<&dyn Observer>),
-    bottom_up: bool,
+    (pass, phase, observer): (&Pass, &crate::load::Phase, Option<&dyn Observer>),
     (reads, deadline, cut): (&mut Reads, Option<Instant>, &mut bool),
 ) -> bool {
     if pass.groups.is_empty() {
@@ -358,9 +355,9 @@ fn run_pass(
     }
     let tree = &store.files[f as usize].tree;
     let start = if start == NONE { tree.root } else { start };
-    let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !bottom_up));
+    let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !phase.bottom_up));
     let mut changed = false;
-    let mut cx = cx(plan, store, out, (scope, phase, observer));
+    let mut cx = cx(plan, store, out, (scope, &phase.name, observer));
     cx.deadline = deadline;
     let (root, mut env) = (plan.program.root, crate::Env::new());
     let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())
@@ -405,9 +402,9 @@ fn run_pass(
         }
         let tree = &cx.store.files[f as usize].tree;
         n = match next {
-            Some(r) if bottom_up => tree.step(r, start, false),
+            Some(r) if phase.bottom_up => tree.step(r, start, false),
             Some(r) => r,
-            None => tree.step(n, start, !bottom_up),
+            None => tree.step(n, start, !phase.bottom_up),
         };
     }
     let cases = pass
@@ -419,7 +416,7 @@ fn run_pass(
         if let Some(o) = observer {
             let (file, pass, rule) = (&cx.store.files[f as usize].tree.name, &pass.name, &c.name);
             o.on(Event::Rule {
-                phase,
+                phase: &phase.name,
                 file,
                 pass,
                 rule,

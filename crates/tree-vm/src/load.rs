@@ -563,11 +563,12 @@ pub fn plan(
                 .collect();
             let mut shared = Vec::new();
             while let Some(n) = stack.pop() {
-                if let Some(i) = mods.iter().position(|m| m.name == n) {
-                    if !shared.contains(&i) && !langs.contains(&i) {
-                        shared.push(i);
-                        stack.extend(mods[i].imports.iter().rev().cloned());
-                    }
+                if let Some(i) = mods.iter().position(|m| m.name == n)
+                    && !shared.contains(&i)
+                    && !langs.contains(&i)
+                {
+                    shared.push(i);
+                    stack.extend(mods[i].imports.iter().rev().cloned());
                 }
             }
             shared.sort();
@@ -597,10 +598,10 @@ pub fn plan(
                     match n {
                         Named::Fn(f, ov) => {
                             let s = intern(name);
-                            if let Some(prev) = sc.names.insert(s, *f) {
-                                if *ov {
-                                    sc.names.insert(intern(&format!("shared.{name}")), prev);
-                                }
+                            if let Some(prev) = sc.names.insert(s, *f)
+                                && *ov
+                            {
+                                sc.names.insert(intern(&format!("shared.{name}")), prev);
                             }
                         }
                         Named::List(y) => {
@@ -616,6 +617,12 @@ pub fn plan(
                 set.insert(k.clone(), v.iter().map(|x| x.strs()).collect());
             }
             settings.push(set);
+            let names = Names {
+                lists: &lists,
+                sc: &sc,
+                functions: &functions,
+                root,
+            };
             let mut per_phase = Vec::new();
             for ph in &phases {
                 let mut list: Vec<Pass> = Vec::new();
@@ -629,16 +636,7 @@ pub fn plan(
                     }) {
                         let mut groups = Vec::new();
                         for r in pass.get("rules").map(Y::list).unwrap_or_default() {
-                            rules(
-                                r,
-                                &lists,
-                                &sc,
-                                &functions,
-                                root,
-                                &mut compiled,
-                                &mut groups,
-                                0,
-                            )?;
+                            rules(r, &names, &mut compiled, &mut groups, 0)?;
                         }
                         let field = |k: &str| pass.get(k).map(|v| v.str().to_owned());
                         let (by_kind, any_kind) = by_kind(&groups, root, &sc.data);
@@ -700,7 +698,6 @@ pub fn plan(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 type ByKind = (FxHashMap<u32, Vec<(usize, usize)>>, Vec<(usize, usize)>);
 
 fn by_kind(groups: &[Arc<Vec<Case>>], root: u32, data: &FxHashMap<u32, Vals>) -> ByKind {
@@ -727,12 +724,16 @@ fn by_kind(groups: &[Arc<Vec<Case>>], root: u32, data: &FxHashMap<u32, Vals>) ->
     )
 }
 
+struct Names<'a> {
+    lists: &'a FxHashMap<String, &'a Y>,
+    sc: &'a Scope,
+    functions: &'a [Function],
+    root: u32,
+}
+
 fn rules(
     r: &Y,
-    lists: &FxHashMap<String, &Y>,
-    sc: &Scope,
-    functions: &[Function],
-    root: u32,
+    names: &Names<'_>,
     compiled: &mut FxHashMap<usize, Arc<Vec<Case>>>,
     out: &mut Vec<Arc<Vec<Case>>>,
     depth: usize,
@@ -745,10 +746,7 @@ fn rules(
             let mut inner = Vec::new();
             rules(
                 &r.get("rules").cloned().unwrap_or(Y::List(Vec::new())),
-                lists,
-                sc,
-                functions,
-                root,
+                names,
                 compiled,
                 &mut inner,
                 depth + 1,
@@ -763,26 +761,25 @@ fn rules(
                 out.push(c.clone());
                 return Ok(());
             }
-            let c = Arc::new(cases(m, root)?);
+            let c = Arc::new(cases(m, names.root)?);
             compiled.insert(key, c.clone());
             out.push(c);
         }
         Y::Str(name) => {
-            if let Some(y) = lists.get(name) {
+            if let Some(y) = names.lists.get(name) {
                 for x in y.list() {
-                    rules(x, lists, sc, functions, root, compiled, out, depth + 1)?;
+                    rules(x, names, compiled, out, depth + 1)?;
                 }
-            } else if let Some(&f) = sc.names.get(&intern(name)) {
-                if let Function::Define(d) = &functions[f as usize] {
-                    if let Body::Cases(c) = &d.body {
-                        out.push(Arc::new(c.clone()));
-                    }
-                }
+            } else if let Some(&f) = names.sc.names.get(&intern(name))
+                && let Function::Define(d) = &names.functions[f as usize]
+                && let Body::Cases(c) = &d.body
+            {
+                out.push(Arc::new(c.clone()));
             }
         }
         Y::List(l) => {
             for x in l {
-                rules(x, lists, sc, functions, root, compiled, out, depth + 1)?;
+                rules(x, names, compiled, out, depth + 1)?;
             }
         }
     }
@@ -799,21 +796,19 @@ fn arrange(mut list: Vec<Pass>) -> Vec<Pass> {
         let Some(at) = list.iter().position(|p| p.name == name) else {
             continue;
         };
-        if let Some(b) = before {
-            if let Some(j) = list.iter().position(|p| p.name == b) {
-                if j < at {
-                    let p = list.remove(at);
-                    list.insert(j, p);
-                }
-            }
+        if let Some(b) = before
+            && let Some(j) = list.iter().position(|p| p.name == b)
+            && j < at
+        {
+            let p = list.remove(at);
+            list.insert(j, p);
         }
-        if let Some(a) = after {
-            if let Some(j) = list.iter().rposition(|p| p.name == a) {
-                if j > at {
-                    let p = list.remove(at);
-                    list.insert(j, p);
-                }
-            }
+        if let Some(a) = after
+            && let Some(j) = list.iter().rposition(|p| p.name == a)
+            && j > at
+        {
+            let p = list.remove(at);
+            list.insert(j, p);
         }
     }
     list

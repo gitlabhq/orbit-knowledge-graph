@@ -1500,7 +1500,6 @@ dependencies = [
  "orbit-utils",
  "rayon",
  "regex",
- "rkyv",
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
@@ -7776,7 +7775,6 @@ dependencies = [
  "rancor",
  "rend",
  "rkyv_derive",
- "smallvec",
  "tinyvec",
  "uuid",
 ]

@@ -78,11 +78,13 @@ pub struct WholeSet {
     pub scopes: Vec<String>,
 }
 
+pub type Router = Arc<dyn Fn(&str) -> Option<&'static str> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Routing {
     pub routes: Vec<Route>,
     pub sets: Vec<WholeSet>,
-    pub route: Arc<dyn Fn(&str) -> Option<&'static str> + Send + Sync>,
+    pub route: Router,
 }
 
 pub struct PipelineSource {
@@ -254,7 +256,7 @@ impl Session {
             parts.push(&bytes[at + 8..at + 8 + n]);
             at += 8 + n;
         }
-        let held = (parts.chunks_exact(3))
+        let held = (parts.as_chunks::<3>().0.iter())
             .map(|c| {
                 let text = String::from_utf8_lossy(c[2]);
                 let print = Fingerprint(c[1].try_into().unwrap_or_default());

@@ -492,7 +492,7 @@ impl Sink<'_> {
     ) -> Result<(), Error> {
         for chunk in output.chunks() {
             let chunk = chunk.map_err(|e| bad_line(e.to_string()))?;
-            let text = std::str::from_utf8(&chunk).map_err(|e| bad_line(e.to_string()))?;
+            let text = std::str::from_utf8(chunk).map_err(|e| bad_line(e.to_string()))?;
             for line in text.lines() {
                 if let Some(line) = self.parse(line)? {
                     each(line)?;

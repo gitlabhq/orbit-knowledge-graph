@@ -12,12 +12,10 @@ profile = ["tree-vm/profile"]
 
 [dependencies]
 arrow = { workspace = true }
-cpu-time = { workspace = true }
 globset = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
 rayon = { workspace = true }
-rkyv = { workspace = true }
 tree-vm = { path = "../tree-vm" }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
@@ -54,6 +52,7 @@ orbit-utils = { path = "../utils", features = ["markdown"] }
 orbit-arrow = { path = "../utils/arrow" }
 
 [dev-dependencies]
+cpu-time = { workspace = true }
 heap-count = { path = "heap-count" }
 tree-vm = { path = "../tree-vm", features = ["testkit"] }
 arrow = { workspace = true, features = ["ipc"] }

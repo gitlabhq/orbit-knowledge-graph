@@ -155,12 +155,12 @@ impl TsCache {
         }
         let ts = &grammar.language;
         self.kinds = (0..ts.node_kind_count() as u16)
-            .map(|id| ts.node_kind_for_id(id).map_or(0, |s| tree_vm::intern(s)))
+            .map(|id| ts.node_kind_for_id(id).map_or(0, tree_vm::intern))
             .collect();
         self.fields = std::iter::once(0)
             .chain(
                 (1..=ts.field_count() as u16)
-                    .map(|id| ts.field_name_for_id(id).map_or(0, |s| tree_vm::intern(s))),
+                    .map(|id| ts.field_name_for_id(id).map_or(0, tree_vm::intern)),
             )
             .collect();
         self.parser

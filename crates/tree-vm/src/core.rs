@@ -22,7 +22,7 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         let mut rows = vec![Vec::new()];
         for name in &cx.program.attrs {
             let e = cx.named(c, name);
-            let vals = live(&e.map_or_else(Vals::new, |e| cx.apply_expr(&e, env, t.one())));
+            let vals = live(&e.map_or_else(Vals::new, |e| cx.apply_expr(e, env, t.one())));
             let vals = if vals.is_empty() {
                 Val::Stop.one()
             } else {
