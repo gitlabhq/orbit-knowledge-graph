@@ -241,7 +241,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 (Some(f), ..) => {
                     let n = cx.node(s);
                     n.children()
-                        .filter(|k| k.field() == f)
+                        .filter(|k| k.spec().field == f)
                         .map(|k| k.loc())
                         .collect()
                 }

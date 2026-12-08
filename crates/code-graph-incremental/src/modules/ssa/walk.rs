@@ -20,7 +20,7 @@ enum Step {
 impl<'t> Build<'t> {
     pub(super) fn walk(&mut self) {
         let k = self.k;
-        let root = self.root.host_root();
+        let root = self.root.at(self.root.tree.root);
         let mut stack: Vec<Step> = root.children().map(|c| Step::Visit(self.id(c))).collect();
         stack.reverse();
         while let Some(step) = stack.pop() {

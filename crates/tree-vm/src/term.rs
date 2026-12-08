@@ -147,7 +147,7 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
 }
 
 fn fits(cx: &mut Cx<'_>, it: &Item, k: Loc, env: &mut Env) -> bool {
-    it.field.is_none_or(|f| f == cx.store.node(k).field()) && matches(cx, &it.elem, k, env)
+    it.field.is_none_or(|f| f == cx.store.node(k).spec().field) && matches(cx, &it.elem, k, env)
 }
 
 fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: bool) -> u32 {

@@ -285,9 +285,6 @@ impl<'a> Node<'a> {
     pub fn kind(&self) -> u32 {
         self.n().spec.kind
     }
-    pub fn field(&self) -> u32 {
-        self.n().spec.field
-    }
     pub fn sym(&self) -> u32 {
         self.sym_opt().unwrap_or(0)
     }
@@ -313,9 +310,6 @@ impl<'a> Node<'a> {
     pub fn parent(&self) -> Option<Node<'a>> {
         let p = self.n().parent;
         (p != NONE).then(|| self.at(p))
-    }
-    pub fn host_root(&self) -> Node<'a> {
-        self.at(self.tree.root)
     }
     pub fn tag(&self, k: u32) -> Option<Val> {
         match k {
@@ -355,11 +349,5 @@ impl<'a> Node<'a> {
                 s.extend(n.children());
             }
         })
-    }
-}
-
-impl From<Node<'_>> for Loc {
-    fn from(n: Node<'_>) -> Loc {
-        n.loc()
     }
 }
