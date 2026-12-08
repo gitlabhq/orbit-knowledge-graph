@@ -131,21 +131,13 @@ define:
     '$P:(struct_specifier name: $ROOT)': '$P or none'
     '$P:(class_specifier name: $ROOT)': '$P or none'
     '$P:(qualified_identifier scope: $ROOT)': '$P'
-  'reopened_target($ROOT)':
-    '(__call $K:(__callee))': 'if(read($K), none) or reach($ROOT, scope, $s => reach(reopened($s) | seen_from($ROOT), (__def $N:(__defname)), 1, key: text($K)))'
-  'reopened($ROOT)':
-    (__def): 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), other_parts($ROOT) or none)'
   'seen_from($ROOT, $at)':
-    _: 'if(intersect(file($ROOT), translation_unit(file($at))), $ROOT or none)'
+    _: 'if(intersect(file($ROOT), translation_unit(file($at))) or intersect(file($at), translation_unit(file($ROOT))), $ROOT or none)'
   'translation_unit($source)': 'union($source, included($source), reach(files, (__source_file), by: $ROOT | stem, key: included($source) | stem))'
-  'included($source)': 'reach($source, (__import $ROOT:(__name)), by: $ROOT | written, key: "*") | reach(imports, 1)'
+  'included($source)': 'reach($source, (__import $ROOT:(__name)), by: $ROOT | written, key: "*") | namespace_module'
   'override other_parts($ROOT)':
-    _: 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), same_parts($ROOT) | same_arity($ROOT) or none) or type_parts($ROOT)'
+    _: 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), same_parts($ROOT) | same_arity($ROOT) | seen_from($ROOT) or none) or type_parts($ROOT)'
 phases:
-  resolve:
-  - name: reopened_namespace
-    rules:
-    - (__call (__callee /./)): 'edge(calls, reach($ROOT, scope, 1), $ROOT | reopened_target | callable, site: $ROOT)'
   canonicalize:
   - name: imports
     rules:

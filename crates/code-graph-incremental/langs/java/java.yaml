@@ -144,10 +144,10 @@ phases:
     - '(annotation_type_declaration $M:(modifiers)? name: $N:(identifier) body: $B)': '(__def (__defname @$N) (__interface) $M $B)'
   - name: records
     rules:
-    - '(record_component /^equals$/)': 'if(intersect(reach(parent($ROOT), child, 1), (__def $ROOT:(__defname) (__method) (formal_parameters (__binding)))), none, (__def (__defname @$ROOT) (__method) (formal_parameters (__binding "o"))))'
-    - '(record_component %record_overrides)': 'if(intersect(reach(parent($ROOT), child, 1), (__def $ROOT:(__defname) (__method) (formal_parameters !(__binding)))), none, (__def (__defname @$ROOT) (__method) (formal_parameters)))'
-    - '(record_component $T:(__ssa_typed))': 'if(intersect(reach(parent($ROOT), child, 1), (__def $ROOT:(__defname) (__method) (formal_parameters !(__binding)))), none, (__def #value (__defname @$ROOT) (__method) (__ssa_return_type @$T) (formal_parameters)))'
-    - (record_component): 'if(intersect(reach(parent($ROOT), child, 1), (__def $ROOT:(__defname) (__method) (formal_parameters !(__binding)))), none, (__def #value (__defname @$ROOT) (__method) (formal_parameters)))'
+    - '(record_component /^equals$/)': 'if(intersect(reach(parent($ROOT), child, 1), (__def (__defname @$ROOT) (__method) (formal_parameters (__binding)))), none, (__def (__defname @$ROOT) (__method) (formal_parameters (__binding "o"))))'
+      '(record_component %record_overrides)': 'if(intersect(reach(parent($ROOT), child, 1), (__def (__defname @$ROOT) (__method) (formal_parameters !(__binding)))), none, (__def (__defname @$ROOT) (__method) (formal_parameters)))'
+      '(record_component $T:(__ssa_typed))': 'if(intersect(reach(parent($ROOT), child, 1), (__def (__defname @$ROOT) (__method) (formal_parameters !(__binding)))), none, (__def #value (__defname @$ROOT) (__method) (__ssa_return_type @$T) (formal_parameters)))'
+      (record_component): 'if(intersect(reach(parent($ROOT), child, 1), (__def (__defname @$ROOT) (__method) (formal_parameters !(__binding)))), none, (__def #value (__defname @$ROOT) (__method) (formal_parameters)))'
   - ssa_cleanup
   - name: tag-defs
     rules:
