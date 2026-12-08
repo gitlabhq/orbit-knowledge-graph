@@ -331,10 +331,7 @@ impl Engine {
             let Some((built, bytes)) = built else {
                 let r = skipped.clone().unwrap_or_else(|| label("unread"));
                 if r == label("unread") {
-                    self.kill(&Stop {
-                        label: r.clone(),
-                        ..Stop::new(&r, name, Axis::Fail, 0, 0)
-                    });
+                    self.kill(&Stop::new(&r, name, Axis::Fail, 0, 0));
                 }
                 fail(r, &mut store);
                 continue;
@@ -433,10 +430,7 @@ impl Engine {
             self.observer.as_deref(),
         )?;
         for (name, label, reason) in cuts {
-            self.kill(&Stop {
-                label: label.clone(),
-                ..Stop::new(&label, &name, Axis::Time, 0, 0)
-            });
+            self.kill(&Stop::new(&label, &name, Axis::Time, 0, 0));
             failures.push(Failure { name, reason });
         }
         Ok((

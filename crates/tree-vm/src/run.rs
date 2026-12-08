@@ -33,7 +33,7 @@ impl Stop {
         Stop {
             reason: reason.into(),
             name: name.into(),
-            label: String::new(),
+            label: reason.into(),
             axis,
             spent,
             limit,
@@ -43,7 +43,6 @@ impl Stop {
     pub fn cut(reason: &str, name: &str, spent: u64, limit: u64) -> Self {
         Stop {
             fatal: false,
-            label: reason.into(),
             ..Stop::new(reason, name, Axis::Steps, spent, limit)
         }
     }
