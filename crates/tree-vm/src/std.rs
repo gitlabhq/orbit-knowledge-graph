@@ -438,18 +438,20 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
     (all, by_key)
 }
 
-fn regex(s: &str) -> Regex {
-    Regex::new(s.trim_matches('"')).unwrap_or_else(|_| Regex::new("$^").expect("regex"))
+fn regex(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Regex {
+    let s = cx.sym(c, 2, env);
+    let new = || Regex::new(s.trim_matches('"')).unwrap_or_else(|_| Regex::new("$^").expect("re"));
+    cx.store
+        .regexes
+        .entry(s.clone())
+        .or_insert_with(new)
+        .clone()
 }
 
 fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
     let op = cx.sym(c, 1, env);
     let strs: Vec<String> = input.iter().map(|v| cx.text(*v)).collect();
-    let arg = |cx: &mut Cx<'_>, i: usize| {
-        let v = cx.arg(c, i, env);
-        v.first().map(|x| cx.text(*x)).unwrap_or_default()
-    };
     let syms = |v: Vec<String>| {
         dedup(
             v.into_iter()
@@ -461,7 +463,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     match op.as_str() {
         "" => syms(strs),
         "join" => {
-            let sep = arg(cx, 2);
+            let sep = cx.sym(c, 2, env);
             let parts: Vec<&str> = strs
                 .iter()
                 .map(String::as_str)
@@ -470,8 +472,8 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             syms(vec![parts.join(&sep)])
         }
         "regex" => {
-            let re = regex(&arg(cx, 2));
-            let rep = arg(cx, 3);
+            let re = regex(cx, c, env);
+            let rep = cx.sym(c, 3, env);
             syms(
                 strs.iter()
                     .map(|s| re.replace_all(s, rep.as_str()).into_owned())
@@ -479,7 +481,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             )
         }
         "match" => {
-            let re = regex(&arg(cx, 2));
+            let re = regex(cx, c, env);
             input
                 .into_iter()
                 .zip(strs)
@@ -490,7 +492,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         "lower" => syms(strs.iter().map(|s| s.to_lowercase()).collect()),
         "length" => strs.iter().map(|s| Val::Int(s.len() as i64)).collect(),
         "strip" => {
-            let p = arg(cx, 2);
+            let p = cx.sym(c, 2, env);
             syms(
                 strs.iter()
                     .map(|s| s.strip_prefix(p.as_str()).unwrap_or(s).to_owned())
@@ -498,7 +500,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             )
         }
         "split" => {
-            let sep = arg(cx, 2);
+            let sep = cx.sym(c, 2, env);
             syms(
                 strs.iter()
                     .flat_map(|s| s.split(sep.as_str()).map(str::to_owned).collect::<Vec<_>>())
