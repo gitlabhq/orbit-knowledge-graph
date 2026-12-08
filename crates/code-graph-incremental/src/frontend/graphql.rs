@@ -19,7 +19,6 @@ pub fn parse(source: &str, label: &str) -> Tree {
         1,
         node(document, tree_vm::intern(label), 0, source.len()),
         label,
-        source,
     );
     let operation = tree_vm::intern("graphql_operation");
     for found in OPERATION.captures_iter(source) {

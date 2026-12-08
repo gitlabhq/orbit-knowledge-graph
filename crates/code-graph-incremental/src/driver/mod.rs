@@ -72,7 +72,7 @@ pub fn index(
         })
         .collect();
     let fresh = session.is_empty();
-    let source = |name: &str| repository.read(name).ok().map(|bytes| bytes.to_vec());
+    let source = |name: &str| repository.read(name).ok();
     engine
         .run(session, &inputs, &source, run)
         .map_err(|killed| match fresh {

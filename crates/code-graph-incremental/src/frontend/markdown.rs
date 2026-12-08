@@ -28,7 +28,6 @@ pub fn parse(source: &str, label: &str) -> Tree {
             source.len(),
         ),
         label,
-        source,
     );
 
     if let Some(block) = document.front_matter {

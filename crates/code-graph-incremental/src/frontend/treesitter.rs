@@ -106,7 +106,6 @@ fn from_tree_sitter(
         ts_root.descendant_count(),
         node(ts_root, kind, 0, root_sym),
         label,
-        source,
     );
 
     let mut parent_stack = vec![(Some(tree.root), ts_root.kind_id(), 1)];

@@ -296,7 +296,7 @@ fn failed(input: &Input<'_>) -> Tree {
         end: input.bytes as u32,
         ..Default::default()
     };
-    let mut tree = Tree::new(1, root, input.name, "");
+    let mut tree = Tree::new(1, root, input.name);
     let at = tree.root;
     if let Content::Skipped(reason) = input.content
         && !reason.is_empty()

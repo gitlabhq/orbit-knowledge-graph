@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use rustc_hash::FxHashMap;
 
 use crate::base::{LABELLED, Loc, NAMED, Val, intern, preorder, resolve};
@@ -37,7 +35,7 @@ pub const NONE: u32 = u32::MAX;
 pub struct Tree {
     pub name: String,
     pub grammar: String,
-    pub source: Arc<str>,
+    pub source: std::sync::Arc<[u8]>,
     pub root: u32,
     pub nodes: Vec<N>,
     pub tags: FxHashMap<u32, Vec<(u32, Val)>>,
@@ -247,11 +245,11 @@ impl Tree {
 }
 
 impl Tree {
-    pub fn new(capacity: usize, root: NodeSpec, name: &str, source: &str) -> Self {
+    pub fn new(capacity: usize, root: NodeSpec, name: &str) -> Self {
         let mut t = Tree {
             name: name.to_owned(),
             grammar: String::new(),
-            source: source.into(),
+            source: Default::default(),
             root: 0,
             nodes: Vec::with_capacity(capacity),
             tags: FxHashMap::default(),
@@ -304,10 +302,8 @@ impl<'a> Node<'a> {
         if s.sym != 0 || s.synth {
             return resolve(s.sym);
         }
-        self.tree
-            .source
-            .get(s.start as usize..s.end as usize)
-            .unwrap_or("")
+        let bytes = self.tree.source.get(s.start as usize..s.end as usize);
+        std::str::from_utf8(bytes.unwrap_or_default()).unwrap_or("")
     }
     pub fn at(&self, id: u32) -> Node<'a> {
         Node { id, ..*self }

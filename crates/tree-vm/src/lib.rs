@@ -46,7 +46,7 @@ pub struct Input<'a> {
     pub content: Content<'a>,
 }
 
-pub type Source<'a> = dyn Fn(&str) -> Option<Vec<u8>> + 'a;
+pub type Source<'a> = dyn Fn(&str) -> Option<Arc<[u8]>> + 'a;
 
 pub trait Frontend: Send + Sync {
     fn load(&mut self, set: &str, settings: &dyn Fn(&str) -> Vec<Vec<String>>)
@@ -182,7 +182,7 @@ pub struct Report {
 
 #[derive(Clone, Default)]
 pub struct Session {
-    held: Vec<(String, Fingerprint, Option<String>, Option<String>)>,
+    held: Vec<(String, Fingerprint, Option<String>)>,
     store: Store,
     failures: Vec<Failure>,
     files: u32,
@@ -241,10 +241,9 @@ impl Session {
     }
     pub fn save(&self, path: &Path, _: &Engine) -> ::std::io::Result<()> {
         let mut out = Vec::new();
-        for (name, print, text, skipped) in &self.held {
-            let gone = format!("\u{0}{}", skipped.as_deref().unwrap_or(""));
-            let text = text.as_ref().unwrap_or(&gone);
-            for part in [name.as_bytes(), &print.0[..], text.as_bytes()] {
+        for (name, print, skipped) in &self.held {
+            let gone: String = skipped.iter().map(|r| format!("\u{0}{r}")).collect();
+            for part in [name.as_bytes(), &print.0[..], gone.as_bytes()] {
                 out.extend_from_slice(&(part.len() as u64).to_le_bytes());
                 out.extend_from_slice(part);
             }
@@ -260,20 +259,14 @@ impl Session {
             parts.push(&bytes[at + 8..at + 8 + n]);
             at += 8 + n;
         }
-        let mut held = Vec::new();
-        for c in parts.chunks(3) {
-            let [name, print, text] = c else { break };
-            let mut p = [0u8; 20];
-            p.copy_from_slice(print);
-            let text = String::from_utf8_lossy(text).into_owned();
-            let skipped = text.strip_prefix('\u{0}').map(str::to_owned);
-            held.push((
-                String::from_utf8_lossy(name).into_owned(),
-                Fingerprint(p),
-                skipped.is_none().then_some(text),
-                skipped,
-            ));
-        }
+        let held = (parts.chunks_exact(3))
+            .map(|c| {
+                let text = String::from_utf8_lossy(c[2]);
+                let print = Fingerprint(c[1].try_into().unwrap_or_default());
+                let name = String::from_utf8_lossy(c[0]).into_owned();
+                (name, print, text.strip_prefix('\u{0}').map(str::to_owned))
+            })
+            .collect();
         Ok(Session {
             held,
             ..Session::default()
@@ -323,14 +316,10 @@ impl Engine {
                 .held
                 .iter()
                 .find(|h| h.0 == i.name && h.1 == i.print);
-            let (text, skipped) = match (i.content, kept) {
-                (Content::Skipped(r), _) => (None, Some(r.to_owned())),
-                (Content::Text(t), _) => (Some(t.to_owned()), None),
-                (Content::Unread, Some(k)) => (k.2.clone(), k.3.clone()),
-                (Content::Unread, None) => match source(i.name).map(String::from_utf8) {
-                    Some(Ok(t)) => (Some(t), None),
-                    _ => (None, Some(label("unread"))),
-                },
+            let skipped = match (i.content, kept) {
+                (Content::Skipped(r), _) => Some(r.to_owned()),
+                (Content::Text(_), _) | (Content::Unread, None) => None,
+                (Content::Unread, Some(k)) => k.2.clone(),
             };
             if (self.routing.route)(i.name).is_none()
                 && let Ok((t, _)) =
@@ -338,9 +327,13 @@ impl Engine {
             {
                 store.add(t, failed, 0);
             }
-            held.push((i.name.to_owned(), i.print, text, skipped));
+            held.push((i.name.to_owned(), i.print, skipped, *i));
         }
         held.sort_by(|a, b| a.0.cmp(&b.0));
+        let read = |i: &Input<'_>| match i.content {
+            Content::Text(t) => Some(t.as_bytes().into()),
+            _ => source(i.name),
+        };
         let failed_tree = |name: &str, grammar: &str, reason: &str| {
             let input = Input {
                 name,
@@ -355,7 +348,7 @@ impl Engine {
             Some(built.ok()?.0)
         };
         let mut routed: Vec<Option<&str>> = vec![None; held.len()];
-        for (idx, (name, print, text, skipped)) in held.iter().enumerate() {
+        for (idx, (name, print, skipped, input)) in held.iter().enumerate() {
             let Some(route) = (self.routing.route)(name) else {
                 continue;
             };
@@ -372,59 +365,63 @@ impl Engine {
                     reason,
                 });
             };
-            match (text, skipped) {
-                (_, Some(r)) => {
-                    if *r == label("unread") {
-                        self.kill(&Stop {
-                            label: r.clone(),
-                            ..Stop::new(r, name, Axis::Fail, 0, 0)
-                        });
-                    }
-                    fail(r.clone(), &mut store)
+            let bytes = skipped.is_none().then(|| read(input)).flatten();
+            let Some(t) = bytes.as_deref().and_then(|b| ::std::str::from_utf8(b).ok()) else {
+                let r = skipped.clone().unwrap_or_else(|| label("unread"));
+                if r == label("unread") {
+                    self.kill(&Stop {
+                        label: r.clone(),
+                        ..Stop::new(&r, name, Axis::Fail, 0, 0)
+                    });
                 }
-                (Some(t), None) => {
-                    let input = Input {
-                        name,
-                        grammar: Some(route),
-                        print: *print,
-                        bytes: t.len() as u64,
-                        content: Content::Text(t),
-                    };
-                    match self.frontend.build(route, &[input], &self.config, meter) {
-                        Ok((tree, cut)) => {
-                            if let Some(c) = cut {
-                                self.kill(&c);
-                            }
-                            store.add(tree, files, scope);
-                            routed[idx] = Some(route);
-                        }
-                        Err(stop) => {
-                            let label = label(&stop.reason);
-                            self.kill(&Stop {
-                                label: label.clone(),
-                                ..stop
-                            });
-                            fail(label, &mut store)
-                        }
+                fail(r, &mut store);
+                continue;
+            };
+            let input = Input {
+                name,
+                grammar: Some(route),
+                print: *print,
+                bytes: t.len() as u64,
+                content: Content::Text(t),
+            };
+            match self.frontend.build(route, &[input], &self.config, meter) {
+                Ok((mut tree, cut)) => {
+                    tree.source = bytes.clone().unwrap_or_default();
+                    if let Some(c) = cut {
+                        self.kill(&c);
                     }
+                    store.add(tree, files, scope);
+                    routed[idx] = Some(route);
                 }
-                (None, None) => {}
+                Err(stop) => {
+                    let label = label(&stop.reason);
+                    self.kill(&Stop {
+                        label: label.clone(),
+                        ..stop
+                    });
+                    fail(label, &mut store)
+                }
             }
         }
         for set in &self.routing.sets {
-            let members: Vec<Input<'_>> = held
-                .iter()
-                .enumerate()
-                .filter(|(i, h)| {
-                    routed[*i].is_some_and(|r| set.scopes.iter().any(|s| s == r))
-                        || (h.2.is_some() && self.frontend.joins(&set.name, &h.0))
+            let texts: Vec<Option<Arc<[u8]>>> = (held.iter())
+                .map(|h| {
+                    (h.2.is_none() && self.frontend.joins(&set.name, &h.0)).then(|| read(&h.3))
                 })
-                .map(|(_, h)| Input {
+                .map(Option::flatten)
+                .collect();
+            let members: Vec<Input<'_>> = (held.iter().zip(&texts).enumerate())
+                .filter(|(i, (_, t))| {
+                    t.is_some() || routed[*i].is_some_and(|r| set.scopes.iter().any(|s| s == r))
+                })
+                .map(|(_, (h, t))| Input {
                     name: &h.0,
                     grammar: None,
                     print: h.1,
-                    bytes: h.2.as_ref().map_or(0, |t| t.len() as u64),
-                    content: h.2.as_deref().map_or(Content::Unread, Content::Text),
+                    bytes: t.as_ref().map_or(0, |t| t.len() as u64),
+                    content: (t.as_deref())
+                        .and_then(|t| ::std::str::from_utf8(t).ok())
+                        .map_or(Content::Unread, Content::Text),
                 })
                 .collect();
             if !routed
@@ -489,7 +486,7 @@ impl Engine {
         }
         Ok((
             Session {
-                held,
+                held: held.into_iter().map(|h| (h.0, h.1, h.2)).collect(),
                 store,
                 failures,
                 files,
