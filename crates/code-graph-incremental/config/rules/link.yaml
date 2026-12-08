@@ -6,7 +6,7 @@ phases:
   ssa:
   - name: build
     rules:
-    - (__source_file): 'build($ROOT, holds, opaques, wildcards, frees)'
+    - (__source_file): 'build($ROOT, holds, opaques, wildcards, free)'
   link:
   - name: impl
     rules:

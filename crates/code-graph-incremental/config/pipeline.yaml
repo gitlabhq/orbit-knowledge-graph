@@ -15,7 +15,6 @@ edges:
 - holds
 - opaques
 - wildcards
-- frees
 edge_attributes:
 - site
 - resolution

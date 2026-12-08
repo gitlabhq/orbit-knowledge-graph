@@ -10,12 +10,12 @@ use smallvec::SmallVec;
 
 use graph::PhiId;
 pub use graph::{BlockId, SsaEngine, Value};
-use tree_vm::{Call, Cx, Env, Loc, Module, Native, Node, Val, Vals, intern};
+use tree_vm::{Call, Cx, Env, Loc, Module, Native, Node, TRUE, Val, Vals, intern};
 
 /// Builds a file's SSA in one call and writes what it found as edges: each read site and each
 /// assignment to the nodes whose value it takes (`holds`) or that make it opaque (`opaques`), each
 /// joined `__phi` to its operands, each call to the last wildcard import it sees and each
-/// wildcard import to the one before it (`wildcards`), and each read site with no binding in the file to itself (`frees`).
+/// wildcard import to the one before it (`wildcards`), and each read site with no binding in the file with a tag (`free`).
 pub struct Ssa;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -153,7 +153,7 @@ fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let Some(at) = cx.arg(c, 0, env).first().and_then(|v| v.loc()) else {
         return Vals::new();
     };
-    let kinds: Vec<Option<u16>> = (1..5)
+    let kinds: Vec<Option<u16>> = (1..4)
         .map(|i| {
             let name = cx.sym(c, i, env);
             cx.program
@@ -163,26 +163,27 @@ fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 .map(|k| k as u16)
         })
         .collect();
+    let free = intern(cx.sym(c, 4, env));
     let root = cx.node(at);
     if root.loc() != root.at(root.tree.root).loc() {
         return Vals::new();
     }
     let facts = Build::new(root).run();
-    for (fact, from, to) in facts {
+    let (frees, links): (Vec<_>, Vec<_>) =
+        facts.into_iter().partition(|f| matches!(f.0, Fact::Free));
+    for (fact, from, to) in links {
         if let Some(kind) = kinds[fact as usize] {
             cx.link(
                 kind,
-                Loc {
-                    tree: at.tree,
-                    node: from,
-                },
-                Loc {
-                    tree: at.tree,
-                    node: to,
-                },
+                Loc::new(at.tree as usize, from),
+                Loc::new(at.tree as usize, to),
                 Box::new([]),
             );
         }
+    }
+    let tree = cx.store.tree_mut(at.tree);
+    for (_, site, _) in frees {
+        tree.set_tag(site, free, TRUE);
     }
     Val::Stop.one()
 }

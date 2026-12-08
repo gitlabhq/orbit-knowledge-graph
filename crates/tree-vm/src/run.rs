@@ -133,6 +133,7 @@ pub enum Event<'a> {
     Rerun([&'a str; 4]),
     Phase {
         phase: &'a str,
+        file: &'a str,
         ns: u64,
         counts: [usize; 4],
     },
@@ -220,11 +221,16 @@ pub fn walk(
         let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
         let started = observer.map(|_| Instant::now());
         let mut tick = started;
-        let report = |store: &Store, counts: [usize; 3]| {
+        let report = |store: &Store, file: &str, counts: [usize; 3]| {
             if let (Some(o), Some(t)) = (observer, started) {
                 let counts = [counts[0], counts[1], store.derived.len(), counts[2]];
                 let (phase, ns) = (&phase.name, t.elapsed().as_nanos() as u64);
-                o.on(Event::Phase { phase, ns, counts });
+                o.on(Event::Phase {
+                    phase,
+                    file,
+                    ns,
+                    counts,
+                });
             }
         };
         let (mut items, mut reruns, mut edges) = (0, 0, 0);
@@ -243,6 +249,13 @@ pub fn walk(
             let mut changes = Vec::new();
             for f in stale {
                 meter.spend()?;
+                if let Some(t) = tick
+                    .as_mut()
+                    .filter(|t| t.elapsed() >= Duration::from_secs(1))
+                {
+                    *t = Instant::now();
+                    report(store, &store.files[f].tree.name, [items, reruns, edges]);
+                }
                 items += 1;
                 reruns += seen[f].is_some() as usize;
                 let mut read = observer.and(seen[f].as_ref()).into_iter().flatten();
@@ -313,13 +326,6 @@ pub fn walk(
                     );
                 }
                 seen[f] = Some(reads);
-                if let Some(t) = tick
-                    .as_mut()
-                    .filter(|t| t.elapsed() >= Duration::from_secs(1))
-                {
-                    *t = Instant::now();
-                    report(store, [items, reruns, edges]);
-                }
             }
             edges += changes.iter().filter(|c| c.1).count();
             for ((k, from, e), add) in changes {
@@ -331,7 +337,7 @@ pub fn walk(
             }
         }
         out.extend(chunks.concat());
-        report(store, [items, reruns, edges]);
+        report(store, "", [items, reruns, edges]);
         (store.rows, store.derived) = Default::default();
     }
     Ok(cuts)

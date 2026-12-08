@@ -11,7 +11,7 @@ const STREAMS: [(&str, &str); 6] = [
         "rows",
         "phase\tfile\tname\tid\tkey\treads\tsize\titerations\tmembers\tself_ns\tkids",
     ),
-    ("phases", "phase\tns\titems\treruns\trows\tedges"),
+    ("phases", "phase\tns\titems\treruns\trows\tedges\tfile"),
     ("kills", "file\treason\tlabel\taxis\tspent\tlimit"),
     (
         "rules",
@@ -100,11 +100,16 @@ impl Observer for Tsv {
                 }
                 writeln!(w)
             }
-            Event::Phase { phase, ns, counts } => {
+            Event::Phase {
+                phase,
+                file,
+                ns,
+                counts,
+            } => {
                 let [items, reruns, rows, edges] = counts;
                 let _ = writeln!(
                     files[1],
-                    "{phase}\t{ns}\t{items}\t{reruns}\t{rows}\t{edges}"
+                    "{phase}\t{ns}\t{items}\t{reruns}\t{rows}\t{edges}\t{file}"
                 );
                 drain(files, totals)
             }

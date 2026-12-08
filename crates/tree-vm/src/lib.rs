@@ -14,7 +14,7 @@ use ::std::time::Instant;
 
 use rayon::prelude::*;
 
-pub use crate::base::{Error, Fingerprint, Loc, Val, Vals, intern, resolve};
+pub use crate::base::{Error, Fingerprint, Loc, TRUE, Val, Vals, intern, resolve};
 pub use crate::core::Core;
 pub use crate::eval::{Cx, Module, Native};
 pub use crate::run::{Axis, Config, Event, Meter, Observer, Outcome, Stop};
@@ -417,6 +417,7 @@ impl Engine {
             let (phase, ns) = ("intake", started.elapsed().as_nanos() as u64);
             o.on(Event::Phase {
                 phase,
+                file: "",
                 ns,
                 counts: [store.files.len(), 0, 0, 0],
             });
