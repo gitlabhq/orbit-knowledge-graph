@@ -48,7 +48,7 @@ pub(super) fn build_backend(world: &SharedWorld, actor: Actor) -> Backend {
         pending: ports.clone(),
         progress: ports,
         timers: build_timer_store(),
-        events: Some(world.events.clone()),
+        events: world.events.clone(),
         lease_rules: LEASE_RULES,
     }
 }

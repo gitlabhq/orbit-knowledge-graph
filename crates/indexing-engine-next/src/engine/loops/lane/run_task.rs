@@ -227,9 +227,9 @@ impl Runner {
 
         let result = match outcome.completion {
             Completion::Done(output) => {
-                if let Some(events) = &self.engine.backend.events {
+                if self.engine.registry.has_done_listener(&message.worker) {
                     let done = StreamEvent::done(&message.worker, output, message.lane.clone());
-                    if let Err(error) = events.publish(done).await {
+                    if let Err(error) = self.engine.backend.events.publish(done).await {
                         return self
                             .abandon_run(message, "done_publish_failed", error)
                             .await;
