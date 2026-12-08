@@ -2,9 +2,6 @@ use rustc_hash::FxHashMap;
 
 use crate::base::{LABELLED, Loc, NAMED, TRUE, Val, intern, preorder, resolve};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EdgeKind(pub u16);
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeSpec {
     pub kind: u32,
@@ -215,15 +212,17 @@ impl Tree {
         });
         walk.filter(|&n| n != start || !self.mounted(n)).collect()
     }
-    pub fn copy(&mut self, n: u32) -> u32 {
+    pub fn copy(&mut self, src: Option<&Tree>, n: u32, parent: u32, shift: u32) -> u32 {
+        let parts: Vec<_> = {
+            let s = src.unwrap_or(self);
+            let part = |x: u32| (x, s.nodes[x as usize], s.tags.get(&x).cloned());
+            s.order(n).into_iter().map(part).collect()
+        };
         let mut map = FxHashMap::default();
-        for x in self.order(n) {
-            let p = map
-                .get(&self.nodes[x as usize].parent)
-                .copied()
-                .unwrap_or(NONE);
-            let c = self.add(p, self.nodes[x as usize].spec);
-            if let Some(t) = self.tags.get(&x).cloned() {
+        for (x, mut nd, tags) in parts {
+            (nd.spec.start, nd.spec.end) = (nd.spec.start + shift, nd.spec.end + shift);
+            let c = self.add(map.get(&nd.parent).copied().unwrap_or(parent), nd.spec);
+            if let Some(t) = tags {
                 self.tags.insert(c, t);
             }
             map.insert(x, c);
@@ -243,27 +242,10 @@ impl Tree {
             },
         );
         self.set_tag(m, intern("mount_root"), TRUE);
-        let mut map = vec![NONE; sub.nodes.len()];
-        for n in sub.order(sub.root) {
-            let x = &sub.nodes[n as usize];
-            let mut s = x.spec;
-            (s.start, s.end) = (s.start + at.start, s.end + at.start);
-            let p = if n == sub.root {
-                m
-            } else {
-                map[x.parent as usize]
-            };
-            map[n as usize] = self.add(p, s);
-            if let Some(t) = sub.tags.get(&n) {
-                self.tags.insert(map[n as usize], t.clone());
-            }
-        }
-        self.set_tag(map[sub.root as usize], intern("root"), TRUE);
+        let r = self.copy(Some(sub), sub.root, m, at.start);
+        self.set_tag(r, intern("root"), TRUE);
         self.mounts.push((m, scope));
     }
-}
-
-impl Tree {
     pub fn new(capacity: usize, root: NodeSpec, name: &str) -> Self {
         let mut t = Tree {
             name: name.to_owned(),

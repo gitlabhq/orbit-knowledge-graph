@@ -130,8 +130,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     }
     let reduce = match c.args.get(2) {
         Some(Expr::Call(m)) => Some((m.f, m.args.clone())),
-        Some(Expr::Lit(v)) => v.first().map(|x| (cx.symbol(*x), Vec::new())),
-        _ => None,
+        e => lit(cx, e).map(|f| (f, Vec::new())),
     };
     let mut out = Vals::new();
     for (_, g) in groups {
@@ -224,28 +223,26 @@ fn within(cx: &mut Cx<'_>, at: Loc, stop: Option<&Elem>, env: &Env, scoped: bool
     })
 }
 
+fn lit(cx: &mut Cx<'_>, e: Option<&Expr>) -> Option<u32> {
+    match e {
+        Some(Expr::Lit(v)) => v.first().map(|x| cx.symbol(*x)),
+        _ => None,
+    }
+}
+
 fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let from = cx.arg(c, 0, env);
     if let Some(t) = term_arg(c, 1) {
         return lookup(cx, c, env, &from, t);
     }
-    let field = cx.named(c, "field").map(|f| match f {
-        Expr::Lit(v) => v.first().map_or(intern(""), |x| cx.symbol(*x)),
-        _ => 0,
-    });
-    let step = match c.args.get(1) {
-        Some(Expr::Lit(v)) => v.first().map_or("", |x| resolve(cx.symbol(*x))),
-        _ => "",
-    };
+    let field = cx.named(c, "field").map(|f| lit(cx, Some(f)).unwrap_or(0));
+    let step = lit(cx, c.args.get(1)).map_or("", resolve);
     let (lambda, depth, stop) = options(c, field.map_or(usize::MAX, |_| 1));
     let (edge, attr) = step.split_once('.').unwrap_or((step, ""));
     let kind = cx.program.edges.iter().position(|e| e == edge);
     let attr_at = |a: &str| cx.program.attrs.iter().position(|x| x == a);
     let slot = attr_at(attr).map_or(0, |i| i + 1);
-    let without = match cx.named(c, "without") {
-        Some(Expr::Lit(v)) => v.first().and_then(|x| attr_at(&cx.text(*x))),
-        _ => None,
-    };
+    let without = lit(cx, cx.named(c, "without")).and_then(|x| attr_at(resolve(x)));
     let mut level = roots(cx, &from);
     let mut seen: FxHashSet<Loc> = FxHashSet::default();
     let mut out = Vals::new();
@@ -472,13 +469,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
     let tag = cx.named(c, "tag").map(|e| match e {
-        Expr::Lit(v) => v
-            .first()
-            .map(|x| match x {
-                Val::Sym(s) => *s,
-                _ => 0,
-            })
-            .unwrap_or(0),
+        Expr::Lit(v) if let Some(Val::Sym(s)) = v.first() => *s,
         _ => 0,
     });
     let name = if tag.is_none() { cx.sym(c, 1, env) } else { "" };

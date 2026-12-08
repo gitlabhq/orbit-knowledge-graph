@@ -59,7 +59,7 @@ pub fn repository<E: std::fmt::Display>(
         let scope = crate::backend::tables::Scope::all();
         let batches = crate::backend::tables::export(&report, &tables, envelope, &scope)?;
         drop(session);
-        report.output = tree_vm::Output::default();
+        report.output = Vec::new();
         emit(batches).map_err(|error| {
             Error::Export(arrow::error::ArrowError::ExternalError(
                 error.to_string().into(),

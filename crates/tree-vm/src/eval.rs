@@ -3,7 +3,7 @@ use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::time::Instant;
 
-use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
+use crate::base::{Loc, Val, Vals, dedup, intern, live, resolve};
 use crate::run::{Event, Outcome};
 use crate::store::{Block, Deps, Edge, Key, Store};
 use crate::term::{self, Build, Call, Elem, Env, Expr};
@@ -391,7 +391,7 @@ impl Cx<'_> {
             }
             if !v.is_empty() {
                 env.truncate(mark);
-                return v.into_iter().filter(|x| *x != Val::Stop).collect();
+                return live(&v);
             }
         }
         env.truncate(mark);

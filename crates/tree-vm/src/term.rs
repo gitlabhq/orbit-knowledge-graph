@@ -321,17 +321,7 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
                 },
                 _ => 0,
             };
-            let base = tree(cx, b).nodes[b.at as usize].spec;
-            let id = tree(cx, b).add(
-                NONE,
-                NodeSpec {
-                    kind,
-                    field: 0,
-                    sym: 0,
-                    flags: NAMED_FLAG | SYNTH,
-                    ..base
-                },
-            );
+            let id = synth(cx, b, kind, 0, NAMED_FLAG | SYNTH);
             fill(cx, b, id, items, env);
             out.push(id);
         }
@@ -361,21 +351,21 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
                 }
             }
         }
-        Elem::Text(Text::Lit(s)) => {
-            let base = tree(cx, b).nodes[b.at as usize].spec;
-            out.push(tree(cx, b).add(
-                NONE,
-                NodeSpec {
-                    kind: *s,
-                    sym: *s,
-                    flags: SYNTH,
-                    field: 0,
-                    ..base
-                },
-            ));
-        }
+        Elem::Text(Text::Lit(s)) => out.push(synth(cx, b, *s, *s, SYNTH)),
         _ => {}
     }
+}
+
+fn synth(cx: &mut Cx<'_>, b: Build, kind: u32, sym: u32, flags: u32) -> u32 {
+    let base = tree(cx, b).nodes[b.at as usize].spec;
+    let spec = NodeSpec {
+        kind,
+        sym,
+        flags,
+        field: 0,
+        ..base
+    };
+    tree(cx, b).add(NONE, spec)
 }
 
 fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
@@ -390,21 +380,13 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
             if up == b.at || loose {
                 l.node
             } else {
-                t.copy(l.node)
+                t.copy(None, l.node, NONE, 0)
             }
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = cx.symbol(v);
-            let base = tree(cx, b).nodes[b.at as usize].spec;
-            tree(cx, b).add(
-                NONE,
-                NodeSpec {
-                    kind: s,
-                    sym: s,
-                    flags: base.flags & NAMED_FLAG | SYNTH,
-                    ..base
-                },
-            )
+            let named = tree(cx, b).nodes[b.at as usize].spec.flags & NAMED_FLAG;
+            synth(cx, b, s, s, named | SYNTH)
         }
         Val::Stop => return,
     };
@@ -421,16 +403,16 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
     for it in items {
         match &it.elem {
             Elem::Text(t) => {
-                let s = match t {
-                    Text::Lit(s) => resolve(*s).to_owned(),
+                let sym = match t {
+                    Text::Lit(s) => *s,
                     Text::Hole(x) => {
-                        let vs = cx.eval(x, env);
-                        text_of(cx, vs)
+                        let vs = cx.eval(x, env).into_iter().filter(|v| *v != Val::Stop);
+                        intern(&vs.map(|v| cx.text(v).into_owned()).collect::<String>())
                     }
                     _ => continue,
                 };
                 let spec = &mut tree(cx, b).nodes[id as usize].spec;
-                spec.sym = intern(&s);
+                spec.sym = sym;
                 spec.flags |= SYNTH;
             }
             Elem::Tag(k, v) => {
@@ -469,12 +451,4 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
             }
         }
     }
-}
-
-fn text_of(cx: &mut Cx<'_>, vs: Vals) -> String {
-    vs.into_iter()
-        .filter(|v| *v != Val::Stop)
-        .map(|v| cx.text(v).into_owned())
-        .collect::<Vec<_>>()
-        .join("")
 }

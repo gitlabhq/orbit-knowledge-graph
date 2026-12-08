@@ -14,14 +14,14 @@ use ::std::time::Instant;
 
 use rayon::prelude::*;
 
-pub use crate::base::{Error, Fingerprint, Loc, Span, Val, Vals, intern, resolve};
+pub use crate::base::{Error, Fingerprint, Loc, Val, Vals, intern, resolve};
 pub use crate::core::Core;
 pub use crate::eval::{Cx, Module, Native};
 pub use crate::run::{Axis, Config, Event, Meter, Observer, Outcome, Stop};
 pub use crate::std::Std;
 pub use crate::store::{Edge, Store};
 pub use crate::term::{Call, Env};
-pub use crate::tree::{EdgeKind, NAMED_FLAG, Node, NodeSpec, Tree};
+pub use crate::tree::{NAMED_FLAG, Node, NodeSpec, Tree};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Content<'a> {
@@ -169,19 +169,8 @@ pub struct Failure {
 }
 
 #[derive(Clone, Default)]
-pub struct Output {
-    bytes: Vec<u8>,
-}
-
-impl Output {
-    pub fn chunks(&self) -> impl Iterator<Item = Result<&[u8], Error>> {
-        ::std::iter::once(Ok(self.bytes.as_slice()))
-    }
-}
-
-#[derive(Clone, Default)]
 pub struct Report {
-    pub output: Output,
+    pub output: Vec<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -190,12 +179,6 @@ pub struct Session {
     store: Store,
     failures: Vec<Failure>,
     files: u32,
-}
-
-pub struct Link<'a> {
-    pub kind: EdgeKind,
-    pub from: Node<'a>,
-    pub to: Node<'a>,
 }
 
 impl Session {
@@ -210,31 +193,6 @@ impl Session {
     }
     pub fn failures(&self) -> &[Failure] {
         &self.failures
-    }
-    pub fn resolve(&self, at: Loc) -> Node<'_> {
-        self.store.node(at)
-    }
-    pub fn nodes(&self) -> impl Iterator<Item = Node<'_>> {
-        (0..self.store.files.len())
-            .map(|i| self.store.node(Loc::new(i, self.store.files[i].tree.root)))
-    }
-    pub fn links(&self) -> impl Iterator<Item = Link<'_>> {
-        self.store.files.iter().enumerate().flat_map(move |(i, f)| {
-            f.edges
-                .iter()
-                .filter(|e| e.0.1 == 0)
-                .flat_map(move |(&(k, _), a)| {
-                    let mut from: Vec<&u32> = a.out.keys().collect();
-                    from.sort();
-                    from.into_iter().flat_map(move |n| {
-                        a.out[n].iter().map(move |e| Link {
-                            kind: EdgeKind(k),
-                            from: self.store.node(Loc::new(i, *n)),
-                            to: self.store.node(e.other),
-                        })
-                    })
-                })
-        })
     }
     pub fn save(&self, path: &Path, _: &Engine) -> ::std::io::Result<()> {
         let mut out = Vec::new();
@@ -278,13 +236,6 @@ impl Engine {
     pub fn config(&self) -> &Config {
         &self.config
     }
-    pub fn edge_kind(&self, s: &str) -> Option<EdgeKind> {
-        let i = self.plan.program.edges.iter().position(|e| e == s)?;
-        Some(EdgeKind(i as u16))
-    }
-    pub fn routing(&self) -> &Routing {
-        &self.routing
-    }
     fn scope(&self, route: &str) -> u32 {
         (self.plan.scope_names.iter().position(|s| s == route)).unwrap_or(0) as u32
     }
@@ -324,9 +275,9 @@ impl Engine {
             {
                 store.add(t, failed, 0);
             }
-            held.push((i.name.to_owned(), i.print, skipped, *i));
+            held.push((*i, skipped));
         }
-        held.sort_by(|a, b| a.0.cmp(&b.0));
+        held.sort_by(|a, b| a.0.name.cmp(b.0.name));
         let read = |i: &Input<'_>| match i.content {
             Content::Text(t) => Some(t.as_bytes().into()),
             _ => source(i.name),
@@ -347,13 +298,13 @@ impl Engine {
         let mut routed: Vec<Option<&str>> = vec![None; held.len()];
         let built: Vec<_> = (held.par_iter())
             .map(|h| {
-                let route = (self.routing.route)(&h.0)?;
-                let bytes = h.2.is_none().then(|| read(&h.3)).flatten()?;
+                let route = (self.routing.route)(h.0.name)?;
+                let bytes = h.1.is_none().then(|| read(&h.0)).flatten()?;
                 let t = ::std::str::from_utf8(&bytes).ok()?;
                 let input = Input {
-                    name: &h.0,
+                    name: h.0.name,
                     grammar: Some(route),
-                    print: h.1,
+                    print: h.0.print,
                     bytes: t.len() as u64,
                     content: Content::Text(t),
                 };
@@ -361,7 +312,7 @@ impl Engine {
                 Some((built, bytes))
             })
             .collect();
-        for (idx, ((name, _, skipped, _), built)) in held.iter().zip(built).enumerate() {
+        for (idx, ((Input { name, .. }, skipped), built)) in held.iter().zip(built).enumerate() {
             let Some(route) = (self.routing.route)(name) else {
                 continue;
             };
@@ -374,7 +325,7 @@ impl Engine {
                     store.add(t, failed, scope);
                 }
                 failures.push(Failure {
-                    name: name.clone(),
+                    name: (*name).to_owned(),
                     reason,
                 });
             };
@@ -411,7 +362,7 @@ impl Engine {
         for set in &self.routing.sets {
             let texts: Vec<Option<Arc<[u8]>>> = (held.iter())
                 .map(|h| {
-                    (h.2.is_none() && self.frontend.joins(&set.name, &h.0)).then(|| read(&h.3))
+                    (h.1.is_none() && self.frontend.joins(&set.name, h.0.name)).then(|| read(&h.0))
                 })
                 .map(Option::flatten)
                 .collect();
@@ -420,9 +371,9 @@ impl Engine {
                     t.is_some() || routed[*i].is_some_and(|r| set.scopes.iter().any(|s| s == r))
                 })
                 .map(|(_, (h, t))| Input {
-                    name: &h.0,
+                    name: h.0.name,
                     grammar: None,
-                    print: h.1,
+                    print: h.0.print,
                     bytes: t.as_ref().map_or(0, |t| t.len() as u64),
                     content: (t.as_deref())
                         .and_then(|t| ::std::str::from_utf8(t).ok())
@@ -491,14 +442,15 @@ impl Engine {
         }
         Ok((
             Session {
-                held: held.into_iter().map(|h| (h.0, h.1, h.2)).collect(),
+                held: held
+                    .into_iter()
+                    .map(|h| (h.0.name.to_owned(), h.0.print, h.1))
+                    .collect(),
                 store,
                 failures,
                 files,
             },
-            Report {
-                output: Output { bytes: out },
-            },
+            Report { output: out },
         ))
     }
 }

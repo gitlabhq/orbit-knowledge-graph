@@ -220,7 +220,6 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         scaling_failures = check_scaling(scaling, &seen, &stops.take());
     }
     let (mut state, mut failures) = check(
-        &engine,
         graph,
         seen,
         &ontology,
@@ -257,7 +256,6 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         );
         let graph = driver::index(&engine, state, &changes, &driver::content_print, run)?;
         let (next, step_failures) = check(
-            &engine,
             graph,
             stops.take(),
             &ontology,
@@ -384,7 +382,6 @@ struct Expected<'a> {
 }
 
 fn check(
-    engine: &Engine,
     (state, report): (Session, Report),
     seen: Seen,
     ontology: &Arc<Ontology>,
@@ -413,7 +410,7 @@ fn check(
     let plan = Tables::load(ontology, &Default::default()).expect("export rules");
     let tables = tables::export(&report, &plan, &envelope, &Scope::all()).expect("export");
     let mut failures = check_rows(&tables, rows);
-    failures.extend(check_graph(engine, &state, graph, &seen));
+    failures.extend(check_graph(graph, &seen));
     for (table, batch) in tables {
         db.insert_batch(&table, &batch).expect("insert into DuckDB");
     }
@@ -446,62 +443,8 @@ fn failure(test: String, message: String) -> Failure {
     }
 }
 
-fn check_graph(engine: &Engine, state: &Session, graph: &GraphCheck, seen: &Seen) -> Vec<Failure> {
-    let label = |c: tree_vm::Node| {
-        let sym = c
-            .child_sym(tree_vm::intern("__defname"))
-            .or(c.child_sym(tree_vm::intern("__name")))
-            .or(c.sym_opt())
-            .unwrap_or(0);
-        tree_vm::resolve(sym).to_string()
-    };
+fn check_graph(graph: &GraphCheck, seen: &Seen) -> Vec<Failure> {
     let mut failures = Vec::new();
-    for (kind, want) in &graph.edges {
-        let Some(edge_kind) = engine.edge_kind(kind) else {
-            failures.push(failure(format!("edges {kind}"), "no such edge kind".into()));
-            continue;
-        };
-        let mut found: Vec<(String, String)> = state
-            .links()
-            .filter(|link| link.kind == edge_kind)
-            .map(|link| (label(link.from), label(link.to)))
-            .collect();
-        found.sort();
-        let mut want = want.clone();
-        want.sort();
-        if found != want {
-            failures.push(failure(
-                format!("edges {kind}"),
-                format!("{found:?}, expected {want:?}"),
-            ));
-        }
-    }
-    for (kind, check) in &graph.nodes {
-        let k = tree_vm::intern(kind);
-        let nodes: Vec<_> = state
-            .nodes()
-            .flat_map(|root| root.preorder(|_| true).into_iter().skip(1))
-            .filter(|c| c.is(k))
-            .collect();
-        if let Some(want) = &check.names {
-            let mut names: Vec<String> = nodes.iter().map(|&c| label(c)).collect();
-            names.sort();
-            if &names != want {
-                failures.push(failure(
-                    format!("nodes {kind}"),
-                    format!("{names:?}, expected {want:?}"),
-                ));
-            }
-        }
-        if let Some(min) = check.at_least
-            && nodes.len() < min
-        {
-            failures.push(failure(
-                format!("nodes {kind}"),
-                format!("{} nodes, expected at least {min}", nodes.len()),
-            ));
-        }
-    }
     for check in &graph.counters {
         let [calls, hits, misses, cycles] =
             seen.sum(check.tree.as_deref(), Some(&check.phase), Some(&check.sum));

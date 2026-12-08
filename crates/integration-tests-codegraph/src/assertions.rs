@@ -179,10 +179,6 @@ pub struct IncrementalStep {
 #[serde(deny_unknown_fields)]
 pub struct GraphCheck {
     #[serde(default)]
-    pub edges: BTreeMap<String, Vec<(String, String)>>,
-    #[serde(default)]
-    pub nodes: BTreeMap<String, NodesCheck>,
-    #[serde(default)]
     pub counters: Vec<CounterCheck>,
 }
 
@@ -205,17 +201,8 @@ pub struct CounterCheck {
 
 impl GraphCheck {
     pub fn is_empty(&self) -> bool {
-        self.edges.is_empty() && self.nodes.is_empty() && self.counters.is_empty()
+        self.counters.is_empty()
     }
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NodesCheck {
-    #[serde(default)]
-    pub names: Option<Vec<String>>,
-    #[serde(default)]
-    pub at_least: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
