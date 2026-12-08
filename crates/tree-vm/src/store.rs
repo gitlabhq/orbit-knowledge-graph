@@ -34,8 +34,6 @@ pub struct File {
     pub memo: FxHashMap<(usize, u32, u32), u32>,
 }
 
-pub type Reads = FxHashMap<Block, u64>;
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Key {
     Call(u32, Vec<Val>),
@@ -44,7 +42,7 @@ pub enum Key {
 
 #[derive(Clone, Default)]
 pub struct Deps {
-    pub reads: Reads,
+    pub reads: FxHashMap<Block, u64>,
     pub rows: FxHashSet<u32>,
 }
 
@@ -159,7 +157,6 @@ impl Store {
         if let Some(&c) = memo.get(&id) {
             return c;
         }
-        memo.insert(id, false);
         let c = self.rows[id as usize].as_ref().is_some_and(|r| {
             r.reads
                 .iter()
