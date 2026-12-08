@@ -36,7 +36,10 @@ fn edit(
             continue;
         }
         let s = cx.text(v);
-        out.push(Val::Sym(intern(&f(&s, &opts))));
+        let r = f(&s, &opts);
+        if !r.is_empty() {
+            out.push(Val::Sym(intern(&r)));
+        }
     }
     out
 }
