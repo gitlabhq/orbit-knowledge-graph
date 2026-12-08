@@ -201,11 +201,7 @@ impl Session {
         !self.held.iter().any(|h| h.0 == name && h.1 == print)
     }
     pub fn tree_names(&self) -> impl Iterator<Item = &str> {
-        self.store
-            .files
-            .iter()
-            .filter(|f| f.set == self.files)
-            .map(|f| f.tree.name.as_str())
+        (self.store.files.iter().filter(|f| f.set == self.files)).map(|f| f.tree.name.as_str())
     }
     pub fn failures(&self) -> &[Failure] {
         &self.failures
@@ -293,11 +289,7 @@ impl Engine {
         &self.routing
     }
     fn scope(&self, route: &str) -> u32 {
-        self.plan
-            .scope_names
-            .iter()
-            .position(|s| s == route)
-            .unwrap_or(0) as u32
+        (self.plan.scope_names.iter().position(|s| s == route)).unwrap_or(0) as u32
     }
     fn kill(&self, stop: &Stop) {
         self.observer.on("", Event::Killed(stop));
@@ -310,6 +302,14 @@ impl Engine {
         meter: &Meter,
     ) -> Result<(Session, Report), Stop> {
         meter.spend()?;
+        let mut store = Store {
+            kinds: self.plan.program.edges.len(),
+            attrs: self.plan.program.attrs.len(),
+            ..Store::default()
+        };
+        let mut failures = Vec::new();
+        let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
+        let (files, failed) = (set("per_input"), set("failures"));
         let mut held: Vec<(String, Fingerprint, Option<String>, Option<String>)> = Vec::new();
         for i in inputs {
             let kept = session
@@ -334,17 +334,15 @@ impl Engine {
                     ),
                 },
             };
+            if (self.routing.route)(i.name).is_none()
+                && let Ok((t, _)) =
+                    (self.frontend).build(resolve(failed), &[*i], &self.config, meter)
+            {
+                store.add(t, failed, 0);
+            }
             held.push((i.name.to_owned(), i.print, text, skipped));
         }
         held.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut store = Store {
-            kinds: self.plan.program.edges.len(),
-            attrs: self.plan.program.attrs.len(),
-            ..Store::default()
-        };
-        let mut failures = Vec::new();
-        let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
-        let (files, failed) = (set("per_input"), set("failures"));
         let failed_tree = |name: &str, grammar: &str, reason: &str| {
             let input = Input {
                 name,
