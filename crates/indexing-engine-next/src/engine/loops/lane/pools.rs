@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::anyhow;
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use uuid::Uuid;
 
 use crate::api::TaskId;
@@ -33,6 +33,11 @@ pub(super) struct Pools {
     lease_rules: LeaseRules,
     semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
     next_seat: AtomicU32,
+}
+
+struct TaskPools {
+    pools: Arc<Pools>,
+    on_permit_lost: Arc<Notify>,
 }
 
 struct ClaimedSeat {
@@ -67,6 +72,38 @@ impl Pools {
         }
     }
 
+    pub(super) fn for_task(self: &Arc<Self>, on_permit_lost: Arc<Notify>) -> Arc<dyn PoolAccess> {
+        Arc::new(TaskPools {
+            pools: Arc::clone(self),
+            on_permit_lost,
+        })
+    }
+
+    async fn acquire_for_task(
+        &self,
+        name: String,
+        key: Option<String>,
+        on_permit_lost: Arc<Notify>,
+    ) -> Result<Permit, TaskError> {
+        if !self.registered.contains(name.as_str()) {
+            return Err(TaskError::permanent(anyhow!(
+                "no module registered the pool {name}"
+            )));
+        }
+        let Some(size) = self.sizes.get(&name) else {
+            return Err(TaskError::permanent(anyhow!(
+                "the config gives no size to the pool {name}"
+            )));
+        };
+        match size {
+            PoolConfig::Local(limit) => self.acquire_local_permit(name, *limit).await,
+            PoolConfig::Cluster(config) => {
+                self.acquire_shared_permit(name, key, config, on_permit_lost)
+                    .await
+            }
+        }
+    }
+
     async fn acquire_local_permit(
         &self,
         pool: String,
@@ -87,6 +124,7 @@ impl Pools {
         pool: String,
         key: Option<String>,
         config: &ClusterPoolConfig,
+        on_permit_lost: Arc<Notify>,
     ) -> Result<Permit, TaskError> {
         let seats = config.limit_for(key.as_deref());
         let started = self.clock.now().await;
@@ -95,7 +133,12 @@ impl Pools {
         loop {
             let now = self.clock.now().await;
             if let Some(seat) = self.claim_free_seat(&pool, &key, seats, now).await? {
-                return Ok(self.hold_shared_permit(seat, now, elapsed_since(started, now)));
+                return Ok(self.hold_shared_permit(
+                    seat,
+                    now,
+                    elapsed_since(started, now),
+                    on_permit_lost,
+                ));
             }
             let now = self.clock.now().await;
             let Some(remaining) = remaining_until(deadline, now) else {
@@ -182,6 +225,7 @@ impl Pools {
         seat: ClaimedSeat,
         acquired_at: SystemTime,
         waited: Duration,
+        on_permit_lost: Arc<Notify>,
     ) -> Permit {
         let pool = seat.key.pool.clone();
         observe_pool_step(&self.observer, pool.clone(), PoolStep::Acquired { waited });
@@ -194,6 +238,7 @@ impl Pools {
             seat,
             acquired_at,
             release_rx,
+            on_permit_lost,
         ));
 
         let observer = Arc::clone(&self.observer);
@@ -205,22 +250,11 @@ impl Pools {
 }
 
 #[async_trait]
-impl PoolAccess for Pools {
+impl PoolAccess for TaskPools {
     async fn acquire(&self, name: String, key: Option<String>) -> Result<Permit, TaskError> {
-        if !self.registered.contains(name.as_str()) {
-            return Err(TaskError::permanent(anyhow!(
-                "no module registered the pool {name}"
-            )));
-        }
-        let Some(size) = self.sizes.get(&name) else {
-            return Err(TaskError::permanent(anyhow!(
-                "the config gives no size to the pool {name}"
-            )));
-        };
-        match size {
-            PoolConfig::Local(limit) => self.acquire_local_permit(name, *limit).await,
-            PoolConfig::Cluster(config) => self.acquire_shared_permit(name, key, config).await,
-        }
+        self.pools
+            .acquire_for_task(name, key, Arc::clone(&self.on_permit_lost))
+            .await
     }
 }
 
@@ -235,6 +269,7 @@ async fn keep_shared_permit(
     mut seat: ClaimedSeat,
     mut now: SystemTime,
     mut release: oneshot::Receiver<()>,
+    on_permit_lost: Arc<Notify>,
 ) {
     let mut next_renew = seat.hold.renew_at();
     loop {
@@ -248,7 +283,12 @@ async fn keep_shared_permit(
         match renew_shared_permit(&store, &rules, &mut seat, now).await {
             PermitRenewal::Extended => next_renew = seat.hold.renew_at(),
             PermitRenewal::RetryAt(at) => next_renew = at,
-            PermitRenewal::Lost => return,
+            PermitRenewal::Lost => {
+                if matches!(release.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                    on_permit_lost.notify_one();
+                }
+                return;
+            }
         }
     }
     if let Err(error) = release_shared_permit(&store, &seat).await {

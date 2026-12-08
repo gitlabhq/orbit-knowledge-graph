@@ -3,9 +3,11 @@ mod pools;
 mod run_task;
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use futures::FutureExt;
 use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinError, JoinSet};
@@ -13,7 +15,7 @@ use tokio::task::{JoinError, JoinSet};
 use crate::api::Failure;
 use crate::api::config::LaneConfig;
 use crate::api::lane::LaneId;
-use crate::api::worker::{Permit, PoolAccess};
+use crate::api::worker::Permit;
 use crate::engine::schedule::{remaining_until, wait_for_stop};
 use crate::engine::{Engine, describe_panic};
 use crate::ports::observer::{
@@ -28,7 +30,7 @@ const PULL_RETRY: Duration = Duration::from_secs(1);
 
 struct Runner {
     engine: Engine,
-    pools: Arc<dyn PoolAccess>,
+    pools: Arc<Pools>,
     leases: Leases,
     paused_lanes: Mutex<HashMap<LaneId, SystemTime>>,
 }
@@ -56,7 +58,7 @@ pub(super) async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
 
     let mut lanes = JoinSet::new();
     for (lane, config) in &engine.config.lanes {
-        lanes.spawn(serve_lane(
+        lanes.spawn(run_lane_until_stopped(
             Arc::clone(&runner),
             lane.clone(),
             Arc::new(config.clone()),
@@ -65,6 +67,40 @@ pub(super) async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
     }
     while let Some(joined) = lanes.join_next().await {
         log_joined_lane(joined);
+    }
+}
+
+async fn run_lane_until_stopped(
+    runner: Arc<Runner>,
+    lane: LaneId,
+    config: Arc<LaneConfig>,
+    mut stop: watch::Receiver<bool>,
+) {
+    while !*stop.borrow() {
+        let outcome = AssertUnwindSafe(serve_lane(
+            Arc::clone(&runner),
+            lane.clone(),
+            Arc::clone(&config),
+            stop.clone(),
+        ))
+        .catch_unwind()
+        .await;
+        let Err(payload) = outcome else {
+            return;
+        };
+        let message = describe_panic(payload);
+        orbit_log_fields::error!(
+            safe(TASK) = lane.worker(),
+            safe(LANE) = lane.lane().as_str(),
+            safe(ERROR_TYPE) = "lane_panicked",
+            expanded(ERROR_MESSAGE) = message.as_str(),
+            "a lane loop panicked and will restart"
+        );
+        tokio::select! {
+            biased;
+            () = wait_for_stop(&mut stop) => return,
+            () = runner.engine.backend.clock.sleep(PULL_RETRY) => {}
+        }
     }
 }
 

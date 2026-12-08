@@ -6,10 +6,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use indexing_engine_next::backend::{Backend, Delivery, TaskMessage, TaskQueue};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
+use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId};
 use support::{MINUTE, SECOND, TaskPlanner, TestWorker, events, nonzero, tenant};
+use tokio::sync::Notify;
 
 struct PanickingWorker;
 
@@ -159,5 +162,81 @@ async fn a_panicking_reconciler_is_caught_and_ticks_again_on_the_next_period() {
     assert_eq!(
         kit.timeline(),
         ["0s panicking.reconciler reconcile failed: reconciler exploded"]
+    );
+}
+
+struct PanicOnceOnPullQueue {
+    inner: Arc<dyn TaskQueue>,
+    panicked: AtomicBool,
+}
+
+#[async_trait]
+impl TaskQueue for PanicOnceOnPullQueue {
+    async fn publish(&self, message: TaskMessage) -> anyhow::Result<()> {
+        self.inner.publish(message).await
+    }
+
+    async fn pull(&self, lane: &LaneId, max: usize) -> anyhow::Result<Vec<Delivery>> {
+        if !self.panicked.swap(true, Ordering::SeqCst) {
+            panic!("lane pull exploded");
+        }
+        self.inner.pull(lane, max).await
+    }
+
+    async fn wait_for_ready(&self, lane: &LaneId) {
+        self.inner.wait_for_ready(lane).await;
+    }
+
+    async fn wait_until_closed(&self) -> anyhow::Error {
+        self.inner.wait_until_closed().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panicking_lane_loop_restarts_and_keeps_serving_tasks() {
+    let memory = MemoryBackend::default();
+    let base = memory.backend();
+    let backend = Backend {
+        queue: Arc::new(PanicOnceOnPullQueue {
+            inner: base.queue,
+            panicked: AtomicBool::new(false),
+        }),
+        ..base
+    };
+    let config = EngineConfig::default().with_lane(
+        LaneId::new(TestWorker::NAME, Lane::DEFAULT),
+        LaneConfig::new(nonzero(1), MINUTE),
+    );
+    let engine = Engine::builder()
+        .config(config)
+        .ledger(memory.ledger())
+        .module(|module| {
+            module.worker(TestWorker::default());
+        })
+        .build(backend)
+        .expect("engine builds");
+
+    engine
+        .submit::<TestWorker>(tenant(), 1)
+        .await
+        .expect("submit task");
+    let stop = Arc::new(Notify::new());
+    let serve = tokio::spawn({
+        let stop = Arc::clone(&stop);
+        async move { engine.serve(stop.notified()).await }
+    });
+
+    for _ in 0..50 {
+        if memory.is_idle() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stop.notify_one();
+    let _ = serve.await;
+
+    assert!(
+        memory.is_idle(),
+        "lane loop must restart after panicking and complete queued tasks"
     );
 }

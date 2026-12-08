@@ -5,8 +5,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use futures::FutureExt;
+use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::Runner;
@@ -115,7 +116,8 @@ impl Runner {
         };
 
         let access = Exclusive::new(hold.fence());
-        let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
+        let permit_lost = Arc::new(Notify::new());
+        let ctx = TaskContext::new(self.pools.for_task(Arc::clone(&permit_lost)), access, slot);
         let started_at = run.started_at;
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
@@ -123,6 +125,9 @@ impl Runner {
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
+            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::from(anyhow!(
+                "shared pool permit lease lost during run"
+            )))),
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
         let duration = elapsed_since(attempt_started, clock.now().await);
@@ -144,13 +149,17 @@ impl Runner {
             Err(error) => return self.abandon_run(message, "start_failed", error).await,
         };
 
-        let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
+        let permit_lost = Arc::new(Notify::new());
+        let ctx = TaskContext::new(self.pools.for_task(Arc::clone(&permit_lost)), Shared, slot);
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
+            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::from(anyhow!(
+                "shared pool permit lease lost during run"
+            )))),
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
         let duration = elapsed_since(attempt_started, clock.now().await);

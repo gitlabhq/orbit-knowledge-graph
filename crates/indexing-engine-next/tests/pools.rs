@@ -418,3 +418,120 @@ async fn an_expired_cluster_pool_permit_is_reclaimed_after_a_crash() {
     assert_eq!(probe.completed.load(Ordering::SeqCst), 1);
     assert!(elapsed >= min_expiry, "reclaimed too early: {elapsed:?}");
 }
+
+struct LoseLeaseWorker {
+    hold_for: Duration,
+    started: Arc<AtomicUsize>,
+    completed_first_hold: Arc<AtomicUsize>,
+    done: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Worker for LoseLeaseWorker {
+    const NAME: &'static str = "lose_lease.worker";
+    type Access = Shared;
+    type Input = u64;
+    type Output = ();
+
+    fn key(input: &u64) -> Key {
+        task_key(*input)
+    }
+
+    async fn run(&self, ctx: &TaskContext<Shared>, _input: u64) -> Result<Outcome<()>, TaskError> {
+        let attempt = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+        let _permit = ctx.pool("storage").key("shard-1").await?;
+        if attempt == 1 {
+            tokio::time::sleep(self.hold_for).await;
+            self.completed_first_hold.fetch_add(1, Ordering::SeqCst);
+        }
+        self.done.fetch_add(1, Ordering::SeqCst);
+        Ok(Outcome::done(()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_is_cancelled_when_its_shared_pool_lease_is_lost() {
+    let memory = MemoryBackend::default();
+    let backend = memory.backend();
+    let rules = backend.lease_rules;
+    let started = Arc::new(AtomicUsize::new(0));
+    let completed_first_hold = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicUsize::new(0));
+    let config = EngineConfig::default()
+        .with_lane(
+            LaneId::new(LoseLeaseWorker::NAME, Lane::DEFAULT),
+            LaneConfig::new(nonzero(1), 10 * MINUTE),
+        )
+        .with_pool("storage", cluster_pool(5 * SECOND));
+    let engine = Engine::builder()
+        .config(config)
+        .module(|module| {
+            module
+                .worker(LoseLeaseWorker {
+                    hold_for: 2 * rules.ttl,
+                    started: Arc::clone(&started),
+                    completed_first_hold: Arc::clone(&completed_first_hold),
+                    done: Arc::clone(&done),
+                })
+                .pool("storage");
+        })
+        .build(backend.clone())
+        .expect("engine builds");
+
+    engine
+        .submit::<LoseLeaseWorker>(tenant(), 1)
+        .await
+        .expect("submit task");
+    let stop = Arc::new(Notify::new());
+    let serve = tokio::spawn({
+        let stop = Arc::clone(&stop);
+        async move { engine.serve(stop.notified()).await }
+    });
+
+    for _ in 0..50 {
+        if started.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+
+    let key = PoolPermitKey {
+        pool: "storage".to_owned(),
+        key: Some("shard-1".to_owned()),
+        seat: 0,
+    };
+    let entry = backend.pool_permits.read(&key).await.expect("read lease");
+    backend
+        .pool_permits
+        .write(
+            &key,
+            entry.revision,
+            &Lease::Released {
+                fence: Fence::default(),
+            },
+        )
+        .await
+        .expect("overwrite lease to simulate loss");
+
+    for _ in 0..500 {
+        if done.load(Ordering::SeqCst) == 1 && memory.is_idle() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stop.notify_one();
+    let _ = serve.await;
+
+    assert_eq!(
+        completed_first_hold.load(Ordering::SeqCst),
+        0,
+        "first attempt must be cancelled when its shared pool lease is lost"
+    );
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        2,
+        "task should retry after its shared pool lease is lost"
+    );
+    assert_eq!(done.load(Ordering::SeqCst), 1);
+}
