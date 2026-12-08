@@ -28,7 +28,7 @@ use crate::protocol::retry::{Attempt, FailedRun, NextStep};
 
 const MAX_DELIVERIES: u64 = 1_000;
 
-struct TrackedRun {
+struct RunProgress {
     started_at: SystemTime,
     stored: Versioned<TaskProgress>,
     progress: TaskProgress,
@@ -84,7 +84,7 @@ impl Runner {
             self.observe_port_call_failure(message, now, failure);
         }
 
-        let run = self.track_run(delivery, now).await;
+        let run = self.load_run_progress(delivery, now).await;
         self.fail_task(delivery, None, &run, refused, lane).await;
     }
 
@@ -113,7 +113,7 @@ impl Runner {
         let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
         let started_at = run.started_at;
         let clock = self.engine.backend.clock.as_ref();
-        let span = task_span(message, run.progress.attempts_used + 1);
+        let span = open_task_span(message, run.progress.attempts_used + 1);
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
@@ -139,7 +139,7 @@ impl Runner {
 
         let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
         let clock = self.engine.backend.clock.as_ref();
-        let span = task_span(message, run.progress.attempts_used + 1);
+        let span = open_task_span(message, run.progress.attempts_used + 1);
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
@@ -161,10 +161,10 @@ impl Runner {
         }
     }
 
-    async fn start_task(&self, delivery: &Delivery) -> anyhow::Result<TrackedRun> {
+    async fn start_task(&self, delivery: &Delivery) -> anyhow::Result<RunProgress> {
         let message = &delivery.message;
         let now = self.engine.backend.clock.now().await;
-        let run = self.track_run(delivery, now).await;
+        let run = self.load_run_progress(delivery, now).await;
         let cleared_pending =
             clear_if_still_pending(self.engine.backend.pending.as_ref(), message).await?;
 
@@ -179,12 +179,12 @@ impl Runner {
         Ok(run)
     }
 
-    async fn track_run(&self, delivery: &Delivery, started_at: SystemTime) -> TrackedRun {
+    async fn load_run_progress(&self, delivery: &Delivery, started_at: SystemTime) -> RunProgress {
         let stored = self.read_stored_progress(delivery).await;
         let progress = stored
             .value
             .unwrap_or_else(|| TaskProgress::first_run(started_at));
-        TrackedRun {
+        RunProgress {
             started_at,
             stored,
             progress,
@@ -195,7 +195,7 @@ impl Runner {
         &self,
         delivery: &Delivery,
         hold: Option<&Hold>,
-        run: &TrackedRun,
+        run: &RunProgress,
         attempt: Attempt,
         lane: &LaneConfig,
     ) {
@@ -209,7 +209,7 @@ impl Runner {
         &self,
         delivery: &Delivery,
         hold: Option<&Hold>,
-        run: &TrackedRun,
+        run: &RunProgress,
         outcome: EncodedOutcome,
     ) {
         let message = &delivery.message;
@@ -267,7 +267,7 @@ impl Runner {
         &self,
         delivery: &Delivery,
         hold: Option<&Hold>,
-        run: &TrackedRun,
+        run: &RunProgress,
         failed: FailedRun,
         lane: &LaneConfig,
     ) {
@@ -409,7 +409,7 @@ impl Runner {
     async fn record_end(
         &self,
         message: &TaskMessage,
-        run: &TrackedRun,
+        run: &RunProgress,
         result: TaskResult,
         rows: BTreeMap<&'static str, u64>,
     ) -> anyhow::Result<()> {
@@ -502,7 +502,7 @@ impl Runner {
     }
 }
 
-fn task_span(message: &TaskMessage, attempt: u16) -> tracing::Span {
+fn open_task_span(message: &TaskMessage, attempt: u16) -> tracing::Span {
     let task_id = message.task.as_uuid().to_string();
     let job_id = message.job.as_uuid().to_string();
     orbit_log_fields::info_span!(

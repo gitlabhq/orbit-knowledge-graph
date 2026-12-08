@@ -137,11 +137,11 @@ impl Planner for FailingStreamPlanner {
 }
 
 #[derive(Clone, Default)]
-struct SlotTracker {
+struct RecordedSlots {
     steps: Arc<Mutex<Vec<SlotStep>>>,
 }
 
-impl Observer for SlotTracker {
+impl Observer for RecordedSlots {
     fn observe(&self, event: &EngineEvent) {
         if let EngineEvent::Slot(slot) = event {
             self.steps.lock().unwrap().push(slot.step);
@@ -263,7 +263,7 @@ async fn task_metrics_record_submits_outcomes_rows_durations_and_failures() {
 #[tokio::test(start_paused = true)]
 async fn detaching_a_task_releases_its_active_slot_before_the_task_ends() {
     let metrics = MetricHarness::new();
-    let slots = SlotTracker::default();
+    let slots = RecordedSlots::default();
     let worker = TestWorker::default().runs(1, [Run::DetachThenSleep(10 * SECOND)]);
     let kit = Testkit::start(
         Engine::builder()
