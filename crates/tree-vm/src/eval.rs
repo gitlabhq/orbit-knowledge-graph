@@ -229,7 +229,6 @@ impl Cx<'_> {
     }
     pub fn build(&mut self, t: &Elem, env: &Env) -> Vals {
         let at = self.anchor;
-        self.store.tree_mut(at.tree);
         let mut out = Vec::new();
         term::build(
             self,

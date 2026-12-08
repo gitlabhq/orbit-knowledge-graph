@@ -269,7 +269,7 @@ pub struct Build {
 }
 
 fn tree<'c>(cx: &'c mut Cx<'_>, b: Build) -> &'c mut Tree {
-    &mut cx.store.files[b.ti as usize].tree
+    cx.store.tree_mut(b.ti)
 }
 
 fn base(cx: &mut Cx<'_>, b: Build) -> NodeSpec {
