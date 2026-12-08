@@ -118,6 +118,28 @@ fixtures:
           public String b() { return ""; }
       }
 
+  - path: com/example/Outer.java
+    content: |
+      package com.example;
+
+      public class Outer<E> {
+          public class Inner {
+              protected int innerHelper() {
+                  return 2;
+              }
+          }
+      }
+
+  - path: com/example/InnerChild.java
+    content: |
+      package com.example;
+
+      public class InnerChild extends Outer<String>.Inner {
+          public int callInner() {
+              return innerHelper();
+          }
+      }
+
 tests:
   - name: "All EXTENDS edges for generic classes, interfaces, and multi-level chains"
     query: |
@@ -125,7 +147,7 @@ tests:
       RETURN child.fqn AS child, parent.fqn AS parent
       ORDER BY child, parent
     assert:
-      - { row_count: 12 }
+      - { row_count: 13 }
       - { row: { child: "com.example.Child", parent: "com.example.Base" } }
       - { row: { child: "com.example.Child", parent: "com.example.IfaceA" } }
       - { row: { child: "com.example.Child", parent: "com.example.IfaceB" } }
@@ -138,6 +160,16 @@ tests:
       - { row: { child: "com.example.IfaceMulti", parent: "com.example.IfaceB" } }
       - { row: { child: "com.example.Impl", parent: "com.example.IfaceA" } }
       - { row: { child: "com.example.Impl", parent: "com.example.IfaceB" } }
+      - { row: { child: "com.example.InnerChild", parent: "com.example.Outer.Inner" } }
+
+  - name: "Inherited call resolves through generic outer class superclass (Outer<String>.Inner)"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.fqn = 'com.example.Outer.Inner.innerHelper'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "com.example.InnerChild.callInner", callee: "com.example.Outer.Inner.innerHelper" } }
 
   - name: "Inherited calls to Base.helper resolve across all four forms, FQN base, and multi-level chain"
     query: |

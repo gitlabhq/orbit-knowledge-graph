@@ -21,17 +21,21 @@ pub struct JavaDsl;
 type N<'a> = Node<'a, StrDoc<SupportLang>>;
 
 fn java_type_name(node: &N<'_>) -> String {
-    if node.kind() == "generic_type"
-        && let Some(base) = node.children().find(|c| {
-            matches!(
-                c.kind().as_ref(),
-                "type_identifier" | "scoped_type_identifier"
-            )
-        })
-    {
-        return base.text().to_string();
+    let text = node.text();
+    if !text.contains('<') {
+        return text.into_owned();
     }
-    node.text().to_string()
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
 }
 
 fn java_super_types(node: &N<'_>) -> Vec<String> {
