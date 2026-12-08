@@ -57,18 +57,11 @@ impl Tree {
         self.splice(id, parent, NONE);
         id
     }
-    pub fn kids(&self, n: u32) -> Kids<'_> {
-        let first = self.nodes[n as usize].first;
-        let last = if first == NONE {
-            NONE
-        } else {
-            self.nodes[first as usize].prev
-        };
-        Kids {
-            tree: self,
-            front: first,
-            back: last,
-        }
+    pub fn kids(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
+        let first = Some(self.nodes[n as usize].first).filter(|&k| k != NONE);
+        std::iter::successors(first, |&k| {
+            Some(self.nodes[k as usize].next).filter(|&k| k != NONE)
+        })
     }
     pub fn is_leaf(&self, n: u32) -> bool {
         self.nodes[n as usize].first == NONE
@@ -161,7 +154,7 @@ impl Tree {
     }
     fn kid(&self, n: u32, down: bool) -> Option<u32> {
         let mut kids = self.kids(n).filter(|k| !self.mounted(*k));
-        if down { kids.next() } else { kids.next_back() }
+        if down { kids.next() } else { kids.last() }
     }
     pub fn begin(&self, mut n: u32, down: bool) -> u32 {
         while !down && let Some(k) = self.kid(n, false) {
@@ -250,41 +243,6 @@ impl Tree {
         }
         self.set_tag(map[sub.root as usize], intern("root"), Val::sym("true"));
         self.mounts.push((m, scope));
-    }
-}
-
-pub struct Kids<'a> {
-    tree: &'a Tree,
-    front: u32,
-    back: u32,
-}
-
-impl Iterator for Kids<'_> {
-    type Item = u32;
-    fn next(&mut self) -> Option<u32> {
-        let n = self.front;
-        if n == NONE {
-            return None;
-        }
-        (self.front, self.back) = match n == self.back {
-            true => (NONE, NONE),
-            false => (self.tree.nodes[n as usize].next, self.back),
-        };
-        Some(n)
-    }
-}
-
-impl DoubleEndedIterator for Kids<'_> {
-    fn next_back(&mut self) -> Option<u32> {
-        let n = self.back;
-        if n == NONE {
-            return None;
-        }
-        (self.front, self.back) = match n == self.front {
-            true => (NONE, NONE),
-            false => (self.front, self.tree.nodes[n as usize].prev),
-        };
-        Some(n)
     }
 }
 
@@ -394,7 +352,7 @@ impl<'a> Node<'a> {
     pub fn has_tag(&self, k: u32) -> bool {
         self.tag(k).is_some()
     }
-    pub fn children(self) -> impl DoubleEndedIterator<Item = Node<'a>> + 'a {
+    pub fn children(self) -> impl Iterator<Item = Node<'a>> + 'a {
         let s = self;
         self.tree.kids(self.id).map(move |k| s.at(k))
     }
