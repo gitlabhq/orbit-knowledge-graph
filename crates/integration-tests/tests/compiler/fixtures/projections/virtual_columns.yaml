@@ -225,3 +225,18 @@ cases:
         sql:
           not_contains: [observability_]
         hydration: none
+
+  - name: A filter on a disabled observability column is rejected as unknown
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"filters":{"observability_trace_id":"abc"}}]}
+      gql: |
+        MATCH (p:Pipeline {id: 1}) WHERE p.observability_trace_id = 'abc' RETURN p
+    physical:
+      clickhouse:
+        rejected:
+          phase: { json: json_dsl_parse, gql: validate }
+          reason: ontology
+          contains:
+            json: [observability_trace_id, /nodes/0/filters, Valid values]
+            gql: ['field "observability_trace_id" does not exist on node type "Pipeline"']
