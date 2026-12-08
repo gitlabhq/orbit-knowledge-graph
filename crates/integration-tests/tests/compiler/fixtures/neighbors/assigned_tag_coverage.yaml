@@ -15,4 +15,4 @@ physical:
   clickhouse:
     emitted:
       expect:
-        - (Filter ArrayContains(_orbit_neighbor_edge.source_tags, 'user_type:human'), ... (Scan Table(gl_edge) AS _orbit_neighbor_edge))
+        - (Filter ArrayContains(_orbit_neighbor_edge.source_tags, 'user_type:human'), _orbit_neighbor_edge._deleted = false (Bind _orbit_neighbor_edge (Deduplicate LimitBy ... (Sort ... (Project * (Filter _orbit_neighbor_edge.source_id = 99000, ... (Scan Table(gl_edge) AS _orbit_neighbor_edge)))))))

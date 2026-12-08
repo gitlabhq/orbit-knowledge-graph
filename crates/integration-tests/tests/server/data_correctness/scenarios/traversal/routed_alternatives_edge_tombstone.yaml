@@ -37,3 +37,31 @@ cases:
         IN_PROJECT: [[99332, 1000]]
         HAS_HEAD_PIPELINE: [[99332, 99331]]
       total_edge_count: 2
+
+  - name: tombstoned_alternative_drops_its_target
+    description: A head pipeline edge whose latest version is a tombstone drops the pipeline from an outgoing neighbors result
+    query:
+      gql: |
+        MATCH (mr:MergeRequest {id: 99330})-[:IN_PROJECT|HAS_HEAD_PIPELINE]->(t) RETURN mr, t
+    expect:
+      node_count: 2
+      nodes:
+        MergeRequest: { ids: [99330] }
+        Project: { ids: [1000] }
+      edges:
+        IN_PROJECT: [[99330, 1000]]
+      total_edge_count: 1
+
+  - name: tombstoned_edge_drops_its_incoming_source
+    description: An incoming neighbors read from the pipeline returns only the merge request whose head pipeline edge is live
+    query:
+      gql: |
+        MATCH (p:Pipeline {id: 99331})<-[:HAS_HEAD_PIPELINE]-(mr) RETURN p, mr
+    expect:
+      node_count: 2
+      nodes:
+        Pipeline: { ids: [99331] }
+        MergeRequest: { ids: [99332] }
+      edges:
+        HAS_HEAD_PIPELINE: [[99332, 99331]]
+      total_edge_count: 1

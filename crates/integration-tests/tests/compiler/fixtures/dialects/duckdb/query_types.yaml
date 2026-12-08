@@ -61,7 +61,7 @@ cases:
     physical:
       duckdb:
         emitted:
-          expect: ["(Limit 11 (Project ... (Filter _orbit_neighbor_edge.source_id = 1, ... (Scan Table(gl_edge) AS _orbit_neighbor_edge))))"]
+          expect: ["(Limit 11 (Project ... (Filter _orbit_neighbor_edge._deleted = false (Bind _orbit_neighbor_edge (Deduplicate LimitBy ... (Sort ... (Project * (Filter _orbit_neighbor_edge.source_id = 1, ... (Scan Table(gl_edge) AS _orbit_neighbor_edge)))))))))"]
 
   - name: DuckDB expands pinned node IDs into an IN list
     query:

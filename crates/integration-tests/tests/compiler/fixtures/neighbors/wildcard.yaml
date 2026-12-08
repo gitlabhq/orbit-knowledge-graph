@@ -13,7 +13,7 @@ cases:
           expect: ["(Neighbors center=g direction=both directional outgoing=[gl_edge] incoming=[gl_edge] ... (_))"]
         emitted:
           expect:
-            - (Project _orbit_neighbor_edge.target_id AS _orbit_neighbor_node, _orbit_neighbor_edge.target_kind AS _orbit_neighbor_kind, _orbit_neighbor_edge.relationship_kind AS _orbit_relationship_kind, 1 AS _orbit_neighbor_is_outgoing, ... (Filter _orbit_neighbor_edge.source_id = 100, ... (Scan Table(gl_edge) AS _orbit_neighbor_edge)))
+            - (Project _orbit_neighbor_edge.target_id AS _orbit_neighbor_node, _orbit_neighbor_edge.target_kind AS _orbit_neighbor_kind, _orbit_neighbor_edge.relationship_kind AS _orbit_relationship_kind, 1 AS _orbit_neighbor_is_outgoing, ... (Filter _orbit_neighbor_edge._deleted = false (Bind _orbit_neighbor_edge (Deduplicate LimitBy ... (Sort ... (Project * (Filter _orbit_neighbor_edge.source_id = 100, ... (Scan Table(gl_edge) AS _orbit_neighbor_edge))))))))
             - (Project _orbit_neighbor_edge.source_id AS _orbit_neighbor_node, _orbit_neighbor_edge.source_kind AS _orbit_neighbor_kind, _orbit_neighbor_edge.relationship_kind AS _orbit_relationship_kind, 0 AS _orbit_neighbor_is_outgoing, ... (_))
             - (Filter _orbit_neighbor_edge.target_id = 100, ... (Scan Table(gl_edge) AS _orbit_neighbor_edge))
           reject: ["(Bind _orbit_fused (_))"]

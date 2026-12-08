@@ -11,8 +11,8 @@ use crate::passes::lower::NodeBinding;
 use crate::passes::lower::predicates::output_value;
 
 use crate::passes::lower::sql::{
-    dedup_subquery, deleted_false, denorm_tag_expr, edge_table_scan_filtered, filter_to_expr,
-    id_list_predicate, id_range_predicate, latest_row_dedup, rel_kind_filter,
+    dedup_subquery, deleted_false, denorm_tag_expr, filter_to_expr, id_list_predicate,
+    id_range_predicate, latest_edge_scan, latest_row_dedup, rel_kind_filter,
 };
 use crate::passes::plan::predicates::Column;
 use crate::passes::plan::{EdgeTableConfig, Neighbors, Plan, property_value};
@@ -186,7 +186,6 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
                 Some(CenterBound::Id) => wp.push(center_lookup(a, center_edge_col)),
                 None => {}
             }
-            wp.push(deleted_false(a));
             wp
         };
 
@@ -230,8 +229,8 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
             neighbor_path(edge_alias, neighbor_type, arm_neighbor_paths),
             neighbor_traversal_path_column(),
         ));
-        let (mut from, outer_pushed) = edge_table_scan_filtered(arm_tables, edge_alias, arm_where);
-        where_parts.extend(outer_pushed);
+        let (mut from, edge_live) = latest_edge_scan(arm_tables, edge_alias, arm_where);
+        where_parts.push(edge_live);
         let needs_center_table = !center_uses_default_pk;
 
         if has_non_denorm {
@@ -451,12 +450,12 @@ fn build_fused_both_arm(
     center_filters: &[(String, crate::passes::plan::BoundFilter)],
     plan: &Plan<Neighbors>,
     edge: &EdgeTableConfig,
-    edge_table: &str,
+    edge_table: &String,
     edge_alias: &str,
 ) -> Query {
     let arm_predicate = |kind_col: &str,
                          id_col: &str,
-                         direction: query_data_model::DenormalizedDirection|
+                         direction: Option<query_data_model::DenormalizedDirection>|
      -> Expr {
         let mut parts = vec![Expr::eq(
             Expr::col(edge_alias, kind_col),
@@ -465,8 +464,8 @@ fn build_fused_both_arm(
         if !center_node_ids.is_empty() {
             parts.push(id_list_predicate(edge_alias, id_col, center_node_ids));
         }
-        for (_, filter) in center_filters {
-            let Some(property) = filter.property else {
+        for (_, filter) in direction.map_or(&[][..], |_| center_filters) {
+            let (Some(property), Some(direction)) = (filter.property, direction) else {
                 continue;
             };
             let key = query_data_model::DenormalizedKey {
@@ -490,12 +489,12 @@ fn build_fused_both_arm(
     let source_arm = arm_predicate(
         SOURCE_KIND_COLUMN,
         SOURCE_ID_COLUMN,
-        query_data_model::DenormalizedDirection::Source,
+        Some(query_data_model::DenormalizedDirection::Source),
     );
     let target_arm = arm_predicate(
         TARGET_KIND_COLUMN,
         TARGET_ID_COLUMN,
-        query_data_model::DenormalizedDirection::Target,
+        Some(query_data_model::DenormalizedDirection::Target),
     );
 
     let out_tuple = Expr::func(
@@ -547,18 +546,29 @@ fn build_fused_both_arm(
         ));
     }
 
-    let mut where_parts = vec![Expr::binary(Op::Or, source_arm, target_arm)];
-    if let Some(ref types) = edge.rel_type_filter
-        && let Some(f) = rel_kind_filter(edge_alias, types)
-    {
-        where_parts.push(f);
-    }
-    where_parts.push(deleted_false(edge_alias));
+    let (from, edge_live) = latest_edge_scan(std::slice::from_ref(edge_table), edge_alias, |_| {
+        let sides = Expr::binary(
+            Op::Or,
+            arm_predicate(SOURCE_KIND_COLUMN, SOURCE_ID_COLUMN, None),
+            arm_predicate(TARGET_KIND_COLUMN, TARGET_ID_COLUMN, None),
+        );
+        let rel_kinds = edge.rel_type_filter.as_ref();
+        [
+            Some(sides),
+            rel_kinds.and_then(|t| rel_kind_filter(edge_alias, t)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    });
 
     let inner = Query {
         select: inner_select,
-        from: TableRef::scan(edge_table, edge_alias),
-        where_clause: Expr::conjoin(where_parts),
+        from,
+        where_clause: Expr::conjoin(vec![
+            Expr::binary(Op::Or, source_arm, target_arm),
+            edge_live,
+        ]),
         ..Default::default()
     };
 
