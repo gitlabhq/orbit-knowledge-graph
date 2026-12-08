@@ -20,7 +20,7 @@ cases:
     steps:
       - $: orbit workspace index $REPO
       - id: ping
-        $: &ping orbit context Target.ping --repo $REPO
+        $: &ping orbit context Target.ping
         stdout: &overload_order
           - '/(?s)(?:<-- Caller\.Caller .*){2}/'
           - '!/(?s)(?:<-- Caller\.Caller .*){3}/'
@@ -29,13 +29,13 @@ cases:
       - { $: *ping, stdout: ['/(?s)public void ping\(\) \{\}.*Connections \(5 indexed\):/'] }
       - { $: *ping, same_as: ping, repeat: 10 }
       - id: target
-        $: &target orbit context Target --repo $REPO
+        $: &target orbit context Target
         stdout: *overload_order
       - { $: *target, stdout: ['/(?s)public void ping\(\) \{\}.*Used via members \(5 indexed\):/'] }
       - { $: *target, same_as: target, repeat: 10 }
-      - $: orbit context Caller.run Caller.run --repo $REPO
+      - $: orbit context Caller.run Caller.run
         stdout: ['/(?s)(?:\|    public void run\(.*){3}/', '!/(?s)(?:\|    public void run\(.*){4}/']
-      - $: orbit context src/Target.java --repo $REPO
+      - $: orbit context src/Target.java
         stdout:
           - public class Target
           - "» indexed callers of ping: Caller (src/Caller.java:2), Caller (:3), run (:4), run (:5), run (:6)"
@@ -50,20 +50,20 @@ cases:
           cp src/callers.py tests/callers.py
           git init -q && git add -A && git commit -qm initial
       - $: orbit workspace index $REPO
-      - $: orbit context src/models.py --repo $REPO
+      - $: orbit context src/models.py
         stdout:
           - "/\\Asrc/models\\.py:1-200\n/"
           - "» src/models.py has 201 lines; `"
           - " context src/models.py:201-201` reads the rest\n"
           - "» indexed callers of entry_0: caller_0 (src/callers.py:3), caller_1 (:8), caller_2 (:13), caller_3 (:18), caller_4 (:23), +20 more, 25 in tests\n"
-      - $: orbit context src.models.entry_0 --repo $REPO
+      - $: orbit context src.models.entry_0
         stdout: [return 0, '/(?s)(?:\[calls\].*){50}/', '!/(?s)(?:\[calls\].*){51}/', "!connections omitted"]
 
   - name: context on a markdown section shows parent and child sections
     files: { docs/guide.md: "# Guide\n\nIntro.\n\n## Setup\n\nInstall it.\n\n### Windows\n\nUse winget.\n\n### Linux\n\nUse apt.\n\n### macOS\n\nUse brew.\n" }
     steps:
       - $: orbit workspace index $REPO
-      - $: orbit context guide.Guide.Setup --repo $REPO
+      - $: orbit context guide.Guide.Setup
         stdout:
           - '/(?s)(?:Connections \(.*){1}/'
           - '!/(?s)(?:Connections \(.*){2}/'
@@ -74,12 +74,12 @@ cases:
           - "/(?s)(?:\n  --> .*){3}/"
           - "!/(?s)(?:\n  --> .*){4}/"
           - '/(?s)\n  --> guide#Guide#Setup#Windows\s.*\n  --> guide#Guide#Setup#Linux\s.*\n  --> guide#Guide#Setup#macOS\s/'
-      - $: orbit context guide.Guide.Setup.Linux --repo $REPO
+      - $: orbit context guide.Guide.Setup.Linux
         stdout:
           - "Connections (1 indexed):"
           - '/(?s)Connections \(.*<-- guide#Guide#Setup  \[defines\]/'
           - '!/(?s)Connections \(.*-->/'
-      - $: orbit context guide.Guide --repo $REPO
+      - $: orbit context guide.Guide
         stdout:
           - "Connections (2 indexed):"
           - '/(?s)Connections \(.*<-- docs/guide\.md  \[defines\]/'

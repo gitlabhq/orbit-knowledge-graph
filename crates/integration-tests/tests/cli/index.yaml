@@ -34,12 +34,8 @@ cases:
 
   - name: an incremental index follows the working tree
     files:
-      Cargo.toml: |
-        [package]
-        name = "demo"
-      lib/greeter.rb: |
-        class Greeter
-        end
+      Cargo.toml: "[package]\nname = \"demo\"\n"
+      lib/greeter.rb: "class Greeter\nend\n"
       src/lib.rs: "pub fn helper() {}\n"
     steps:
       - $: orbit workspace index $REPO
@@ -63,20 +59,11 @@ cases:
         rows: [lib/greeter.rb, py/mod.py, src/main.rs]
 
   - name: indexes and refreshes files git tracks under ignored directories
-    files:
-      .gitignore: ".claude/\n"
-      app.py: |
-        def app():
-            pass
+    files: { .gitignore: ".claude/\n", app.py: "def app():\n    pass\n" }
     steps:
       - files:
-          .claude/skills/demo/SKILL.md: |
-            # Demo
-
-            ## Usage
-          .claude/tool.py: |
-            def tool():
-                pass
+          .claude/skills/demo/SKILL.md: "# Demo\n\n## Usage\n"
+          .claude/tool.py: "def tool():\n    pass\n"
       - { $: git add --force .claude/skills/demo/SKILL.md .claude/tool.py && git commit -qm "track ignored files" }
       - files: { .claude/local.py: "def local():\n    pass\n" }
       - $: orbit workspace index $REPO
@@ -101,50 +88,22 @@ cases:
         has: [n: .claude.tool.refreshed]
 
   - name: a full index skips tracked ignored files whose directory was replaced
-    files:
-      .gitignore: |
-        .claude/
-        build/
-      app.py: |
-        def app():
-            pass
+    files: { .gitignore: ".claude/\nbuild/\n", app.py: "def app():\n    pass\n" }
     steps:
-      - files:
-          .claude/tool.py: |
-            def tool():
-                pass
-          build/out.py: |
-            def out():
-                pass
+      - files: { .claude/tool.py: "def tool():\n    pass\n", build/out.py: "def out():\n    pass\n" }
       - { $: git add --force .claude/tool.py build/out.py && git commit -qm "track ignored files" }
       - $: orbit workspace index $REPO
       - files: { build: ~, .claude: ~ }
-      - files:
-          build: "not a directory\n"
-          shared/tool.py: |
-            def tool():
-                pass
+      - files: { build: "not a directory\n", shared/tool.py: "def tool():\n    pass\n" }
       - { $: ln -s shared .claude }
       - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
 
   - name: a full index skips replaced tracked ignored directories git status hides
-    files:
-      .gitignore: |
-        .claude/
-        build/
-      src/app.py: |
-        def app():
-            pass
+    files: { .gitignore: ".claude/\nbuild/\n", src/app.py: "def app():\n    pass\n" }
     steps:
-      - files:
-          .claude/tool.py: |
-            def tool():
-                pass
-          build/out.py: |
-            def out():
-                pass
+      - files: { .claude/tool.py: "def tool():\n    pass\n", build/out.py: "def out():\n    pass\n" }
       - { $: git add --force .claude/tool.py build/out.py && git commit -qm "track ignored files" }
       - { $: git sparse-checkout set --cone src .claude }
       - files: { build: "not a directory\n" }
@@ -158,19 +117,11 @@ cases:
 
   - name: a tracked ignored file with a non-UTF-8 name is skipped
     os: linux
-    files:
-      .gitignore: ".claude/\n"
-      app.py: |
-        def app():
-            pass
+    files: { .gitignore: ".claude/\n", app.py: "def app():\n    pass\n" }
     steps:
       - files:
-          .claude/tool.py: |
-            def tool():
-                pass
-          'b".claude/\xff.py"': |
-            def bad():
-                pass
+          .claude/tool.py: "def tool():\n    pass\n"
+          'b".claude/\xff.py"': "def bad():\n    pass\n"
       - { $: git add --force .claude && git commit -qm "track ignored files" }
       - $: orbit workspace index $REPO
       - $: *all_paths
@@ -180,13 +131,7 @@ cases:
     os: linux
     files: { app.py: "def app():\n    pass\n" }
     steps:
-      - files:
-          'b"\xff.py"': |
-            def bad():
-                pass
-          new.py: |
-            def new():
-                pass
+      - files: { 'b"\xff.py"': "def bad():\n    pass\n", new.py: "def new():\n    pass\n" }
       - $: orbit workspace index $REPO
       - $: *all_paths
         rows: [app.py, new.py]
@@ -360,16 +305,10 @@ cases:
             end
           end
         end
-      near.py: |
-        def thing():
-            pass
-      far.py: |
-        def thing():
-            pass
+      near.py: "def thing():\n    pass\n"
+      far.py: "def thing():\n    pass\n"
       middle.py: "from far import *\n"
-      hub.py: |
-        from near import *
-        from middle import *
+      hub.py: "from near import *\nfrom middle import *\n"
       app.py: |
         from hub import *
 
@@ -415,13 +354,7 @@ cases:
       - *graph_matches_full
 
   - name: a skip-worktree file stays out of full and incremental indexes
-    files:
-      app.py: |
-        def app():
-            pass
-      local.py: |
-        def local():
-            pass
+    files: { app.py: "def app():\n    pass\n", local.py: "def local():\n    pass\n" }
     steps:
       - { $: git update-index --skip-worktree local.py }
       - files: { local.py: "def edited():\n    pass\n" }
