@@ -48,10 +48,11 @@ pub struct Deps {
 #[derive(Clone, Default)]
 pub struct Row {
     pub vals: Vals,
-    pub deps: Deps,
-    pub wrote: Vec<(u16, Loc, Edge)>,
-    pub out: Vec<u8>,
-    pub map: FxHashMap<u32, Vec<Loc>>,
+    pub reads: Box<[(Block, u64)]>,
+    pub rows: Box<[u32]>,
+    pub wrote: Box<[(u16, Loc, Edge)]>,
+    pub out: Box<[u8]>,
+    pub map: Option<Box<FxHashMap<u32, Vec<Loc>>>>,
     pub checked: u64,
 }
 
@@ -103,9 +104,9 @@ impl Store {
             return false;
         };
         let ok = row.checked == self.epoch
-            || row.deps.reads.iter().all(|(b, v)| self.version(*b) == *v)
+            || row.reads.iter().all(|(b, v)| self.version(*b) == *v)
                 && stacker::maybe_grow(1 << 16, 1 << 22, || {
-                    row.deps.rows.iter().all(|&d| self.valid(d))
+                    row.rows.iter().all(|&d| self.valid(d))
                 });
         if ok {
             row.checked = self.epoch;
@@ -120,7 +121,8 @@ impl Store {
         }
         let row = Row {
             vals,
-            deps,
+            reads: deps.reads.into_iter().collect(),
+            rows: deps.rows.into_iter().collect(),
             ..Row::default()
         };
         let row = self.rows.push_mut(Some(Box::new(row)));
@@ -133,10 +135,10 @@ impl Store {
                 .as_ref()
                 .filter(|_| into.rows.insert(id))
             {
-                for (b, v) in &row.deps.reads {
+                for (b, v) in &row.reads {
                     into.reads.entry(*b).or_insert(*v);
                 }
-                stack.extend(&row.deps.rows);
+                stack.extend(&row.rows);
             }
         }
     }

@@ -285,7 +285,7 @@ impl Cx<'_> {
             let row = self.store.rows[id as usize].as_ref().expect("valid row");
             self.wrote.extend(row.wrote.iter().cloned());
             self.out.extend_from_slice(&row.out);
-            let sizes = [size, row.deps.reads.len(), row.vals.len()];
+            let sizes = [size, row.reads.len(), row.vals.len()];
             let vals = row.vals.clone();
             self.observe(timer, &d.name, sizes, Outcome::Hit);
             return vals;
@@ -323,7 +323,7 @@ impl Cx<'_> {
         if self.cyclic >= depth && !self.cut {
             self.cyclic = usize::MAX;
             let (id, row) = self.store.insert(key, vals.clone(), deps);
-            (row.wrote, row.out) = (self.wrote[wrote..].to_vec(), self.out[out..].to_vec());
+            (row.wrote, row.out) = (self.wrote[wrote..].into(), self.out[out..].into());
             self.depend(id);
         } else {
             self.merge(deps);

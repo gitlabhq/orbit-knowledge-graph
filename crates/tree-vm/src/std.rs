@@ -354,7 +354,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                 r.insert(Block::Set(s), cx.store.version(Block::Set(s)));
             }
             let (id, row) = cx.store.insert(id, vals, deps);
-            row.map = map;
+            row.map = Some(Box::new(map));
             id
         });
         cx.depend(rid);
@@ -364,12 +364,18 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             None => out.extend(row.vals.iter().copied()),
             Some(want) => {
                 for w in want {
-                    out.extend(row.map.get(w).into_iter().flatten().map(|l| Val::Node(*l)));
+                    out.extend(
+                        row.map
+                            .iter()
+                            .flat_map(|m| m.get(w))
+                            .flatten()
+                            .map(|l| Val::Node(*l)),
+                    );
                 }
             }
         }
         let outcome = hit.map_or(Outcome::Miss, |_| Outcome::Hit);
-        let sizes = [size, row.deps.reads.len(), out.len() - before];
+        let sizes = [size, row.reads.len(), out.len() - before];
         cx.observe(timer, resolve(c.f), sizes, outcome);
     }
     dedup(out)
