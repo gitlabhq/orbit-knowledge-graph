@@ -1,13 +1,10 @@
-//! `--mode clickhouse-setup`: applies `config/clickhouse-setup.sql` to the graph
-//! ClickHouse as an administrator.
-
 use anyhow::{Context, anyhow};
 use clickhouse_client::{ArrowClickHouseClient, ClickHouseConfigurationExt};
 use orbit_log_fields::info;
 use orbit_server_config::{AppConfig, ClickHouseConfiguration};
 use orbit_utils::clickhouse::quote_sql_literal;
 
-const CONTRACT: &str = include_str!(concat!(env!("CONFIG_DIR"), "/clickhouse-setup.sql"));
+const CONTRACT: &str = include_str!(concat!(env!("ORBIT_CONFIG_DIR"), "/clickhouse-setup.sql"));
 
 pub async fn run(config: &AppConfig) -> anyhow::Result<()> {
     let setup = &config.clickhouse_setup;
@@ -16,7 +13,6 @@ pub async fn run(config: &AppConfig) -> anyhow::Result<()> {
     let reader_password = required(&setup.reader_password, "reader_password")?;
     let siphon_reader_password = required(&setup.siphon_reader_password, "siphon_reader_password")?;
 
-    // The graph database does not exist until the contract creates it.
     let admin = ClickHouseConfiguration {
         database: "default".to_string(),
         username: setup.admin_username.clone(),

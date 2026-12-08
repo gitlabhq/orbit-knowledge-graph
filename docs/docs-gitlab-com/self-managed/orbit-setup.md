@@ -8,7 +8,7 @@ title: Set up GitLab Orbit
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab Self-Managed
 
 {{< /details >}}
@@ -215,11 +215,20 @@ Adjust the values for your environment:
 - If the ClickHouse certificate comes from your own CA, add the CA certificate to `trust.extraCAs`.
 - If a load balancer or a service mesh handles TLS, remove the `tls` block.
 - If NATS requires a password, set `nats.username`, add `nats-password` to the Secret and `natsPassword` to `secrets`, and turn on `nats.tls` so the password does not cross the network in clear text.
-- Snowplow analytics is off by default. To turn it on, set `analytics.enabled: true`.
+- Snowplow analytics to the GitLab-hosted collector is off by default. To turn it on, set `analytics.enabled: true`. To report GitLab Orbit usage through Service Ping, see [Set up Service Ping for GitLab Orbit](service-ping.md).
 
 For TLS, private certificate authorities, NATS TLS, and plaintext connections, see [Networking for GitLab Orbit](networking.md).
 For every value and its default, see the [GitLab Orbit Helm chart](https://gitlab.com/gitlab-org/orbit/orbit-helm-charts).
 For pod sizes, see [GitLab Orbit sizing](sizing.md).
+
+### Billing requirements
+
+GitLab Orbit reports usage to GitLab and checks that your subscription has GitLab Credits available.
+The Helm chart configures billing by default.
+Allow outbound HTTPS from the webserver to `customers.gitlab.com` and `billing.prdsub.gitlab.net`.
+For more information, see [Billing connections](networking.md#billing-connections).
+
+When your subscription has no GitLab Credits available, queries fail with the [`GitLab credits exhausted`](../troubleshooting.md#error-gitlab-credits-exhausted) error.
 
 ## Turn on indexing for a group
 
@@ -234,7 +243,9 @@ To turn on indexing for a group:
 
 To index every top-level group, turn on **Turn on GitLab Orbit for all top-level groups automatically**.
 
-You can also turn on indexing with the API:
+You can also turn on indexing with the API.
+Use a personal access token of an administrator, with the `api` scope.
+If Admin Mode is on, the token also needs the `admin_mode` scope.
 
 ```shell
 curl --request PUT \
@@ -242,13 +253,16 @@ curl --request PUT \
   --url "https://gitlab.example.com/api/v4/admin/knowledge_graph/namespaces/<group_id>"
 ```
 
+Replace `<group_id>` with the ID or URL-encoded path of a top-level group.
+For a subgroup, the API returns `400 Bad Request`.
+
 The first index takes from several minutes to a few hours.
 An hourly sweep picks up any data that indexing missed.
 
 ## Verify the installation
 
 Query the graph for the projects in the group that you turned on.
-The query uses GQL, which the [supported GitLab versions](getting-started.md#prerequisites) accept by default.
+The query uses GQL, which the [supported GitLab versions](version-requirements.md#gitlab) accept by default.
 
 To verify the installation:
 
@@ -283,6 +297,8 @@ Plan ClickHouse disk for a second copy of the graph.
 
 To upgrade GitLab Orbit:
 
+1. Confirm that the new GitLab Orbit version supports your GitLab, Helm chart, and ClickHouse versions.
+   See [Version requirements](version-requirements.md).
 1. Run the `helm upgrade` command from [Install GitLab Orbit](#install-gitlab-orbit).
 1. Run the query from [Verify the installation](#verify-the-installation).
 
@@ -292,6 +308,8 @@ When you upgrade GitLab, upgrade Siphon and GitLab Orbit with it.
 
 To upgrade GitLab:
 
+1. Confirm that your GitLab Orbit version supports the new GitLab version.
+   See [Version requirements](version-requirements.md#gitlab).
 1. Upgrade GitLab.
 1. In `siphon-values.yaml`, set `global.gitlabVersion` to the new GitLab version, then upgrade Siphon.
 1. [Upgrade GitLab Orbit](#upgrade-gitlab-orbit).

@@ -1,0 +1,109 @@
+name: "Rust: a local bound or reassigned to a reference of a local keeps the local's type"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "reference_let_bindings"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub struct Client;
+
+      impl Client {
+          pub fn new() -> Client {
+              Client
+          }
+
+          pub fn get(&self) {}
+      }
+
+      pub struct Other;
+
+      impl Other {
+          pub fn new() -> Other {
+              Other
+          }
+
+          pub fn get(&self) {}
+
+          pub fn put(&self) {}
+      }
+
+      pub fn shadowed() {
+          let c = Client::new();
+          let d = Other::new();
+          {
+              let d = &c;
+              d.get();
+          }
+          d.put();
+      }
+
+      pub fn reassigned() {
+          let o = Other::new();
+          let c = Client::new();
+          let mut d = &o;
+          d = &c;
+          d.get();
+      }
+
+      pub fn reassigned_mut() {
+          let mut o = Other::new();
+          let mut c = Client::new();
+          let mut d = &mut o;
+          d = &mut c;
+          d.get();
+      }
+
+      pub fn shared() {
+          let c = Client::new();
+          let d = &c;
+          d.get();
+      }
+
+      pub fn exclusive() {
+          let mut c = Client::new();
+          let d = &mut c;
+          d.get();
+      }
+
+      pub fn other() {
+          let o = Other::new();
+          let d = &o;
+          d.get();
+      }
+
+tests:
+  - name: "A reference to a local is typed from that local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['shared', 'exclusive', 'other'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: shared, target: Client::get } }
+      - { row: { caller: exclusive, target: Client::get } }
+      - { row: { caller: other, target: Other::get } }
+
+  - name: "A reference let in an inner block shadows the outer local only inside the block"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'shadowed' AND callee.name IN ['get', 'put']
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { target: Client::get } }
+      - { row: { target: Other::put } }
+
+  - name: "A local reassigned to a reference of another local takes that local's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['reassigned', 'reassigned_mut'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: reassigned, target: Client::get } }
+      - { row: { caller: reassigned_mut, target: Client::get } }

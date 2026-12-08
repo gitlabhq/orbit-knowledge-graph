@@ -1,10 +1,8 @@
-//! Neighbors: the center node, the edge tables and relationship kinds per direction, and whether the
-//! center's filters are answered by denormalized edge columns.
-
 use ontology::constants::*;
 use query_data_model::{DenormalizedDirection, OrbitQueryModel, RelationshipId};
 
 use super::EdgeTableConfig;
+use crate::constants::neighbor_edge_alias;
 use crate::error::{QueryError, Result};
 use crate::input::*;
 use crate::passes::plan::filters::{BoundFilter, denormalized_facts, lowerable_denorm};
@@ -152,7 +150,6 @@ pub(crate) fn plan<M: OrbitQueryModel + ?Sized>(
                     carries &= model
                         .variant_scope(relationship, source, target)
                         .is_some_and(|scope| match center_is_target {
-                            // The edge row carries the target's path; a source shares it only where the ontology says so.
                             true => scope.is_scope_preserving(),
                             false => {
                                 scope.propagates_to_source(relationship, source)
@@ -268,7 +265,10 @@ pub(crate) fn plan<M: OrbitQueryModel + ?Sized>(
     });
     plan.node_edge_mappings.insert(
         center.alias.clone(),
-        ("e".to_string(), SOURCE_ID_COLUMN.to_string()),
+        (
+            neighbor_edge_alias().to_string(),
+            SOURCE_ID_COLUMN.to_string(),
+        ),
     );
     plan.nodes.insert(center.alias.clone(), center);
     plan.denormalized = denormalized;

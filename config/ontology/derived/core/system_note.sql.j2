@@ -1,3 +1,6 @@
+{% set page_filter -%}
+startsWith(traversal_path, {traversal_path:String}) AND (system = true AND {{deleted_column}} = false) {{filters}}
+{%- endset %}
 WITH
   _batch AS (SELECT
     id,
@@ -11,9 +14,15 @@ WITH
     {{version_column}} AS _version,
     {{deleted_column}} AS _deleted
   FROM siphon_notes
-  WHERE startsWith(traversal_path, {traversal_path:String}) AND (system = true AND {{deleted_column}} = false) {{filters}}
+  WHERE {{ page_filter }}
+    AND (traversal_path, id) IN (
+      SELECT traversal_path, id
+      FROM siphon_notes
+      WHERE {{ page_filter }}
+      ORDER BY traversal_path, id
+      LIMIT {{batch_size}} WITH TIES)
   ORDER BY traversal_path, id
-  LIMIT {{batch_size}}),
+  LIMIT {{batch_size}} WITH TIES),
   _e0 AS (SELECT
     note_id AS id,
     argMax(action, {{version_column}}) AS action

@@ -1,12 +1,11 @@
 use super::{FILES_SIMPLE, run_cmd};
 use integration_testkit::cli::{
-    create_test_repo, git, mcp_roundtrip, mcp_tool_call, mcp_tool_text, orbit_cmd, orbit_index,
-    orbit_sql, rows, rows_where,
+    create_test_repo, git, orbit_cmd, orbit_index, orbit_sql, rows, rows_where,
 };
 use serde_json::{Value, json};
 
 #[test]
-fn checkout_revision_journey_through_cli_and_mcp() {
+fn checkout_revision_journey_through_cli() {
     let data = tempfile::TempDir::new().unwrap();
     let repo = create_test_repo();
     let first = git(&repo.path, &["rev-parse", "HEAD"]);
@@ -75,22 +74,59 @@ fn checkout_revision_journey_through_cli_and_mcp() {
         assert!(command(&["grep", "hello"]).contains("src/main.py"));
         assert!(command(&["context", "src/main.py"]).contains("hello"));
     }
-    let responses = mcp_roundtrip(
+}
+
+#[test]
+fn workspace_sql_cannot_escape_the_data_directory() {
+    let data = tempfile::TempDir::new().unwrap();
+    seed_revision(
         data.path(),
-        &[
-            mcp_tool_call(
-                1,
-                "run_sql",
-                json!({"sql": ["SELECT count(*) AS files FROM gl_file"]}),
-            ),
-            mcp_tool_call(2, "get_graph_schema", json!({})),
-        ],
+        "a",
+        "CREATE TABLE gl_probe(id BIGINT); INSERT INTO gl_probe VALUES (7)",
     );
+    let outside = tempfile::TempDir::new().unwrap();
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, "secret").unwrap();
+    let other = outside.path().join("other.duckdb");
+    duckdb_client::DuckDbClient::open(&other).unwrap();
+
+    std::fs::create_dir(data.path().join("nested")).unwrap();
+    let dotted_root = data.path().join("nested").join("..");
+    let traversal = data
+        .path()
+        .join("..")
+        .join(outside.path().file_name().unwrap())
+        .join("other.duckdb");
+    std::os::unix::fs::symlink(outside.path(), data.path().join("link")).unwrap();
+    let symlinked = data.path().join("link").join("other.duckdb");
+    for root in [data.path(), dotted_root.as_path()] {
+        for sql in [
+            format!("SELECT * FROM read_text('{}')", secret.display()),
+            format!("ATTACH '{}' AS other", other.display()),
+            format!("ATTACH '{}' AS other", traversal.display()),
+            format!("ATTACH '{}' AS other", symlinked.display()),
+            "INSTALL spatial".to_string(),
+            "SET enable_external_access = true".to_string(),
+        ] {
+            let (_, error, ok) = run_cmd(&["workspace", "sql", &sql], root);
+            assert!(!ok, "allowed with root {}: {sql}", root.display());
+            assert!(
+                error.contains("disabled by configuration")
+                    || error.contains("configuration has been locked"),
+                "{sql}: {error}"
+            );
+        }
+    }
+
+    let (output, error, ok) = run_cmd(
+        &["workspace", "sql", "-F", "json", "SELECT id FROM gl_probe"],
+        data.path(),
+    );
+    assert!(ok, "{error}");
     assert_eq!(
-        serde_json::from_str::<Value>(mcp_tool_text(&responses[0])).unwrap(),
-        json!([[{"files": 5}]])
+        serde_json::from_str::<Value>(&output).unwrap(),
+        json!([{"id": 7}])
     );
-    assert!(mcp_tool_text(&responses[1]).contains("gl_file"));
 }
 
 fn seed_revision(data_dir: &std::path::Path, name: &str, ddl: &str) -> std::path::PathBuf {
@@ -102,7 +138,7 @@ fn seed_revision(data_dir: &std::path::Path, name: &str, ddl: &str) -> std::path
         duckdb_client::DuckDbClient::open(&data_dir.join("local/manifest.duckdb")).unwrap();
     manifest
         .initialize_schema(include_str!(concat!(
-            env!("CONFIG_DIR"),
+            env!("ORBIT_CONFIG_DIR"),
             "/orbit_cli/manifest.sql"
         )))
         .unwrap();
@@ -192,18 +228,6 @@ fn workspace_queries_skip_abandoned_and_missing_revisions() {
             json!([{"id":42}])
         );
     }
-    let responses = mcp_roundtrip(
-        data.path(),
-        &[
-            mcp_tool_call(1, "run_sql", json!({"sql":["SELECT * FROM gl_probe"]})),
-            mcp_tool_call(2, "get_graph_schema", json!({})),
-        ],
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(mcp_tool_text(&responses[0])).unwrap(),
-        json!([[{"id":42}]])
-    );
-    assert_ne!(responses[1]["result"]["isError"], true);
     let (_, error, ok) = run_cmd(
         &[
             "workspace",
@@ -338,9 +362,10 @@ fn revisions_keep_their_data_and_do_not_share_write_locks() {
         String::from_utf8_lossy(&mismatch.stderr).contains("does not match the checkout revision")
     );
 
-    let manifest_db =
-        duckdb_client::DuckDbClient::open_read_only(&data_dir.path().join("local/manifest.duckdb"))
-            .unwrap();
+    let manifest_db = duckdb_client::DuckDbClient::open(duckdb_client::OpenMode::ReadOnly(
+        &data_dir.path().join("local/manifest.duckdb"),
+    ))
+    .unwrap();
     assert!(manifest_db.query_arrow("SELECT * FROM gl_file").is_err());
     drop(manifest_db);
     let all = orbit_sql("SELECT DISTINCT commit_sha FROM gl_file", data_dir.path());

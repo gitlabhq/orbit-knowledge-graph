@@ -13,7 +13,7 @@ use duckdb_client::DuckDbClient;
 
 use super::validator::{load_suite, report, run_suite, write_suite_files};
 
-const LOCAL_DDL: &str = include_str!(concat!(env!("CONFIG_DIR"), "/graph_local.sql"));
+const LOCAL_DDL: &str = include_str!(concat!(env!("ORBIT_CONFIG_DIR"), "/graph_local.sql"));
 
 pub fn create_test_db() -> anyhow::Result<DuckDbClient> {
     let client =
@@ -53,11 +53,22 @@ pub fn run_yaml_suite(yaml: &str) {
     let tmp = tempfile::tempdir().expect("Failed to create temp dir");
     let file_inventory: Vec<FileInventoryEntry> = write_suite_files(&suite, tmp.path())
         .into_iter()
-        .map(|(path, size)| FileInventoryEntry {
-            path,
-            size,
-            decision: Decision::Parse,
-            label: Default::default(),
+        .map(|(path, size)| {
+            let is_symlink = tmp
+                .path()
+                .join(&path)
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_symlink());
+            FileInventoryEntry {
+                path,
+                size,
+                decision: if is_symlink {
+                    Decision::ListOnly
+                } else {
+                    Decision::Parse
+                },
+                label: Default::default(),
+            }
         })
         .collect();
 
@@ -134,6 +145,8 @@ pub fn run_yaml_suite(yaml: &str) {
                 faults: Mutex::new(Vec::new()),
                 file_timings: Mutex::new(Vec::new()),
                 language_timings: Mutex::new(Vec::new()),
+                file_links: Mutex::new(Vec::new()),
+                inventory: None,
             });
             let (tx, rx) = crossbeam_channel::unbounded();
             let on_batch = {

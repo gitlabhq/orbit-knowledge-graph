@@ -11,37 +11,45 @@ pub mod app;
 pub mod billing;
 pub mod clickhouse;
 pub mod clickhouse_setup;
+pub mod convert;
 pub mod engine;
+pub mod engine_next;
 pub mod features;
 pub mod gitlab;
 pub mod grpc;
 pub mod health_check;
+pub mod merge;
 pub mod metrics;
 pub mod nats;
 pub mod object_storage;
 pub mod probe_server;
+pub mod proto;
 pub mod query;
 pub mod resources;
 pub mod schema;
-pub mod secret_file_source;
+pub mod secrets;
 pub mod tls;
+pub mod undeclared;
 
-pub use analytics::{AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind};
+pub use analytics::{
+    AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+};
 pub use app::{AppConfig, ConfigError, EMBEDDED_DEFAULTS, SECRET_FILE_DIR, SharedAppConfig};
 pub use billing::{BillingAuthMode, BillingConfig, QuotaAuthMode, QuotaConfig, QuotaConfigError};
 pub use clickhouse::{ClickHouseConfiguration, ConfigurationError, ProfilingConfig};
 pub use clickhouse_setup::ClickHouseSetupConfig;
 pub use engine::{
     CodeBackfillSweepConfig, CodeIndexingPipelineConfig, CodeIndexingTaskHandlerConfig,
-    CronSchedule, DatalakeRetryConfig, EngineConfigError, EngineConfiguration, EntityHandlerConfig,
-    GlobalDispatcherConfig, HandlersConfiguration, IndexerModule, MigrationCompletionConfig,
-    NamespaceDeletionSchedulerConfig, NamespaceDispatcherConfig, NamespaceFreshnessConfig,
-    ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration, SiphonRouterConfig,
-    SubscriptionConfig, TableCleanupConfig,
+    CronSchedule, DatalakeRetryConfig, EngineConfiguration, EntityHandlerConfig,
+    GlobalDispatcherConfig, GraphStatsConfig, HandlersConfiguration, IndexerModule,
+    MigrationCompletionConfig, NamespaceDeletionSchedulerConfig, NamespaceDispatcherConfig,
+    NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
+    SiphonRouterConfig, SubscriptionConfig, TableCleanupConfig,
 };
+pub use engine_next::{EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer};
 pub use features::{Feature, FeatureScope, FeaturesConfig};
 pub use gitlab::{GitlabClientConfiguration, GitlabConfig, JwtConfig};
-pub use grpc::GrpcConfig;
+pub use grpc::{GrpcConfig, MaxConnectionAge};
 pub use health_check::{HealthCheckConfig, NamespaceTarget};
 pub use metrics::{ExpandedLogsConfig, MetricsConfig, OtelConfig, PrometheusConfig};
 pub use nats::NatsConfiguration;
@@ -49,5 +57,5 @@ pub use object_storage::{ObjectStorageAuth, ObjectStorageConfig, ObjectStoragePr
 pub use probe_server::{DEFAULT_PROBE_SERVER_PORT, ProbeServerConfig};
 pub use query::{CompilerDerivedSettings, QueryConfig, QuerySettings};
 pub use resources::{ContainerResources, MIN_DATALAKE_BATCH_SIZE, derive_concurrency_groups};
-pub use schema::{SchemaConfig, SchemaConfigError};
+pub use schema::SchemaConfig;
 pub use tls::TlsConfig;

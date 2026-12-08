@@ -1,12 +1,9 @@
-# config/ontology/nodes/code_review/merge_request.yaml
-
 node_type: MergeRequest
 domain: code_review
 description: A merge request for code review and merging changes into a target branch
 label: title
 destination_table: gl_merge_request
 default_columns: [id, iid, title, state, source_branch, target_branch]
-enrichment_props: [state, merge_status, draft, squash, discussion_locked]
 
 style:
   size: 28
@@ -242,7 +239,6 @@ properties:
     type: int64
     source: author_id
     nullable: true
-    mutable: false
     description: "Author user ID."
 
   merge_user_id:
@@ -302,22 +298,6 @@ properties:
     nullable: false
     description: "Namespace path for authz."
 
-  reviewers:
-    type: string
-    source: reviewers
-    filterable: false
-    hidden: true
-    nullable: false
-    description: "Reviewer tuples; read back to retire REVIEWER edges."
-
-  approvals:
-    type: string
-    source: approvals
-    filterable: false
-    hidden: true
-    nullable: false
-    description: "Approval tuples; read back to retire APPROVED edges."
-
   diff:
     type: string
     nullable: true
@@ -328,12 +308,12 @@ properties:
     description: "Full unified diff. Resolved from GitLab at query time."
 
 indexer:
-  reindex: [merge_requests, siphon_merge_request_metrics, siphon_merge_request_reviewers, siphon_approvals]
+  reindex: [merge_requests, siphon_merge_request_metrics]
 pipelines:
   - name: MergeRequest
     extract:
       type: clickhouse
-      tables: [merge_requests, siphon_merge_request_metrics, siphon_merge_request_reviewers, siphon_approvals]
+      tables: [merge_requests, siphon_merge_request_metrics]
       order_by: [traversal_path, id]
       query: merge_request.sql.j2
     transform:
@@ -410,22 +390,6 @@ pipelines:
             kind: Milestone
           label: IN_MILESTONE
         - from:
-            field: reviewers
-            kind: User
-          to:
-            field: id
-            kind: MergeRequest
-          label: REVIEWER
-          array_field: user_id
-        - from:
-            field: approvals
-            kind: User
-          to:
-            field: id
-            kind: MergeRequest
-          label: APPROVED
-          array_field: user_id
-        - from:
             field: id
             kind: MergeRequest
           to:
@@ -481,8 +445,6 @@ storage:
     - {name: latest_merge_request_diff_id, type: "Nullable(Int64)", codec: ["Delta(8)", "LZ4"]}
     - {name: merged_commit_id, type: "Nullable(Int64)", codec: ["Delta(8)", "LZ4"]}
     - {name: traversal_path, type: "String", default: "'0/'", codec: ["ZSTD(1)"]}
-    - {name: reviewers, type: "Array(Tuple(user_id UInt64, state Int16, created_at DateTime64(6, 'UTC')))", codec: ["ZSTD(1)"]}
-    - {name: approvals, type: "Array(Tuple(user_id UInt64, created_at DateTime64(6, 'UTC')))", codec: ["ZSTD(1)"]}
   indexes:
     - {name: idx_deleted, column: _deleted, type: "minmax", granularity: 1}
     - {name: idx_state, column: state, type: "set(6)", granularity: 2}

@@ -8,18 +8,18 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, strum::VariantNames)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum Feature {
     CodeGraphIncremental,
 }
 
 /// A feature flag scoped to root namespaces: `enabled` toggles it, an empty
 /// `namespaces` list means every namespace, otherwise only those ids.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureScope {
     pub enabled: bool,
@@ -35,9 +35,7 @@ impl FeatureScope {
     }
 }
 
-/// An unrecognized key fails deserialization as an unknown [`Feature`] variant,
-/// rather than being silently ignored.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FeaturesConfig(HashMap<Feature, FeatureScope>);
 

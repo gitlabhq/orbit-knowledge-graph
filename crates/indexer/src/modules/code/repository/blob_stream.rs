@@ -11,11 +11,13 @@ use tokio_util::io::StreamReader;
 #[derive(Debug)]
 pub struct ResolvedBlob {
     pub oid: String,
+    pub path: Vec<u8>,
     pub data: Vec<u8>,
 }
 
 struct InProgressBlob {
     oid: String,
+    path: Vec<u8>,
     data: Vec<u8>,
 }
 
@@ -23,13 +25,14 @@ impl InProgressBlob {
     fn into_resolved(self) -> ResolvedBlob {
         ResolvedBlob {
             oid: self.oid,
+            path: self.path,
             data: self.data,
         }
     }
 }
 
-const MAX_FRAME_LENGTH: usize = 4 * 1024 * 1024; // 4 MiB
-const MAX_BLOB_SIZE: usize = 1024 * 1024; // 1 MiB
+const MAX_FRAME_LENGTH: usize = 4 * 1024 * 1024;
+const MAX_BLOB_SIZE: usize = 1024 * 1024;
 
 type ChunkStream = Pin<Box<dyn Stream<Item = Result<BlobChunk, BlobDecodeError>> + Send>>;
 
@@ -87,6 +90,7 @@ impl BlobStream {
                     if !chunk.oid.is_empty() {
                         let prev = self.current.replace(InProgressBlob {
                             oid: chunk.oid,
+                            path: chunk.path,
                             data: chunk.data,
                         });
                         if let Some(blob) = prev {
@@ -162,6 +166,7 @@ mod tests {
 
         assert_eq!(blobs.len(), 1);
         assert_eq!(blobs[0].oid, "abc123");
+        assert_eq!(blobs[0].path, b"src/main.rs");
         assert_eq!(blobs[0].data, b"hello");
     }
 
@@ -190,6 +195,7 @@ mod tests {
 
         assert_eq!(blobs.len(), 1);
         assert_eq!(blobs[0].oid, "abc123");
+        assert_eq!(blobs[0].path, b"file.rs", "path comes from the first chunk");
         assert_eq!(blobs[0].data, b"helloworld");
     }
 

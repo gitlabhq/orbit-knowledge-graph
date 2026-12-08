@@ -8,7 +8,7 @@ title: GitLab Orbit queries
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -40,6 +40,17 @@ Results include only the data that the token owner can access.
 - For the endpoints, parameters, and examples, see the [GitLab Orbit API](https://docs.gitlab.com/api/orbit/).
 - For GitLab Orbit data in the GraphQL API, such as the groups where GitLab Orbit is turned on and the schema,
   see [`Query.orbit`](https://docs.gitlab.com/api/graphql/reference/queries/#orbit).
+  `Query.orbit` is an [experiment](https://docs.gitlab.com/policy/development_stages_support/#experiment).
+
+## Rate limits
+
+By default, each user can send 60 queries every minute to GitLab Orbit.
+The CLI, the API, MCP clients, and GitLab Duo Agent Platform share this limit.
+On GitLab Self-Managed and GitLab Dedicated, administrators can
+[change the limit](https://docs.gitlab.com/integration/orbit/#configure-orbit-rate-limits).
+
+When you exceed the limit, GitLab returns `429 Too Many Requests` with a `Retry-After` header, and the CLI exits with code `5`.
+Wait for the time in the `Retry-After` header, then try again.
 
 ## Query shapes
 

@@ -22,11 +22,20 @@ toml = { workspace = true }
 # `toml` is used only from `build_support/crate_map_drift.rs`, which is pulled
 # in via `include!` from `build.rs` and `tests/`; cargo-shear does not follow
 # `include!`, so it reports `toml` as unused.
+# `prost-protovalidate-types` is depended on for the `buf/validate/validate.proto`
+# it ships, which `xtask proto-config` passes to protoc as an include path. The
+# version pin is what keeps the compiled rules and the runtime validator in step.
 [package.metadata.cargo-shear]
-ignored = ["toml"]
+ignored = ["toml", "prost-protovalidate-types"]
+
+[features]
+default = ["loadtest"]
+loadtest = ["dep:orbit-server", "dep:tonic", "dep:tokio-stream", "dep:jsonwebtoken", "dep:base64"]
 
 [dependencies]
 clap = { workspace = true }
+prost-build = { workspace = true }
+prost-protovalidate-types = { workspace = true }
 anyhow = { workspace = true }
 arrow = { workspace = true }
 chrono = { workspace = true }
@@ -42,22 +51,20 @@ tabled = { workspace = true }
 orbit-log-fields = { workspace = true }
 tracing-subscriber = { workspace = true }
 orbit-observability = { workspace = true }
-orbit-server-config = { path = "../orbit-server-config" }
-ontology = { path = "../ontology" }
-schemars = { workspace = true }
+ontology = { workspace = true }
 clickhouse = { workspace = true }
-clickhouse-client = { path = "../clickhouse-client" }
-orbit-utils = { path = "../utils" }
-orbit-migrations = { path = "../orbit-migrations" }
-orbit-versions = { path = "../orbit-versions" }
-query-engine = { path = "../query-engine" }
+clickhouse-client = { workspace = true }
+orbit-utils = { workspace = true }
+orbit-migrations = { workspace = true }
+orbit-versions = { workspace = true }
+query-engine = { workspace = true }
 # Load-test subcommand: gRPC client + JWT auth, reusing the canonical proto
 # and claims from orbit-server (no vendored proto, no hand-rolled JWT).
-orbit-server = { path = "../orbit-server" }
-tonic = { workspace = true }
-tokio-stream = { workspace = true }
-jsonwebtoken = { workspace = true }
-base64 = { workspace = true }
+orbit-server = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }
+tokio-stream = { workspace = true, optional = true }
+jsonwebtoken = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 
 [dev-dependencies]
 toml = { workspace = true }

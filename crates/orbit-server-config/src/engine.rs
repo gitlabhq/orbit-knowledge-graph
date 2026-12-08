@@ -7,12 +7,9 @@ use std::time::Duration;
 use chrono::{DateTime, Timelike, Utc};
 use croner::Cron;
 use orbit_log_fields::info;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::resources::{ContainerResources, derive_code_indexing_slots};
-
-// ── Base config types ────────────────────────────────────────────────
 
 /// Sparse per-subscription policy override (retry, concurrency, DLQ).
 ///
@@ -23,8 +20,7 @@ use crate::resources::{ContainerResources, derive_code_indexing_slots};
 /// fields the entry sets change; every unset field keeps the module default. Each
 /// field is therefore `Option`, so "unset" is distinguishable from an explicit
 /// value (notably `dead_letter_on_exhaustion: false`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SubscriptionConfig {
     /// Which concurrency group this subscription belongs to.
     /// Maps to a named semaphore in `EngineConfiguration::concurrency_groups`.
@@ -91,9 +87,8 @@ fn truncate_subsecond(dt: DateTime<Utc>) -> DateTime<Utc> {
 
 /// A six-field cron expression (`sec min hour dom mon dow`), validated when
 /// the configuration is deserialized so an invalid schedule fails startup.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-#[schemars(with = "String")]
 pub struct CronSchedule {
     expression: String,
     #[serde(skip)]
@@ -125,13 +120,18 @@ impl From<CronSchedule> for String {
 ///
 /// Each scheduled task embeds this via `#[serde(flatten)]` in its own typed config struct.
 /// The scheduler reads it via `task.schedule()`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleConfiguration {
     pub cron: CronSchedule,
+    pub run_timeout_secs: u64,
 }
 
 impl ScheduleConfiguration {
+    /// Per-run limit, or `None` when disabled (`run_timeout_secs == 0`).
+    pub fn run_timeout(&self) -> Option<Duration> {
+        (self.run_timeout_secs > 0).then(|| Duration::from_secs(self.run_timeout_secs))
+    }
+
     /// Duration until the next fire time after `now`.
     pub fn next_delay(&self, now: DateTime<Utc>) -> Duration {
         // croner 3.0.1 preserves the sub-second fraction of `now` in the
@@ -161,16 +161,13 @@ impl ScheduleConfiguration {
     }
 }
 
-// ── Handler config types ─────────────────────────────────────────────
-
 /// Tuning for the SDLC datalake extract retry loop.
 ///
 /// The first attempt uses the datalake's configured `max_block_size`
 /// (typically `datalake_batch_size`). After a failure, subsequent attempts
 /// seed at `halving_initial_block_size` and halve on each retry, with
 /// `halving_min_block_size` as the floor.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DatalakeRetryConfig {
     /// Starting `max_block_size` (in rows) for the halving series after the
     /// first failure. Sized to stay safely under the Arrow String int32
@@ -182,8 +179,7 @@ pub struct DatalakeRetryConfig {
     pub halving_min_block_size: u64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EntityHandlerConfig {
     /// Rows per SDLC datalake page (also the ClickHouse `max_block_size`). Unset =
     /// derived from the container memory limit (prod's 32 GiB sdlc pool anchors
@@ -194,12 +190,12 @@ pub struct EntityHandlerConfig {
     pub batch_size_overrides: HashMap<String, u64>,
 
     /// Maximum number of items bound into each SystemNote resolver lookup.
-    #[schemars(range(min = 1))]
     pub system_notes_resolve_lookup_batch_size: usize,
 
-    /// Stored-row reads a page runs at once to diff its FK edges.
-    #[schemars(range(min = 1))]
     pub edge_diff_max_concurrent_reads: usize,
+
+    /// ClickHouse `max_threads` for each SDLC datalake page read.
+    pub datalake_max_threads: u64,
 }
 
 impl EntityHandlerConfig {
@@ -224,8 +220,7 @@ impl EntityHandlerConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CodeIndexingPipelineConfig {
     pub max_file_size_bytes: u64,
     /// Most files parsed per repository; the rest stay `File` nodes. 0 = no limit.
@@ -355,8 +350,7 @@ impl CodeIndexingPipelineConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CodeIndexingTaskHandlerConfig {
     pub pipeline: CodeIndexingPipelineConfig,
 }
@@ -364,23 +358,20 @@ pub struct CodeIndexingTaskHandlerConfig {
 /// Typed per-handler domain configuration (batch sizes, pipeline settings).
 ///
 /// Engine-level config (retry, concurrency, DLQ) lives in `topics`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[schemars(deny_unknown_fields)]
 pub struct HandlersConfiguration {
     pub entity_handler: EntityHandlerConfig,
     pub code_indexing_task: CodeIndexingTaskHandlerConfig,
 }
 
-// ── Dispatcher / scheduler config types ──────────────────────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalDispatcherConfig {
     #[serde(flatten)]
     pub schedule: ScheduleConfiguration,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NamespaceDispatcherConfig {
     #[serde(flatten)]
     pub schedule: ScheduleConfiguration,
@@ -389,14 +380,14 @@ pub struct NamespaceDispatcherConfig {
 
 /// Drives the continuous Siphon CDC trigger: which JetStream the orchestrator
 /// drains and how many messages per `consume_pending` call.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiphonRouterConfig {
     pub events_stream_name: String,
     pub batch_size: usize,
 }
 
 /// Cadence for the coverage-driven code-backfill sweep and its publish batch size.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodeBackfillSweepConfig {
     #[serde(flatten)]
     pub schedule: ScheduleConfiguration,
@@ -404,36 +395,41 @@ pub struct CodeBackfillSweepConfig {
     pub stale_sweeps_per_tick: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TableCleanupConfig {
     #[serde(flatten)]
     pub schedule: ScheduleConfiguration,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NamespaceDeletionSchedulerConfig {
     #[serde(flatten)]
     pub schedule: ScheduleConfiguration,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MigrationCompletionConfig {
     #[serde(flatten)]
     pub schedule: ScheduleConfiguration,
 }
 
+/// Sends the daily `orbit_graph_stats` snapshot. Runs when analytics is on, or on self-managed when `local_collector_url` is set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphStatsConfig {
+    #[serde(flatten)]
+    pub schedule: ScheduleConfiguration,
+}
+
 /// Records how far indexed SDLC data trails the datalake for every enabled namespace.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NamespaceFreshnessConfig {
     #[serde(flatten)]
     pub schedule: ScheduleConfiguration,
 }
 
 /// Typed per-task configuration for all registered scheduled tasks.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[schemars(deny_unknown_fields)]
 pub struct ScheduledTasksConfiguration {
     pub global: GlobalDispatcherConfig,
     pub namespace: NamespaceDispatcherConfig,
@@ -443,9 +439,8 @@ pub struct ScheduledTasksConfiguration {
     pub namespace_deletion: NamespaceDeletionSchedulerConfig,
     pub migration_completion: MigrationCompletionConfig,
     pub namespace_freshness: NamespaceFreshnessConfig,
+    pub graph_stats: GraphStatsConfig,
 }
-
-// ── Top-level engine config ──────────────────────────────────────────
 
 /// Indexer module selector. Each variant maps to a domain in `crates/indexer/src/modules/`.
 ///
@@ -453,18 +448,7 @@ pub struct ScheduledTasksConfiguration {
 /// [`EngineConfiguration::modules`], letting operators run multiple specialised
 /// indexer Deployments (e.g. a light SDLC pool and a beefy code pool) from the
 /// same binary.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum IndexerModule {
@@ -494,8 +478,7 @@ impl IndexerModule {
 
 /// ETL engine configuration. Scale fields left unset derive from the
 /// container's resources at startup; an explicit value always wins.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfiguration {
     /// Maximum concurrent message handlers across all modules. Unset = derived
     /// from the container CPU count, capped by its memory limit.
@@ -534,34 +517,10 @@ impl EngineConfiguration {
     pub fn is_module_enabled(&self, module: IndexerModule) -> bool {
         self.modules.contains(&module)
     }
-
-    /// Validates engine-level invariants that cannot be expressed in the type system.
-    pub fn validate(&self) -> Result<(), EngineConfigError> {
-        if self.modules.is_empty() {
-            return Err(EngineConfigError::NoModulesEnabled);
-        }
-        let entity_handler = &self.handlers.entity_handler;
-        if entity_handler.system_notes_resolve_lookup_batch_size == 0 {
-            return Err(EngineConfigError::ZeroSystemNotesResolveLookupBatchSize);
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum EngineConfigError {
-    #[error("engine.modules must list at least one module")]
-    NoModulesEnabled,
-
-    #[error(
-        "engine.handlers.entity_handler.system_notes_resolve_lookup_batch_size must be at least 1"
-    )]
-    ZeroSystemNotesResolveLookupBatchSize,
 }
 
 /// Top-level schedule configuration.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScheduleConfig {
     pub tasks: ScheduledTasksConfiguration,
 }
@@ -647,9 +606,19 @@ mod tests {
 
     #[test]
     fn cron_round_trips_through_serialization() {
-        let cfg: TableCleanupConfig = orbit_utils::yaml::from_str("cron: \"0 0 3 * * 0\"").unwrap();
+        let cfg: TableCleanupConfig =
+            orbit_utils::yaml::from_str("cron: \"0 0 3 * * 0\"\nrun_timeout_secs: 60").unwrap();
         let json = serde_json::to_string(&cfg).unwrap();
-        assert_eq!(json, r#"{"cron":"0 0 3 * * 0"}"#);
+        assert_eq!(json, r#"{"cron":"0 0 3 * * 0","run_timeout_secs":60}"#);
+    }
+
+    #[test]
+    fn run_timeout_is_disabled_at_zero() {
+        let schedule = ScheduleConfiguration {
+            cron: cron("0 */1 * * * *"),
+            run_timeout_secs: 0,
+        };
+        assert_eq!(schedule.run_timeout(), None);
     }
 
     #[test]
@@ -674,31 +643,24 @@ mod tests {
         assert!(cfg.is_module_enabled(IndexerModule::Sdlc));
         assert!(cfg.is_module_enabled(IndexerModule::Code));
         assert!(cfg.is_module_enabled(IndexerModule::NamespaceDeletion));
-        assert!(cfg.validate().is_ok());
     }
 
     #[test]
     fn empty_modules_fails_validation() {
-        let cfg = EngineConfiguration {
-            modules: vec![],
-            ..AppConfig::embedded_defaults().engine
-        };
-        assert!(matches!(
-            cfg.validate(),
-            Err(EngineConfigError::NoModulesEnabled)
-        ));
+        let error = AppConfig::with_overlay("engine:\n  modules: []\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("- engine.modules: "), "{error}");
     }
 
     #[test]
     fn module_subset_only_enables_listed() {
-        let cfg = EngineConfiguration {
-            modules: vec![IndexerModule::Code],
-            ..AppConfig::embedded_defaults().engine
-        };
+        let cfg = AppConfig::with_overlay("engine:\n  modules: [code]\n")
+            .unwrap()
+            .engine;
         assert!(cfg.is_module_enabled(IndexerModule::Code));
         assert!(!cfg.is_module_enabled(IndexerModule::Sdlc));
         assert!(!cfg.is_module_enabled(IndexerModule::NamespaceDeletion));
-        assert!(cfg.validate().is_ok());
     }
 
     #[test]
@@ -713,8 +675,7 @@ mod tests {
 
     #[test]
     fn system_notes_lookup_batch_size_overrides_from_yaml() {
-        let yaml =
-            "system_notes_resolve_lookup_batch_size: 2048\nedge_diff_max_concurrent_reads: 4\n";
+        let yaml = "system_notes_resolve_lookup_batch_size: 2048\nedge_diff_max_concurrent_reads: 4\ndatalake_max_threads: 8\n";
         let cfg: EntityHandlerConfig = orbit_utils::yaml::from_str(yaml).expect("valid yaml");
         assert_eq!(cfg.system_notes_resolve_lookup_batch_size, 2_048);
         assert!(cfg.batch_size_overrides.is_empty());
@@ -722,14 +683,14 @@ mod tests {
 
     #[test]
     fn zero_system_notes_resolve_lookup_batch_size_fails_validation() {
-        let mut cfg = AppConfig::embedded_defaults().engine;
-        cfg.handlers
-            .entity_handler
-            .system_notes_resolve_lookup_batch_size = 0;
-        assert!(matches!(
-            cfg.validate(),
-            Err(EngineConfigError::ZeroSystemNotesResolveLookupBatchSize)
-        ));
+        let yaml = "engine:\n  handlers:\n    entity-handler:\n      system_notes_resolve_lookup_batch_size: 0\n";
+        let error = AppConfig::with_overlay(yaml).unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "- engine.handlers.entity_handler.system_notes_resolve_lookup_batch_size: "
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -744,15 +705,11 @@ mod tests {
     fn interval_hint_returns_exact_period() {
         let sched = ScheduleConfiguration {
             cron: cron("0 */1 * * * *"),
+            run_timeout_secs: 60,
         };
 
         let hint = sched.interval_hint();
 
-        // interval_hint computes (second_occurrence - first_occurrence).
-        // Even without truncation the chained find_next_occurrence calls
-        // carry the same sub-second fraction, so the difference cancels to
-        // a clean 60s. The truncation is defensive; this test pins the
-        // contract regardless.
         assert_eq!(hint, Duration::from_secs(60));
     }
 
@@ -762,11 +719,9 @@ mod tests {
 
         let sched = ScheduleConfiguration {
             cron: cron("0 */1 * * * *"),
+            run_timeout_secs: 60,
         };
 
-        // 2026-01-15 10:05:00.700 UTC — 700ms into a matching second.
-        // Without truncation croner returns :06:00.700, yielding ~60.0s delay.
-        // With truncation the next occurrence is :06:00.000, yielding exactly 59.3s.
         let now = NaiveDate::from_ymd_opt(2026, 1, 15)
             .unwrap()
             .and_hms_milli_opt(10, 5, 0, 700)
@@ -776,7 +731,6 @@ mod tests {
         let delay = sched.next_delay(now);
         let secs = delay.as_secs_f64();
 
-        // Must be < 60s (snapped to :06:00.000 → 59.3s), not ~60.0s or ~60.7s.
         assert!(
             (59.0..60.0).contains(&secs),
             "expected delay ~59.3s, got {secs:.3}s"

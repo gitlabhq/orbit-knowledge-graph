@@ -5,10 +5,11 @@ use rustc_hash::FxHashMap;
 
 use arrow::array::{
     Array, ArrayBuilder, ArrayRef, BooleanArray, BooleanBuilder, Date32Array, Date64Array,
-    Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, Int64Builder, LargeStringArray,
-    ListArray, PrimitiveArray, StringArray, StringBuilder, StructArray, TimestampMicrosecondArray,
-    TimestampMicrosecondBuilder, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
+    Decimal128Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, Int64Builder,
+    LargeStringArray, ListArray, PrimitiveArray, Scalar, StringArray, StringBuilder, StructArray,
+    TimestampMicrosecondArray, TimestampMicrosecondBuilder, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array,
+    UInt64Array, new_null_array,
 };
 use arrow::compute;
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Field, Schema};
@@ -23,14 +24,10 @@ pub enum ColumnValue {
     Null,
 }
 
-/// Types that can be extracted from a [`ColumnValue`], with fallback
-/// parsing from the string representation. Useful because ClickHouse
-/// hydration (`toJSONString(map(...))`) stringifies all values.
 pub trait FromColumnValue: Sized {
     fn from_column_value(v: &ColumnValue) -> Option<Self>;
 }
 
-/// Tries the native accessor first, then falls back to parsing from the string variant.
 macro_rules! impl_coerce {
     ($ty:ty, native: $accessor:ident) => {
         impl FromColumnValue for $ty {
@@ -78,15 +75,6 @@ impl ColumnValue {
             .map(|d| Self::datetime(Some(d)))
     }
 
-    /// Extract as the requested type, parsing from string if needed.
-    ///
-    /// ```
-    /// # use orbit_arrow::ColumnValue;
-    /// assert_eq!(ColumnValue::Int64(42).coerce::<i64>(), Some(42));
-    /// assert_eq!(ColumnValue::String("42".into()).coerce::<i64>(), Some(42));
-    /// assert_eq!(ColumnValue::String("hello".into()).coerce::<i64>(), None);
-    /// assert_eq!(ColumnValue::String("hello".into()).coerce::<String>(), Some("hello".into()));
-    /// ```
     pub fn coerce<T: FromColumnValue>(&self) -> Option<T> {
         T::from_column_value(self)
     }
@@ -127,8 +115,6 @@ impl ArrowUtils {
         map
     }
 
-    /// Look up a column by name and return its primitive value at the given row,
-    /// or `None` if the column is missing, cannot be downcast, or is null.
     pub fn get_column<T: ArrowPrimitiveType>(
         batch: &RecordBatch,
         col_name: &str,
@@ -145,8 +131,6 @@ impl ArrowUtils {
         Some(arr.value(row))
     }
 
-    /// Look up a column by name and return its `String` value at the given row,
-    /// or `None` if the column is missing, not a `StringArray`, or null.
     pub fn get_column_string(batch: &RecordBatch, col_name: &str, row: usize) -> Option<String> {
         let idx = batch.schema().index_of(col_name).ok()?;
         let arr = batch.column(idx).as_any().downcast_ref::<StringArray>()?;
@@ -156,9 +140,6 @@ impl ArrowUtils {
         Some(arr.value(row).to_string())
     }
 
-    /// Look up a `List<String>` column by name and collect its non-null elements
-    /// at the given row. Returns an empty vec if the column is missing, not a
-    /// `ListArray`, null at this row, or contains a non-`StringArray` inner type.
     pub fn get_string_list(batch: &RecordBatch, col_name: &str, row: usize) -> Vec<String> {
         let Some(idx) = batch.schema().index_of(col_name).ok() else {
             return Vec::new();
@@ -179,10 +160,6 @@ impl ArrowUtils {
             .collect()
     }
 
-    /// Look up a `List<Struct<Int64, String>>` column by name and collect its
-    /// non-null `(i64, String)` pairs at the given row. Returns an empty vec if the
-    /// column is missing, the list is null, or the inner struct doesn't have the
-    /// expected layout (at least two columns: `Int64Array` then `StringArray`).
     pub fn get_i64_string_pairs(
         batch: &RecordBatch,
         col_name: &str,
@@ -216,21 +193,14 @@ impl ArrowUtils {
             .collect()
     }
 
-    /// Returns `None` if the index is out of range or the column cannot be downcast to `A`.
     pub fn get_column_by_index<A: 'static>(batch: &RecordBatch, col: usize) -> Option<&A> {
         batch.column(col).as_any().downcast_ref::<A>()
     }
 
-    /// Returns `None` if the column is missing or cannot be downcast to `A`.
     pub fn get_column_by_name<'a, A: 'static>(batch: &'a RecordBatch, name: &str) -> Option<&'a A> {
         batch.column_by_name(name)?.as_any().downcast_ref::<A>()
     }
 
-    /// Convert a single Arrow array cell to its string representation.
-    ///
-    /// Covers all integer widths (Int8–Int64, UInt8–UInt64), Utf8,
-    /// LargeUtf8, Float64, Boolean, and all timestamp precisions.
-    /// Returns `None` for null cells or unsupported types.
     pub fn array_value_to_string(array: &dyn Array, row: usize) -> Option<String> {
         match Self::extract_value(array, row) {
             ColumnValue::Int64(v) => Some(v.to_string()),
@@ -266,6 +236,13 @@ impl ArrowUtils {
         downcast!(StringArray, v => ColumnValue::String(v.to_string()));
         downcast!(LargeStringArray, v => ColumnValue::String(v.to_string()));
         downcast!(Float64Array, v => ColumnValue::Float64(v));
+        if let Some(arr) = array.as_any().downcast_ref::<Decimal128Array>() {
+            let value = arr.value(idx);
+            return match (arr.scale(), i64::try_from(value)) {
+                (0, Ok(value)) => ColumnValue::Int64(value),
+                (scale, _) => ColumnValue::Float64(value as f64 / 10f64.powi(i32::from(scale))),
+            };
+        }
         downcast!(BooleanArray, v => ColumnValue::Bool(v));
 
         if let Some(arr) = array.as_any().downcast_ref::<TimestampSecondArray>() {
@@ -294,16 +271,11 @@ impl ArrowUtils {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnType {
     Str,
-    /// Dictionary-encoded string for low-cardinality columns (edge_kind, language).
     DictStr,
     Int,
     Bool,
-    /// Microsecond-precision UTC timestamp.
     TimestampMicros,
-    /// `Array(String)` — variable-length list of strings.
     StrList,
-    /// `Array(String)` carried on the wire as dictionary keys. Use it when the
-    /// same handful of values repeat across rows; the column type is unchanged.
     DictStrList,
 }
 
@@ -417,7 +389,6 @@ impl Col {
     }
 }
 
-/// Returns `Err` if you call the wrong push variant for the column type.
 pub struct ColRef<'a> {
     name: &'a str,
     col: &'a mut Col,
@@ -546,28 +517,6 @@ impl ColRef<'_> {
     }
 }
 
-/// Schema-driven Arrow RecordBatch builder.
-///
-/// All columns are declared via `&[ColumnSpec]`. The builder manages typed
-/// column builders and produces a RecordBatch. No opinions about which
-/// columns exist or their order -- the caller controls the full schema.
-///
-/// ```ignore
-/// use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
-///
-/// let specs = vec![
-///     ColumnSpec { name: "id".into(), col_type: ColumnType::Int, nullable: false },
-///     ColumnSpec { name: "path".into(), col_type: ColumnType::Str, nullable: false },
-///     ColumnSpec { name: "name".into(), col_type: ColumnType::Str, nullable: false },
-/// ];
-/// let batch = BatchBuilder::new(&specs, nodes.len())?
-///     .build(&nodes, |n, b| {
-///         b.col("id")?.push_int(n.id)?;
-///         b.col("path")?.push_str(&n.path)?;
-///         b.col("name")?.push_str(&n.name)?;
-///         Ok(())
-///     })?;
-/// ```
 #[derive(Debug)]
 pub struct BatchBuilder {
     specs: Vec<ColumnSpec>,
@@ -576,8 +525,6 @@ pub struct BatchBuilder {
     index: FxHashMap<String, usize>,
 }
 
-/// Distinct values a `LowCardinality` column is expected to hold before its
-/// dictionary has to grow.
 const DICT_VALUES_HINT: usize = 64;
 
 pub const BATCH_BYTES: usize = i32::MAX as usize / 2;
@@ -598,8 +545,6 @@ impl BatchBuilder {
                 ColumnType::Str => {
                     Col::Str(StringBuilder::with_capacity(cap, cap * 8), spec.nullable)
                 }
-                // The keys buffer is one i32 per row, so it needs the row
-                // capacity; left at zero it doubles and keeps the slop.
                 ColumnType::DictStr => Col::DictStr(
                     arrow::array::StringDictionaryBuilder::<arrow::datatypes::Int32Type>::with_capacity(
                         cap,
@@ -657,7 +602,6 @@ impl BatchBuilder {
         })
     }
 
-    /// Every call to `fill` must push exactly one value to each column.
     pub fn build<T>(
         mut self,
         items: &[T],
@@ -677,8 +621,6 @@ impl BatchBuilder {
         std::mem::replace(self, empty).finish().map(Some)
     }
 
-    /// Finalize into a `RecordBatch`. Use with `col(...)` when rows come from
-    /// more than one source and `build` (single slice) does not fit.
     pub fn finish(self) -> BatchResult<RecordBatch> {
         if let Some(expected) = self.cols.first().map(Col::len) {
             for (i, col) in self.cols.iter().enumerate().skip(1) {
@@ -705,34 +647,13 @@ impl BatchBuilder {
     }
 }
 
-/// Types that can serialize a slice of themselves into an Arrow
-/// [`RecordBatch`] via [`BatchBuilder`].
-///
-/// The `Ctx` type parameter carries pipeline-level values (e.g.
-/// project ID, branch) that aren't part of the domain struct.
-/// Defaults to `()` for types that don't need external context.
-///
-/// ```ignore
-/// let specs = ontology.local_entity_specs("File");
-/// let batch = FileNode::to_record_batch(&nodes, &specs, &ctx)?;
-/// ```
-/// Trait for row envelope columns that surround entity-specific data.
-/// Each consumer (DuckDB, ClickHouse) implements this with their own
-/// header columns (id, project_id, branch, traversal_path, _version, etc).
-///
-/// Row types call `ctx.write_header(b, id)` to emit the envelope,
-/// then write their own entity columns.
 pub trait RowEnvelope {
     fn write_header(&self, b: &mut BatchBuilder, id: i64) -> BatchResult<()>;
 
-    /// Column specs for the envelope (prepended to entity specs).
     fn header_specs(&self) -> Vec<ColumnSpec>;
 }
 
 pub trait AsRecordBatch<Ctx = ()>: Sized {
-    /// Write one row into `builder`. Must push exactly one value to
-    /// every column declared in the specs that were used to create the
-    /// builder. Returns `Err` if a referenced column is missing.
     fn write_row(&self, builder: &mut BatchBuilder, ctx: &Ctx) -> BatchResult<()>;
 
     fn to_record_batch(
@@ -752,12 +673,6 @@ fn date_to_string(d: Option<chrono::NaiveDate>) -> ColumnValue {
         .unwrap_or(ColumnValue::Null)
 }
 
-/// Single-pass column type fixup for RecordBatches before ClickHouse insertion.
-/// Mutates the vector in place.
-/// - Casts `Utf8View` / `List<Utf8View>` to `Utf8` / `List<Utf8>` (ClickHouse
-///   26.x rejects `utf8_view` in Arrow IPC).
-/// - Dictionary-encodes `Utf8` columns named in `dict_columns` to
-///   `Dictionary<Int32, Utf8>` for smaller IPC payloads.
 pub fn batch_slice_bytes(batch: &RecordBatch) -> u64 {
     batch
         .columns()
@@ -770,78 +685,39 @@ pub fn batch_slice_bytes(batch: &RecordBatch) -> u64 {
         .sum()
 }
 
-pub fn prepare_batches(batches: &mut [RecordBatch], dict_columns: &HashSet<String>) {
+/// Column type fixup for a RecordBatch before ClickHouse insertion.
+/// - Dictionary-encodes `Utf8` columns named in `dict_columns` to
+///   `Dictionary<Int32, Utf8>` for smaller IPC payloads.
+/// - Zeroes the null slots of temporal columns, since ClickHouse range-checks them
+///   before it applies the column default.
+pub fn prepare_batch(batch: &RecordBatch, dict_columns: &HashSet<String>) -> RecordBatch {
     let dict_type = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
-
-    for batch in batches.iter_mut() {
-        let schema = batch.schema();
-        let num_columns = schema.fields().len();
-        let mut new_fields = Vec::with_capacity(num_columns);
-        let mut new_columns: Vec<ArrayRef> = Vec::with_capacity(num_columns);
-        let mut changed = false;
-
-        for (i, field) in schema.fields().iter().enumerate() {
-            let col = batch.column(i);
-
-            if *field.data_type() == DataType::Utf8View {
-                new_fields.push(Field::new(
-                    field.name(),
-                    DataType::Utf8,
-                    field.is_nullable(),
-                ));
-                new_columns.push(
-                    compute::cast(col, &DataType::Utf8)
-                        .expect("StringView -> Utf8 cast should not fail"),
-                );
-                changed = true;
-                continue;
+    let (fields, columns): (Vec<Field>, Vec<ArrayRef>) = batch
+        .schema()
+        .fields()
+        .iter()
+        .zip(batch.columns())
+        .map(|(field, column)| {
+            let field = field.as_ref().clone();
+            if *field.data_type() == DataType::Utf8 && dict_columns.contains(field.name()) {
+                let column = compute::cast(column, &dict_type)
+                    .expect("Utf8 -> Dictionary cast should not fail");
+                (field.with_data_type(dict_type.clone()), column)
+            } else if field.data_type().is_temporal() && column.null_count() > 0 {
+                (field, zero_null_slots(column))
+            } else {
+                (field, Arc::clone(column))
             }
+        })
+        .unzip();
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)
+        .expect("schema/column mismatch in prepare_batch")
+}
 
-            if let DataType::List(inner) = field.data_type()
-                && *inner.data_type() == DataType::Utf8View
-            {
-                let target = DataType::List(Arc::new(Field::new(
-                    inner.name(),
-                    DataType::Utf8,
-                    inner.is_nullable(),
-                )));
-                new_fields.push(Field::new(
-                    field.name(),
-                    target.clone(),
-                    field.is_nullable(),
-                ));
-                new_columns.push(
-                    compute::cast(col, &target)
-                        .expect("List<StringView> -> List<Utf8> cast should not fail"),
-                );
-                changed = true;
-                continue;
-            }
-
-            if *field.data_type() == DataType::Utf8 && dict_columns.contains(field.name().as_str())
-            {
-                new_fields.push(Field::new(
-                    field.name(),
-                    dict_type.clone(),
-                    field.is_nullable(),
-                ));
-                new_columns.push(
-                    compute::cast(col, &dict_type)
-                        .expect("Utf8 -> Dictionary cast should not fail"),
-                );
-                changed = true;
-                continue;
-            }
-
-            new_fields.push(field.as_ref().clone());
-            new_columns.push(Arc::clone(col));
-        }
-
-        if changed {
-            *batch = RecordBatch::try_new(Arc::new(Schema::new(new_fields)), new_columns)
-                .expect("schema/column mismatch in prepare_batches");
-        }
-    }
+fn zero_null_slots(col: &ArrayRef) -> ArrayRef {
+    let valid = compute::is_not_null(col).expect("is_not_null should not fail");
+    let null = Scalar::new(new_null_array(col.data_type(), 1));
+    compute::kernels::zip::zip(&valid, col, &null).expect("zip with a null scalar should not fail")
 }
 
 mod logical_bytes;
@@ -988,6 +864,30 @@ mod tests {
             ArrowUtils::extract_row(&batch, 0).get("ts"),
             Some(&ColumnValue::String("2024-01-01T00:00:00Z".to_string())),
         );
+    }
+
+    #[test]
+    fn decimal_values_read_as_integers_or_floats() {
+        for (scale, value, expected) in [
+            (0, 42, ColumnValue::Int64(42)),
+            (0, -7, ColumnValue::Int64(-7)),
+            (2, 12345, ColumnValue::Float64(123.45)),
+            (3, -1500, ColumnValue::Float64(-1.5)),
+            (
+                0,
+                i128::from(i64::MAX) + 1,
+                ColumnValue::Float64(9_223_372_036_854_775_808.0),
+            ),
+        ] {
+            let array = Decimal128Array::from(vec![value])
+                .with_precision_and_scale(38, scale)
+                .unwrap();
+            assert_eq!(
+                ArrowUtils::extract_value(&array, 0),
+                expected,
+                "{value} at scale {scale}"
+            );
+        }
     }
 
     #[test]
@@ -1444,7 +1344,6 @@ mod tests {
             .unwrap()
             .build(&items, |item, b| {
                 b.col("id")?.push_int(*item)?;
-                // deliberately skip "name" on second row
                 if *item == 1 {
                     b.col("name")?.push_str("alice")?;
                 }
@@ -1498,5 +1397,78 @@ mod tests {
         assert_eq!(batch_slice_bytes(&batch), 8000);
         assert_eq!(batch_slice_bytes(&half), 4000);
         assert!(half.get_array_memory_size() as u64 > 4000);
+    }
+
+    #[test]
+    fn prepare_batch_zeroes_null_slots_of_temporal_columns() {
+        let undefined = arrow::buffer::Buffer::from_slice_ref([19_000_i32, 1_094_866_510]);
+        let nulls = arrow::buffer::NullBuffer::from(vec![true, false]);
+        let dates = Date32Array::new(undefined.into(), Some(nulls));
+        let schema = Schema::new(vec![Field::new("due_date", DataType::Date32, true)]);
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(dates)]).unwrap();
+
+        let batch = prepare_batch(&batch, &HashSet::new());
+
+        let dates = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Date32Array>()
+            .unwrap();
+        assert_eq!(dates.values().as_ref(), [19_000, 0]);
+        assert!(dates.is_null(1));
+    }
+
+    #[test]
+    fn batch_builder_fills_declared_columns() {
+        struct Node {
+            id: i64,
+            path: String,
+        }
+        let nodes = vec![
+            Node {
+                id: 1,
+                path: "a.rs".into(),
+            },
+            Node {
+                id: 2,
+                path: "b.rs".into(),
+            },
+        ];
+        let specs = vec![
+            ColumnSpec {
+                name: "id".into(),
+                col_type: ColumnType::Int,
+                nullable: false,
+            },
+            ColumnSpec {
+                name: "path".into(),
+                col_type: ColumnType::Str,
+                nullable: false,
+            },
+        ];
+        let batch = BatchBuilder::new(&specs, nodes.len())
+            .unwrap()
+            .build(&nodes, |n, b| {
+                b.col("id")?.push_int(n.id)?;
+                b.col("path")?.push_str(&n.path)?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(batch.num_rows(), 2);
+        assert_eq!(batch.schema().field(0).name(), "id");
+        assert_eq!(batch.schema().field(1).name(), "path");
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(ids.values(), &[1, 2]);
+        let paths = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(paths.value(1), "b.rs");
     }
 }

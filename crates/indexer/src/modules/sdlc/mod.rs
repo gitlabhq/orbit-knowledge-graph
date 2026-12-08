@@ -38,6 +38,28 @@ use pipeline::Pipeline;
 
 const SDLC_CONCURRENCY_GROUP: &str = IndexerModule::Sdlc.concurrency_group();
 
+#[cfg(any(test, feature = "testkit"))]
+pub fn sql_transformations(ontology: &ontology::Ontology) -> Result<Vec<Transformation>, String> {
+    let plans = plan::build_plans(
+        ontology,
+        plan::Sizing {
+            global_batch_size: 1,
+            namespaced_batch_size: 1,
+            overrides: &Default::default(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(plans
+        .global
+        .into_iter()
+        .chain(plans.namespaced)
+        .flat_map(|plan| match plan.transform {
+            plan::TransformSpec::DataFusion(transforms) => transforms,
+            plan::TransformSpec::Rust(_) => Vec::new(),
+        })
+        .collect())
+}
+
 pub fn sdlc_dispatch_topic_policy() -> SubscriptionConfig {
     SubscriptionConfig {
         concurrency_group: Some(SDLC_CONCURRENCY_GROUP.to_string()),
@@ -67,7 +89,10 @@ pub async fn register_handlers(
     let datalake_client = Arc::new(clients.datalake.clone());
     let graph_client = Arc::new(clients.graph.clone());
 
-    let datalake: Arc<dyn DatalakeQuery> = Arc::new(Datalake::new(datalake_client));
+    let datalake: Arc<dyn DatalakeQuery> = Arc::new(Datalake::new(
+        datalake_client,
+        entity_handler_config.datalake_max_threads,
+    ));
     let checkpoint_store: Arc<dyn crate::checkpoint::CheckpointStore> =
         Arc::new(ClickHouseCheckpointStore::new(graph_client));
     let metrics = SdlcMetrics::new();
@@ -238,10 +263,6 @@ mod tests {
         let template = system_note.extract_template.as_str();
         let normalized_template = template.split_whitespace().collect::<Vec<_>>().join(" ");
 
-        // #830: the metadata join is bounded by the page CTE, not inlined
-        // above the LIMIT. The _batch CTE contains only the base table scan;
-        // siphon_system_note_metadata is read via an enrichment CTE scoped
-        // to `note_id IN (SELECT DISTINCT id FROM _batch)`.
         assert!(
             normalized_template.contains("WITH _batch AS ("),
             "extract must wrap the base scan in a _batch CTE: {template}"

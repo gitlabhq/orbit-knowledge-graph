@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use clickhouse_client::{ArrowClickHouseClient, FromArrowColumn};
-use indexer::checkpoint::NAMESPACE_KEY_PREFIX;
+use indexer::checkpoint::{Checkpoint, NAMESPACE_KEY_PREFIX};
 use ontology::pipelines::PipelineDescriptor;
 use orbit_migrations::execute::CHECKPOINT_TABLE;
 use orbit_migrations::version::prefixed_table_name;
@@ -15,7 +15,6 @@ use crate::status_query::{
 };
 
 const MAX_SDLC_ATTEMPTS: i64 = 5;
-// The hourly sweep retries a dead run, so wait for two sweeps.
 const STALE_AFTER: TimeDelta = TimeDelta::hours(2);
 
 // Not `FINAL`: until a merge, a completed row still counts after an overlapping run's late page write.
@@ -49,10 +48,11 @@ pub struct PlanCheckpoints {
 }
 
 impl PlanCheckpoints {
-    /// A run that completed with nothing indexed because the source table does not exist.
     pub fn is_source_unavailable(&self, plan: &str) -> bool {
         self.by_plan.get(plan).is_some_and(|checkpoint| {
-            checkpoint.indexed_at.is_some() && checkpoint.watermark == DateTime::<Utc>::UNIX_EPOCH
+            checkpoint.indexed_at.is_some_and(|indexed_at| {
+                Checkpoint::completed(checkpoint.watermark, indexed_at).is_source_unavailable()
+            })
         })
     }
 

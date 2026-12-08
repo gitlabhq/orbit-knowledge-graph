@@ -10,8 +10,7 @@ pub(super) struct Term {
     pub(super) raw: String,
     regex: Option<(regex::Regex, regex::Regex)>,
     pub(super) assign: Option<regex::Regex>,
-    /// `-F`: the raw text exactly, so `_`, `-`, and spaces are not optional.
-    fixed: bool,
+    folded: bool,
 }
 
 impl Term {
@@ -35,7 +34,7 @@ impl Term {
             raw: raw.to_string(),
             regex,
             assign,
-            fixed: false,
+            folded: false,
         }
     }
 
@@ -44,26 +43,28 @@ impl Term {
             raw: self.raw.clone(),
             regex: None,
             assign: assignment(&self.raw),
-            fixed: false,
+            folded: false,
         }
     }
 
-    pub(super) fn fixed(&self) -> Self {
+    pub(super) fn fold(&self) -> Self {
         Self {
-            fixed: true,
-            ..self.literal()
+            raw: self.raw.clone(),
+            regex: self.regex.clone(),
+            assign: self.assign.clone(),
+            folded: !self.is_regex(),
         }
     }
 
     fn pattern(&self) -> String {
-        match self.regex {
-            Some(_) => self.raw.clone(),
-            None if self.fixed || compact(&self.raw).is_empty() => regex::escape(&self.raw),
-            None => compact(&self.raw)
+        match (&self.regex, self.folded) {
+            (Some(_), _) => self.raw.clone(),
+            (None, true) if !compact(&self.raw).is_empty() => compact(&self.raw)
                 .chars()
                 .map(|c| regex::escape(&c.to_string()))
                 .collect::<Vec<_>>()
                 .join("[-_\\t ]*"),
+            (None, _) => regex::escape(&self.raw),
         }
     }
 
@@ -95,9 +96,41 @@ pub(super) fn matcher(alternatives: &[Term], options: &Options) -> Result<RegexM
         .map(|term| format!("(?:{})", term.pattern()))
         .collect::<Vec<_>>()
         .join("|");
+
+    let ignore_case = options.ignore_case || alternatives.iter().any(|term| term.folded);
     Ok(RegexMatcherBuilder::new()
-        .case_insensitive(true)
+        .case_insensitive(ignore_case)
+        .case_smart(options.smart_case && !ignore_case)
         .word(options.word)
         .line_terminator(Some(b'\n'))
         .build(&pattern)?)
+}
+
+pub(super) fn parse_query(query: &str, fixed: bool) -> Option<Vec<Term>> {
+    let alternatives = orbit_search::query_alternatives(query).ok()?;
+    let terms = alternatives.iter().map(|raw| Term::parse(raw));
+
+    Some(match fixed {
+        true => terms.map(|term| term.literal()).collect(),
+        false => terms.collect(),
+    })
+}
+
+pub(super) fn matcher_for(query: &str, options: &Options) -> Result<RegexMatcher> {
+    let terms = parse_query(query, options.fixed)
+        .ok_or_else(|| anyhow::anyhow!("no usable search terms in query: {query:?}"))?;
+    Ok(matcher_or_literal(terms, options)?.1)
+}
+
+pub(super) fn matcher_or_literal(
+    terms: Vec<Term>,
+    options: &Options,
+) -> Result<(Vec<Term>, RegexMatcher)> {
+    if let Ok(matcher) = matcher(&terms, options) {
+        return Ok((terms, matcher));
+    }
+
+    let literal: Vec<Term> = terms.iter().map(Term::literal).collect();
+    let matcher = matcher(&literal, options)?;
+    Ok((literal, matcher))
 }

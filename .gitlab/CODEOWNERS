@@ -15,6 +15,10 @@
 /config/default.yaml
 /.gitlab/CODEOWNERS
 
+[Comment ban] @gitlab-org/orbit/team
+/scripts/linting/comments/
+/.gitlab/ci/linting.yml
+
 [Architecture] @gitlab-org/orbit/team
 /docs/pages/engineering/adr/
 /crates/orbit-log-fields/
@@ -23,6 +27,7 @@
 [Technical Writing] @gitlab-org/technical-writing/tw-docops @gitlab-org/tw-leadership @gitlab-org/orbit/team
 /.vale/
 .markdownlint-cli2.yaml
+/docs/.rumdl/rumdl.toml
 
 ## Localization files that do not need `*` rule approval,
 ## but still require an approval from a Localization team DRI or the Orbit team.

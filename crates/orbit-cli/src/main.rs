@@ -5,14 +5,16 @@ mod commands;
 mod database;
 mod descriptions;
 mod list;
-mod mcp;
 mod remote;
 mod settings;
 mod skill;
 mod sql;
 mod sql_format;
 mod telemetry;
+#[cfg(test)]
+mod test_support;
 mod tui;
+mod version;
 mod workspace;
 
 use anyhow::{Context, Result};
@@ -21,16 +23,14 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use orbit_log_fields::debug;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use tracing::Level;
 
 /// Only bounds commands too fast to hide a round trip behind their own work.
 /// Raising it buys no extra delivery and lengthens exit against a dead collector.
 const TELEMETRY_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
-/// A detached `send-event` child has no caller waiting, so it can give the collector longer.
 const DETACHED_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Parser)]
-#[command(name = "orbit", version = env!("ORBIT_VERSION"))]
+#[command(name = "orbit", version = version::get())]
 #[command(
     about = descriptions::short("cli"),
     after_help = descriptions::summary("cli")
@@ -41,40 +41,64 @@ struct Cli {
 }
 
 #[derive(Args, Debug, PartialEq)]
+struct RetryArgs {
+    #[arg(
+        long,
+        env = "ORBIT_RETRIES",
+        value_name = "N",
+        default_value_t = remote::retry::DEFAULT_RETRIES,
+        help = "Retries for rate-limited or unreachable requests; 0 disables them",
+    )]
+    retries: u32,
+}
+
+#[derive(Args, Debug, PartialEq)]
 struct IndexArgs {
-    /// Repository path, a folder inside one, or a directory that holds repositories (default: current directory).
-    #[arg(value_name = "PATH", default_value = ".")]
+    #[arg(
+        value_name = "PATH",
+        default_value = ".",
+        help = "Repository path, a folder inside one, or a directory that holds repositories (default: current directory)"
+    )]
     path: PathBuf,
 
-    /// Include detailed statistics, with the slowest files per phase
-    #[arg(short, long)]
+    #[arg(
+        short,
+        long,
+        help = "Include detailed statistics, with the slowest files per phase"
+    )]
     stats: bool,
 
-    /// Verbose logging to stderr
-    #[arg(short, long)]
+    #[arg(short, long, help = "Verbose logging to stderr")]
     verbose: bool,
 
-    /// DuckDB file to write (default: ~/.gitlab/orbit/graph.duckdb).
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "DuckDB file to write (default: ~/.gitlab/orbit/graph.duckdb)"
+    )]
     db: Option<PathBuf>,
 
-    /// Seconds a language family may take before the run stops (default: no limit).
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        help = "Seconds a language family may take before the run stops (default: no limit)"
+    )]
     budget: Option<u64>,
 
-    /// Start the index in the background and return once it holds its locks.
-    #[arg(long = "async", conflicts_with_all = ["wait", "timeout", "stats", "verbose"])]
+    #[arg(long = "async", conflicts_with_all = ["wait", "timeout", "stats", "verbose"], help = "Start the index in the background and return once it holds its locks")]
     detach: bool,
 
-    /// Index in the foreground, first waiting for a running index of the same repository
-    /// (the default).
-    // Not read: blocking is already the default.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Index in the foreground, first waiting for a running index of the same repository (the default)"
+    )]
     wait: bool,
 
-    /// Seconds to wait for a running index or open readers before exiting with code 75
-    /// (default: ORBIT_WAIT_TIMEOUT_MS, else 600).
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        help = "Seconds to wait for a running index or open readers before exiting with code 75 (default: ORBIT_WAIT_TIMEOUT_MS, else 600)"
+    )]
     timeout: Option<u64>,
 
     #[arg(long, value_name = "PATH", hide = true, conflicts_with = "detach")]
@@ -99,89 +123,192 @@ impl IndexArgs {
 #[derive(Args, Debug, PartialEq)]
 #[command(about = descriptions::short("grep"), long_about = descriptions::long("grep"))]
 struct GrepArgs {
+    #[command(flatten)]
+    retry: RetryArgs,
+
     #[arg(
         value_name = "QUERY",
-        required_unless_present = "regexp",
+        required_unless_present_any = ["regexp", "files"],
         help = "One query. Quote 'a|b|c' for OR alternatives."
     )]
     query: Option<String>,
 
-    /// A pattern to search for, as with `rg -e`; repeatable. QUERY is then read as a path.
-    #[arg(short = 'e', long, value_name = "PATTERN")]
+    #[arg(
+        short = 'e',
+        long,
+        value_name = "PATTERN",
+        allow_hyphen_values = true,
+        help = "A pattern to search for, as with `rg -e`; repeatable. QUERY is then read as a path"
+    )]
     regexp: Vec<String>,
 
-    /// Match each pattern as a literal string, not a regex.
-    #[arg(short = 'F', long)]
+    #[arg(
+        short = 'F',
+        long,
+        help = "Match each pattern as a literal string, not a regex"
+    )]
     fixed_strings: bool,
 
-    /// Only match whole words.
-    #[arg(short = 'w', long)]
+    #[arg(short = 'i', long, help = "Ignore case, as with `rg -i`")]
+    ignore_case: bool,
+
+    #[arg(
+        short = 'S',
+        long,
+        help = "Ignore case unless the pattern has an uppercase letter, as with `rg -S`"
+    )]
+    smart_case: bool,
+
+    #[arg(short = 'o', long, help = "Print only the matched parts of each line")]
+    only_matching: bool,
+
+    #[arg(
+        short = 'n',
+        long,
+        help = "Number lines read from stdin; file matches always print their line"
+    )]
+    line_number: bool,
+
+    #[arg(short = 'w', long, help = "Only match whole words")]
     word_regexp: bool,
 
-    /// Print the lines that do not match.
-    #[arg(short = 'v', long)]
+    #[arg(short = 'v', long, help = "Print the lines that do not match")]
     invert_match: bool,
 
-    /// Print NUM lines after each match.
-    #[arg(short = 'A', long, value_name = "NUM")]
+    #[arg(
+        short = 'A',
+        long,
+        value_name = "NUM",
+        help = "Print NUM lines after each match"
+    )]
     after_context: Option<usize>,
 
-    /// Print NUM lines before each match.
-    #[arg(short = 'B', long, value_name = "NUM")]
+    #[arg(
+        short = 'B',
+        long,
+        value_name = "NUM",
+        help = "Print NUM lines before each match"
+    )]
     before_context: Option<usize>,
 
-    /// Print NUM lines before and after each match; `-NUM` works too.
-    #[arg(short = 'C', long = "context", value_name = "NUM")]
+    #[arg(
+        short = 'C',
+        long = "context",
+        value_name = "NUM",
+        help = "Print NUM lines before and after each match; `-NUM` works too"
+    )]
     context_lines: Option<usize>,
 
-    /// Stop after NUM matching lines in each file.
-    #[arg(short = 'm', long, value_name = "NUM")]
+    #[arg(
+        short = 'W',
+        long,
+        help = "Print the function around each match, as with `git grep -W`; long functions show the lines near the match"
+    )]
+    function_context: bool,
+
+    #[arg(
+        short = 'm',
+        long,
+        value_name = "NUM",
+        help = "Stop after NUM matching lines in each file"
+    )]
     max_count: Option<u64>,
 
-    /// Print only the paths of files with matches.
-    #[arg(short = 'l', long)]
+    #[arg(short = 'l', long, help = "Print only the paths of files with matches")]
     files_with_matches: bool,
 
-    /// Print each matching file with its number of matching lines.
-    #[arg(short = 'c', long)]
+    #[arg(
+        short = 'L',
+        long,
+        help = "Print only the paths of files without a match"
+    )]
+    files_without_match: bool,
+
+    #[arg(
+        long,
+        help = "List the files a search would read, as with `rg --files`"
+    )]
+    files: bool,
+
+    #[arg(
+        short = '0',
+        long,
+        help = "End each path from -l, -L, or --files with NUL"
+    )]
+    null: bool,
+
+    #[arg(
+        short = 'c',
+        long,
+        help = "Print each matching file with its number of matching lines"
+    )]
     count: bool,
 
-    /// Print nothing; exit 0 when something matches and 1 otherwise.
-    #[arg(short = 'q', long)]
+    #[arg(
+        short = 'q',
+        long,
+        help = "Print nothing; exit 0 when something matches and 1 otherwise"
+    )]
     quiet: bool,
 
-    /// Search only files matching GLOB, or skip them with a leading `!`, as with `rg -g`;
-    /// repeatable.
-    #[arg(short = 'g', long, value_name = "GLOB")]
+    #[arg(
+        short = 'g',
+        long,
+        value_name = "GLOB",
+        help = "Search only files matching GLOB, or skip them with a leading `!`, as with `rg -g`; repeatable"
+    )]
     glob: Vec<String>,
 
-    /// Search only files whose name matches GLOB, as with `grep --include`; repeatable.
-    #[arg(long, value_name = "GLOB")]
+    #[arg(
+        long,
+        value_name = "GLOB",
+        help = "Search only files whose name matches GLOB, as with `grep --include`; repeatable"
+    )]
     include: Vec<String>,
 
-    /// Skip files whose name matches GLOB, as with `grep --exclude`; repeatable.
-    #[arg(long, value_name = "GLOB")]
+    #[arg(
+        long,
+        value_name = "GLOB",
+        help = "Skip files whose name matches GLOB, as with `grep --exclude`; repeatable"
+    )]
     exclude: Vec<String>,
 
-    /// Skip directories named DIR, as with `grep --exclude-dir`; repeatable.
-    #[arg(long, value_name = "DIR")]
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Skip directories named DIR, as with `grep --exclude-dir`; repeatable"
+    )]
     exclude_dir: Vec<String>,
 
-    /// Search only files of TYPE, such as `rust` or `py`, as with `rg -t`; repeatable.
-    #[arg(short = 't', long = "type", value_name = "TYPE")]
+    #[arg(
+        short = 't',
+        long = "type",
+        value_name = "TYPE",
+        help = "Search only files of TYPE, such as `rust` or `py`, as with `rg -t`; repeatable"
+    )]
     file_type: Vec<String>,
 
-    /// Skip files of TYPE, as with `rg -T`; repeatable.
-    #[arg(short = 'T', long, value_name = "TYPE")]
+    #[arg(
+        short = 'T',
+        long,
+        value_name = "TYPE",
+        help = "Skip files of TYPE, as with `rg -T`; repeatable"
+    )]
     type_not: Vec<String>,
 
-    /// Repository path (default: current directory).
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Repository path (default: current directory)"
+    )]
     repo: Option<PathBuf>,
 
-    /// Print `[Omitted long line]` in place of lines longer than NUM bytes, as with `rg -M`
-    /// (default: print every line in full).
-    #[arg(short = 'M', long, value_name = "NUM")]
+    #[arg(
+        short = 'M',
+        long,
+        value_name = "NUM",
+        help = "Print `[Omitted long line]` in place of lines longer than NUM bytes, as with `rg -M` (default: print every line in full)"
+    )]
     max_columns: Option<usize>,
 
     #[arg(
@@ -193,13 +320,22 @@ struct GrepArgs {
     )]
     paths: Vec<String>,
 
-    /// Read a specific revision DuckDB file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read a specific revision DuckDB file"
+    )]
     db: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Read the existing index as is: never build or refresh it, and fail when the commit has none"
+    )]
+    no_index: bool,
 }
 
 async fn run_grep(args: GrepArgs) -> Result<()> {
-    use commands::grep::{Options, Output};
+    use commands::grep::{Listing, Options, Output};
     let mut paths = Vec::new();
     let query = match args.regexp.is_empty() {
         true => args.query,
@@ -209,6 +345,13 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
         }
     };
     paths.extend(args.paths);
+    let query = match args.files {
+        true => {
+            paths.splice(0..0, query);
+            None
+        }
+        false => query,
+    };
     let globs = args
         .glob
         .into_iter()
@@ -223,10 +366,16 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
     let around = args.context_lines.unwrap_or(0);
     let options = Options {
         fixed: args.fixed_strings,
+        ignore_case: args.ignore_case,
+        smart_case: args.smart_case,
+        only_matching: args.only_matching,
+        line_number: args.line_number,
+        null: args.null,
         word: args.word_regexp,
         invert: args.invert_match,
         before: args.before_context.unwrap_or(around),
         after: args.after_context.unwrap_or(around),
+        function_context: args.function_context,
         max_count: args.max_count,
         globs,
         types: args.file_type,
@@ -238,13 +387,17 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
             (_, _, true) => Output::Count,
             _ => Output::Lines,
         },
+        listing: match (args.files, args.files_without_match) {
+            (true, _) => Some(Listing::Files),
+            (_, true) => Some(Listing::WithoutMatch),
+            _ => None,
+        },
+        no_index: args.no_index,
     };
     commands::grep::run(query, args.repo, args.db, paths, options).await
 }
 
-/// grep and rg flags that `orbit grep` already behaves as: line numbers, recursion, ignoring
-/// case, skipping binaries, regex syntax, file names, and quiet errors.
-const GREP_NOOP_SHORTS: &str = "nrRiIEPHhsS";
+const GREP_NOOP_SHORTS: &str = "rRIEPHhs";
 const GREP_NOOP_LONGS: &[&str] = &[
     "binary-files",
     "color",
@@ -252,20 +405,16 @@ const GREP_NOOP_LONGS: &[&str] = &[
     "dereference-recursive",
     "extended-regexp",
     "heading",
-    "ignore-case",
-    "line-number",
     "no-filename",
     "no-heading",
     "no-messages",
     "perl-regexp",
     "recursive",
-    "smart-case",
     "with-filename",
 ];
 
 const GLAB_UPDATE_COMMAND: &str = "update";
 
-/// glab owns `update` but forwards `--help` here, so list it under glab.
 fn cli_command(launcher: &str) -> clap::Command {
     let command = Cli::command();
     if launcher != commands::setup::spec::GLAB_LAUNCHER {
@@ -277,9 +426,6 @@ fn cli_command(launcher: &str) -> clap::Command {
     )
 }
 
-/// Lets `orbit grep` take rg and grep invocations as agents write them, so a stray flag costs no
-/// turn: flags it already behaves as are dropped, unsupported ones are dropped with a warning,
-/// and `-NUM` means `-C NUM`.
 fn tolerate_grep_flags(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     if args.get(1).and_then(|arg| arg.to_str()) != Some("grep") {
         return args;
@@ -381,82 +527,101 @@ fn sql_long_about() -> String {
 #[derive(Args, Debug, PartialEq)]
 #[command(about = descriptions::short("context"), long_about = descriptions::long("context"))]
 struct ContextArgs {
+    #[command(flatten)]
+    retry: RetryArgs,
+
     #[arg(value_name = "TARGET", help = context_target_help())]
     target: Vec<String>,
 
-    /// Repository path (default: current directory).
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Repository path (default: current directory)"
+    )]
     repo: Option<PathBuf>,
 
-    /// Read a specific revision DuckDB file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read a specific revision DuckDB file"
+    )]
     db: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Read the existing index as is: never build or refresh it, and fail when the commit has none"
+    )]
+    no_index: bool,
 }
 
 #[derive(Args, Debug, PartialEq)]
 #[command(about = descriptions::short("run_sql"))]
 #[command(long_about = sql_long_about())]
 struct SqlArgs {
-    /// SQL query, or `-` to read from stdin.
-    #[arg(value_name = "QUERY", conflicts_with = "file")]
+    #[arg(
+        value_name = "QUERY",
+        conflicts_with = "file",
+        help = "SQL query, or `-` to read from stdin"
+    )]
     query: Option<String>,
 
-    /// Read SQL from a file.
-    #[arg(long, short, value_name = "PATH")]
+    #[arg(long, short, value_name = "PATH", help = "Read SQL from a file")]
     file: Option<PathBuf>,
 
-    /// Output format.
-    #[arg(long, short = 'F', default_value = "table")]
+    #[arg(long, short = 'F', default_value = "table", help = "Output format")]
     format: sql_format::Format,
 
-    /// Query only this checkout's current revision.
-    #[arg(long, value_name = "PATH", conflicts_with = "all")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "all",
+        help = "Query only this checkout's current revision"
+    )]
     repo: Option<PathBuf>,
 
-    /// Query every indexed repository and commit (the default).
-    #[arg(long)]
+    #[arg(long, help = "Query every indexed repository and commit (the default)")]
     all: bool,
 
-    /// Read a specific revision DuckDB file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read a specific revision DuckDB file"
+    )]
     db: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, PartialEq)]
 #[command(about = descriptions::short("get_graph_schema"))]
 struct SchemaArgs {
-    /// Read a specific revision DuckDB file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read a specific revision DuckDB file"
+    )]
     db: Option<PathBuf>,
 
-    /// Emit JSON instead of the default table view.
-    #[arg(long)]
+    #[arg(long, help = "Emit JSON instead of the default table view")]
     raw: bool,
 
-    /// Optional table names to scope the output.
-    /// When provided, only columns for those tables are shown.
-    /// e.g. `orbit workspace schema gl_definition gl_edge`
-    #[arg(value_name = "TABLE")]
+    #[arg(
+        value_name = "TABLE",
+        help = "Optional table names to scope the output. When provided, only columns for those tables are shown. e.g. `orbit workspace schema gl_definition gl_edge`"
+    )]
     tables: Vec<String>,
 }
 
-/// List the repositories indexed in the local DuckDB graph.
 #[derive(Args, Debug, PartialEq)]
+#[command(about = "List the repositories indexed in the local DuckDB graph")]
 struct ListArgs {
-    /// Output format.
-    #[arg(long, short = 'F', default_value = "table")]
+    #[arg(long, short = 'F', default_value = "table", help = "Output format")]
     format: sql_format::Format,
 
-    /// Read a specific manifest DuckDB file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read a specific manifest DuckDB file"
+    )]
     db: Option<PathBuf>,
-}
-
-#[derive(Args, Debug, PartialEq)]
-#[command(about = descriptions::short("mcp_serve"), long_about = descriptions::long("mcp_serve"))]
-struct McpArgs {
-    #[command(subcommand)]
-    command: McpCommands,
 }
 
 #[derive(Args, Debug, PartialEq)]
@@ -473,35 +638,38 @@ enum WorkspaceCommands {
     Sql(SqlArgs),
     Schema(SchemaArgs),
     List(ListArgs),
-    Mcp(McpArgs),
     Reset(ResetArgs),
 }
 
-/// Delete the local graph so the next index starts from nothing. Settings stay.
 #[derive(Args, Debug, PartialEq)]
+#[command(about = "Delete the local graph so the next index starts from nothing. Settings stay")]
 struct ResetArgs {
-    /// Skip the confirmation prompt.
-    #[arg(long, short = 'y')]
+    #[arg(long, short = 'y', help = "Skip the confirmation prompt")]
     yes: bool,
 
-    /// Print what would be removed and exit without removing it.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Print what would be removed and exit without removing it"
+    )]
     dry_run: bool,
 }
 
 #[derive(Args, Debug, PartialEq)]
 #[command(group(clap::ArgGroup::new("graph_status_scope").args(["full_path", "namespace_id", "project_id"])))]
 struct GraphStatusArgs {
-    /// Full path of a project or group, such as `gitlab-org/gitlab`.
-    #[arg(long)]
+    #[command(flatten)]
+    retry: RetryArgs,
+
+    #[arg(
+        long,
+        help = "Full path of a project or group, such as `gitlab-org/gitlab`"
+    )]
     full_path: Option<String>,
 
-    /// Namespace (group) ID to inspect.
-    #[arg(long)]
+    #[arg(long, help = "Namespace (group) ID to inspect")]
     namespace_id: Option<i64>,
 
-    /// Project ID to inspect.
-    #[arg(long)]
+    #[arg(long, help = "Project ID to inspect")]
     project_id: Option<i64>,
 
     #[arg(
@@ -538,12 +706,18 @@ struct SkillsArgs {
     #[command(subcommand)]
     command: Option<SkillsCommands>,
 
-    /// Skill name or a path in the default orbit skill.
-    #[arg(value_name = "NAME_OR_PATH", hide = true)]
+    #[arg(
+        value_name = "NAME_OR_PATH",
+        hide = true,
+        help = "Skill name or a path in the default orbit skill"
+    )]
     name_or_path: Option<String>,
 
-    /// File to print from the named skill.
-    #[arg(value_name = "PATH", hide = true)]
+    #[arg(
+        value_name = "PATH",
+        hide = true,
+        help = "File to print from the named skill"
+    )]
     path: Option<String>,
 }
 
@@ -554,38 +728,48 @@ enum SkillsCommands {
         long_about = "Print a file from an agent skill served by the selected instance. The orbit skill is composed with local CLI guidance; other skills are printed as the server returns them."
     )]
     Get {
-        /// Skill name.
-        #[arg(value_name = "NAME")]
+        #[arg(value_name = "NAME", help = "Skill name")]
         name: String,
 
-        /// File relative to the skill root.
-        #[arg(value_name = "PATH", default_value = "SKILL.md")]
+        #[arg(
+            value_name = "PATH",
+            default_value = "SKILL.md",
+            help = "File relative to the skill root"
+        )]
         path: String,
     },
 }
 
 #[derive(Args, Debug, PartialEq)]
 struct SetupFlags {
-    /// Skip the prompts: use the pre-selected agents and the default components, minus
-    /// `--skip`, plus `--install`.
-    #[arg(long, short = 'y')]
+    #[arg(
+        long,
+        short = 'y',
+        help = "Skip the prompts: use the pre-selected agents and the default components, minus `--skip`, plus `--install`"
+    )]
     yes: bool,
 
-    /// Print what would change and exit without writing.
-    #[arg(long)]
+    #[arg(long, help = "Print what would change and exit without writing")]
     dry_run: bool,
 
-    /// List every file touched instead of a per-component summary.
-    #[arg(long, short = 'v')]
+    #[arg(
+        long,
+        short = 'v',
+        help = "List every file touched instead of a per-component summary"
+    )]
     verbose: bool,
 
-    /// Write into the current project instead of the user-global config
-    /// files.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Write into the current project instead of the user-global config files"
+    )]
     project: bool,
 
-    /// Project directory (implies --project; default: current directory).
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Project directory (implies --project; default: current directory)"
+    )]
     dir: Option<PathBuf>,
 }
 
@@ -612,18 +796,33 @@ impl SetupFlags {
         }
     }
 
-    fn target(&self) -> Result<commands::setup::Target> {
+    fn target(
+        &self,
+        machine: &commands::setup::detect::Machine,
+    ) -> Result<commands::setup::Target> {
         if self.project || self.dir.is_some() {
             commands::setup::Target::project(self.dir.clone())
         } else {
-            Ok(commands::setup::Target::Global)
+            Ok(commands::setup::Target::Global(machine.clone()))
+        }
+    }
+}
+
+impl Commands {
+    fn retries(&self) -> u32 {
+        match self {
+            Commands::Grep(args) => args.retry.retries,
+            Commands::Context(args) => args.retry.retries,
+            Commands::Status(args) | Commands::GraphStatus(args) => args.retry.retries,
+            Commands::Query { retry, .. } | Commands::Schema { retry, .. } => retry.retries,
+            _ => remote::retry::DEFAULT_RETRIES,
         }
     }
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Print the version string and exit.
+    #[command(about = "Print the version string and exit")]
     Version,
     Grep(Box<GrepArgs>),
     Context(ContextArgs),
@@ -634,45 +833,47 @@ enum Commands {
     Sql(SqlArgs),
     #[command(hide = true)]
     List(ListArgs),
-    #[command(hide = true)]
-    Mcp(McpArgs),
     #[command(name = "skills", alias = "skill")]
     Skills(SkillsArgs),
     #[command(about = descriptions::short("setup"), long_about = descriptions::long("setup"))]
     Setup {
-        /// Agents to pre-select in the picker. Default: every agent detected
-        /// on this machine.
-        #[arg(value_name = "AGENT", value_parser = commands::setup::agent_name_parser())]
+        #[arg(value_name = "AGENT", value_parser = commands::setup::agent_name_parser(), help = "Agents to pre-select in the picker. Default: every agent detected on this machine")]
         agents: Vec<String>,
 
-        /// Configure every supported agent, detected or not.
-        #[arg(long, conflicts_with = "agents")]
+        #[arg(
+            long,
+            conflicts_with = "agents",
+            help = "Configure every supported agent, detected or not"
+        )]
         all: bool,
 
-        /// Add a component that is off by default, such as `mcp` (repeatable).
-        #[arg(long, value_enum, value_name = "COMPONENT")]
+        #[arg(
+            long,
+            value_enum,
+            value_name = "COMPONENT",
+            help = "Add a component without asking, such as `agent-plugins` (repeatable)"
+        )]
         install: Vec<commands::setup::Component>,
 
-        #[arg(long, hide = true)]
-        mcp: bool,
-
-        /// Leave a component out (repeatable). By default setup installs instructions, hooks,
-        /// skill, and agent-plugins, which shows Orbit calls in Claude Code and OpenCode.
-        #[arg(long, value_enum, value_name = "COMPONENT")]
+        #[arg(
+            long,
+            value_enum,
+            value_name = "COMPONENT",
+            help = "Leave a component out (repeatable). By default setup installs hooks, through which each agent loads the Orbit instructions, skill, and agent-plugins, which show Orbit calls in Claude Code, OpenCode, and Pi. `instructions` removes the instruction block an earlier release wrote to CLAUDE.md or AGENTS.md"
+        )]
         skip: Vec<commands::setup::Component>,
 
-        /// Do not index the current repository after configuring.
-        #[arg(long)]
+        #[arg(long, help = "Do not index the current repository after configuring")]
         no_index: bool,
 
-        /// What to install as the `orbit` skill. `wrapper` loads the real
-        /// skill when the agent reads it. `full` writes the skill tree now,
-        /// for agents that cannot run commands at that point; it needs the
-        /// instance for the current content and falls back to the embedded
-        /// skill when the instance does not answer. Without this flag, an
-        /// agent that cannot run commands (Duo) gets `full`, and a directory
-        /// keeps the kind it already has.
-        #[arg(long, value_enum)]
+        #[arg(long, env = "ORBIT_NO_GITLAB", value_parser = clap::builder::FalseyValueParser::new(), help = "Keep GitLab Duo and Claude Code on local Orbit: setup does not contact GitLab, and their hooks print local-only instructions even when signed in")]
+        no_gitlab: bool,
+
+        #[arg(
+            long,
+            value_enum,
+            help = "What to install as the `orbit` skill. `wrapper` loads the real skill when the agent reads it. `full` writes the skill tree now, for agents that cannot run commands at that point; it needs the instance for the current content and falls back to the embedded skill when the instance does not answer. Without this flag, an agent that cannot run commands (Duo) gets `full`, and a directory keeps the kind it already has"
+        )]
         skill: Option<commands::setup::SkillKind>,
 
         #[command(flatten)]
@@ -680,8 +881,7 @@ enum Commands {
     },
     #[command(about = descriptions::short("uninstall"), long_about = descriptions::long("uninstall"))]
     Uninstall {
-        /// Agents to clean up. Default: all of them.
-        #[arg(value_name = "AGENT", value_parser = commands::setup::agent_name_parser())]
+        #[arg(value_name = "AGENT", value_parser = commands::setup::agent_name_parser(), help = "Agents to clean up. Default: all of them")]
         agents: Vec<String>,
 
         #[command(flatten)]
@@ -698,21 +898,34 @@ enum Commands {
         #[arg(long, hide = true, value_name = "MODE")]
         mode: Option<String>,
 
-        /// Also point glab calls at Orbit's GitLab search and context; setup adds it when Orbit reaches GitLab.
-        #[arg(long, hide = true)]
+        #[arg(
+            long,
+            hide = true,
+            help = "Also point glab calls at Orbit's GitLab search and context; setup adds it when Orbit reaches GitLab"
+        )]
         gitlab: bool,
+
+        #[arg(long, hide = true, conflicts_with = "gitlab")]
+        no_gitlab: bool,
     },
-    /// Sends one command event; `hook-guard` runs it detached so hooks never wait on telemetry.
-    #[command(hide = true)]
+    #[command(
+        hide = true,
+        about = "Sends one command event; every command runs it detached so none waits on telemetry"
+    )]
     SendEvent {
         #[arg(value_name = "COMMAND")]
         command: String,
 
         #[arg(long, value_name = "MS")]
         duration_ms: u64,
+
+        #[arg(long, value_name = "CODE", default_value_t = 0)]
+        exit_code: i32,
     },
-    /// Refreshes edited files into the incremental graph; `grep` and `context` run it detached.
-    #[command(hide = true)]
+    #[command(
+        hide = true,
+        about = "Refreshes edited files into the incremental graph; `grep` and `context` run it detached"
+    )]
     Refresh {
         repo: PathBuf,
         #[arg(long, value_name = "PATH")]
@@ -720,9 +933,11 @@ enum Commands {
         #[arg(last = true)]
         files: Vec<String>,
     },
-    /// POST a query to the remote Orbit API and stream the response.
-    #[command(group(clap::ArgGroup::new("input").required(true).args(["query", "file"])))]
+    #[command(group(clap::ArgGroup::new("input").required(true).args(["query", "file"])), about = "POST a query to the remote Orbit API and stream the response")]
     Query {
+        #[command(flatten)]
+        retry: RetryArgs,
+
         #[arg(value_name = "QUERY", help = "Query text")]
         query: Option<String>,
 
@@ -733,21 +948,31 @@ enum Commands {
         )]
         file: Option<String>,
 
-        /// Server response format. Overrides the body's `response_format`;
-        /// defaults to `llm` when neither is set.
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Server response format. Overrides the body's `response_format`; defaults to `llm` when neither is set"
+        )]
         response_format: Option<remote::ResponseFormat>,
     },
-    /// Show Orbit cluster health, or indexing progress for a namespace or project.
-    ///
-    /// Without a scope flag, shows cluster health. With `--full-path`, `--namespace-id`, or
-    /// `--project-id`, shows indexing progress for that scope.
+    #[command(
+        about = "Show Orbit cluster health, or indexing progress for a namespace or project",
+        long_about = "Show Orbit cluster health, or indexing progress for a namespace or project.\n\n\
+            Without a scope flag, shows cluster health. With `--full-path`, `--namespace-id`, or `--project-id`, shows indexing progress for that scope."
+    )]
     Status(GraphStatusArgs),
-    /// Show the remote Orbit schema: node types, properties, and edges.
-    #[command(alias = "ontology")]
+    #[command(
+        alias = "ontology",
+        about = "Show the remote Orbit schema: node types, properties, and edges"
+    )]
     Schema {
-        /// Node names to expand with their properties. Quote '*' to expand all.
-        #[arg(value_name = "NODE")]
+        #[command(flatten)]
+        retry: RetryArgs,
+
+        #[arg(
+            value_name = "NODE",
+            help = "Node names to expand with their properties. Quote '*' to expand all"
+        )]
         nodes: Vec<String>,
 
         #[arg(long, value_name = "PATH", hide = true)]
@@ -756,40 +981,89 @@ enum Commands {
         #[arg(long, hide = true)]
         raw: bool,
     },
-    /// Show indexing progress for a namespace or project.
-    ///
-    /// Without a scope flag, inspects the project behind this clone's `origin` remote.
-    #[command(name = "graph-status", hide = true)]
+    #[command(
+        name = "graph-status",
+        hide = true,
+        about = "Show indexing progress for a namespace or project",
+        long_about = "Show indexing progress for a namespace or project.\n\n\
+            Without a scope flag, inspects the project behind this clone's `origin` remote."
+    )]
     GraphStatus(GraphStatusArgs),
-    /// Read and write persisted CLI settings (`~/.gitlab/orbit/settings.json`).
+    #[command(about = "Read and write persisted CLI settings (`~/.gitlab/orbit/settings.json`)")]
     Config {
         #[command(subcommand)]
         command: ConfigCommands,
+    },
+    #[command(about = "Run, inspect, list, and validate Orbit playbooks.")]
+    Playbook(PlaybookArgs),
+}
+
+#[derive(Args, Debug, PartialEq)]
+struct PlaybookArgs {
+    #[command(subcommand)]
+    command: PlaybookCommands,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+enum PlaybookCommands {
+    #[command(about = "List available playbooks from repo, user directory, and built-ins.")]
+    List {
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Show inputs, queries, and prompt for a playbook.")]
+    Show {
+        #[arg(value_name = "PLAYBOOK")]
+        target: String,
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Validate playbook files offline against named queries and the ontology.")]
+    Check {
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Run a playbook by name or file path against Orbit.")]
+    Run {
+        #[arg(value_name = "PLAYBOOK")]
+        target: String,
+        #[arg(short = 'i', long = "input", value_name = "KEY=VALUE")]
+        inputs: Vec<String>,
+        #[arg(long, value_enum)]
+        response_format: Option<remote::ResponseFormat>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
+        output: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
     },
 }
 
 #[derive(Subcommand)]
 enum ConfigCommands {
-    /// Print the saved value of a setting.
+    #[command(about = "Print the saved value of a setting")]
     Get {
         #[arg(value_name = "KEY")]
         key: String,
     },
-    /// Save a setting, such as `telemetry.enabled false`.
+    #[command(about = "Save a setting, such as `telemetry.enabled false`")]
     Set {
         #[arg(value_name = "KEY")]
         key: String,
         #[arg(value_name = "VALUE")]
         value: String,
     },
-    /// List all known settings and their saved values.
+    #[command(about = "List all known settings and their saved values")]
     List,
-}
-
-#[derive(Subcommand, Debug, PartialEq)]
-enum McpCommands {
-    /// Start a stateless MCP server over stdio.
-    Serve,
 }
 
 #[tokio::main]
@@ -805,20 +1079,28 @@ async fn main() -> Result<()> {
         anyhow::bail!("run `glab orbit update` to update Orbit");
     }
     let cli = Cli::from_arg_matches(&matches).expect("clap already validated the arguments");
+    remote::retry::configure(cli.command.retries());
     match &cli.command {
-        Commands::HookGuard { kind, gitlab, .. } => {
+        Commands::HookGuard {
+            kind,
+            gitlab,
+            no_gitlab,
+            ..
+        } => {
             let started = Instant::now();
-            if commands::hook_guard::run(*kind, *gitlab) {
-                telemetry::spawn_detached_event(&subcommand_path(&matches), started.elapsed());
+            if commands::hook_guard::run(*kind, *gitlab, *no_gitlab) {
+                telemetry::spawn_detached_event(&subcommand_path(&matches), 0, started.elapsed());
             }
             return Ok(());
         }
         Commands::SendEvent {
             command,
             duration_ms,
+            exit_code,
         } => {
-            send_event(command, Duration::from_millis(*duration_ms)).await;
-            return Ok(());
+            send_event(command, *exit_code, Duration::from_millis(*duration_ms)).await;
+            // Skips the runtime's wait on blocking DNS lookups past the flush timeout.
+            std::process::exit(0);
         }
         Commands::Refresh { repo, db, files } => {
             return commands::index::incremental::refresh_now(
@@ -832,9 +1114,13 @@ async fn main() -> Result<()> {
 
     let coding_agent = telemetry::detect_coding_agent(|key| std::env::var(key).ok());
 
-    // labkit-events ships no TLS provider; the tracker below builds an HTTPS client.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let tracker = telemetry::resolve_from_env().build_tracker();
+    let tracker = match cli.command {
+        Commands::Setup { .. } | Commands::Uninstall { .. } => {
+            telemetry::resolve_from_env().build_tracker()
+        }
+        _ => None,
+    };
 
     let started = Instant::now();
     let result = dispatch(cli.command, tracker.clone(), coding_agent.clone())
@@ -845,15 +1131,7 @@ async fn main() -> Result<()> {
         });
     let exit_code = result.as_ref().map_or_else(exit_code_for, |()| 0);
 
-    if let Some(tracker) = &tracker {
-        telemetry::emit_command_event(
-            tracker,
-            &subcommand_path(&matches),
-            exit_code,
-            started.elapsed(),
-            coding_agent.as_deref(),
-        );
-    }
+    telemetry::spawn_detached_event(&subcommand_path(&matches), exit_code, started.elapsed());
     flush_telemetry(tracker.as_ref()).await;
 
     let Err(err) = &result else {
@@ -894,9 +1172,9 @@ fn exit_code_for(err: &anyhow::Error) -> i32 {
 
 fn subcommand_path(matches: &clap::ArgMatches) -> String {
     let path = match matches.subcommand() {
-        Some(("workspace", nested)) => match nested.subcommand_name() {
-            Some(verb) => format!("workspace_{verb}"),
-            None => "workspace".to_string(),
+        Some((top @ ("workspace" | "playbook"), nested)) => match nested.subcommand_name() {
+            Some(verb) => format!("{top}_{verb}"),
+            None => top.to_string(),
         },
         Some((top, _)) => top.to_string(),
         None => String::new(),
@@ -904,13 +1182,19 @@ fn subcommand_path(matches: &clap::ArgMatches) -> String {
     path.replace('-', "_")
 }
 
-async fn send_event(command: &str, duration: Duration) {
+async fn send_event(command: &str, exit_code: i32, duration: Duration) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let Some(tracker) = telemetry::resolve_from_env().build_tracker() else {
         return;
     };
     let coding_agent = telemetry::detect_coding_agent(|key| std::env::var(key).ok());
-    telemetry::emit_command_event(&tracker, command, 0, duration, coding_agent.as_deref());
+    telemetry::emit_command_event(
+        &tracker,
+        command,
+        exit_code,
+        duration,
+        coding_agent.as_deref(),
+    );
     let _ = tokio::time::timeout(DETACHED_FLUSH_TIMEOUT, tracker.shutdown()).await;
 }
 
@@ -931,33 +1215,55 @@ async fn dispatch(
 ) -> Result<()> {
     match command {
         Commands::Version => {
-            println!("{}", env!("ORBIT_VERSION"));
+            println!("{}", version::get());
             Ok(())
         }
         Commands::Grep(args) => run_grep(*args).await,
         Commands::Context(args) => commands::context::run(args).await,
-        Commands::Workspace(WorkspaceArgs { command }) => {
-            run_workspace(command, tracker, coding_agent).await
-        }
+        Commands::Workspace(WorkspaceArgs { command }) => run_workspace(command).await,
         Commands::Index(args) => {
             warn_moved("index", "workspace index");
-            run_workspace(WorkspaceCommands::Index(args), tracker, coding_agent).await
+            run_workspace(WorkspaceCommands::Index(args)).await
         }
         Commands::Sql(args) => {
             warn_moved("sql", "workspace sql");
-            run_workspace(WorkspaceCommands::Sql(args), tracker, coding_agent).await
+            run_workspace(WorkspaceCommands::Sql(args)).await
         }
         Commands::List(args) => {
             warn_moved("list", "workspace list");
-            run_workspace(WorkspaceCommands::List(args), tracker, coding_agent).await
-        }
-        Commands::Mcp(args) => {
-            run_workspace(WorkspaceCommands::Mcp(args), tracker, coding_agent).await
+            run_workspace(WorkspaceCommands::List(args)).await
         }
         Commands::Config { command } => match command {
             ConfigCommands::Get { key } => commands::config::get(&key),
             ConfigCommands::Set { key, value } => commands::config::set(&key, &value),
             ConfigCommands::List => commands::config::list(),
+        },
+        Commands::Playbook(PlaybookArgs { command }) => match command {
+            PlaybookCommands::List { repo, json } => {
+                Ok(remote::playbook::run_list(repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Show { target, repo, json } => {
+                Ok(remote::playbook::run_show(&target, repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Check { paths, repo, json } => {
+                Ok(remote::playbook::run_check(&paths, repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Run {
+                target,
+                inputs,
+                response_format,
+                dry_run,
+                output,
+                repo,
+            } => Ok(remote::playbook::run_execute(remote::playbook::RunOptions {
+                target,
+                inputs,
+                response_format,
+                dry_run,
+                output_file: output,
+                repo,
+            })
+            .await?),
         },
         Commands::Skills(SkillsArgs {
             command,
@@ -970,22 +1276,22 @@ async fn dispatch(
         Commands::Setup {
             agents,
             all,
-            mut install,
-            mcp,
+            install,
             skip,
             no_index,
+            no_gitlab,
             skill,
             flags,
         } => {
-            if mcp {
-                install.push(commands::setup::Component::Mcp);
+            if no_gitlab {
+                commands::setup::spec::keep_local();
             }
             let components = commands::setup::Component::from_flags(&install, &skip)?;
             let agent_plugins = commands::setup::Component::AgentPlugins;
             let ask_agent_plugins =
                 !install.contains(&agent_plugins) && !skip.contains(&agent_plugins);
             let machine = commands::setup::detect::Machine::current()?;
-            let target = flags.target()?;
+            let target = flags.target(&machine)?;
             let options = flags.to_options(
                 agents,
                 all,
@@ -1019,7 +1325,7 @@ async fn dispatch(
                 Default::default(),
             );
             let machine = commands::setup::detect::Machine::current()?;
-            let run = commands::setup::uninstall(options, flags.target()?, &machine)?;
+            let run = commands::setup::uninstall(options, flags.target(&machine)?, &machine)?;
             if let Some(tracker) = &tracker {
                 telemetry::emit_setup_event(
                     tracker,
@@ -1035,8 +1341,9 @@ async fn dispatch(
             graph_first: _,
             mode: _,
             gitlab,
+            no_gitlab,
         } => {
-            commands::hook_guard::run(kind, gitlab);
+            commands::hook_guard::run(kind, gitlab, no_gitlab);
             Ok(())
         }
         Commands::SendEvent { .. } | Commands::Refresh { .. } => Ok(()),
@@ -1044,6 +1351,7 @@ async fn dispatch(
             query,
             file,
             response_format,
+            ..
         } => {
             let input = match (query, file) {
                 (Some(query), None) => remote::QueryInput::Text(query),
@@ -1058,7 +1366,7 @@ async fn dispatch(
             ..
         }) => anyhow::bail!("--response-format needs --full-path, --namespace-id, or --project-id"),
         Commands::Status(_) => Ok(remote::run_status().await?),
-        Commands::Schema { nodes, db, raw }
+        Commands::Schema { nodes, db, raw, .. }
             if db.is_some() || raw || nodes.iter().any(|name| is_local_table_name(name)) =>
         {
             warn_moved("schema <table>", "workspace schema <table>");
@@ -1069,11 +1377,7 @@ async fn dispatch(
     }
 }
 
-async fn run_workspace(
-    command: WorkspaceCommands,
-    tracker: Option<orbit_analytics::SnowplowAnalyticsTracker>,
-    coding_agent: Option<String>,
-) -> Result<()> {
+async fn run_workspace(command: WorkspaceCommands) -> Result<()> {
     match command {
         WorkspaceCommands::Index(args) => {
             let (path, options, detach) = args.into_parts();
@@ -1090,21 +1394,6 @@ async fn run_workspace(
         WorkspaceCommands::Schema(SchemaArgs { db, raw, tables }) => run_schema(db, raw, tables),
         WorkspaceCommands::List(ListArgs { format, db }) => list::run(format, db),
         WorkspaceCommands::Reset(ResetArgs { yes, dry_run }) => commands::reset::run(yes, dry_run),
-        WorkspaceCommands::Mcp(McpArgs {
-            command: McpCommands::Serve,
-        }) => {
-            // Logs must go to stderr only — stdout is the MCP transport.
-            let subscriber = tracing_subscriber::fmt()
-                .with_max_level(Level::INFO)
-                .with_target(false)
-                .with_ansi(false)
-                .without_time()
-                .with_writer(std::io::stderr)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)
-                .expect("setting default subscriber failed");
-            mcp::serve(tracker, coding_agent).await
-        }
     }
 }
 
@@ -1243,14 +1532,22 @@ mod tests {
         );
         assert_eq!(action_for(&["orbit", "sql", "SELECT 1"]), "sql");
         assert_eq!(action_for(&["orbit", "config", "set", "k", "v"]), "config");
-        assert_eq!(action_for(&["orbit", "mcp", "serve"]), "mcp");
         assert_eq!(
             action_for(&["orbit", "workspace", "sql", "SELECT 1"]),
             "workspace_sql"
         );
+        assert_eq!(action_for(&["orbit", "playbook", "list"]), "playbook_list");
         assert_eq!(
-            action_for(&["orbit", "workspace", "mcp", "serve"]),
-            "workspace_mcp"
+            action_for(&["orbit", "playbook", "show", "mr-brief"]),
+            "playbook_show"
+        );
+        assert_eq!(
+            action_for(&["orbit", "playbook", "check"]),
+            "playbook_check"
+        );
+        assert_eq!(
+            action_for(&["orbit", "playbook", "run", "mr-brief"]),
+            "playbook_run"
         );
         assert_eq!(action_for(&["orbit", "ontology"]), "schema");
     }
@@ -1294,10 +1591,6 @@ mod tests {
             workspace(&["orbit", "workspace", "list"]),
             WorkspaceCommands::List(_)
         ));
-        assert!(matches!(
-            workspace(&["orbit", "workspace", "mcp", "serve"]),
-            WorkspaceCommands::Mcp(_)
-        ));
         assert_eq!(
             workspace(&["orbit", "workspace", "reset", "-y"]),
             WorkspaceCommands::Reset(ResetArgs {
@@ -1327,6 +1620,8 @@ mod tests {
             ["orbit", "repo-map", "overview"].as_slice(),
             &["orbit", "dsl"],
             &["orbit", "tools"],
+            &["orbit", "mcp", "serve"],
+            &["orbit", "workspace", "mcp", "serve"],
         ] {
             assert!(
                 Cli::try_parse_from(argv).is_err(),
@@ -1338,7 +1633,7 @@ mod tests {
     #[test]
     fn moved_commands_stay_hidden_from_help() {
         let help = Cli::command().render_help().to_string();
-        for hidden in ["index", "sql", "list", "mcp", "graph-status", "ontology"] {
+        for hidden in ["index", "sql", "list", "graph-status", "ontology"] {
             assert!(
                 !help
                     .lines()
@@ -1378,6 +1673,23 @@ mod tests {
             Cli::try_parse_from(["orbit", "status", "--full-path", "a/b", "--project-id", "1"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn send_event_carries_the_parent_exit_code() {
+        let Commands::SendEvent { exit_code, .. } = Cli::parse_from([
+            "orbit",
+            "send-event",
+            "grep",
+            "--duration-ms",
+            "5",
+            "--exit-code=130",
+        ])
+        .command
+        else {
+            panic!("expected send-event");
+        };
+        assert_eq!(exit_code, 130);
     }
 
     #[test]
@@ -1426,7 +1738,7 @@ mod tests {
             }
         );
 
-        let Commands::Schema { nodes, db, raw } =
+        let Commands::Schema { nodes, db, raw, .. } =
             Cli::parse_from(["orbit", "schema", "gl_edge", "--raw"]).command
         else {
             panic!("expected schema");
@@ -1447,10 +1759,6 @@ mod tests {
             Commands::List(_)
         ));
         assert!(matches!(
-            Cli::parse_from(["orbit", "mcp", "serve"]).command,
-            Commands::Mcp(_)
-        ));
-        assert!(matches!(
             Cli::parse_from(["orbit", "context", "Definition:7"]).command,
             Commands::Context(_)
         ));
@@ -1467,6 +1775,7 @@ mod tests {
             query,
             file,
             response_format,
+            ..
         } = Cli::parse_from(["orbit", "query", "--response-format", "raw", "--file", "-"]).command
         else {
             panic!("expected query");
@@ -1580,6 +1889,39 @@ mod tests {
                 "{removed}"
             );
         }
+    }
+
+    #[test]
+    fn no_gitlab_keeps_setup_and_its_hooks_local() {
+        let Commands::Setup { no_gitlab, .. } =
+            Cli::parse_from(["orbit", "setup", "duo", "--no-gitlab"]).command
+        else {
+            panic!("expected setup");
+        };
+        assert!(no_gitlab);
+        let command = Cli::command();
+        let setup = command.find_subcommand("setup").unwrap();
+        let flag = setup
+            .get_arguments()
+            .find(|arg| arg.get_id() == "no_gitlab")
+            .unwrap();
+        assert_eq!(
+            flag.get_env(),
+            Some(std::ffi::OsStr::new("ORBIT_NO_GITLAB"))
+        );
+
+        assert!(matches!(
+            Cli::parse_from(["orbit", "hook-guard", "instructions", "--no-gitlab"]).command,
+            Commands::HookGuard {
+                no_gitlab: true,
+                gitlab: false,
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(["orbit", "hook-guard", "search", "--gitlab", "--no-gitlab"])
+                .is_err()
+        );
     }
 
     #[test]

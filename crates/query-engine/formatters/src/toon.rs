@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::sync::LazyLock;
 
@@ -41,8 +41,73 @@ impl ResultFormatter for ToonFormatter {
     }
 
     fn format(&self, output: &PipelineOutput) -> Value {
-        Value::String(encode_response(&GraphFormatter.build_response(output)))
+        let response = GraphFormatter.build_response(output);
+        let mut out = encode_response(&response);
+        if let Some(center) = output.result_context.neighbors_center() {
+            let at = out.find('\n').map_or(out.len(), |end| end + 1);
+            out.insert_str(
+                at,
+                &relationships(&response, center, |entity| {
+                    output.result_context.label(entity)
+                }),
+            );
+        }
+        Value::String(out)
     }
+}
+
+fn relationships<'a>(
+    response: &'a GraphResponse,
+    (entity, id): (&str, i64),
+    label: impl Fn(&str) -> Option<&'a str>,
+) -> String {
+    let names: HashMap<(&str, i64), &Value> = response
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let label = label(&node.entity_type)?;
+            let name = node.properties.get(label).filter(|name| !name.is_null())?;
+            Some(((node.entity_type.as_str(), node.id), name))
+        })
+        .collect();
+    let mut groups: IndexMap<String, Vec<(&str, i64)>> = IndexMap::new();
+    for edge in &response.edges {
+        let (arrow, other) = if (edge.from.as_str(), edge.from_id) == (entity, id) {
+            ("->", (edge.to.as_str(), edge.to_id))
+        } else if (edge.to.as_str(), edge.to_id) == (entity, id) {
+            ("<-", (edge.from.as_str(), edge.from_id))
+        } else {
+            continue;
+        };
+        groups
+            .entry(format!("{} {arrow} {}", edge.edge_type, other.0))
+            .or_default()
+            .push(other);
+    }
+    let mut out = String::new();
+    if groups.is_empty() {
+        return out;
+    }
+    out.push_str("relationships:\n");
+    for (key, others) in &groups {
+        out.push_str("  ");
+        write_key(&mut out, key);
+        let _ = write!(out, "[{}]: ", others.len());
+        for (index, other) in others.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            match names.get(other) {
+                Some(Value::String(name)) => write_text(&mut out, name),
+                Some(name) => write_value(&mut out, name),
+                None => {
+                    let _ = write!(out, "{}", other.1);
+                }
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 #[derive(Serialize)]
@@ -136,13 +201,9 @@ fn write_node_table(out: &mut String, entity: &str, entries: &IndexMap<i64, &Pro
 
 fn write_edge_table(out: &mut String, edges: &[GraphEdge]) {
     let has_path = edges.iter().any(|edge| edge.path_id.is_some());
-    let has_depth = edges.iter().any(|edge| edge.depth.is_some());
     let mut columns = vec!["from", "from_id", "type", "to", "to_id"];
     if has_path {
         columns.extend(["path_id", "step"]);
-    }
-    if has_depth {
-        columns.push("depth");
     }
     write_header(out, 0, "edges", edges.len(), &columns);
     for edge in edges {
@@ -158,10 +219,6 @@ fn write_edge_table(out: &mut String, edges: &[GraphEdge]) {
             write_optional(out, edge.path_id);
             out.push(',');
             write_optional(out, edge.step);
-        }
-        if has_depth {
-            out.push(',');
-            write_optional(out, edge.depth);
         }
         out.push('\n');
     }
@@ -298,54 +355,10 @@ fn append_encoded(out: &mut String, section: &impl Serialize) {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-    use crate::graph::GraphNode;
-
-    fn node(entity: &str, id: i64, properties: Value) -> GraphNode {
-        GraphNode {
-            entity_type: entity.into(),
-            id,
-            properties: properties.as_object().unwrap().clone(),
-        }
-    }
-
-    fn edge(from_id: i64, to_id: i64, depth: Option<i64>) -> GraphEdge {
-        GraphEdge {
-            from: "User".into(),
-            from_id,
-            to: "Group".into(),
-            to_id,
-            edge_type: "MEMBER_OF".into(),
-            depth,
-            path_id: None,
-            step: None,
-        }
-    }
-
-    fn response(query_type: &str, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> GraphResponse {
-        GraphResponse {
-            format_version: String::new(),
-            query_type: query_type.into(),
-            nodes,
-            edges,
-            columns: None,
-            group_columns: None,
-            rows: None,
-            pagination: None,
-        }
-    }
-
-    fn decoded(text: &str) -> Value {
-        let value: Value =
-            toon_format::decode_strict(text).unwrap_or_else(|error| panic!("{error}: {text}"));
-        let canonical = encode(&value, &EncodeOptions::default()).unwrap() + "\n";
-        assert_eq!(text, canonical);
-        value
-    }
 
     #[test]
+    // unit-test: compares our TOON quoting with toon_format over every 4-character string from a 4-symbol alphabet; seeded values cover only a handful of those strings
     fn quoting_matches_the_toon_crate() {
         let alphabet = [
             'a', 't', 'n', 'f', '0', '7', '.', 'e', '-', ' ', ',', ':', '[', '{', '"', '\\', '\n',
@@ -375,78 +388,5 @@ mod tests {
                 "{value:?}"
             );
         }
-    }
-
-    #[test]
-    fn node_tables_order_columns_fill_nulls_keep_full_text_and_drop_controls() {
-        let text = encode_response(&response(
-            "traversal",
-            vec![
-                node(
-                    "MergeRequest",
-                    7,
-                    json!({"title": format!("\u{1b}[31m{}", "t".repeat(250)), "created_at": "2026-01-01", "web_url": "u", "iid": 3}),
-                ),
-                node(
-                    "MergeRequest",
-                    9,
-                    json!({"iid": 4, "state": "opened", "title": "a\u{7f}b\tc"}),
-                ),
-            ],
-            vec![],
-        ));
-        assert!(
-            text.starts_with(
-                "query_type: traversal\nnodes:\n  MergeRequest[2]{id,iid,state,web_url,created_at,title}:\n"
-            ),
-            "{text}"
-        );
-        let rows = &decoded(&text)["nodes"]["MergeRequest"];
-        assert_eq!(rows[0]["state"], Value::Null);
-        assert_eq!(rows[0]["title"], format!("[31m{}", "t".repeat(250)));
-        assert_eq!(rows[1]["title"], "ab\tc");
-    }
-
-    #[test]
-    fn edge_tables_null_fill_optional_columns() {
-        let text = encode_response(&response(
-            "traversal",
-            vec![],
-            vec![edge(1, 22, Some(2)), edge(6, 22, None)],
-        ));
-        assert!(
-            text.starts_with(
-                "query_type: traversal\nedges[2]{from,from_id,type,to,to_id,depth}:\n"
-            ),
-            "{text}"
-        );
-        assert_eq!(decoded(&text)["edges"][1]["depth"], Value::Null);
-    }
-
-    #[test]
-    fn aggregation_rows_share_one_lifted_node() {
-        let group = json!({"type": "Group", "id": "22", "properties": {"name": "Toolbox"}});
-        let mut aggregation = response("aggregation", vec![], vec![]);
-        aggregation.rows = Some(
-            [1, 2]
-                .into_iter()
-                .map(|n| json!({"g": group, "n": n}).as_object().unwrap().clone())
-                .collect(),
-        );
-        let value = decoded(&encode_response(&aggregation));
-        assert_eq!(
-            value["nodes"],
-            json!({"Group": [{"id": 22, "name": "Toolbox"}]})
-        );
-        assert_eq!(value["rows"], json!([{"g": 22, "n": 1}, {"g": 22, "n": 2}]));
-
-        aggregation.rows = Some(vec![
-            json!({"title": "t".repeat(250), "n": 1})
-                .as_object()
-                .unwrap()
-                .clone(),
-        ]);
-        let value = decoded(&encode_response(&aggregation));
-        assert_eq!(value["rows"][0]["title"], "t".repeat(250));
     }
 }

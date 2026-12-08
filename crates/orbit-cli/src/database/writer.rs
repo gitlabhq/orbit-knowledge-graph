@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use arrow::record_batch::RecordBatch;
-use duckdb_client::DuckDbClient;
+use duckdb_client::{DuckDbClient, OpenMode};
 use ontology::Ontology;
 
 use super::{locks::lock_database_waiting, schema};
 use crate::workspace::GitInfo;
 
-const GRAPH_SCHEMA: &str = include_str!(concat!(env!("CONFIG_DIR"), "/graph_local.sql"));
+const GRAPH_SCHEMA: &str = include_str!(concat!(env!("ORBIT_CONFIG_DIR"), "/graph_local.sql"));
 
 pub struct GraphWriter {
     client: DuckDbClient,
@@ -22,7 +22,7 @@ impl GraphWriter {
         let lock = lock_database_waiting(path, wait)?;
         let revision = format!("{}:{}", git.project_id, git.commit_sha);
         if path.exists() {
-            let client = DuckDbClient::open_read_only(path)?;
+            let client = DuckDbClient::open(OpenMode::ReadOnly(path))?;
             if let Some(owner) = schema::stored_meta(&client, "revision")? {
                 anyhow::ensure!(
                     owner == revision,
@@ -55,9 +55,6 @@ impl GraphWriter {
         Ok(())
     }
 
-    /// Deletes the rows of `paths`: their files, the entities in them, and
-    /// every edge that starts or ends at one of those. Directories are left
-    /// alone: one can share a path with a file it replaced.
     pub fn delete_files(&self, ontology: &Ontology, paths: &[String]) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
@@ -115,8 +112,6 @@ impl GraphWriter {
         Ok(())
     }
 
-    /// Deletes every directory and the edges between directories; the edges
-    /// from a directory to a file go with the file.
     pub fn delete_directories(&self, ontology: &Ontology) -> Result<()> {
         let local = LocalTables::of(ontology)?;
         let directory = local
@@ -145,7 +140,6 @@ impl GraphWriter {
         Ok(duckdb_client::scalar_i64(&self.client.query_arrow(sql)?) as usize)
     }
 
-    /// Runs `write` in one transaction, so a failure leaves the graph as it was.
     pub fn in_transaction<T>(&self, write: impl FnOnce() -> Result<T>) -> Result<T> {
         self.client.execute("BEGIN TRANSACTION", &[])?;
         match write() {
@@ -160,6 +154,10 @@ impl GraphWriter {
         }
     }
 
+    pub fn has_complete_index(&self) -> Result<bool> {
+        Ok(schema::stored_meta(&self.client, "indexed_commit")?.is_some())
+    }
+
     pub fn complete(&self, commit: &str) -> Result<()> {
         self.client.execute(
             "INSERT OR REPLACE INTO _orbit_meta (key, value) VALUES ('indexed_commit', ?1)",
@@ -171,13 +169,11 @@ impl GraphWriter {
 
 const DIRECTORY: &str = "Directory";
 
-/// The local graph tables, as the ontology names them.
 struct LocalTables<'a> {
     edges: &'a str,
     entities: Vec<LocalEntity<'a>>,
 }
 
-/// A local entity's table, and the column that names the file a row is in.
 struct LocalEntity<'a> {
     name: &'a str,
     table: &'a str,

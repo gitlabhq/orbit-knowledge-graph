@@ -1,8 +1,3 @@
-# Swift rewrite rules.
-# Handles: import as a wildcard import, classes, structs, enums, extensions
-# (as __impl wrappers), protocols, properties with self.x typing, functions,
-# init, self./super. calls, control flow.
-
 config:
   stdlib: [
       { module: Swift, availability: implicit, precedence: runtime, symbols: [abs, assert, assertionFailure, debugPrint, dump, fatalError,
@@ -32,6 +27,8 @@ stages:
         replace: '(__source_file @$ROOT $$$C)'
       - match: '(control_transfer_statement (return) $$$V)'
         replace: '(__ssa_return $$$V)'
+      - match: '(tuple_expression value: $V !(","))'
+        replace: '$V'
       - match: '(user_type $T:type_identifier)'
         replace: '(type_identifier @$T)'
       - match: '(optional_type $T:type_identifier)'
@@ -75,6 +72,8 @@ stages:
         replace: '(sw_prop (__def (__defname @$N) (__property)) (__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V)) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
       - match: '(property_declaration (pattern bound_identifier: $N:simple_identifier) (type_annotation $T:type_identifier))'
         replace: '(sw_prop (__def (__defname @$N) (__property)) (__binding @$N (__declaration) (__ssa_typed @$T) (__rhs (__member (__object @$T $T)))) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T)))))'
+      - match: '(property_declaration (pattern bound_identifier: $N:simple_identifier) value: (as_expression expr: $V name: $T:type_identifier))'
+        replace: '(sw_prop (__def (__defname @$N) (__property)) (__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V)) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
       - match: '(property_declaration (pattern bound_identifier: $N:simple_identifier) value: $V:__call)'
         replace: '(sw_prop (__def (__defname @$N) (__property)) (__binding @$N (__declaration) (__rhs $V)) (__binding (__ivar @$N) (__rhs $V)))'
       - match: '(property_declaration (pattern bound_identifier: $N:simple_identifier) value: $V)'
@@ -85,10 +84,16 @@ stages:
         replace: '(__binding $T (__rhs $R))'
       - match: '(assignment target: (directly_assignable_expression $T:__ivar) result: $R)'
         replace: '(__binding $T (__rhs @$R $R))'
+      - match: '(assignment target: (directly_assignable_expression $T:simple_identifier) result: (as_expression expr: $R name: $Y:type_identifier))'
+        replace: '(__binding @$T (__ssa_typed @$Y) (__rhs $R))'
       - match: '(assignment target: (directly_assignable_expression $T:simple_identifier) result: $R:__call)'
         replace: '(__binding @$T (__rhs $R))'
       - match: '(assignment target: (directly_assignable_expression $T:simple_identifier) result: $R)'
         replace: '(__binding @$T (__rhs @$R $R))'
+      - match: '(nil_coalescing_expression value: $A if_nil: $B)'
+        replace: '(__ssa_branch (__ssa_arm $A) (__ssa_arm $B))'
+      - match: '(ternary_expression condition: $C if_true: $A if_false: $B)'
+        replace: '(__ssa_branch $C (__ssa_arm $A) (__ssa_arm $B))'
       - match: '(control_transfer_statement (throw_keyword) $$$V)'
         replace: '(__ssa_branch $$$V)'
       - match: '(if_statement $$$X)'

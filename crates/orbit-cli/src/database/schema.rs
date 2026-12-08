@@ -1,24 +1,27 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use duckdb_client::DuckDbClient;
+use duckdb_client::{DuckDbClient, OpenMode};
 use serde_json::json;
 
 use super::read_lock_database;
 
 const LOCAL_DDL_META_KEY: &str = "local_ddl";
 const CODE_INDEX_META_KEY: &str = "code_index_revision";
-const CODE_INDEX_REVISION: &str = "4";
+const CODE_INDEX_REVISION: &str = "5";
 
 pub fn graph_lacks_commit(db: &Path, commit_sha: &str) -> Result<bool> {
     let Some(_lock) = read_lock_database(db)? else {
         return Ok(true);
     };
-    let client = DuckDbClient::open_read_only(db)?;
-    if stored_meta(&client, CODE_INDEX_META_KEY)?.as_deref() != Some(CODE_INDEX_REVISION) {
+    lacks_commit(&DuckDbClient::open(OpenMode::ReadOnly(db))?, commit_sha)
+}
+
+pub fn lacks_commit(client: &DuckDbClient, commit_sha: &str) -> Result<bool> {
+    if stored_meta(client, CODE_INDEX_META_KEY)?.as_deref() != Some(CODE_INDEX_REVISION) {
         return Ok(true);
     }
-    Ok(stored_meta(&client, "indexed_commit")?.as_deref() != Some(commit_sha))
+    Ok(stored_meta(client, "indexed_commit")?.as_deref() != Some(commit_sha))
 }
 
 pub fn ensure_graph_schema(db_path: &Path, ddl: &str) -> Result<()> {
@@ -104,7 +107,7 @@ fn remove_db_files(db_path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    const LOCAL_DDL: &str = include_str!(concat!(env!("CONFIG_DIR"), "/graph_local.sql"));
+    const LOCAL_DDL: &str = include_str!(concat!(env!("ORBIT_CONFIG_DIR"), "/graph_local.sql"));
 
     #[test]
     fn remove_db_files_appends_wal_to_the_full_path() {

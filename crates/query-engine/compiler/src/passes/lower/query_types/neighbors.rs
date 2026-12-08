@@ -1,7 +1,3 @@
-//! Neighbors emits its own redaction columns directly (rather than relying on
-//! the result-contract pass's _orbit_* injection) since the center edge column differs
-//! per direction arm.
-
 use ontology::constants::*;
 
 use std::collections::HashMap;
@@ -39,7 +35,7 @@ pub(crate) fn emit(plan: &Plan<Neighbors>, input: &Input) -> Result<Emitted> {
             TARGET_KIND_COLUMN,
         ]
         .into_iter()
-        .map(|column| OrderExpr::asc(Expr::col("e", column)))
+        .map(|column| OrderExpr::asc(Expr::col(neighbor_edge_alias(), column)))
         .collect(),
     };
     Ok(Emitted {
@@ -84,9 +80,8 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
     let center_node_ids = cnp.node_ids.clone();
     let center_filters = cnp.filters.clone();
     let center_id_range = cnp.id_range.clone();
-    let edge_alias = "e";
-
-    let center_rows = "_ctr";
+    let edge_alias = neighbor_edge_alias();
+    let center_rows = center_rows_cte();
     let center_lookup = |edge: &str, edge_col: &str| Expr::InSelect {
         expr: Box::new(Expr::col(edge, edge_col)),
         query: Box::new(Query {
@@ -196,7 +191,6 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
         };
 
         let mut where_parts: Vec<Expr> = Vec::new();
-        // Denorm tags aren't in the per-arm projection, so they filter the union output alias.
         for (_, filter) in &center_filters {
             let Some(property) = filter.property else {
                 continue;
@@ -398,7 +392,6 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
                 where_clause: Some(deleted_false(center_rows)),
                 ..Default::default()
             }),
-            recursive: false,
             materialized: true,
         });
     }
@@ -505,7 +498,6 @@ fn build_fused_both_arm(
         query_data_model::DenormalizedDirection::Target,
     );
 
-    // (matched, is_outgoing, neighbor_id, neighbor_kind, center_id)
     let out_tuple = Expr::func(
         Function::Tuple,
         vec![

@@ -1,6 +1,6 @@
 ---
-source_checksum: 68dd734ecfa7b3dd
-distilled_at_sha: e2c2d99ca92022373f943f7b13d7697d7cffa9ce
+source_checksum: 0e9ee9550239deb4
+distilled_at_sha: cf64a3d8f7ef3e3137b983ecedac825dcf82a0b3
 ---
 <!-- Auto-generated from docs.gitlab.com by gitlab-ai-principles-distiller — do not edit manually -->
 
@@ -23,7 +23,8 @@ distilled_at_sha: e2c2d99ca92022373f943f7b13d7697d7cffa9ce
 ### REST API — History and Deprecations
 
 - Add history notes to describe new or updated API calls; include feature flag information in history when the API or attribute is behind a feature flag.
-- To deprecate an attribute: add a history note, add inline deprecation text to the attribute's table row (e.g. `[Deprecated](link) in GitLab 14.7. Use \`widget_id\` instead.`), and update the REST API deprecations page for wide announcement.
+- Add history for an individual attribute at the end of that attribute's table description (for example, `[Introduced](https://work-item-link) in GitLab 14.3.`); place other history items the same way.
+- To deprecate an attribute: add a history note, add inline history text to the attribute's table row (e.g. `[Deprecated](link) in GitLab 14.7. Use \`widget_id\` instead.`), and update the REST API deprecations page for wide announcement.
 
 ### REST API — Operation Titles and Descriptions
 
@@ -36,7 +37,8 @@ distilled_at_sha: e2c2d99ca92022373f943f7b13d7697d7cffa9ce
 - List path attributes first, then required attributes, then sort remaining attributes alphabetically in request attribute tables.
 - Place attribute names in backtick code blocks in all attribute tables.
 - Document tier and offering restrictions (e.g. `GitLab Self-Managed, Premium and Ultimate only.`) in the attribute description; combine tier and offering information when possible.
-- For conditionally required attributes, use the format `Required if \`attribute1\` is \`true\`.` in the description and set the Required column to `Conditional`.
+- For an attribute required by another attribute's value, use the format `Required if \`attribute1\` is \`true\`.` in the description and set the Required column to `Conditional`.
+- When at least one attribute from a group is required but no particular member is mandatory, set the Required column to `Conditional` and describe each alternative with `Required if none of \`attribute1\`, \`attribute2\`, or \`attribute3\` are provided.`
 
 ### REST API — Response Attributes
 
@@ -47,7 +49,7 @@ distilled_at_sha: e2c2d99ca92022373f943f7b13d7697d7cffa9ce
 ### REST API — cURL Examples
 
 - Always put `--request <METHOD>` first in cURL commands, including for `GET`.
-- Use long option names (`--header` instead of `-H`, `--url` instead of `-u`) in all cURL examples (linted by `scripts/lint-doc.sh`).
+- Use long option names (`--header` instead of `-H`) in all cURL examples (linted by `scripts/lint-doc.sh`).
 - Declare URLs with `--url` and wrap the URL in double quotes.
 - Use `https://gitlab.example.com/api/v4/` as the endpoint and `<your_access_token>` as the personal access token placeholder.
 - Use `--data-urlencode` for data containing special characters (Markdown, regex, quotes, ampersands); use `--data` for plain alphanumeric data.

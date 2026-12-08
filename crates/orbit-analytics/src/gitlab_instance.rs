@@ -4,7 +4,7 @@ use std::time::Duration;
 use gitlab_client::{GitlabClient, GitlabInstance, InstanceIdentity};
 use labkit_events::StructuredEvent;
 use orbit_log_fields::warn;
-use orbit_server_config::AnalyticsConfig;
+use orbit_server_config::{AnalyticsConfig, AnalyticsConsent};
 use parking_lot::RwLock;
 
 use crate::AnalyticsTracker;
@@ -70,7 +70,7 @@ impl GitlabInstanceWatch {
 
 pub struct ConsentGate {
     tracker: Arc<dyn AnalyticsTracker>,
-    enabled: Option<bool>,
+    consent: AnalyticsConsent,
     instance: GitlabInstanceWatch,
 }
 
@@ -82,7 +82,7 @@ impl ConsentGate {
     ) -> Self {
         Self {
             tracker,
-            enabled: config.enabled,
+            consent: config.consent,
             instance: instance.clone(),
         }
     }
@@ -90,11 +90,125 @@ impl ConsentGate {
 
 impl AnalyticsTracker for ConsentGate {
     fn track(&self, event: StructuredEvent) {
-        let allowed = self
-            .enabled
-            .unwrap_or_else(|| self.instance.product_usage_data_enabled());
+        let allowed = match self.consent {
+            AnalyticsConsent::Always => true,
+            AnalyticsConsent::Never => false,
+            AnalyticsConsent::FollowGitlab => self.instance.product_usage_data_enabled(),
+        };
         if allowed {
             self.tracker.track(event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gitlab_client::{InstanceIdentity, InstanceSettings};
+    use labkit_events::StructuredEvent;
+    use orbit_server_config::{DeploymentConfig, DeploymentEnvironment, DeploymentKind};
+    use parking_lot::Mutex;
+
+    use super::*;
+    use crate::ComposedAnalyticsTracker;
+
+    #[derive(Default)]
+    struct Recorder(Mutex<usize>);
+
+    impl AnalyticsTracker for Recorder {
+        fn track(&self, _event: StructuredEvent) {
+            *self.0.lock() += 1;
+        }
+    }
+
+    impl Recorder {
+        fn count(&self) -> usize {
+            *self.0.lock()
+        }
+    }
+
+    fn config(consent: AnalyticsConsent) -> AnalyticsConfig {
+        AnalyticsConfig {
+            consent,
+            collector_url: "https://collector.example".into(),
+            local_collector_url: "http://dip.example".into(),
+            deployment: DeploymentConfig {
+                kind: DeploymentKind::SelfManaged,
+                environment: DeploymentEnvironment::Production,
+            },
+        }
+    }
+
+    fn instance_with_product_usage_data(enabled: bool) -> GitlabInstanceWatch {
+        GitlabInstanceWatch::fixed(GitlabInstance {
+            identity: InstanceIdentity::default(),
+            settings: InstanceSettings {
+                product_usage_data_enabled: enabled,
+            },
+        })
+    }
+
+    fn event() -> StructuredEvent {
+        StructuredEvent::builder("gkg", "gkg_query_executed")
+            .build()
+            .unwrap()
+    }
+
+    fn send(consent: AnalyticsConsent, with_gitlab: bool, with_local: bool) -> (usize, usize) {
+        let gitlab = Arc::new(Recorder::default());
+        let local = Arc::new(Recorder::default());
+        let mut trackers: Vec<Arc<dyn AnalyticsTracker>> = Vec::new();
+        if with_gitlab {
+            trackers.push(Arc::new(ConsentGate::new(
+                gitlab.clone(),
+                &config(consent),
+                &GitlabInstanceWatch::default(),
+            )));
+        }
+        if with_local {
+            trackers.push(local.clone());
+        }
+        ComposedAnalyticsTracker::new(trackers).track(event());
+        (gitlab.count(), local.count())
+    }
+
+    fn sent_to_gitlab(consent: AnalyticsConsent, product_usage_data: bool) -> usize {
+        let gitlab = Arc::new(Recorder::default());
+        ConsentGate::new(
+            gitlab.clone(),
+            &config(consent),
+            &instance_with_product_usage_data(product_usage_data),
+        )
+        .track(event());
+        gitlab.count()
+    }
+
+    #[test]
+    fn local_gets_every_event_whatever_consent_says() {
+        assert_eq!(send(AnalyticsConsent::FollowGitlab, true, true), (0, 1));
+        assert_eq!(send(AnalyticsConsent::Never, true, true), (0, 1));
+        assert_eq!(send(AnalyticsConsent::Always, true, true), (1, 1));
+    }
+
+    #[test]
+    fn gitlab_collector_keeps_todays_rules_without_a_local_one() {
+        assert_eq!(send(AnalyticsConsent::FollowGitlab, true, false), (0, 0));
+        assert_eq!(send(AnalyticsConsent::Always, true, false), (1, 0));
+    }
+
+    #[test]
+    fn local_only() {
+        assert_eq!(send(AnalyticsConsent::Never, false, true), (0, 1));
+    }
+
+    #[test]
+    fn follow_gitlab_sends_only_while_product_usage_data_is_on() {
+        assert_eq!(sent_to_gitlab(AnalyticsConsent::FollowGitlab, true), 1);
+        assert_eq!(sent_to_gitlab(AnalyticsConsent::FollowGitlab, false), 0);
+    }
+
+    #[test]
+    fn always_and_never_ignore_the_product_usage_data_setting() {
+        assert_eq!(sent_to_gitlab(AnalyticsConsent::Always, false), 1);
+        assert_eq!(sent_to_gitlab(AnalyticsConsent::Never, true), 0);
     }
 }

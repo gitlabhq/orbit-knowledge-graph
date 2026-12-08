@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,8 +29,7 @@ const QUERY_CACHE_UNCACHEABLE_HANDLING: [(&str, &str); 2] = [
 /// `None` means "not specified at this layer" -- the merge logic in
 /// [`QuerySettings::resolve`] fills in from the default. The derived
 /// `Default` is therefore all-`None`: nothing specified, nothing emitted.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct QueryConfig {
     /// ClickHouse `max_execution_time` in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,9 +81,8 @@ pub struct QueryConfig {
 
     /// Compiler-derived ClickHouse settings. Set by the compiler's settings
     /// pass based on AST inspection (e.g. materialized CTEs). Invisible to
-    /// serde and the JSON schema — never loaded from YAML or user input.
+    /// serde, so never loaded from YAML or user input.
     #[serde(skip)]
-    #[schemars(skip)]
     pub compiler_derived: CompilerDerivedSettings,
 }
 
@@ -120,13 +117,7 @@ impl CompilerDerivedSettings {
             ));
         }
         if self.final_scan {
-            for setting in [
-                "optimize_move_to_prewhere_if_final",
-                "use_skip_indexes_if_final",
-                "use_skip_indexes_if_final_exact_mode",
-            ] {
-                out.push((setting.into(), "1".into()));
-            }
+            out.push(("optimize_move_to_prewhere_if_final".into(), "1".into()));
         }
         if let Some(max) = self.use_index_for_in_with_subqueries_max_values {
             out.push((
@@ -158,8 +149,6 @@ impl QueryConfig {
             max_ast_depth: overrides.max_ast_depth.or(self.max_ast_depth),
             use_query_cache: overrides.use_query_cache.or(self.use_query_cache),
             query_cache_ttl: overrides.query_cache_ttl.or(self.query_cache_ttl),
-            // compiler_derived is never merged from YAML overrides — it's
-            // set by the compiler after merge() runs.
             compiler_derived: self.compiler_derived.clone(),
         }
     }
@@ -219,16 +208,18 @@ impl QueryConfig {
 ///     max_execution_time: 30
 ///     use_query_cache: true
 ///     query_cache_ttl: 10
-///   aggregation:
-///     max_execution_time: 60
+///   overrides:
+///     aggregation:
+///       max_execution_time: 60
 /// ```
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuerySettings {
     pub default: QueryConfig,
 
     /// Per-query-type overrides. Keys must match `QueryType` variant names
     /// in snake_case. Validated at startup by the server.
-    #[serde(flatten)]
+    #[serde(default)]
     pub overrides: HashMap<String, QueryConfig>,
 }
 
@@ -384,11 +375,6 @@ mod tests {
                     "optimize_move_to_prewhere_if_final".to_string(),
                     "1".to_string()
                 ),
-                ("use_skip_indexes_if_final".to_string(), "1".to_string()),
-                (
-                    "use_skip_indexes_if_final_exact_mode".to_string(),
-                    "1".to_string()
-                ),
                 (
                     "use_index_for_in_with_subqueries_max_values".to_string(),
                     "100000".to_string()
@@ -439,8 +425,9 @@ default:
   max_execution_time: 30
   use_query_cache: false
   query_cache_ttl: 60
-aggregation:
-  max_execution_time: 120
+overrides:
+  aggregation:
+    max_execution_time: 120
 "#;
         let settings: QuerySettings = orbit_utils::yaml::from_str(yaml).unwrap();
         assert_eq!(settings.default.max_execution_time, Some(30));
@@ -450,6 +437,15 @@ aggregation:
             Some(120)
         );
         assert_eq!(settings.resolve("aggregation").query_cache_ttl, Some(60));
+    }
+
+    #[test]
+    fn a_query_type_outside_overrides_fails_to_load() {
+        let yaml = "default: {}\npath_finding:\n  max_memory_usage: 4294967296\n";
+
+        let error = orbit_utils::yaml::from_str::<QuerySettings>(yaml).unwrap_err();
+
+        assert!(error.to_string().contains("path_finding"), "{error}");
     }
 
     #[test]

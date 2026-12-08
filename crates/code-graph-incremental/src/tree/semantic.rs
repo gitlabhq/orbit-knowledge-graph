@@ -1,5 +1,7 @@
 use std::ops::ControlFlow;
 
+use itertools::Itertools;
+
 use super::{Cursor, Edge, EdgeKind, Node, Storage};
 use crate::canonical::Canonical as C;
 use crate::resolver::CLASS_LIKE;
@@ -68,7 +70,9 @@ impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
             .filter(move |node| node.is(kind) && node.sym_opt().is_some())
     }
     pub fn last_named(self) -> Option<Self> {
-        self.children().filter(|node| node.named()).last()
+        self.children()
+            .filter(|node| node.named() && !node.is(C::SideEffect))
+            .last()
     }
     pub fn calls(self) -> impl Iterator<Item = Self> + 'a {
         self.descendants().filter(|node| node.is(C::Call))
@@ -154,10 +158,28 @@ impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
     pub fn typed(self) -> Option<Self> {
         self.child(C::SsaTyped).or_else(|| {
             let rhs = self.child(C::Rhs)?;
-            rhs.value_child(C::Call)
+            rhs.rhs_call()
                 .and_then(|call| call.child(C::Callee))
                 .or_else(|| rhs.value_child(C::Member))
         })
+    }
+    pub fn stored_param(self) -> Option<Self> {
+        let name = self.bare_rhs()?.sym_opt()?;
+        let def = self.ancestors().find(|up| up.is(C::Def))?;
+        let param = def
+            .descendants()
+            .filter(|n| n.is(C::Binding) && !n.has(C::Ivar) && n.sym() == name)
+            .exactly_one()
+            .ok()?;
+        let of_def = param.parent().is_some_and(|up| up.index() == def.index());
+        (of_def && param.has(C::SsaTyped)).then_some(param)
+    }
+    pub fn rhs_call(self) -> Option<Self> {
+        let tail = self.tail_expr();
+        if tail.index() == self.index() {
+            return self.value_child(C::Call);
+        }
+        tail.is(C::Call).then_some(tail)
     }
     pub fn enclosing_def(self, kinds: &'a [C]) -> Option<Self> {
         self.enclosing(move |node| {

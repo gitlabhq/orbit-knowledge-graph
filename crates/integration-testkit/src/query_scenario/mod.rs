@@ -1,79 +1,75 @@
-//! YAML-driven query pipeline scenarios. Parallels `scenario/` for indexer
-//! tests but exercises the full query path: compile, execute, redact,
-//! hydrate, paginate, format, assert.
-
+pub mod coverage;
+mod datasets;
 mod duckdb;
+mod engine;
 mod format;
+mod output_format;
 mod pagination;
 #[cfg(test)]
 mod regression;
 mod response;
+mod stages;
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-use format::ExpectedIndex;
+use datasets::{Database, Datasets};
 use futures::FutureExt;
-use pagination::{PageCollection, assert_page_bounds, page_query, unpaginated};
-use query_engine::compiler::passes::codegen::clickhouse::cte_statements;
-use query_engine::compiler::{
-    AccessLevel, AuthorizedPath, CompiledQueryContext, Frontend, Input, ParameterizedQuery,
-    ResultContext, SecurityContext,
-};
-use query_engine::formatters::{GqlFormatter, GraphFormatter, ResultFormatter};
-use query_engine::pipeline::{
-    NoOpObserver, PipelineError, PipelineStage, QueryPipelineContext, TypeMap,
-};
+use query_engine::compiler::{AccessLevel, AuthorizedPath, Frontend, Input, SecurityContext};
+use query_engine::pipeline::{NoOpObserver, PipelineError, QueryPipelineContext, TypeMap};
 use query_engine::shared::content::ColumnResolverRegistry;
-use query_engine::shared::{CompilationStage, PipelineOutput, RedactionOutput};
+use query_engine::shared::{PipelineOutput, RemoteStages, run_remote};
 use response::{
     assert_compilation, assert_output, assert_pagination, assert_repeated_response, repeat_count,
     validate_response,
 };
+use stages::MockAuthorizationStage;
 
 use crate::context::TestContext;
 use crate::mock_redaction::MockRedactionService;
-use crate::scenario::{self, Seed};
-use crate::visitor::{NodeExt, Requirement, ResponseView};
-use crate::{
-    SeededColumnResolver, collect_subtest_results, derive_clickhouse_data_model, load_ontology,
-};
+use crate::scenario::{self, Backend, Seed};
+use crate::visitor::{NodeExt, ResponseView};
+use crate::{SeededColumnResolver, derive_clickhouse_data_model, load_ontology};
 
 pub use duckdb::run_duckdb_dir;
+pub(crate) use format::rejection_reason;
 pub use format::{
     PathEdgeExpect, PresetOr, QueryExpect, QueryScenario, QueryStep, RedactionConfig,
     ScenarioConfig, SecurityOverride,
 };
+pub(crate) use response::shown_private_detail;
 
-use orbit_server::pipeline::{HydrationStage, RoutingOutput, RoutingStage};
-use orbit_server::redaction::QueryResult;
+use orbit_server::pipeline::{ClickHouseExecutor, HydrationStage, RedactionStage};
 
-/// Parse all YAML scenario files under `root` without executing them.
-/// Catches syntax errors and serde mismatches in `cargo nextest --lib`
-/// before the integration stage spins up Docker.
 pub fn validate_parse(root: &str) {
     let root = Path::new(root);
     let mut files = Vec::new();
     scenario::discover(root, &mut files);
     assert!(!files.is_empty(), "no files found under {}", root.display());
     for file in &files {
-        scenario::read_cases::<QueryScenario>(file);
+        for (name, scenario) in read_scenarios(root, file) {
+            scenario.into_steps(&name);
+        }
     }
 }
 
 fn read_scenarios(root: &Path, file: &Path) -> Vec<(String, QueryScenario)> {
     let name = scenario::scenario_name(root, file);
-    scenario::read_cases(file)
+    scenario::read_cases::<serde_json::Value>(file)
         .into_iter()
         .map(|(case, scenario)| {
             let name = case.map_or_else(|| name.clone(), |case| format!("{name}/{case}"));
+            let mut generated = scenario::generate::expand(scenario, &["rows"])
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let scenario = serde_json::from_value(generated.remove(0))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
             (name, scenario)
         })
         .collect()
 }
 
-/// Load a named seed preset from `presets/seed.yaml` and apply it.
 pub async fn load_yaml_seed(ctx: &TestContext, presets_dir: &str, name: &str) {
     let seed = seed_preset(Path::new(presets_dir), name);
     let columns = crate::scenario::seed::fetch_table_columns(ctx).await;
@@ -90,114 +86,24 @@ fn seed_preset(presets_dir: &Path, name: &str) -> Seed {
         .unwrap_or_else(|| panic!("unknown seed preset '{name}'"))
 }
 
-pub async fn run_query(
-    ctx: &TestContext,
-    frontend: Frontend,
-    query: &str,
-    security: &SecurityContext,
-    redaction: &MockRedactionService,
-) -> ResponseView {
-    let ontology = load_ontology();
-    let data_model = derive_clickhouse_data_model(&ontology);
-    let compiled = compile_like_server(query, frontend, (&data_model, &ontology), security)
-        .await
-        .expect("query should compile");
-    let output = execute_output(
-        ctx,
-        frontend,
-        &compiled,
-        (&data_model, &ontology),
-        security,
-        redaction,
-    )
-    .await;
-    assert_pagination(&output, "run_query");
-    let response = validate_response(&compiled.input, GraphFormatter.format(&output), "run_query");
-    ResponseView::for_query(&compiled.input, response)
-}
-
 pub async fn run_dir(ctx: &TestContext, root: &str, presets: &str) {
-    let root = Path::new(root);
-    let presets: Arc<Path> = Arc::from(Path::new(presets));
-    let mut files = Vec::new();
-    scenario::discover(root, &mut files);
-    files.sort();
-    let mut scenarios: Vec<_> = files
+    let plans = engine::plans::<ClickhouseEngine>(Path::new(root));
+    let databases: HashMap<String, Database> = plans
         .iter()
-        .flat_map(|file| read_scenarios(root, file))
+        .map(|(name, config, steps)| (name.clone(), Database::for_scenario(config, steps, name)))
         .collect();
-    assert!(
-        !scenarios.is_empty(),
-        "no query scenario files found under {}",
-        root.display()
-    );
-
-    if let Ok(filter) = std::env::var("SCENARIO_FILTER") {
-        let filter = filter.trim();
-        if !filter.is_empty() {
-            scenarios.retain(|(name, _)| name.contains(filter));
-            assert!(
-                !scenarios.is_empty(),
-                "SCENARIO_FILTER='{filter}' matched no query scenarios under {}",
-                root.display()
-            );
-        }
-    }
-
-    scenario::assert_distinct_database_names(scenarios.iter().map(|(name, _)| name.clone()));
-
-    let concurrency: usize = std::env::var("SUBTEST_CONCURRENCY")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(8);
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
-    let ctx = Arc::new(ctx.clone());
-
-    let mut handles = Vec::new();
-    for (name, scenario) in scenarios {
-        let semaphore = Arc::clone(&semaphore);
-        let ctx = Arc::clone(&ctx);
-        let presets = Arc::clone(&presets);
-        let task_name = name.clone();
-        let handle = tokio::task::spawn(async move {
-            let _permit = semaphore.acquire_owned().await.unwrap();
-            let started = std::time::Instant::now();
-            eprintln!("--- {task_name}");
-            run_scenario(&ctx, scenario, &task_name, &presets).await;
-            eprintln!("    {task_name} {:.2?}", started.elapsed());
-        });
-        handles.push((name, handle));
-    }
-
-    collect_subtest_results(handles).await;
+    let env = ClickhouseEnv {
+        ctx: ctx.clone(),
+        datasets: Datasets::new(databases.values()),
+        databases,
+    };
+    engine::run_all::<ClickhouseEngine>(plans, Arc::new(env), Path::new(presets)).await;
 }
 
-async fn run_scenario(ctx: &TestContext, scenario: QueryScenario, name: &str, presets: &Path) {
-    let (config, steps) = scenario.into_steps();
-    let database = (!config.extra_seed.is_empty()
-        || config.ontology_overlay.is_some()
-        || steps.iter().any(|step| !step.seed.is_empty()))
-    .then(|| scenario::database_name(name));
-    let outcome = AssertUnwindSafe(run_case(
-        ctx,
-        &config,
-        &steps,
-        name,
-        presets,
-        database.as_deref(),
-    ))
-    .catch_unwind()
-    .await;
-    let cleanup = if let Some(database) = database {
-        AssertUnwindSafe(ctx.drop_fork(&database))
-            .catch_unwind()
-            .await
-    } else {
-        Ok(())
-    };
-    if let Err(failure) = outcome.and(cleanup) {
-        resume_unwind(failure);
-    }
+struct ClickhouseEnv {
+    ctx: TestContext,
+    datasets: Datasets,
+    databases: HashMap<String, Database>,
 }
 
 async fn run_case(
@@ -206,61 +112,7 @@ async fn run_case(
     steps: &[QueryStep],
     name: &str,
     presets: &Path,
-    database: Option<&str>,
 ) {
-    let ctx = if let Some(database) = database {
-        let forked = ctx.fork(database).await;
-        if let Some(overlay) = &cfg.ontology_overlay {
-            let ontology = crate::load_ontology_overlay(overlay);
-            let schema = orbit_migrations::schema::GraphSchema::from_ontology(&ontology).unwrap();
-            let credentials = orbit_migrations::schema::DictionaryCredentials {
-                database: forked.config.database.clone(),
-                user: forked.config.username.clone(),
-                password: forked.config.password.clone(),
-            };
-            orbit_migrations::execute::create_all_versioned_tables(
-                &forked.create_client(),
-                &schema,
-                &credentials,
-                &crate::TABLE_PREFIX,
-            )
-            .await
-            .unwrap();
-        }
-        let columns = crate::scenario::seed::fetch_table_columns(&forked).await;
-        let mut settings = Default::default();
-        if cfg.unmerged_seed {
-            for table in cfg.extra_seed.keys() {
-                let table = crate::scenario::seed::prefix_graph_table(table);
-                assert!(
-                    columns.contains_key(&table),
-                    "{name}: unknown table '{table}'"
-                );
-                forked.execute(&format!("SYSTEM STOP MERGES {table}")).await;
-            }
-            settings = std::collections::BTreeMap::from([(
-                "optimize_on_insert".to_string(),
-                serde_json::json!(0),
-            )]);
-        }
-        if cfg.unmerged_seed {
-            for (table, rows) in &cfg.extra_seed {
-                for row in rows {
-                    let seed = Seed::from([(table.clone(), vec![row.clone()])]);
-                    crate::scenario::seed::apply_seed(&forked, &seed, &settings, &columns, name)
-                        .await;
-                }
-            }
-        } else {
-            crate::scenario::seed::apply_seed(&forked, &cfg.extra_seed, &settings, &columns, name)
-                .await;
-            forked.optimize_if_needed().await;
-        }
-        forked
-    } else {
-        ctx.clone()
-    };
-
     let security_override = resolve_preset("security", &cfg.security, presets, name);
     let redaction_with_default = cfg
         .redaction
@@ -278,37 +130,108 @@ async fn run_case(
                 crate::load_ontology_overlay(name).with_schema_version_prefix(&crate::TABLE_PREFIX),
             )
         });
-    let data_model = derive_clickhouse_data_model(&ontology);
+    let engine = ClickhouseEngine {
+        ctx,
+        data_model: derive_clickhouse_data_model(&ontology),
+        ontology,
+        security,
+        redaction,
+    };
+    engine::run_steps(&engine, steps, name).await;
+}
 
-    for (index, step) in steps.iter().enumerate() {
-        if !step.seed.is_empty() {
-            let columns = crate::scenario::seed::fetch_table_columns(&ctx).await;
-            crate::scenario::seed::apply_seed(
-                &ctx,
-                &step.seed,
-                &Default::default(),
-                &columns,
-                name,
-            )
-            .await;
-            ctx.optimize_if_needed().await;
+struct ClickhouseEngine<'a> {
+    ctx: &'a TestContext,
+    data_model: Arc<query_data_model::ClickHouseDataModel>,
+    ontology: Arc<ontology::Ontology>,
+    security: SecurityContext,
+    redaction: MockRedactionService,
+}
+
+impl engine::Engine for ClickhouseEngine<'_> {
+    const BACKEND: Backend = Backend::ClickHouse;
+
+    type Env = ClickhouseEnv;
+
+    async fn run_scenario(
+        env: &ClickhouseEnv,
+        (name, config, steps): engine::Plan,
+        presets: &Path,
+    ) {
+        let (ctx, datasets) = (&env.ctx, &env.datasets);
+        let database = &env.databases[&name];
+        let outcome = AssertUnwindSafe(async {
+            let ctx = match database {
+                Database::Base => ctx.clone(),
+                Database::Shared(dataset) => {
+                    datasets
+                        .acquire(
+                            dataset,
+                            datasets::prepare(ctx, &config, dataset, presets, &name),
+                        )
+                        .await
+                }
+                Database::Private(fork) => {
+                    datasets::prepare(ctx, &config, fork, presets, &name).await
+                }
+            };
+            run_case(&ctx, &config, &steps, &name, presets).await;
+        })
+        .catch_unwind()
+        .await;
+        let cleanup = match database {
+            Database::Base => Ok(()),
+            Database::Shared(dataset) => {
+                AssertUnwindSafe(datasets.release(ctx, dataset))
+                    .catch_unwind()
+                    .await
+            }
+            Database::Private(fork) => AssertUnwindSafe(ctx.drop_fork(fork)).catch_unwind().await,
+        };
+        if let Err(failure) = outcome.and(cleanup) {
+            resume_unwind(failure);
         }
-        let name = &step_label(name, index, steps.len());
-        for (frontend_key, query_str) in &step.query {
-            let frontend = frontend_key
-                .parse::<Frontend>()
-                .unwrap_or_else(|_| panic!("{name}: unknown query language '{frontend_key}'"));
-            run_frontend(
-                (&ctx, &data_model, &ontology),
-                (frontend, frontend_key),
-                query_str,
-                &security,
-                &redaction,
-                &step.expect,
-                name,
-            )
+    }
+
+    async fn seed(&self, seed: &Seed, name: &str) {
+        let columns = crate::scenario::seed::fetch_table_columns(self.ctx).await;
+        crate::scenario::seed::apply_seed(self.ctx, seed, &Default::default(), &columns, name)
             .await;
-        }
+        self.ctx.optimize_if_needed().await;
+    }
+
+    async fn run(&self, query: &str, frontend: Frontend) -> Result<PipelineOutput, PipelineError> {
+        let mut server_extensions = TypeMap::default();
+        server_extensions.insert(Arc::new(self.ctx.create_client()));
+        server_extensions.insert(Arc::clone(&self.data_model));
+        let mut resolvers = ColumnResolverRegistry::new();
+        resolvers.register(
+            "gitaly",
+            Arc::new(SeededColumnResolver::from_seed_file()) as _,
+        );
+        server_extensions.insert(resolvers);
+        let mut ctx = QueryPipelineContext {
+            frontend,
+            query_json: query.to_owned(),
+            compiled: None,
+            ontology: Arc::clone(&self.ontology),
+            security_context: Some(self.security.clone()),
+            server_extensions,
+            phases: TypeMap::default(),
+        };
+        run_remote(
+            &mut ctx,
+            &mut NoOpObserver,
+            RemoteStages {
+                executor: ClickHouseExecutor {
+                    migration_version: 0,
+                },
+                authorization: &MockAuthorizationStage(&self.redaction),
+                redaction: &RedactionStage,
+                hydration: &HydrationStage,
+            },
+        )
+        .await
     }
 }
 
@@ -320,398 +243,13 @@ pub(super) fn step_label(name: &str, index: usize, steps: usize) -> String {
     }
 }
 
-async fn run_frontend(
-    (ctx, data_model, ontology): (
-        &TestContext,
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    (frontend, frontend_key): (Frontend, &str),
-    query: &str,
-    security: &SecurityContext,
-    redaction: &MockRedactionService,
-    expect: &QueryExpect,
-    name: &str,
-) {
-    let label = &format!("{name} [{frontend_key}]");
-    expect.validate_pages_exclusive(label);
-
-    let compiled = compile_like_server(query, frontend, (data_model, ontology), security).await;
-    let Some(compiled) = assert_compilation(compiled, expect, frontend_key, label) else {
-        return;
-    };
-
-    if expect.compile_only {
-        return;
-    }
-
-    if !expect.indexes_used.is_empty() {
-        assert_indexes_used(ctx, &compiled, &expect.indexes_used, label).await;
-    }
-
-    if !expect.pages.is_empty() {
-        run_pages(
-            ctx,
-            frontend,
-            query,
-            (data_model, ontology),
-            security,
-            redaction,
-            expect,
-            label,
-        )
-        .await;
-        return;
-    }
-
-    let output = execute_output(
-        ctx,
-        frontend,
-        &compiled,
-        (data_model, ontology),
-        security,
-        redaction,
-    )
-    .await;
-    let baseline = assert_output(&output, frontend, expect, label);
-    let count = repeat_count(expect, label);
-    for run in 2..=count {
-        let compiled = compile_like_server(query, frontend, (data_model, ontology), security).await;
-        let compiled = assert_compilation(compiled, expect, frontend_key, label)
-            .expect("repeated query should compile");
-        if !expect.indexes_used.is_empty() {
-            assert_indexes_used(ctx, &compiled, &expect.indexes_used, label).await;
-        }
-        let output = execute_output(
-            ctx,
-            frontend,
-            &compiled,
-            (data_model, ontology),
-            security,
-            redaction,
-        )
-        .await;
-        let rerun = assert_output(&output, frontend, expect, label);
-        assert_repeated_response(&baseline, &rerun, run, label);
-    }
-}
-
-async fn assert_indexes_used(
-    ctx: &TestContext,
-    compiled: &CompiledQueryContext,
-    expected: &[ExpectedIndex],
-    label: &str,
-) {
-    let query = &compiled.base;
-    let plan = ctx.explain_plan(query).await;
-    let ctes = cte_statements(&compiled.ast).expect("CTE statements render");
-    for ExpectedIndex { table, index } in expected {
-        let mut cte_plans = Vec::new();
-        let mut scans = Vec::new();
-        read_from_merge_tree(&plan, table, &mut scans);
-        if !scans.iter().any(|scan| skip_index(scan, index).is_some()) {
-            for (_, sql, params) in &ctes {
-                let statement = ParameterizedQuery {
-                    sql: sql.clone(),
-                    params: params.clone(),
-                    result_context: query.result_context.clone(),
-                    query_config: query.query_config.clone(),
-                    dialect: query.dialect,
-                };
-                cte_plans.push(ctx.explain_plan(&statement).await);
-            }
-            for cte_plan in &cte_plans {
-                read_from_merge_tree(cte_plan, table, &mut scans);
-            }
-        }
-        assert!(
-            !scans.is_empty(),
-            "{label}: no ReadFromMergeTree step for table {table}"
-        );
-        assert!(
-            scans.iter().any(|scan| skip_index(scan, index).is_some()),
-            "{label}: skip index {index} not applied on any {table} scan"
-        );
-        assert!(
-            scans.iter().any(|scan| index_pruned(scan, index)),
-            "{label}: skip index {index} did not prune granules on any {table} scan"
-        );
-    }
-}
-
-fn index_pruned(value: &serde_json::Value, index: &str) -> bool {
-    let pruned = |entry: &serde_json::Value| {
-        let initial = entry["Initial Granules"].as_u64().unwrap_or(0);
-        let selected = entry["Selected Granules"].as_u64().unwrap_or(initial);
-        selected < initial
-    };
-    skip_index(value, index).is_some()
-        && [index, "<Combined skip indexes>"]
-            .iter()
-            .any(|name| skip_index(value, name).is_some_and(pruned))
-}
-
-fn unversioned_table(description: &str) -> &str {
-    let table = description.rsplit('.').next().unwrap_or(description);
-    match table
-        .strip_prefix('v')
-        .and_then(|rest| rest.split_once('_'))
-    {
-        Some((version, unversioned)) if version.chars().all(|c| c.is_ascii_digit()) => unversioned,
-        _ => table,
-    }
-}
-
-fn read_from_merge_tree<'a>(
-    value: &'a serde_json::Value,
-    table: &str,
-    scans: &mut Vec<&'a serde_json::Value>,
-) {
-    match value {
-        serde_json::Value::Object(map) => {
-            let is_scan = map.get("Node Type").and_then(serde_json::Value::as_str)
-                == Some("ReadFromMergeTree");
-            let scans_table = map
-                .get("Description")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|description| unversioned_table(description) == table);
-            if is_scan && scans_table {
-                scans.push(value);
-            }
-            map.values()
-                .for_each(|child| read_from_merge_tree(child, table, scans));
-        }
-        serde_json::Value::Array(items) => items
-            .iter()
-            .for_each(|child| read_from_merge_tree(child, table, scans)),
-        _ => {}
-    }
-}
-
-fn skip_index<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
-    match value {
-        serde_json::Value::Object(map) => {
-            if map.get("Type").and_then(serde_json::Value::as_str) == Some("Skip")
-                && map.get("Name").and_then(serde_json::Value::as_str) == Some(name)
-            {
-                return Some(value);
-            }
-            map.values().find_map(|v| skip_index(v, name))
-        }
-        serde_json::Value::Array(items) => items.iter().find_map(|v| skip_index(v, name)),
-        _ => None,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_pages(
-    ctx: &TestContext,
-    frontend: Frontend,
-    base_query: &str,
-    (data_model, ontology): (
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    security: &SecurityContext,
-    redaction: &MockRedactionService,
-    expect: &QueryExpect,
-    label: &str,
-) {
-    let mut collected = PageCollection::default();
-
-    for (i, page_expect) in expect.pages.iter().enumerate() {
-        let page_label = format!("{label} page {}", i + 1);
-        let query_str = page_query(frontend, base_query, i);
-
-        let compiled = compile_like_server(&query_str, frontend, (data_model, ontology), security)
-            .await
-            .unwrap_or_else(|e| panic!("{page_label}: compile failed: {e}"));
-
-        let output = execute_output(
-            ctx,
-            frontend,
-            &compiled,
-            (data_model, ontology),
-            security,
-            redaction,
-        )
-        .await;
-        let response = assert_output(&output, frontend, page_expect, &page_label);
-        let response = serde_json::from_value(response).expect("response should deserialize");
-        collected.push(&response);
-        assert_page_bounds(&response, i, expect.pages.len(), &page_label);
-    }
-
-    if let Some(all_pages) = &expect.all_pages {
-        collected.assert_expect(all_pages, label);
-        if all_pages.matches_unpaginated {
-            let query = unpaginated(frontend, base_query);
-            let compiled = compile_like_server(&query, frontend, (data_model, ontology), security)
-                .await
-                .unwrap_or_else(|error| panic!("{label}: unpaginated compile failed: {error}"));
-            let output = execute_output(
-                ctx,
-                frontend,
-                &compiled,
-                (data_model, ontology),
-                security,
-                redaction,
-            )
-            .await;
-            assert_pagination(&output, label);
-            let response =
-                validate_response(&compiled.input, GraphFormatter.format(&output), label);
-            collected.assert_matches(&response, label);
-        }
-    }
-}
-
-async fn compile_like_server(
-    query: &str,
-    frontend: Frontend,
-    (data_model, ontology): (
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    security: &SecurityContext,
-) -> Result<Arc<CompiledQueryContext>, PipelineError> {
-    let mut server_extensions = TypeMap::default();
-    server_extensions.insert(Arc::clone(data_model));
-    let mut pipeline_ctx = QueryPipelineContext {
-        frontend,
-        query_json: query.to_owned(),
-        compiled: None,
-        ontology: Arc::clone(ontology),
-        security_context: Some(security.clone()),
-        server_extensions,
-        phases: TypeMap::default(),
-    };
-    let mut obs = NoOpObserver;
-    if let RoutingOutput::Schema(_) = RoutingStage.execute(&mut pipeline_ctx, &mut obs).await? {
-        return Err(PipelineError::custom("schema calls are not graph queries"));
-    }
-    CompilationStage
-        .execute(&mut pipeline_ctx, &mut obs)
-        .await?;
-    pipeline_ctx
-        .compiled
-        .ok_or_else(|| PipelineError::custom("CompilationStage produced no query"))
-}
-
-async fn execute_output(
-    ctx: &TestContext,
-    frontend: Frontend,
-    compiled: &Arc<CompiledQueryContext>,
-    (data_model, ontology): (
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    security: &SecurityContext,
-    redaction: &MockRedactionService,
-) -> PipelineOutput {
-    let batches = ctx.query_parameterized(&compiled.base).await;
-    let mut result = QueryResult::from_batches(&batches, &compiled.base.result_context).unwrap();
-
-    let checks = result.resource_checks();
-    let authorizations = redaction.check(&checks);
-    let redacted_count = result.apply_authorizations(&authorizations);
-
-    let resolver = Arc::new(SeededColumnResolver::from_seed_file());
-    let mut resolver_registry = ColumnResolverRegistry::new();
-    resolver_registry.register("gitaly", resolver as _);
-
-    let client = Arc::new(ctx.create_client());
-    let mut server_extensions = TypeMap::default();
-    server_extensions.insert(client);
-    server_extensions.insert(Arc::clone(data_model));
-    server_extensions.insert(resolver_registry);
-
-    let mut pipeline_ctx = QueryPipelineContext {
-        frontend,
-        query_json: String::new(),
-        compiled: Some(Arc::clone(compiled)),
-        ontology: Arc::clone(ontology),
-        security_context: Some(security.clone()),
-        server_extensions,
-        phases: TypeMap::default(),
-    };
-    pipeline_ctx.phases.insert(RedactionOutput {
-        query_result: result,
-        redacted_count,
-    });
-    let mut obs = NoOpObserver;
-
-    let hydration_output = HydrationStage
-        .execute(&mut pipeline_ctx, &mut obs)
-        .await
-        .expect("hydration should succeed");
-
-    pipeline_output(
-        compiled,
-        hydration_output.query_result,
-        hydration_output.redacted_count,
-        hydration_output.result_context,
-        compiled.base.sql.clone(),
-    )
-}
-
-fn pipeline_output(
-    compiled: &Arc<CompiledQueryContext>,
-    mut query_result: QueryResult,
-    redacted_count: usize,
-    result_context: ResultContext,
-    sql: String,
-) -> PipelineOutput {
-    let pagination = Some(query_engine::shared::paginate(
-        &mut query_result,
-        &compiled.input,
-    ));
-    PipelineOutput {
-        row_count: query_result.authorized_count(),
-        redacted_count,
-        query_type: compiled.query_type.to_string(),
-        raw_query_strings: vec![sql],
-        compiled: Arc::clone(compiled),
-        query_result,
-        result_context,
-        execution_log: vec![],
-        pagination,
-    }
-}
-
 fn assert_response(input: &Input, response: serde_json::Value, expect: &QueryExpect, label: &str) {
     expect.validate_response_type(input.query_type, label);
     let response = validate_response(input, response, label);
     apply_expect(&ResponseView::for_query(input, response), expect, label);
 }
 
-fn assert_gql_table(output: &PipelineOutput, expect: &QueryExpect, label: &str) {
-    if expect.gql_columns.is_empty() && expect.gql_column_names.is_empty() {
-        return;
-    }
-    let (header, rows) = GqlFormatter.table(output);
-    if !expect.gql_column_names.is_empty() {
-        assert_eq!(
-            header, expect.gql_column_names,
-            "{label}: gql column names mismatch"
-        );
-    }
-    for (name, values) in &expect.gql_columns {
-        let index = header
-            .iter()
-            .position(|column| column == name)
-            .unwrap_or_else(|| panic!("{label}: gql table has no column {name}: {header:?}"));
-        let actual: Vec<&str> = rows.iter().map(|row| row[index].as_str()).collect();
-        assert_eq!(actual, *values, "{label}: gql column {name} mismatch");
-    }
-}
-
 fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
-    for req_name in &expect.skip_requirements {
-        if let Some(req) = parse_requirement(req_name) {
-            view.skip_requirement(req);
-        }
-    }
     if let Some(n) = expect.node_count {
         view.assert_node_count(n);
     }
@@ -746,6 +284,27 @@ fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
                     continue;
                 }
                 assert_property(found, prop, expected, entity, id, label);
+            }
+        }
+        let row_ids: std::collections::HashSet<i64> = ne
+            .rows
+            .iter()
+            .filter_map(|row| row["id"].as_i64())
+            .collect();
+        let rows_cover_every_node = view
+            .nodes_of_type(entity)
+            .iter()
+            .all(|node| row_ids.contains(&node.id));
+        if let Some(first) = ne.rows.first().filter(|_| rows_cover_every_node) {
+            for field in first.keys().filter(|field| {
+                *field != "id" && ne.rows.iter().all(|row| row.contains_key(*field))
+            }) {
+                view.assert_filter(entity, field, |node| {
+                    ne.rows.iter().any(|row| {
+                        row["id"].as_i64() == Some(node.id)
+                            && property_matches(node, field, &row[field.as_str()], label)
+                    })
+                });
             }
         }
         for prop in &ne.prop_present {
@@ -879,6 +438,30 @@ fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
     if expect.empty_aggregation {
         view.assert_empty_aggregation();
     }
+    if let Some(columns) = &expect.aggregation_columns {
+        assert_eq!(
+            view.response.columns.as_deref().unwrap_or_default(),
+            columns.as_slice(),
+            "{label}: aggregation columns mismatch"
+        );
+    }
+    for field in &expect.edge_prop_absent {
+        assert!(
+            ["path_id", "step"].contains(&field.as_str()),
+            "{label}: edge_prop_absent takes path_id or step, got {field}"
+        );
+        for edge in view.edges() {
+            let present = match field.as_str() {
+                "path_id" => edge.path_id.is_some(),
+                _ => edge.step.is_some(),
+            };
+            assert!(
+                !present,
+                "{label}: {} edge {} {} -> {} {} has {field}",
+                edge.edge_type, edge.from, edge.from_id, edge.to, edge.to_id
+            );
+        }
+    }
     for (name, node_dot_prop) in &expect.group_columns {
         let (node, property) = node_dot_prop.split_once('.').unwrap_or_else(|| {
             panic!("{label}: group_columns value must be 'node.property', got '{node_dot_prop}'")
@@ -929,8 +512,6 @@ fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
             expect.path_edges.len(),
             pids.len()
         );
-        // Sort both actual paths and expected paths by destination ID
-        // so the zip is deterministic regardless of path_ids() ordering.
         let mut actual_paths: Vec<_> = pids
             .iter()
             .map(|&pid| {
@@ -1004,20 +585,7 @@ fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
     if let Some(n) = expect.row_count {
         view.assert_row_count(n);
     }
-    for (i, row) in expect.row_values.iter().enumerate() {
-        for (col, expected) in row {
-            match expected {
-                serde_json::Value::Number(n) if n.is_i64() => {
-                    view.assert_row_value_i64(i, col, n.as_i64().unwrap());
-                }
-                serde_json::Value::String(s) => {
-                    view.assert_row_value_str(i, col, s);
-                }
-                serde_json::Value::Null => view.assert_row_value_null(i, col),
-                _ => panic!("{label}: unsupported row_values type for {col}"),
-            }
-        }
-    }
+    view.assert_row_values(&expect.row_values);
     if let Some(expected) = expect.has_more {
         let pagination = view.response.pagination.as_ref();
         assert!(
@@ -1063,6 +631,9 @@ fn eval_filter_predicate(
             "in" => n
                 .prop(field)
                 .is_some_and(|actual| value.as_array().unwrap().contains(actual)),
+            "max_chars" => n.prop_str(field).is_some_and(|text| {
+                text.chars().count() <= value.as_u64().expect("max_chars takes a count") as usize
+            }),
             "is_null" if value == &serde_json::Value::Bool(true) => {
                 n.properties.get(field) == Some(&serde_json::Value::Null)
             }
@@ -1098,38 +669,43 @@ fn try_expand_repeat(obj: &serde_json::Map<String, serde_json::Value>) -> Option
     let pattern = obj.get("repeat")?.as_str()?;
     let count = obj.get("count")?.as_u64()? as usize;
     let suffix = obj.get("suffix").and_then(|v| v.as_str()).unwrap_or("");
-    Some(format!("{}{suffix}", pattern.repeat(count)))
+    Some(scenario::repeat_text(pattern, count, suffix))
 }
 
 fn assert_property(
-    node: &dyn NodeExt,
+    node: &query_engine::formatters::GraphNode,
     prop: &str,
     expected: &serde_json::Value,
     entity: &str,
     id: i64,
     label: &str,
 ) {
+    assert!(
+        property_matches(node, prop, expected, label),
+        "{label}: {entity}/{id}.{prop} expected {expected}, got {:?}",
+        node.properties.get(prop)
+    );
+}
+
+fn property_matches(
+    node: &query_engine::formatters::GraphNode,
+    prop: &str,
+    expected: &serde_json::Value,
+    label: &str,
+) -> bool {
     match expected {
-        serde_json::Value::String(s) => node.assert_str(prop, s),
+        serde_json::Value::String(s) => node.prop_str(prop) == Some(s.as_str()),
         serde_json::Value::Object(m) if m.contains_key("repeat") => {
             let expanded = try_expand_repeat(m).unwrap_or_else(|| {
-                panic!("{label}: {entity}/{id}.{prop}: invalid repeat object, expected {{repeat: \"str\", count: N}}")
+                panic!(
+                    "{label}: {prop}: invalid repeat object, expected {{repeat: \"str\", count: N}}"
+                )
             });
-            node.assert_str(prop, &expanded);
+            node.prop_str(prop) == Some(expanded.as_str())
         }
-        serde_json::Value::Number(n) if n.is_i64() => {
-            node.assert_i64(prop, n.as_i64().unwrap());
-        }
-        serde_json::Value::Bool(b) => {
-            assert_eq!(
-                node.prop_bool(prop),
-                Some(*b),
-                "{label}: {entity}/{id}.{prop} expected {b}",
-            );
-        }
-        serde_json::Value::Null => {
-            node.assert_prop(prop, &serde_json::Value::Null);
-        }
+        serde_json::Value::Number(n) if n.is_i64() => node.prop_i64(prop) == n.as_i64(),
+        serde_json::Value::Bool(b) => node.prop_bool(prop) == Some(*b),
+        serde_json::Value::Null => node.properties.get(prop) == Some(&serde_json::Value::Null),
         _ => panic!("{label}: unsupported property value type for {prop}"),
     }
 }
@@ -1158,7 +734,7 @@ fn resolve_preset<T: Clone + serde::de::DeserializeOwned>(
     }
 }
 
-fn build_security(overrides: &Option<SecurityOverride>) -> SecurityContext {
+pub(crate) fn build_security(overrides: &Option<SecurityOverride>) -> SecurityContext {
     let Some(ov) = overrides else {
         return SecurityContext::new(1, vec!["1/".into()]).unwrap();
     };
@@ -1198,30 +774,6 @@ fn build_redaction(config: &Option<RedactionConfig>) -> MockRedactionService {
         }
     }
     svc
-}
-
-fn parse_requirement(name: &str) -> Option<Requirement> {
-    if let Some(field) = name.strip_prefix("filter:") {
-        return Some(Requirement::Filter {
-            field: field.to_string(),
-        });
-    }
-    if let Some(edge_type) = name.strip_prefix("relationship:") {
-        return Some(Requirement::Relationship {
-            edge_type: edge_type.to_string(),
-        });
-    }
-    match name {
-        "node_ids" => Some(Requirement::NodeIds),
-        "node_count" => Some(Requirement::NodeCount),
-        "order_by" => Some(Requirement::OrderBy),
-        "skip" => Some(Requirement::Skip),
-        "aggregation" => Some(Requirement::Aggregation),
-        "aggregation_sort" => Some(Requirement::AggregationSort),
-        "neighbors" => Some(Requirement::Neighbors),
-        "path_finding" => Some(Requirement::PathFinding),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

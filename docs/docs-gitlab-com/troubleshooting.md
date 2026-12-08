@@ -77,7 +77,7 @@ Then run `orbit` commands directly.
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -130,7 +130,7 @@ Sign in with `glab auth login`, then run the command again.
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -140,10 +140,13 @@ Sign in with `glab auth login`, then run the command again.
 | Exit code | Message | Cause | Resolution |
 |-----------|---------|-------|------------|
 | `2` | `Orbit endpoint not available` | GitLab Orbit is not available on your instance. | Ask your administrator to [set up GitLab Orbit](https://docs.gitlab.com/orbit/self-managed/). |
-| `2` | Ends with `not found`, such as `Project not found` or `Namespace not found` | The path or ID is wrong, or you are not a member. | Check the path or ID. |
+| `2` | Ends with `not found`, such as `Group or project not found`, `Project not found`, or `Namespace not found` | The path or ID is wrong, or you are not a member. | Check the path or ID. |
+| `2` | `Orbit is not available for your user` | `glab orbit status` reports that your user has no access to GitLab Orbit. For example, the instance has no license for GitLab Orbit. | Ask your administrator to [set up GitLab Orbit](https://docs.gitlab.com/orbit/self-managed/). |
 | `3` | `not authenticated` | You are not signed in, or your token expired. | Run `glab auth login`. |
-| `4` | `Orbit access denied` | No top-level group that you belong to has GitLab Orbit turned on. | Ask a user with the Owner role for the group to [turn on GitLab Orbit](quickstart.md#step-1-turn-on-gitlab-orbit). |
-| `5` | `rate limited` | You sent too many requests in a short time. | Wait for the time in the `Retry-After` header. Combine small queries into one aggregation. |
+| `4` | `Orbit isn't enabled for any of your groups` | No top-level group that you belong to has GitLab Orbit turned on. | Ask a user with the Owner role for the group to [turn on GitLab Orbit](quickstart.md#step-1-turn-on-gitlab-orbit). |
+| `4` | `Orbit is not turned on for <scope>, or your role is below Reporter.` | `glab orbit status` found the group or project, but GitLab Orbit is not turned on for it, or you have a role lower than Reporter. | Ask a user with the Owner role for the top-level group to [turn on GitLab Orbit](quickstart.md#step-1-turn-on-gitlab-orbit), or ask for the Reporter role. |
+| `4` | `Orbit access denied` | The API rejected the request with HTTP `403` for another reason. For example, the instance has no license for GitLab Orbit, or the token does not have the GitLab Orbit permission. | Check the message after `HTTP 403` in the output. |
+| `5` | `rate limited` | You exceeded the [rate limit](queries/_index.md#rate-limits). | Wait for the time in the `Retry-After` header. Combine small queries into one aggregation. |
 
 For all exit codes, see [exit codes](cli.md#exit-codes).
 
@@ -174,6 +177,8 @@ This issue occurs when GitLab cannot check whether the group can run queries.
 
 The workaround is to wait a few minutes, then send the query again.
 
+On GitLab Self-Managed, if the error persists, see [Troubleshooting GitLab Orbit on GitLab Self-Managed](self-managed/troubleshooting.md#error-unable-to-verify-gitlab-credits).
+
 ### Results are missing recent data
 
 This issue occurs when the indexer has not finished indexing the group or project.
@@ -184,13 +189,13 @@ To resolve this issue, check the progress, and send the query again when indexin
 glab orbit status --full-path <my-group>
 ```
 
-Without `--full-path`, `glab orbit status` shows only the health of the service, not indexing progress.
+Without `--full-path`, `--namespace-id`, or `--project-id`, `glab orbit status` shows only the health of the service, not indexing progress.
 
 ## Tokens and service accounts
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -236,7 +241,7 @@ To resolve this issue, give the account the Security Manager role for the group.
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -267,6 +272,20 @@ On GitLab Self-Managed and GitLab Dedicated, an administrator can turn off GitLa
 
 <!-- vale orbit.StandaloneProductName = YES -->
 
+### Administrators see fewer results in GitLab Duo than in the UI
+
+An administrator gets fewer results from a GitLab Duo agent than from the same data in GitLab, or from the same query through the REST API in Admin Mode.
+
+This issue occurs when Admin Mode is on for the instance.
+Queries through GitLab Duo Agent Platform never use Admin Mode, so they return data only from groups where the administrator has the required role.
+
+To resolve this issue, do one of the following:
+
+- Give the administrator the Reporter, Security Manager, Developer, Maintainer, or Owner role for each top-level group to query.
+- Send the query through the [REST API](https://docs.gitlab.com/api/orbit/) in Admin Mode, with a personal access token that has the `api` or `read_api` scope and the `admin_mode` scope.
+
+For more information, see [roles](security.md#roles).
+
 ## Local graph
 
 These issues affect the [local graph](cli.md#local-graph).
@@ -281,7 +300,7 @@ Error: no local graph found. Run `glab orbit workspace index` first.
 
 This issue occurs when you run the command outside a Git repository and nothing is indexed,
 or when the path you gave with `--db` does not exist.
-Inside a repository, `workspace sql`, `workspace schema`, and `workspace mcp serve` index the repository on first use instead.
+Inside a repository, `workspace sql` and `workspace schema` index the repository on first use instead.
 Earlier versions report `Table 'Definition' does not exist`.
 
 To resolve this issue, run `glab orbit workspace index <repository_path>`.

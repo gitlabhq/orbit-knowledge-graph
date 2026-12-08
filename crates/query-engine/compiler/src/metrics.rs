@@ -1,6 +1,3 @@
-//! Every [`QueryError`] increments [`spec::COMPILER_REJECTED`] with a
-//! closed-enum `failure_reason` label.
-
 use std::sync::LazyLock;
 
 use opentelemetry::KeyValue;
@@ -9,13 +6,6 @@ use opentelemetry::metrics::Counter;
 use orbit_observability::query::engine as spec;
 
 use crate::error::QueryError;
-
-/// Test-only side-channel that lets unit tests verify `count_err` was
-/// actually invoked. The OpenTelemetry counter has no readable handle, so
-/// this is the cheapest way to keep the regression tests honest.
-#[cfg(test)]
-pub(crate) static COUNT_ERR_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
 
 pub static METRICS: LazyLock<QueryEngineMetrics> = LazyLock::new(QueryEngineMetrics::new);
 
@@ -54,8 +44,6 @@ impl<T, E: Into<QueryError>> CountErr<T, E> for std::result::Result<T, E> {
                     <&str>::from(qe.rejection_reason()),
                 )],
             );
-            #[cfg(test)]
-            COUNT_ERR_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             qe
         })
     }

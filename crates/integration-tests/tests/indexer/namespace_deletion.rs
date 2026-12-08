@@ -49,6 +49,83 @@ async fn deletes_namespace_data_and_marks_schedule_complete() {
     assert_sibling_code_checkpoints_retained(&context).await;
 }
 
+const TOMBSTONED_ROOT_ID: i64 = 11;
+const TOMBSTONED_ROOT_PATH: &str = "1/11/";
+
+#[tokio::test]
+async fn schedules_the_valid_path_when_tombstones_share_a_version() {
+    let context = TestContext::new(&[*GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL]).await;
+    seed_group_deletion_tombstones(&context).await;
+
+    run_namespace_deletion_scheduler(&context).await;
+
+    assert_eq!(
+        active_schedule_paths(&context).await,
+        vec![TOMBSTONED_ROOT_PATH.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn reschedules_a_stuck_schedule_row_under_the_valid_path() {
+    let context = TestContext::new(&[*GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL]).await;
+    seed_group_deletion_tombstones(&context).await;
+    run_namespace_deletion_scheduler(&context).await;
+    context
+        .execute(&format!(
+            "INSERT INTO {} (namespace_id, traversal_path, scheduled_deletion_date, _deleted) VALUES \
+             ({TOMBSTONED_ROOT_ID}, '{TOMBSTONED_ROOT_PATH}', '2024-01-01 00:00:00.000000', true), \
+             ({TOMBSTONED_ROOT_ID}, '0/', '2024-01-01 00:00:00.000000', false)",
+            t("namespace_deletion_schedule")
+        ))
+        .await;
+
+    run_namespace_deletion_scheduler(&context).await;
+
+    assert_eq!(
+        active_schedule_paths(&context).await,
+        vec![TOMBSTONED_ROOT_PATH.to_string()]
+    );
+}
+
+async fn seed_group_deletion_tombstones(context: &TestContext) {
+    context
+        .execute(&format!(
+            "INSERT INTO siphon_knowledge_graph_enabled_namespaces \
+             (id, root_namespace_id, traversal_path, _siphon_deleted, _siphon_replicated_at) VALUES \
+             (2, {TOMBSTONED_ROOT_ID}, '{TOMBSTONED_ROOT_PATH}', false, '2024-01-01 00:00:00.000000'), \
+             (2, {TOMBSTONED_ROOT_ID}, '0/', true, '2024-01-02 00:00:00.000000'), \
+             (2, {TOMBSTONED_ROOT_ID}, '{TOMBSTONED_ROOT_PATH}', true, '2024-01-02 00:00:00.000000')"
+        ))
+        .await;
+}
+
+async fn active_schedule_paths(context: &TestContext) -> Vec<String> {
+    let batches = context
+        .query(&format!(
+            "SELECT traversal_path FROM {} \
+             GROUP BY namespace_id, traversal_path \
+             HAVING argMax(_deleted, _version) = false \
+             ORDER BY traversal_path",
+            t("namespace_deletion_schedule")
+        ))
+        .await;
+    batches
+        .iter()
+        .flat_map(|batch| {
+            let column = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow::array::StringArray>()
+                .expect("traversal_path must be a string column");
+            column
+                .iter()
+                .flatten()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 async fn seed_graph_data(context: &TestContext) {
     context
         .execute(&format!(
@@ -290,6 +367,11 @@ async fn reconcile_tombstones_old_path_after_move() {
     let context = TestContext::new(&[*GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL]).await;
     let ontology = ontology::Ontology::load_embedded().expect("ontology must load");
 
+    for table in [t("gl_project"), t("gl_edge")] {
+        context
+            .execute(&format!("SYSTEM STOP MERGES {table}"))
+            .await;
+    }
     seed_duplicated_across_old_and_new_path(&context).await;
     seed_routes_after_transfer(&context).await;
 
@@ -304,10 +386,26 @@ async fn reconcile_tombstones_old_path_after_move() {
     assert_active_id_count(&context, TRANSFERRED_PROJECT_ID, 1).await;
     assert_active_id_count(&context, CONTROL_PROJECT_ID, 1).await;
 
+    let rows_after_first_run = stored_row_counts(&context).await;
+
     reconcile_root(&context, &ontology, ROOT_PATH).await;
 
     assert_active_id_count(&context, TRANSFERRED_PROJECT_ID, 1).await;
     assert_active_id_count(&context, CONTROL_PROJECT_ID, 1).await;
+    assert_eq!(
+        stored_row_counts(&context).await,
+        rows_after_first_run,
+        "a second reconcile must not write tombstones for rows that are already deleted"
+    );
+}
+
+async fn stored_row_counts(context: &TestContext) -> Vec<usize> {
+    let mut counts = Vec::new();
+    for table in [t("gl_project"), t("gl_edge")] {
+        let result = context.query(&format!("SELECT 1 FROM {table}")).await;
+        counts.push(result.iter().map(|batch| batch.num_rows()).sum());
+    }
+    counts
 }
 
 const LARGE_ROOT_PATH: &str = "1/400/";

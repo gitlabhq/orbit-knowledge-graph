@@ -1,36 +1,3 @@
-//! NATS JetStream message broker.
-//!
-//! # Subscription format
-//!
-//! Subscriptions are `stream:subject`. Both parts are required.
-//!
-//! | Subscription | Stream | Subject |
-//! |-------|--------|---------|
-//! | `"my_stream:orders.created"` | `my_stream` | `orders.created` |
-//! | `"siphon_db:tables.users"` | `siphon_db` | `tables.users` |
-//!
-//! # Usage
-//!
-//! ```ignore
-//! use etl_engine::nats::{NatsBroker, NatsConfiguration};
-//!
-//! let config = AppConfig::load(None)?.nats;
-//! let broker = NatsBroker::connect(&config).await?;
-//! ```
-//!
-//! # Handlers
-//!
-//! ```ignore
-//! impl Handler for UserTableHandler {
-//!     fn subscription(&self) -> Subscription {
-//!         Subscription::new("siphon_db", "tables.users")
-//!             .manage_stream(false)
-//!     }
-//! }
-//! ```
-//!
-//! Handlers can use different streams. The broker caches stream connections.
-
 mod broker;
 mod message;
 mod services;

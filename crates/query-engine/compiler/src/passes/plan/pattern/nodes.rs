@@ -1,6 +1,3 @@
-//! Node planning: a `NodePlan` per input node, and the decision whether each node joins the result
-//! as a table read or only narrows an edge scan.
-
 use std::collections::{HashMap, HashSet};
 
 use ontology::constants::DEFAULT_PRIMARY_KEY;
@@ -9,7 +6,7 @@ use query_data_model::OrbitQueryModel;
 use super::{NodePlan, Pattern};
 use crate::error::{QueryError, Result};
 use crate::input::*;
-use crate::passes::plan::filters::{FilterOwner, ordered_filters};
+use crate::passes::plan::filters::{FilterOwner, Narrowing, ordered_filters};
 use crate::passes::plan::graph::ReadScope;
 use crate::passes::plan::predicates::{
     Column, OutputValue, Predicate, Projection, live, property_filter,
@@ -47,7 +44,7 @@ impl NodePlan {
             if let Some((alias, property)) = &bound.filter.rhs_column
                 && *alias == node.id
             {
-                bound.null_as_epoch.rhs = null_as_epoch.contains(property);
+                bound.null_as_epoch.rhs = null_as_epoch.get(property).copied();
             }
         }
         Some(Self {
@@ -78,7 +75,6 @@ impl NodePlan {
         })
     }
 
-    /// A node outside a pattern keeps its virtual filters; the lowerer for its query type handles them.
     pub(crate) fn resolve<M>(node: &InputNode, model: &M) -> Result<Self>
     where
         M: OrbitQueryModel + ?Sized,
@@ -100,6 +96,14 @@ impl NodePlan {
         !self.node_ids.is_empty() || self.id_range.is_some()
     }
 
+    pub(crate) fn narrowing(&self) -> Narrowing {
+        self.filters
+            .iter()
+            .map(|(_, filter)| filter.narrowing())
+            .max()
+            .unwrap_or(Narrowing::None)
+    }
+
     pub(crate) fn id_predicates(&self, column: Column) -> Vec<Predicate> {
         let mut predicates = Vec::new();
         if !self.node_ids.is_empty() {
@@ -118,7 +122,6 @@ impl NodePlan {
         predicates
     }
 
-    /// Every predicate the node's table read applies: filters, bound conditions, ids, and liveness.
     pub fn conditions(&self) -> Vec<Predicate> {
         let mut predicates: Vec<_> = self
             .filters
@@ -166,7 +169,6 @@ where
         .collect()
 }
 
-/// Decides which nodes join the result as rows and which join only to carry their authorization columns.
 pub(super) fn assign_node_access<M>(pattern: &mut Pattern<'_, M>, condition_nodes: &HashSet<String>)
 where
     M: OrbitQueryModel + ?Sized,

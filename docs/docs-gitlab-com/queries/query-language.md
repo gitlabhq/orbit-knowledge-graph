@@ -2,13 +2,13 @@
 stage: Orbit
 group: Context Systems
 info: To determine the technical writer assigned to the Stage/Group associated with this page, see https://handbook.gitlab.com/handbook/product/ux/technical-writing/#assignments
-description: Query GitLab Orbit with GQL, a read-only, openCypher-like query language. Learn what GQL supports, the statement shape, filters, aggregations, pagination, and limits.
+description: Query GitLab Orbit with GQL, a read-only, OpenCypher-like query language. Learn what GQL supports, the statement shape, filters, aggregations, pagination, and limits.
 title: GitLab Orbit query language
 ---
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -19,7 +19,7 @@ title: GitLab Orbit query language
 
 {{< /history >}}
 
-GitLab Orbit accepts GQL, a read-only, openCypher-like query language that agents already know.
+GitLab Orbit accepts GQL, a read-only, OpenCypher-like query language that agents already know.
 To send a query, see [run a query](_index.md#run-a-query).
 The examples use the `gitlab-org/gitlab` project on GitLab.com.
 To run them on your own projects, see [bounded nodes](#bounded-nodes).
@@ -228,7 +228,7 @@ These properties have a text index:
 | `Note` | `note` |
 | `Package` | `name` |
 | `PackageFile` | `file_name` |
-| `Pipeline` | `ref` |
+| `Pipeline` | `name`, `ref` |
 | `Project` | `description`, `name` |
 | `Runner` | `name` |
 | `Stage` | `name` |
@@ -341,6 +341,8 @@ the later pages move by one row, so a row can repeat or be missing.
 - Names, such as variables, aliases, labels, and properties, have at most 64 characters.
 - Strings have at most 1024 characters.
 - The query text is at most 32 KiB.
+- By default, a query runs for at most 30 seconds, and a shortest path query for at most 15 seconds.
+  If a query runs longer, GitLab Orbit stops it and returns a timeout error.
 
 ## Debug a query
 

@@ -8,7 +8,7 @@ title: Get started with GitLab Orbit on GitLab Self-Managed
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab Self-Managed
 
 {{< /details >}}
@@ -18,17 +18,15 @@ Set up all four before you install GitLab Orbit.
 
 ## Prerequisites
 
-- One of these GitLab versions, which accept GQL queries by default:
-  - 19.4.4
-  - 19.5.2
-  - 19.6.0 or later
+- A Premium or Ultimate subscription with GitLab Orbit. GitLab Orbit is a [separate purchase](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases).
+- A GitLab version that your GitLab Orbit version supports. See [Version requirements](version-requirements.md).
 - Administrator access to the GitLab instance and to its PostgreSQL server.
 - A maintenance window for one PostgreSQL restart.
 - [ClickHouse](clickhouse.md), set up for GitLab.
 - Kubernetes 1.36 or later. For Kubernetes 1.33 to 1.35, see [Image volumes](#image-volumes).
 - NATS with JetStream turned on.
 - An S3-compatible or Google Cloud Storage bucket for Siphon.
-- The latest [GitLab Orbit release](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/releases) and [Helm chart](https://gitlab.com/gitlab-org/orbit/orbit-helm-charts/-/releases).
+- A [GitLab Orbit release](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/releases) and a [Helm chart](https://gitlab.com/gitlab-org/orbit/orbit-helm-charts/-/releases) release that support each other. See [Version requirements](version-requirements.md).
 
 ## Installation order
 
@@ -38,6 +36,7 @@ Each step depends on the step before it:
 1. Install NATS on the cluster with JetStream turned on.
 1. [Set up data replication](data-replication.md) to copy GitLab rows into the ClickHouse data lake.
 1. [Set up GitLab Orbit](orbit-setup.md) and turn on indexing for a top-level group.
+1. [Set up Service Ping](service-ping.md) to report GitLab Orbit usage.
 
 You can verify steps 1 to 3 before you install GitLab Orbit.
 

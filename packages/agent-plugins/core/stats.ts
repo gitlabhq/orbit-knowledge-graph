@@ -1,3 +1,4 @@
+import { variablesOf } from './cypher.ts'
 import { countBy, sumBy } from './lib.js'
 
 export type ResponseCounts = {
@@ -7,13 +8,25 @@ export type ResponseCounts = {
   aggregated: number
   kind: 'traversal' | 'aggregation' | 'other'
   grouped: boolean
+  counted: { target: string; total: number }[]
 }
 
 export function parseResponse(text: string): ResponseCounts {
-  const out: ResponseCounts = { nodes: 0, edges: 0, byEntity: {}, aggregated: 0, kind: 'other', grouped: false }
+  const out: ResponseCounts = { nodes: 0, edges: 0, byEntity: {}, aggregated: 0, kind: 'other', grouped: false, counted: [] }
   const raw = text.trim().startsWith('{') ? tryJson(text) : null
   if (raw) {
-    const r = (raw['result'] ?? raw) as { nodes?: unknown; edges?: unknown }
+    const r = (raw['result'] ?? raw) as { query_type?: unknown; nodes?: unknown; edges?: unknown; columns?: unknown; group_columns?: unknown; rows?: unknown }
+    if (r.query_type === 'aggregation') {
+      out.kind = 'aggregation'
+      out.grouped = Array.isArray(r.group_columns) && r.group_columns.length > 0
+      const rows = Array.isArray(r.rows) ? (r.rows as Record<string, unknown>[]) : []
+      out.counted = plainCounts(Array.isArray(r.columns) ? (r.columns as ColumnFields[]) : []).map(({ name = '', target = '' }) => ({
+        target,
+        total: sumBy(rows, (row) => (typeof row[name] === 'number' ? row[name] : 0)),
+      }))
+      out.aggregated = Math.max(0, ...out.counted.map((count) => count.total))
+      return out
+    }
     const nodes = Array.isArray(r.nodes) ? (r.nodes as { type?: unknown }[]) : []
     out.byEntity = countBy(nodes, (node) => String(node.type))
     out.nodes = nodes.length
@@ -24,14 +37,18 @@ export function parseResponse(text: string): ResponseCounts {
   if (/^query_type:\s*aggregation/m.test(text)) {
     out.kind = 'aggregation'
     out.grouped = /^group_columns\[[1-9]\d*\]/m.test(text)
-    const columns = text.split(/^columns\[\d+\]\{[^}]*\}:\s*$/m)[1]?.split(/^\S/m)[0] ?? ''
-    const counts = [...columns.matchAll(/^\s+(\w+),count,/gm)].map((m) => m[1])
+    const counts = plainCounts(columnFields(text))
     const header = text.match(/^rows\[\d+\]\{([^}]*)\}:\s*$/m)
     if (!header || header.index === undefined || counts.length === 0) return out
-    const at = (header[1] ?? '').split(',').map((name) => counts.includes(name))
+    const names = (header[1] ?? '').split(',')
     const rows = text.slice(header.index + header[0].length).split(/^\S/m)[0] ?? ''
-    const cells = rows.split('\n').flatMap((line) => line.trim().split(',').filter((cell, i) => at[i] && /^\d+$/.test(cell)))
-    out.aggregated = sumBy(cells, Number)
+    const lines = rows.split('\n').map((line) => line.trim().split(','))
+    const cellValue = (cells: string[], i: number) => (/^\d+$/.test(cells[i] ?? '') ? Number(cells[i]) : 0)
+    out.counted = counts.flatMap(({ name = '', target = '' }) => {
+      const i = names.indexOf(name)
+      return i < 0 ? [] : [{ target, total: sumBy(lines, (cells) => cellValue(cells, i)) }]
+    })
+    out.aggregated = Math.max(0, ...out.counted.map((count) => count.total))
     return out
   }
   if (/^query_type:\s*traversal/m.test(text)) out.kind = 'traversal'
@@ -44,11 +61,48 @@ export function parseResponse(text: string): ResponseCounts {
   return out
 }
 
-export function apiCallsFor(counts: ResponseCounts): number {
+type ColumnFields = Record<string, string | undefined>
+
+function columnFields(text: string): ColumnFields[] {
+  const section = text.match(/^columns\[\d+\](?:\{([^}]*)\})?:\s*$/m)
+  if (!section || section.index === undefined) return []
+  const body = text.slice(section.index + section[0].length).split(/^\S/m)[0] ?? ''
+  if (section[1] !== undefined) {
+    const fieldNames = section[1].split(',')
+    return body
+      .split('\n')
+      .filter((line) => line.trim())
+      .map((line) => Object.fromEntries(line.trim().split(',').map((cell, i) => [fieldNames[i] ?? '', cell.trim()])))
+  }
+  return body
+    .split(/^\s+- /m)
+    .slice(1)
+    .map((item) => Object.fromEntries([...item.matchAll(/^\s*(?:- )?(\w+):\s*(.*)$/gm)].map((m) => [m[1] ?? '', m[2]?.trim()])))
+}
+
+// The response has no DISTINCT flag: a property count is plain only under its derived name; any other name reads as DISTINCT.
+function plainCounts(columns: ColumnFields[]): ColumnFields[] {
+  return columns.filter(
+    ({ function: fn, name, target = '', property }) => fn === 'count' && name && (!property || name === `count_${target}_${property}`),
+  )
+}
+
+const COUNTABLE_LISTS = new Set(['MergeRequest', 'WorkItem', 'Pipeline', 'Job', 'Runner', 'Project', 'Group', 'Label', 'Note', 'Package', 'User', 'Vulnerability'])
+
+function hasGraphqlCount(query: string, variable: string): boolean {
+  const found = variablesOf(query).get(variable)
+  if (!found?.label) return true
+  if (found.label === 'User' && found.relationships.has('MEMBER_OF')) return false
+  return COUNTABLE_LISTS.has(found.label)
+}
+
+export function apiCallsFor(counts: ResponseCounts, query = ''): number {
   const pages = (records: number) => Math.max(1, Math.ceil(records / 100))
   if (counts.kind === 'traversal') return pages(Math.max(0, ...Object.values(counts.byEntity)))
-  if (counts.kind === 'aggregation') return counts.grouped ? pages(counts.aggregated) : 1
-  return 0
+  if (counts.kind !== 'aggregation') return 0
+  if (counts.grouped) return pages(counts.aggregated)
+  const listed = counts.counted.filter(({ target }) => !hasGraphqlCount(query, target))
+  return pages(Math.max(0, ...listed.map((count) => count.total)))
 }
 
 function tryJson(text: string): Record<string, unknown> | null {
@@ -73,6 +127,38 @@ export function graphStatus(json: string): { total: number; entities: string[] }
   } catch {
     return null
   }
+}
+
+export type ScopeIdentity = { kind: 'group' | 'project'; id: string; path: string }
+export type ScopeTotal = { key: string; total: number; identity?: ScopeIdentity }
+
+export function scopeIdentity(json: string, kind: ScopeIdentity['kind']): ScopeIdentity | null {
+  try {
+    const body = JSON.parse(json) as { id?: unknown; full_path?: unknown; path_with_namespace?: unknown }
+    const path = kind === 'group' ? body.full_path : body.path_with_namespace
+    if (typeof path !== 'string' || !path || (typeof body.id !== 'number' && typeof body.id !== 'string')) return null
+    return { kind, id: String(body.id), path }
+  } catch {
+    return null
+  }
+}
+
+export function identityLookups(flags: readonly string[]): { kind: ScopeIdentity['kind']; argv: string[] }[] {
+  const [flag, value] = flags
+  if (!value) return []
+  const lookup = (kind: ScopeIdentity['kind'], collection: string) => ({ kind, argv: ['glab', 'api', collection + '/' + encodeURIComponent(value)] })
+  if (flag === '--namespace-id') return [lookup('group', 'groups')]
+  if (flag === '--project-id') return [lookup('project', 'projects')]
+  return [lookup('group', 'groups'), lookup('project', 'projects')]
+}
+
+export function countedTotal(scopes: readonly ScopeTotal[]): number {
+  const distinct = new Map<string, ScopeTotal>()
+  for (const scope of scopes) distinct.set(scope.identity ? scope.identity.kind + ':' + scope.identity.id : scope.key, scope)
+  const groups = [...distinct.values()].flatMap((scope) => (scope.identity?.kind === 'group' ? [scope.identity] : []))
+  const isInsideCountedGroup = ({ identity }: ScopeTotal) =>
+    identity !== undefined && groups.some((group) => identity.path.startsWith(group.path + '/'))
+  return sumBy([...distinct.values()].filter((scope) => !isInsideCountedGroup(scope)), (scope) => scope.total)
 }
 
 export function grouped(n: number): string {

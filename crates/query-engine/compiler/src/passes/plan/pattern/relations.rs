@@ -1,13 +1,10 @@
-//! Relation planning: an `EdgeRelation` per input relationship (edge tables, layout, foreign-key
-//! shortcut), ordered most selective first along a connected chain.
-
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use query_data_model::OrbitQueryModel;
 
 use super::{EdgeRelation, Fk, NodePlan};
-use crate::constants::internal_column_prefix;
+use crate::constants::{EDGE_PATH_NODES_SUFFIX, edge_column_prefix, edge_relation_alias};
 use crate::error::{QueryError, Result};
 use crate::input::*;
 use crate::passes::plan::filters::{FilterOwner, ordered_filters};
@@ -32,11 +29,11 @@ impl EdgeRelation {
     }
 
     pub fn column_prefix(&self) -> String {
-        if self.max_hops > 1 {
-            format!("hop_e{}_", self.input_index)
-        } else {
-            format!("e{}_", self.input_index)
-        }
+        edge_column_prefix(self.input_index, self.max_hops > 1)
+    }
+
+    pub fn path_nodes_column(&self) -> String {
+        format!("{}{EDGE_PATH_NODES_SUFFIX}", self.column_prefix())
     }
 
     pub(super) fn endpoint_column(&self, node: &str) -> Option<&'static str> {
@@ -50,7 +47,6 @@ impl EdgeRelation {
         }
     }
 
-    /// The endpoints as the edge row stores them: the node in `source_id`, then the node in `target_id`.
     pub(super) fn stored_endpoints(&self) -> (&str, &str) {
         self.direction
             .stored_order(self.from_node.as_str(), self.to_node.as_str())
@@ -144,7 +140,7 @@ where
                     .iter()
                     .filter_map(|kind| model.graph().relationship_id(kind))
                     .collect(),
-                alias: format!("{}edge_{input_index}", internal_column_prefix()),
+                alias: edge_relation_alias(input_index),
                 source_entity: model.graph().entity_id(source),
                 target_entity: model.graph().entity_id(target),
                 from_node: relationship.from.clone(),
@@ -160,7 +156,6 @@ where
         .collect()
 }
 
-/// Swaps each table for the equivalent layout whose sort key reaches a pinned endpoint column soonest.
 pub(super) fn select_edge_layouts(
     model: &(impl OrbitQueryModel + ?Sized),
     tables: &mut [String],
@@ -187,7 +182,6 @@ pub(super) fn select_edge_layouts(
     }
 }
 
-/// Orders relations most selective first while keeping each one connected to the ones before it.
 pub(super) fn linearize_relations(
     relations: &mut [EdgeRelation],
     nodes: &HashMap<String, NodePlan>,

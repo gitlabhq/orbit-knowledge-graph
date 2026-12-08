@@ -11,7 +11,6 @@ export default {
     "workspace sql": { "done": "Queried local graph", "running": "Querying local graph" },
     "workspace schema": { "done": "Read local schema", "running": "Reading local schema" },
     "workspace list": { "done": "Listed repos", "running": "Listing repos" },
-    "workspace mcp": { "done": "Served local graph", "running": "Serving local graph" },
     "workspace reset": { "done": "Reset local graph", "running": "Resetting local graph" },
     "index": { "done": "Indexed repo", "running": "Indexing repo" },
     "sql": { "done": "Queried local graph", "running": "Querying local graph" },
@@ -23,6 +22,10 @@ export default {
     "config get": { "done": "Read Orbit settings", "running": "Reading Orbit settings" },
     "config list": { "done": "Read Orbit settings", "running": "Reading Orbit settings" },
     "config set": { "done": "Changed Orbit settings", "running": "Changing Orbit settings" },
+    "playbook list": { "done": "Listed Orbit playbooks", "running": "Listing Orbit playbooks" },
+    "playbook show": { "done": "Read Orbit playbook", "running": "Reading Orbit playbook" },
+    "playbook check": { "done": "Checked Orbit playbooks", "running": "Checking Orbit playbooks" },
+    "playbook run": { "done": "Ran Orbit playbook", "running": "Running Orbit playbook" },
     "version": { "done": "Checked version", "running": "Checking version" }
   },
   "tools": {

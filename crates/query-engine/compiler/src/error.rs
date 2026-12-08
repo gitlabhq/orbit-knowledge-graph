@@ -1,16 +1,10 @@
-//! Error types for the query engine.
-//!
-//! Each variant maps to at most one threat-model counter in [`crate::metrics`].
-//! Adding a new variant that represents a security-relevant rejection? Update
-//! [`crate::metrics::failure_reason`] to wire it to the right instrument.
-
 use ontology::OntologyError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum QueryError {
     #[error("parse error: {0}")]
-    Parse(#[from] serde_json::Error),
+    Parse(String),
 
     #[error("schema violation: {0}")]
     Validation(String),
@@ -49,9 +43,13 @@ pub enum QueryError {
     Ontology(#[from] OntologyError),
 }
 
+impl From<serde_json::Error> for QueryError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Parse(error.to_string())
+    }
+}
+
 impl QueryError {
-    /// Whether this error only contains user-input validation details
-    /// and is safe to include verbatim in client-facing responses.
     pub fn is_client_safe(&self) -> bool {
         matches!(
             self,
@@ -109,16 +107,11 @@ pub type Result<T> = std::result::Result<T, QueryError>;
 mod tests {
     use super::*;
 
-    /// Exhaustive test for is_client_safe. If a new QueryError variant is
-    /// added, this test will fail to compile until the new variant is
-    /// explicitly handled here, forcing a decision about whether it's safe.
     #[test]
+    // unit-test: Lowering, Codegen, Security, PipelineInvariant, and Ontology errors cannot be provoked by any query, so only a direct call can pin that they stay out of the client-safe allowlist
     fn is_client_safe_covers_all_variants() {
         let cases: Vec<(QueryError, bool)> = vec![
-            (
-                QueryError::Parse(serde_json::from_str::<()>("!").unwrap_err()),
-                true,
-            ),
+            (QueryError::Parse("bad".into()), true),
             (QueryError::Validation("bad".into()), true),
             (QueryError::ReferenceError("bad".into()), true),
             (QueryError::DepthExceeded("bad".into()), true),

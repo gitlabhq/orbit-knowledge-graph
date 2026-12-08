@@ -12,16 +12,17 @@ testkit = []
 
 [dependencies]
 circuit-breaker = { workspace = true }
-gitlab-client = { path = "../gitlab-client" }
+compiler = { workspace = true }
+gitlab-client = { workspace = true }
 labkit = { workspace = true }
 labkit-events = { workspace = true }
 orbit-observability = { workspace = true }
-orbit-server-config = { path = "../orbit-server-config" }
-orbit-utils = { path = "../utils" }
+orbit-server-config = { workspace = true }
+orbit-utils = { workspace = true }
 parking_lot = { workspace = true }
+pipeline = { workspace = true }
 moka = { workspace = true }
 opentelemetry = { workspace = true }
-query-engine = { path = "../query-engine" }
 rand = { workspace = true }
 reqwest = { workspace = true }
 secrecy = { workspace = true }
@@ -37,6 +38,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+tempfile = { workspace = true }
 rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 

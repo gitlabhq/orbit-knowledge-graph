@@ -448,7 +448,7 @@ fn status_without_orbit_for_the_user_exits_unavailable() {
     );
 }
 
-const GRAPH_STATUS_RESPONSE: &str = r#"{"data":{"group":null,"project":{"orbit":{
+const GRAPH_STATUS_RESPONSE: &str = r#"{"data":{"group":null,"project":{"id":"gid://gitlab/Project/1","orbit":{
     "indexing":{"state":"READY","areas":null,"projects":null},"itemCounts":null}}}}"#;
 
 #[test]
@@ -582,8 +582,7 @@ fn graph_status_resolves_a_project_id_to_its_full_path() {
     );
 }
 
-const STATUS_WITHOUT_ORBIT: &str =
-    r#"{"data":{"group":{"orbit":{"indexing":null,"itemCounts":null}},"project":null}}"#;
+const STATUS_WITHOUT_ORBIT: &str = r#"{"data":{"group":{"id":"gid://gitlab/Group/1","orbit":{"indexing":null,"itemCounts":null}},"project":null}}"#;
 
 fn run_graph_status_without_orbit(bodies: &'static [&'static str]) -> std::process::Output {
     let (base_url, handle) = serve_in_order(bodies);
@@ -665,7 +664,7 @@ fn graph_status_falls_back_to_rest_text_for_the_llm_format() {
     let (base_url, handle) = serve_routes(vec![
         (
             "POST /api/graphql",
-            r#"{"data":{"group":{"orbit":null},"project":null}}"#,
+            r#"{"data":{"group":{"id":"gid://gitlab/Group/1","orbit":null},"project":null}}"#,
         ),
         (
             "GET /api/v4/orbit/graph_status",
@@ -697,7 +696,7 @@ fn graph_status_keeps_the_rest_exit_code_after_a_fallback() {
         (
             "POST /api/graphql",
             200,
-            r#"{"data":{"group":{"orbit":null},"project":null}}"#,
+            r#"{"data":{"group":{"id":"gid://gitlab/Group/1","orbit":null},"project":null}}"#,
         ),
         ("GET /api/v4/orbit/graph_status", 403, "{}"),
     ]);
@@ -712,7 +711,7 @@ fn graph_status_falls_back_to_rest_for_a_token_that_cannot_read_orbit_graphql() 
     let (base_url, handle) = serve_routes(vec![
         (
             "POST /api/graphql",
-            r#"{"data":{"group":{"orbit":null},"project":null}}"#,
+            r#"{"data":{"group":{"id":"gid://gitlab/Group/1","orbit":null},"project":null}}"#,
         ),
         (
             "GET /api/v4/orbit/graph_status",
@@ -736,9 +735,35 @@ fn graph_status_falls_back_to_rest_for_a_token_that_cannot_read_orbit_graphql() 
 }
 
 #[test]
+fn graph_status_falls_back_to_rest_when_gitlab_hides_the_orbit_field() {
+    let (base_url, handle) = serve_routes(vec![
+        (
+            "POST /api/graphql",
+            r#"{"data":{"group":null,"project":{"id":"gid://gitlab/Project/1","orbit":null}}}"#,
+        ),
+        (
+            "GET /api/v4/orbit/graph_status",
+            r#"{"projects":{"indexed":1}}"#,
+        ),
+    ]);
+    let output = run_orbit(&base_url, &["status", "--full-path", "gsd-alpha"]);
+    let requests = handle.join().expect("join mock");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        requests[1].request_line,
+        "GET /api/v4/orbit/graph_status?full_path=gsd-alpha HTTP/1.1"
+    );
+}
+
+#[test]
 fn graph_status_prints_the_data_and_fails_on_a_field_error() {
     let (base_url, handle) = serve_once(
-        r#"{"data":{"group":{"orbit":{"indexing":{"state":"READY","areas":null,"projects":null},"itemCounts":null}},"project":null},
+        r#"{"data":{"group":{"id":"gid://gitlab/Group/1","orbit":{"indexing":{"state":"READY","areas":null,"projects":null},"itemCounts":null}},"project":null},
             "errors":[{"message":"requested too many times","path":["group","orbit","itemCounts"]}]}"#,
         "application/json",
     );
@@ -1190,13 +1215,21 @@ fn grep_without_a_line_holding_every_word_shows_the_best_few_files() {
         "{}",
         String::from_utf8_lossy(&indexed.stderr)
     );
-    let stdout = String::from_utf8_lossy(&orbit(&["grep", "alpha beta"]).stdout).into_owned();
-    assert!(stdout.contains("in 5 files"), "{stdout}");
+    let output = orbit(&["grep", "alpha beta"]);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let files: std::collections::BTreeSet<&str> = stdout
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(file, _)| file)
+        .filter(|file| file.ends_with(".py"))
+        .collect();
+    assert_eq!(files.len(), 5, "{stdout}");
     assert!(
-        stdout.contains("0 lines contain \"alpha beta\"; showing the files with 2 of its 2 words"),
-        "{stdout}"
+        stderr.contains("0 lines contain \"alpha beta\"; showing the files with 2 of its 2 words"),
+        "{stderr}"
     );
-    assert!(stdout.contains("; 2 more files have them too"), "{stdout}");
+    assert!(stderr.contains("; 2 more files have them too"), "{stderr}");
 }
 
 #[test]
@@ -1327,7 +1360,12 @@ fn grep_refreshes_an_edited_file_inline_or_detached() {
             .env("ORBIT_REFRESH_WAIT_MS", wait)
             .output()
             .expect("run orbit binary");
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        let (out, err) = (&output.stdout, &output.stderr);
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(out),
+            String::from_utf8_lossy(err)
+        )
     };
     let pause = || std::thread::sleep(Duration::from_millis(1100));
     orbit(edited.path(), &["workspace", "index", "."], "2000");
@@ -1339,7 +1377,7 @@ fn grep_refreshes_an_edited_file_inline_or_detached() {
     assert!(orbit(edited.path(), &["grep", "later"], "0").contains("edited since index"));
     let landed = (0..60).any(|_| {
         std::thread::sleep(Duration::from_millis(500));
-        orbit(edited.path(), &["grep", "later"], "0").contains("Function later")
+        orbit(edited.path(), &["grep", "return 2"], "0").contains("  » later")
     });
     assert!(landed, "a detached refresh lands the edit");
     orbit(fresh.path(), &["workspace", "index", "."], "2000");
@@ -1403,25 +1441,20 @@ fn a_refresh_that_cannot_write_leaves_the_file_marked_as_edited() {
         "SELECT list(name) AS names FROM gl_definition",
     ]);
     assert!(String::from_utf8_lossy(&sql.stdout).contains("helper"));
-    let grep = String::from_utf8_lossy(&orbit(&["grep", "renamed"]).stdout).into_owned();
+    let grep = String::from_utf8_lossy(&orbit(&["grep", "renamed"]).stderr).into_owned();
     assert!(grep.contains("edited since index"), "{grep}");
 }
 
 #[test]
-fn a_slow_gitlab_does_not_hold_back_local_grep_results() {
+fn a_plain_grep_searches_only_local_code() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
     let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
-    thread::spawn(move || {
-        let held: Vec<_> = listener.incoming().take(4).filter_map(Result::ok).collect();
-        thread::sleep(Duration::from_secs(20));
-        drop(held);
-    });
     let repo = committed_repo(
         "https://localhost/my-group/my-project",
         &[("util.py", "def alpha_marker():\n    return 1\n")],
     );
     let data = tempfile::tempdir().unwrap();
-    let started = std::time::Instant::now();
     let output = orbit_command(
         repo.path(),
         data.path(),
@@ -1430,8 +1463,7 @@ fn a_slow_gitlab_does_not_hold_back_local_grep_results() {
     )
     .output()
     .expect("run orbit binary");
-    let elapsed = started.elapsed();
 
     assert!(String::from_utf8_lossy(&output.stdout).contains("alpha_marker"));
-    assert!(elapsed < Duration::from_secs(8), "grep took {elapsed:?}");
+    assert!(listener.accept().is_err(), "plain grep called GitLab");
 }

@@ -9,7 +9,7 @@ use ontology::constants::DEFAULT_PRIMARY_KEY;
 use query_data_model::EntityAuthConfig;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RedactionNode {
     pub alias: String,
     pub entity_type: String,
@@ -18,7 +18,7 @@ pub struct RedactionNode {
     pub type_column: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct EdgeMeta {
     pub column_prefix: String,
     pub path_column: Option<String>,
@@ -33,12 +33,27 @@ pub struct EdgeMeta {
     pub relationship: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+fn entity_and_id<S: serde::Serializer>(
+    center: &Option<(String, i64)>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    center
+        .as_ref()
+        .map(|(entity, id)| serde_json::json!({"entity": entity, "id": id}))
+        .serialize(serializer)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct ResultContext {
     pub query_type: Option<QueryType>,
     nodes: HashMap<String, RedactionNode>,
+    #[serde(skip)]
     entity_auth: HashMap<String, EntityAuthConfig>,
     edges: Vec<EdgeMeta>,
+    #[serde(serialize_with = "entity_and_id")]
+    neighbors_center: Option<(String, i64)>,
+    labels: HashMap<String, String>,
 }
 
 impl ResultContext {
@@ -92,12 +107,18 @@ impl ResultContext {
         self.nodes.len()
     }
 
-    pub fn add_edge(&mut self, edge: EdgeMeta) {
-        self.edges.push(edge);
-    }
-
     pub fn edges(&self) -> &[EdgeMeta] {
         &self.edges
+    }
+
+    pub fn neighbors_center(&self) -> Option<(&str, i64)> {
+        self.neighbors_center
+            .as_ref()
+            .map(|(entity, id)| (entity.as_str(), *id))
+    }
+
+    pub fn label(&self, entity: &str) -> Option<&str> {
+        self.labels.get(entity).map(String::as_str)
     }
 }
 
@@ -109,6 +130,17 @@ pub fn apply(
 ) -> Result<ResultContext> {
     let mut ctx = ResultContext::new().with_query_type(input.query_type);
     ctx.entity_auth.clone_from(model.entity_auth());
+    if input.query_type == QueryType::Neighbors
+        && let Some(node) = input.nodes.first()
+        && let (Some(entity), [id]) = (&node.entity, node.node_ids.as_slice())
+    {
+        ctx.neighbors_center = Some((entity.clone(), *id));
+        ctx.labels = model
+            .graph()
+            .entities()
+            .map(|entity| (entity.name.clone(), entity.label.clone()))
+            .collect();
+    }
     apply_with(node, input, metadata, model, &mut ctx, |entity| {
         model
             .redaction_id_column(entity)
@@ -133,43 +165,39 @@ fn apply_with(
         }
         QueryType::PathFinding | QueryType::Hydration => HashSet::new(),
     };
-    match node {
-        Node::Query(q) => {
-            for node in &input.nodes {
-                if selectable_nodes.contains(node.id.as_str())
-                    && let Some(entity) = &node.entity
-                {
-                    ctx.add_node(&node.id, entity);
-                }
-            }
-            enforce_return_columns(
-                q,
-                input,
-                &selectable_nodes,
-                &metadata.nodes,
-                model,
-                redaction_column,
-            )?
+    let Node::Query(q) = node;
+    for node in &input.nodes {
+        if selectable_nodes.contains(node.id.as_str())
+            && let Some(entity) = &node.entity
+        {
+            ctx.add_node(&node.id, entity);
         }
-        Node::Insert(_) => return Ok(()),
     }
+    enforce_return_columns(
+        q,
+        input,
+        &selectable_nodes,
+        &metadata.nodes,
+        model,
+        redaction_column,
+    )?;
 
     if matches!(
         input.query_type,
         QueryType::Traversal | QueryType::Aggregation
     ) {
         use crate::constants::{
-            EDGE_DST_SUFFIX, EDGE_DST_TYPE_SUFFIX, EDGE_SRC_SUFFIX, EDGE_SRC_TYPE_SUFFIX,
-            EDGE_TYPE_SUFFIX,
+            EDGE_DST_KIND_SUFFIX, EDGE_DST_SUFFIX, EDGE_KIND_SUFFIX, EDGE_SRC_KIND_SUFFIX,
+            EDGE_SRC_SUFFIX,
         };
         for edge in &metadata.edges {
             let prefix = edge.column_prefix.clone();
             ctx.edges.push(EdgeMeta {
-                type_column: format!("{prefix}{EDGE_TYPE_SUFFIX}"),
+                type_column: format!("{prefix}{EDGE_KIND_SUFFIX}"),
                 src_column: format!("{prefix}{EDGE_SRC_SUFFIX}"),
-                src_type_column: format!("{prefix}{EDGE_SRC_TYPE_SUFFIX}"),
+                src_type_column: format!("{prefix}{EDGE_SRC_KIND_SUFFIX}"),
                 dst_column: format!("{prefix}{EDGE_DST_SUFFIX}"),
-                dst_type_column: format!("{prefix}{EDGE_DST_TYPE_SUFFIX}"),
+                dst_type_column: format!("{prefix}{EDGE_DST_KIND_SUFFIX}"),
                 column_prefix: prefix,
                 path_column: edge.path_column.clone(),
                 rel_types: edge.rel_types.clone(),

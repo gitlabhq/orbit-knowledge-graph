@@ -4,12 +4,11 @@ use std::process::Command;
 use serde_json::Value;
 
 pub fn orbit_bin() -> PathBuf {
-    let mut p = std::env::current_exe().unwrap();
-    p.pop(); // deps
-    p.pop(); // debug
-    p.push("orbit");
-    assert!(p.exists(), "orbit not found at {}", p.display());
-    p
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .map(|dir| dir.join("orbit"))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("orbit not found above {}", exe.display()))
 }
 
 pub fn orbit_cmd() -> Command {
@@ -21,7 +20,6 @@ pub fn orbit_cmd() -> Command {
     let mut cmd = Command::new(&bin);
     cmd.env("DYLD_LIBRARY_PATH", &lib);
     cmd.env("LD_LIBRARY_PATH", &lib);
-    // Keep a scratch folder from resolving to a checkout that encloses TMPDIR.
     cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
     cmd.current_dir(std::env::temp_dir());
     cmd
@@ -84,9 +82,6 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// Use this when the repo must be at a controlled location (e.g.
-/// nested inside another repo). For standalone repos, prefer
-/// [`create_test_repo`] which uses gitalisk's `LocalGitRepository`.
 pub fn init_repo_at(path: &Path, files: &[(&str, &str)]) {
     std::fs::create_dir_all(path).unwrap();
     for (name, content) in files {
@@ -120,55 +115,4 @@ pub fn create_test_repo() -> gitalisk_core::repository::testing::local::LocalGit
     );
     repo.add_all().commit("initial");
     repo
-}
-
-pub fn mcp_roundtrip(data_dir: &Path, requests: &[Value]) -> Vec<Value> {
-    mcp_roundtrip_in(data_dir, data_dir, requests)
-}
-
-pub fn mcp_roundtrip_in(cwd: &Path, data_dir: &Path, requests: &[Value]) -> Vec<Value> {
-    use std::io::{BufRead, BufReader, Write};
-
-    let mut child = orbit_cmd()
-        .args(["workspace", "mcp", "serve"])
-        .current_dir(cwd)
-        .env("ORBIT_DATA_DIR", data_dir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut send = |req: &Value| writeln!(stdin, "{req}").unwrap();
-    let mut recv = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
-
-    send(&serde_json::json!({
-        "jsonrpc": "2.0", "id": 0, "method": "initialize",
-        "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                   "clientInfo": {"name": "testkit", "version": "0"}}
-    }));
-    assert_eq!(recv()["result"]["serverInfo"]["name"], "orbit-cli");
-    send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-
-    let responses = requests
-        .iter()
-        .map(|req| {
-            send(req);
-            recv()
-        })
-        .collect();
-    drop(stdin);
-    child.wait().unwrap();
-    responses
-}
-
-pub fn mcp_tool_call(id: u64, tool: &str, arguments: Value) -> Value {
-    serde_json::json!({
-        "jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": {"name": tool, "arguments": arguments}
-    })
-}
-
-pub fn mcp_tool_text(resp: &Value) -> &str {
-    resp["result"]["content"][0]["text"].as_str().unwrap()
 }

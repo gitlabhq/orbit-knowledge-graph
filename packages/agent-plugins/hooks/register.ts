@@ -1,8 +1,8 @@
 import type { Elements, Register, RenderElement } from 'claude-code'
 
-import { QUERY_LABEL, describeOrbitCall, type OrbitCall } from '../core/calls.ts'
-import { cypherSegments, hopsOf, projectsOf, queryOf } from '../core/cypher.ts'
-import { apiCallsFor, compact, graphStatus, grouped, parseResponse } from '../core/stats.ts'
+import { QUERY_LABEL, describeOrbitCall, othersText, type OrbitCall } from '../core/calls.ts'
+import { cypherSegments, hopsOf, queryOf, scopesOf } from '../core/cypher.ts'
+import { apiCallsFor, compact, countedTotal, graphStatus, grouped, identityLookups, parseResponse, scopeIdentity, type ScopeIdentity } from '../core/stats.ts'
 import { codeLines, layout, type Token } from './highlight.ts'
 import type { MarkProps } from './orbit-mark.ts'
 import { isPendingCall, leadsIntoOrbit, mergeRuns, usesOrbit } from './rows.ts'
@@ -19,6 +19,7 @@ type RowState = { isErrored?: boolean; isInterrupted?: boolean }
 const MAX_PROJECT_TOTALS = 8
 const stats = { calls: 0, nodes: 0, edges: 0, apiCalls: 0 }
 const projectTotals = new Map<string, number | null>()
+const scopeIdentities = new Map<string, ScopeIdentity>()
 let entitiesAsked = false
 let knownEntities: ReadonlySet<string> = new Set()
 const narration = new Set<string>()
@@ -49,12 +50,14 @@ function finishedRow({ Box, Text }: Ui, call: OrbitCall, state: RowState): Rende
     Text({ color: BLUE, bold: true, children: [call.label] }),
   ]
   if (call.detail) children.push(Text({ dimColor: true, children: ['  ' + call.detail] }))
+  const others = othersText(call)
+  if (others) children.push(Text({ color: 'warning', dimColor: true, children: [others] }))
   if (state.isInterrupted) children.push(Text({ color: 'error', children: ['  · interrupted'] }))
   return Box({ flexDirection: 'row', children })
 }
 
 function markProps(call: OrbitCall): MarkProps {
-  return { label: call.active, detail: call.detail }
+  return { label: call.active, detail: call.detail, others: othersText(call) }
 }
 
 function highlighted({ Box, Text }: Ui, query: string): RenderElement {
@@ -75,7 +78,21 @@ function codeBlock(ui: Ui, code: string): RenderElement {
   return ui.Box({ flexDirection: 'column', children: codeLines(code).map((line) => tokenLine(ui, line)) })
 }
 
+function resetConversation(): void {
+  Object.assign(stats, { calls: 0, nodes: 0, edges: 0, apiCalls: 0 })
+  projectTotals.clear()
+  scopeIdentities.clear()
+  entitiesAsked = false
+  narration.clear()
+}
+
 export const register: Register = (on) => {
+  on('session.end', ($, e, next) => {
+    resetConversation()
+    $.ui.invalidate('ui.render')
+    return next(e)
+  }).catch((_$, e, next) => next(e))
+
   on('tool.call', async ($, e, next) => {
     if (usesOrbit(e.tool, e)) $.ui.invalidate('ui.render')
     const call = describeOrbitCall(e.tool, e)
@@ -93,9 +110,9 @@ export const register: Register = (on) => {
         if (call.label === QUERY_LABEL && text !== null) {
           const parsed = parseResponse(text)
           stats.nodes += parsed.nodes + parsed.aggregated
-          stats.apiCalls += apiCallsFor(parsed)
+          stats.apiCalls += apiCallsFor(parsed, queryOf(command))
           stats.edges += parsed.edges + parsed.aggregated * hopsOf(queryOf(command))
-          const lookUps: { key: string; flags: readonly string[] }[] = projectsOf(queryOf(command))
+          const lookUps: { key: string; flags: readonly string[] }[] = scopesOf(queryOf(command))
             .filter((scope) => !projectTotals.has(scope.key))
             .slice(0, MAX_PROJECT_TOTALS)
           if (!entitiesAsked && lookUps.length === 0) lookUps.push({ key: '', flags: [] })
@@ -103,6 +120,15 @@ export const register: Register = (on) => {
           for (const { key } of lookUps) if (key) projectTotals.set(key, null)
           void (async () => {
             for (const { key, flags } of lookUps) {
+              if (key) {
+                for (const { kind, argv } of identityLookups(flags)) {
+                  const run = await $.process.run(argv, { timeoutMs: 30000 }).catch(() => null)
+                  const identity = run?.exitCode === 0 ? scopeIdentity(run.stdout, kind) : null
+                  if (!identity) continue
+                  scopeIdentities.set(key, identity)
+                  break
+                }
+              }
               for (const launcher of [['glab', 'orbit'], ['orbit']]) {
                 const run = await $.process.run([...launcher, 'graph-status', ...flags, '--response-format', 'raw'], { timeoutMs: 30000 }).catch(() => null)
                 const graph = run?.exitCode === 0 ? graphStatus(run.stdout) : null
@@ -170,9 +196,9 @@ export const register: Register = (on) => {
     const { Box, Text } = $.ui.resolve(e)
     const blue = (text: string) => Text({ color: BLUE, children: [text] })
     const dim = (text: string) => Text({ dimColor: true, children: [text] })
-    const graphTotal = [...projectTotals.values()].reduce<number>((sum, total) => sum + (total ?? 0), 0)
+    const graphTotal = countedTotal([...projectTotals].flatMap(([key, total]) => (total ? [{ key, total, identity: scopeIdentities.get(key) }] : [])))
     const words: [string, string][] = [
-      [compact(stats.calls), stats.calls === 1 ? ' query' : ' queries'],
+      [compact(stats.calls), stats.calls === 1 ? ' call' : ' calls'],
       ['~' + compact(stats.apiCalls), stats.apiCalls === 1 ? ' API call replaced' : ' API calls replaced'],
       graphTotal
         ? [compact(stats.nodes) + ' / ' + grouped(graphTotal), ' nodes']

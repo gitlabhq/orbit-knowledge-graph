@@ -1,0 +1,4 @@
+- source: /docs/docs-gitlab-com/(.+?/)_index\.md/
+  public: '\1'
+- source: /docs/docs-gitlab-com/(.+?)\.md/
+  public: '\1/'

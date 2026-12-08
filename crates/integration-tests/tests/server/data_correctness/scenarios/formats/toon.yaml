@@ -1,0 +1,362 @@
+config:
+  security: { paths: ["1/500/"] }
+  redaction:
+    allow:
+      user: [501, 502, 503]
+      group: [500]
+      merge_request: [5000, 5001]
+      note: [5100, 5101]
+  extra_seed:
+    gl_user:
+      - { id: 501, username: alice, name: Alice Admin, state: active, user_type: human }
+      - { id: 502, username: bob, name: 'Bob "the Builder"', state: active, user_type: human }
+      - { id: 503, username: unicode, name: "Iñtërnâtiônàlizætiøn 🎉", state: active, user_type: human }
+    gl_group:
+      - { id: 500, name: Public Group, visibility_level: public, traversal_path: "1/500/" }
+    gl_merge_request:
+      - { id: 5000, iid: 501, title: Add a feature, state: opened, source_branch: feat-a, target_branch: main, traversal_path: "1/500/5000/" }
+      - { id: 5001, iid: 502, title: "Multi-line\ntitle\twith escapes", state: merged, source_branch: fix-b, target_branch: main, traversal_path: "1/500/5001/" }
+    gl_note:
+      - { id: 5100, note: internal note, noteable_type: MergeRequest, noteable_id: 5000, traversal_path: "1/500/5000/", internal: true, confidential: true }
+      - { id: 5101, note: public note, noteable_type: MergeRequest, noteable_id: 5000, traversal_path: "1/500/5000/", internal: false, confidential: null }
+    gl_edge:
+      - { traversal_path: "1/500/", source_id: 501, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+      - { traversal_path: "1/500/", source_id: 502, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+      - { traversal_path: "1/500/", source_id: 503, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+      - { traversal_path: "1/500/5000/", source_id: 501, source_kind: User, relationship_kind: AUTHORED, target_id: 5000, target_kind: MergeRequest, source_tags: [], target_tags: [] }
+      - { traversal_path: "1/500/5001/", source_id: 502, source_kind: User, relationship_kind: AUTHORED, target_id: 5001, target_kind: MergeRequest, source_tags: [], target_tags: [] }
+
+cases:
+  - name: traversal_groups_nodes_by_type_into_tables
+    description: A traversal encodes one TOON table per node type and one edge table
+    query:
+      json: |
+        {"query_type": "traversal",
+         "nodes": [
+           {"id": "u", "entity": "User", "columns": ["username", "name"]},
+           {"id": "g", "entity": "Group", "node_ids": [500]}
+         ],
+         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
+         "order_by": "u.id",
+         "limit": 10}
+    expect:
+      node_count: 4
+      nodes:
+        User: { order: [501, 502, 503] }
+        Group: { ids: [500] }
+      edges:
+        MEMBER_OF: [[501, 500], [502, 500], [503, 500]]
+      format:
+        toon:
+          contains:
+            - "  User[3]{id,name,username}:\n"
+            - "edges[3]{from,from_id,type,to,to_id}:\n"
+          ends_with: "truncated: false\n"
+          value:
+            query_type: traversal
+            nodes:
+              User:
+                - { id: 501 }
+                - { id: 502 }
+                - { id: 503, name: "Iñtërnâtiônàlizætiøn 🎉" }
+              Group:
+                - { id: 500 }
+            edges:
+              - { type: MEMBER_OF, to_id: 500 }
+              - { type: MEMBER_OF, to_id: 500 }
+              - { type: MEMBER_OF, to_id: 500 }
+
+  - name: empty_result_omits_nodes_and_edges
+    description: An empty result encodes no node or edge tables
+    query:
+      json: |
+        {"query_type": "traversal",
+         "nodes": [{"id": "u", "entity": "User", "id_range": {"start": 99000, "end": 99999}, "columns": ["username"]}],
+         "limit": 10}
+    expect:
+      node_count: 0
+      format:
+        toon:
+          absent: [nodes, edges]
+          value: { query_type: traversal }
+
+  - name: quoted_strings_round_trip
+    description: A string with double quotes decodes to the same value
+    query:
+      json: |
+        {"query_type": "traversal",
+         "nodes": [{"id": "u", "entity": "User", "node_ids": [502], "columns": ["name"]}],
+         "limit": 1}
+    expect:
+      nodes:
+        User:
+          ids: [502]
+          rows:
+            - { id: 502, name: 'Bob "the Builder"' }
+      format:
+        toon:
+          value:
+            nodes:
+              User:
+                - { name: 'Bob "the Builder"' }
+
+  - name: escaped_strings_round_trip
+    description: A title with a newline and a tab decodes to the same text
+    query:
+      json: |
+        {"query_type": "traversal",
+         "nodes": [{"id": "m", "entity": "MergeRequest", "node_ids": [5001], "columns": ["title"]}],
+         "limit": 1}
+    expect:
+      nodes:
+        MergeRequest:
+          ids: [5001]
+          rows:
+            - { id: 5001, title: "Multi-line\ntitle\twith escapes" }
+      format:
+        toon:
+          value:
+            nodes:
+              MergeRequest:
+                - { id: 5001, title: "Multi-line\ntitle\twith escapes" }
+
+  - name: booleans_round_trip
+    description: Boolean columns decode as booleans, and a null boolean decodes as null
+    query:
+      json: |
+        {"query_type": "traversal",
+         "nodes": [{"id": "n", "entity": "Note", "node_ids": [5100, 5101], "columns": ["note", "internal", "confidential"]}],
+         "order_by": "n.id",
+         "limit": 10}
+    expect:
+      nodes:
+        Note: { order: [5100, 5101] }
+      format:
+        toon:
+          value:
+            nodes:
+              Note:
+                - { id: 5100, internal: true, confidential: true }
+                - { id: 5101, internal: false, confidential: null }
+
+  - name: path_edges_carry_path_and_step
+    description: Path-finding edges carry the path id and the step
+    query:
+      json: |
+        {"query_type": "path_finding",
+         "nodes": [{"id": "u", "entity": "User", "node_ids": [501]}, {"id": "g", "entity": "Group", "node_ids": [500]}],
+         "path": {"type": "shortest", "from": "u", "to": "g", "max_depth": 2, "rel_types": ["MEMBER_OF"]}}
+    expect:
+      path_count: 1
+      format:
+        toon:
+          value:
+            query_type: path_finding
+            edges:
+              - { from: User, from_id: 501, type: MEMBER_OF, to: Group, to_id: 500, path_id: 0, step: 0 }
+
+  - name: aggregation_lifts_group_nodes_and_references_them_by_id
+    description: An aggregation grouped by a node lists the group nodes and references them by id in the rows
+    query:
+      json: |
+        {"query_type": "aggregation",
+         "nodes": [
+           {"id": "g", "entity": "Group", "node_ids": [500], "columns": ["name"]},
+           {"id": "u", "entity": "User"}
+         ],
+         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
+         "group_by": ["g"],
+         "aggregations": [{"count": "u", "as": "user_count"}],
+         "limit": 10}
+    expect:
+      groups:
+        g:
+          rows:
+            - { entity: Group, id: 500, values: { user_count: 3 }, properties: { name: Public Group } }
+      format:
+        toon:
+          value:
+            nodes:
+              Group:
+                - { id: 500, name: Public Group }
+            group_columns:
+              - { entity: Group }
+            rows:
+              - { g: 500, user_count: 3 }
+
+  - name: aggregation_by_property_emits_scalar_rows
+    description: An aggregation grouped by a property has no node tables
+    query:
+      json: |
+        {"query_type": "aggregation",
+         "nodes": [{"id": "g", "entity": "Group", "node_ids": [500]}, {"id": "u", "entity": "User"}],
+         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
+         "group_by": ["u.state"],
+         "aggregations": [{"count": "u", "as": "user_count"}],
+         "limit": 10}
+    expect:
+      row_values:
+        - { u_state: active, user_count: 3 }
+      format:
+        toon:
+          absent: [nodes]
+          value:
+            rows:
+              - { u_state: active, user_count: 3 }
+
+  - name: aggregation_without_groups_emits_one_row
+    description: An aggregation without a group key has no group columns
+    query:
+      json: |
+        {"query_type": "aggregation",
+         "nodes": [{"id": "g", "entity": "Group", "node_ids": [500]}, {"id": "u", "entity": "User"}],
+         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
+         "aggregations": [{"count": "u", "as": "total"}],
+         "limit": 1}
+    expect:
+      row_values:
+        - { total: 3 }
+      format:
+        toon:
+          absent: [group_columns]
+          value:
+            rows:
+              - { total: 3 }
+
+  - name: neighbors_list_relationships_by_label
+    description: Neighbors list each relationship group under the center with the neighbors' labels, quoting labels that look like numbers or hold commas, and fall back to the id for a neighbor without a stored row
+    config:
+      redaction:
+        allow:
+          user: [504, 505]
+          group: [500]
+          project: [5502]
+      extra_seed:
+        gl_group:
+          - { id: 500, name: Public Group, visibility_level: public, traversal_path: "1/500/" }
+        gl_user:
+          - { id: 504, username: "1234", name: Numeric Name, state: active, user_type: human }
+          - { id: 505, username: "front, end", name: Comma Name, state: active, user_type: human }
+        gl_edge:
+          - { traversal_path: "1/500/", source_id: 504, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 505, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5502, target_kind: Project, source_tags: [], target_tags: [] }
+    query:
+      gql: |
+        MATCH (g:Group {id: 500})-[r]-(n) RETURN g, n LIMIT 10
+    expect:
+      edges:
+        MEMBER_OF: [[504, 500], [505, 500]]
+        CONTAINS: [[500, 5502]]
+      format:
+        toon:
+          contains:
+            - "query_type: neighbors\nrelationships:\n"
+            - "\n  \"MEMBER_OF <- User\"[2]: \"1234\",\"front, end\"\n"
+            - "\n  \"CONTAINS -> Project\"[1]: 5502\n"
+
+  - name: node_tables_fill_nulls_keep_long_text_and_drop_control_characters
+    description: Node rows fill a null column, keep a 250-character title whole, and drop control characters but keep tabs
+    config:
+      redaction:
+        allow:
+          merge_request: [5002, 5003]
+      extra_seed:
+        gl_merge_request:
+          - { id: 5002, iid: 503, title: { sql: "concat(repeat('t', 250), char(27), '[31m')" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
+          - { id: 5003, iid: 504, title: { sql: "concat('a', char(127), 'b', char(9), 'c')" }, state: merged, merged_at: { sql: "toDateTime64('2024-03-15 12:00:00.000000', 6, 'UTC')" }, source_branch: ctrl, target_branch: main, traversal_path: "1/500/5003/" }
+    query:
+      json: |
+        {"query_type": "traversal",
+         "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [5002, 5003], "columns": ["title", "merged_at"]}],
+         "order_by": "mr.id",
+         "limit": 10}
+    expect:
+      nodes:
+        MergeRequest:
+          order: [5002, 5003]
+          rows:
+            - { id: 5002, title: { repeat: t, count: 250, suffix: "\e[31m" }, merged_at: null }
+            - { id: 5003, title: "a\x7Fb\tc", merged_at: "2024-03-15T12:00:00Z" }
+      format:
+        toon:
+          value:
+            nodes:
+              MergeRequest:
+                - { id: 5002, title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt[31m", merged_at: null }
+                - { id: 5003, title: "ab\tc", merged_at: "2024-03-15T12:00:00Z" }
+
+  - name: edge_tables_list_only_columns_an_edge_carries
+    description: A traversal edge table lists only the columns its edges carry, so a one-hop variable-length edge adds no depth column
+    config:
+      redaction:
+        allow:
+          user: [501]
+          group: [500]
+          project: [5500]
+      extra_seed:
+        gl_project:
+          - { id: 5500, name: Toon Project, full_path: public-group/toon-project, visibility_level: public, traversal_path: "1/500/5500/" }
+        gl_edge:
+          - { traversal_path: "1/500/", source_id: 501, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5500, target_kind: Project, source_tags: ["visibility_level:public"], target_tags: ["visibility_level:public"] }
+    query:
+      gql: |
+        MATCH (u:User {id: 501})-[:MEMBER_OF]->(g:Group)-[:CONTAINS*1..2]->(p:Project) RETURN u, g, p LIMIT 10
+    expect:
+      edges:
+        MEMBER_OF: [[501, 500]]
+        CONTAINS: [[500, 5500]]
+      format:
+        toon:
+          contains:
+            - "edges[2]{from,from_id,type,to,to_id}:\n"
+            - "User,501,MEMBER_OF,Group,500\n"
+            - "Group,500,CONTAINS,Project,5500\n"
+
+  - name: aggregation_rows_keep_long_text_whole
+    description: A 250-character group key stays whole in TOON aggregation rows
+    config:
+      redaction:
+        allow:
+          merge_request: [5002]
+      extra_seed:
+        gl_merge_request:
+          - { id: 5002, iid: 503, title: { sql: "repeat('t', 250)" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
+    query:
+      json: |
+        {"query_type": "aggregation",
+         "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [5002]}],
+         "group_by": ["mr.title"],
+         "aggregations": [{"count": "mr", "as": "n"}],
+         "limit": 10}
+    expect:
+      row_values:
+        - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
+      format:
+        toon:
+          value:
+            rows:
+              - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
+
+  - name: ids_beyond_two_to_the_53_keep_full_precision
+    description: A node id above 2^53 survives every format without rounding
+    config:
+      redaction:
+        allow:
+          user: [9007199254740993]
+      extra_seed:
+        gl_user:
+          - { id: 9007199254740993, username: big, name: Big Id, state: active, user_type: human }
+    query:
+      json: |
+        {"query_type": "traversal", "nodes": [{"id": "u", "entity": "User", "node_ids": [9007199254740993], "columns": ["username"]}], "limit": 10}
+    expect:
+      nodes:
+        User: { ids: [9007199254740993] }
+      format:
+        toon:
+          value:
+            nodes:
+              User:
+                - { id: 9007199254740993, username: big }

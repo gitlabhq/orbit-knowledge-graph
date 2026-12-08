@@ -8,7 +8,7 @@ title: Networking for GitLab Orbit
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab Self-Managed
 
 {{< /details >}}
@@ -48,6 +48,19 @@ webserver:
       service.beta.kubernetes.io/aws-load-balancer-scheme: internal
       service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
 ```
+
+## Billing connections
+
+Allow outbound HTTPS on port 443 from the GitLab Orbit webserver to:
+
+| Destination | Purpose |
+|-------------|---------|
+| `customers.gitlab.com` | Subscription checks |
+| `billing.prdsub.gitlab.net` | Usage reporting |
+
+If the webserver cannot reach `customers.gitlab.com`, queries fail with the error `Unable to verify GitLab credits`.
+
+For more information about billing, see [Billing requirements](orbit-setup.md#billing-requirements).
 
 ## Trust the webserver certificate in GitLab
 

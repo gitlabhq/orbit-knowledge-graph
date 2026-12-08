@@ -11,7 +11,9 @@
     "noUnusedParameters": true,
     "noEmit": true,
     "skipLibCheck": true,
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
     "types": ["bun"]
   },
-  "include": ["core", "hooks", "opencode", "scripts", "tests", "types", "vendor"]
+  "include": ["core", "hooks", "opencode", "pi", "scripts", "tests", "types", "vendor"]
 }

@@ -1,14 +1,30 @@
-import { orbitInvocations } from './command.ts'
+import { orbitRuns } from './command.ts'
 import { sumBy, uniqBy } from './lib.js'
 
+function envelopeQuery(stdin: string): string {
+  try {
+    const query: unknown = (JSON.parse(stdin) as { query?: unknown } | null)?.query
+    return typeof query === 'string' ? query : ''
+  } catch {
+    return ''
+  }
+}
+
+export function queryText(args: readonly string[], stdin: string): string {
+  const file = args.indexOf('--file')
+  if (file >= 0) return args[file + 1] === '-' ? envelopeQuery(stdin) : ''
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--response-format') i++
+    else if (!arg.startsWith('-')) return arg
+  }
+  return ''
+}
+
 export function queryOf(command: string): string {
-  for (const words of orbitInvocations(command)) {
-    if (words[0] !== 'query' || words.includes('--file')) continue
-    for (let i = 1; i < words.length; i++) {
-      const word = words[i] ?? ''
-      if (word === '--response-format') i++
-      else if (!word.startsWith('-')) return word
-    }
+  for (const { words, stdin } of orbitRuns(command)) {
+    const query = words[0] === 'query' ? queryText(words.slice(1), stdin) : ''
+    if (query) return query
   }
   return ''
 }
@@ -105,26 +121,25 @@ export function entitiesOf(text: string, known: ReadonlySet<string> = NO_ENTITIE
     }
   }
   const paths: Path[] = []
-  for (const segment of text.split(/\bMATCH\b/i).slice(1)) {
-    const pattern = segment.split(/\b(?:WHERE|RETURN|ORDER\s+BY|SKIP|OFFSET|LIMIT|CALL)\b/i)[0] ?? ''
-    for (const part of splitTopLevel(pattern)) {
-      const nodes: string[] = []
-      const pins: Pin[] = []
-      const hops: Hop[] = []
-      for (const m of part.matchAll(/\(([^)]*)\)|(<)?-(?:\[[^\]]*\])?-(>)?/g)) {
-        if (m[1] !== undefined) {
-          const [, name = '', label] = m[1].match(/^\s*(\w*)\s*(?::\s*(\w+))?/) ?? []
-          const node = label || labels[name] || 'any'
-          const inline = [...(m[1].match(/\{([^}]*)\}/)?.[1] ?? '').matchAll(/(\w+)\s*:/g)].map((k) => k[1] ?? '')
-          const where = name ? (whereKeys[name] ?? []) : []
-          const equals = name ? (whereEquals[name] ?? []) : []
-          nodes.push(node)
-          pins.push(pinOf([...inline, ...where], [...inline, ...equals], node, known))
-        } else hops.push(m[2] ? 'left' : m[3] ? 'right' : 'none')
+  for (const elements of patternsOf(text)) {
+    const nodes: string[] = []
+    const pins: Pin[] = []
+    const hops: Hop[] = []
+    for (const element of elements) {
+      if (element.kind === 'hop') {
+        hops.push(element.hop)
+        continue
       }
-      const typed = nodes.map((type, i) => ({ type, one: pins[i]?.one ?? false }))
-      paths.push(...(readFromPin(typed, pins) ?? readForward(typed, hops)))
+      const { name, label, body } = element
+      const node = label || labels[name] || 'any'
+      const inline = [...(body.match(/\{([^}]*)\}/)?.[1] ?? '').matchAll(/(\w+)\s*:/g)].map((k) => k[1] ?? '')
+      const where = name ? (whereKeys[name] ?? []) : []
+      const equals = name ? (whereEquals[name] ?? []) : []
+      nodes.push(node)
+      pins.push(pinOf([...inline, ...where], [...inline, ...equals], node, known))
     }
+    const typed = nodes.map((type, i) => ({ type, one: pins[i]?.one ?? false }))
+    paths.push(...(readFromPin(typed, pins) ?? readForward(typed, hops)))
   }
   const unique = uniqBy(paths, (p) => p.text)
   const walks = unique.filter((p) => p.nodes.length > 1)
@@ -160,6 +175,53 @@ function readForward(nodes: readonly PathNode[], hops: Hop[]): Path[] {
   return paths
 }
 
+type PatternElement = { kind: 'node'; name: string; label: string; body: string } | { kind: 'hop'; hop: Hop; types: string[] }
+
+function relationshipTypes(inside: string): string[] {
+  const bare = inside.replace(/\{[^}]*\}/g, '')
+  const colon = bare.indexOf(':')
+  if (colon < 0) return []
+  return bare
+    .slice(colon + 1)
+    .split('|')
+    .flatMap((type) => type.replace(/^\s*:?\s*/, '').match(/^\w+/)?.[0] ?? [])
+}
+
+function patternsOf(text: string): PatternElement[][] {
+  const patterns: PatternElement[][] = []
+  for (const segment of text.split(/\bMATCH\b/i).slice(1)) {
+    const pattern = segment.split(/\b(?:WHERE|RETURN|ORDER\s+BY|SKIP|OFFSET|LIMIT|CALL)\b/i)[0] ?? ''
+    for (const part of splitTopLevel(pattern)) {
+      patterns.push(
+        [...part.matchAll(/\(([^)]*)\)|(<)?-(?:\[([^\]]*)\])?-(>)?/g)].map((m): PatternElement => {
+          if (m[1] === undefined) return { kind: 'hop', hop: m[2] ? 'left' : m[4] ? 'right' : 'none', types: relationshipTypes(m[3] ?? '') }
+          const [, name = '', label = ''] = m[1].match(/^\s*(\w*)\s*(?::\s*(\w+))?/) ?? []
+          return { kind: 'node', name, label, body: m[1] }
+        }),
+      )
+    }
+  }
+  return patterns
+}
+
+export type PatternVariable = { label: string; relationships: Set<string> }
+
+export function variablesOf(query: string): Map<string, PatternVariable> {
+  const variables = new Map<string, PatternVariable>()
+  for (const elements of patternsOf(query)) {
+    elements.forEach((element, i) => {
+      if (element.kind !== 'node' || !element.name) return
+      const variable = variables.get(element.name) ?? { label: '', relationships: new Set<string>() }
+      variable.label ||= element.label
+      for (const next of [elements[i - 1], elements[i + 1]]) {
+        if (next?.kind === 'hop') for (const type of next.types) variable.relationships.add(type)
+      }
+      variables.set(element.name, variable)
+    })
+  }
+  return variables
+}
+
 function splitTopLevel(text: string): string[] {
   const parts = ['']
   let depth = 0
@@ -172,30 +234,34 @@ function splitTopLevel(text: string): string[] {
   return parts.map((p) => p.trim()).filter(Boolean)
 }
 
-export type ProjectScope = { key: string; flags: [string, string] }
+export type GraphScope = { key: string; flags: [string, string] }
 
 function listed(text: string): string[] {
   return [...text.matchAll(/'([^']*)'|"([^"]*)"|(\d+)/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? '')
 }
 
-export function projectsOf(query: string): ProjectScope[] {
+export function scopesOf(query: string): GraphScope[] {
   const ids: string[] = []
+  const groupIds: string[] = []
   const paths: string[] = []
   for (const m of query.matchAll(/\bproject_id\s*(?::|=)\s*(\d+)/g)) ids.push(m[1] ?? '')
   for (const m of query.matchAll(/\bproject_id\s+IN\s*\[([^\]]*)\]/gi)) ids.push(...listed(m[1] ?? ''))
-  for (const m of query.matchAll(/\(\s*(\w*)\s*:\s*Project\b\s*(\{[^}]*\})?/g)) {
-    const map = m[2] ?? ''
-    ids.push(...[...map.matchAll(/\bid\s*:\s*(\d+)/g)].map((x) => x[1] ?? ''))
+  for (const m of query.matchAll(/\(\s*(\w*)\s*:\s*(Project|Group)\b\s*(\{[^}]*\})?/g)) {
+    const idsOf = m[2] === 'Group' ? groupIds : ids
+    const map = m[3] ?? ''
+    idsOf.push(...[...map.matchAll(/\bid\s*:\s*(\d+)/g)].map((x) => x[1] ?? ''))
     paths.push(...[...map.matchAll(/\bfull_path\s*:\s*['"]([^'"]+)['"]/g)].map((x) => x[1] ?? ''))
     const name = m[1]
     if (!name) continue
     for (const w of query.matchAll(new RegExp(`\\b${name}\\.(id|full_path)\\s*(=|IN)\\s*(\\[[^\\]]*\\]|'[^']*'|"[^"]*"|\\d+)`, 'gi'))) {
-      ;(w[1]?.toLowerCase() === 'id' ? ids : paths).push(...listed(w[3] ?? ''))
+      ;(w[1]?.toLowerCase() === 'id' ? idsOf : paths).push(...listed(w[3] ?? ''))
     }
   }
-  const scopes: ProjectScope[] = [
-    ...ids.filter((id) => /^\d+$/.test(id)).map((id): ProjectScope => ({ key: 'project-id:' + id, flags: ['--project-id', id] })),
-    ...paths.filter(Boolean).map((path): ProjectScope => ({ key: 'full-path:' + path, flags: ['--full-path', path] })),
+  const numeric = (id: string) => /^\d+$/.test(id)
+  const scopes: GraphScope[] = [
+    ...ids.filter(numeric).map((id): GraphScope => ({ key: 'project-id:' + id, flags: ['--project-id', id] })),
+    ...groupIds.filter(numeric).map((id): GraphScope => ({ key: 'namespace-id:' + id, flags: ['--namespace-id', id] })),
+    ...paths.filter(Boolean).map((path): GraphScope => ({ key: 'full-path:' + path, flags: ['--full-path', path] })),
   ]
   return uniqBy(scopes, (scope) => scope.key)
 }

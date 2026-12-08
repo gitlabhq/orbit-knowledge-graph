@@ -16,12 +16,11 @@ use crate::settings;
 const DEFAULT_COLLECTOR_URL: &str = "https://events.gitlab.net";
 const APP_ID: &str = "orbit";
 const CATEGORY: &str = "orbit_cli";
-const MCP_COMMAND: &str = "mcp";
-const MCP_TOOL_CALL_ACTION: &str = "mcp_tool_call";
 pub const AGENTS_CONFIGURED_ACTION: &str = "agents_configured";
 pub const AGENTS_REMOVED_ACTION: &str = "agents_removed";
 
 const ENABLED_ENV: &str = "ORBIT_TELEMETRY_ENABLED";
+const INVOCATION_ID_ENV: &str = "ORBIT_INVOCATION_ID";
 const COLLECTOR_URL_ENV: &str = "ORBIT_TELEMETRY_COLLECTOR_URL";
 const DISTRIBUTION_ENV: &str = "GITLAB_ORBIT_DISTRIBUTION";
 const GLAB_DISTRIBUTION: &str = "glab";
@@ -33,10 +32,15 @@ pub fn is_safe_identifier(value: &str) -> bool {
     SAFE_IDENTIFIER_RE.is_match(value)
 }
 
-/// Shared with the request trace id so analytics and server spans join.
 pub(crate) fn invocation_id() -> String {
     static ID: OnceLock<String> = OnceLock::new();
-    ID.get_or_init(|| Uuid::new_v4().to_string()).clone()
+    ID.get_or_init(|| {
+        std::env::var(INVOCATION_ID_ENV)
+            .ok()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .unwrap_or_else(|| Uuid::new_v4().to_string())
+    })
+    .clone()
 }
 
 pub struct TelemetryConfig {
@@ -54,9 +58,7 @@ impl TelemetryConfig {
     }
 }
 
-/// Hands one command event to a detached `orbit send-event` child, so a hook that runs on every
-/// tool call returns without waiting on the collector. Does nothing when telemetry is off.
-pub fn spawn_detached_event(command: &str, duration: Duration) {
+pub fn spawn_detached_event(command: &str, exit_code: i32, duration: Duration) {
     if !resolve_from_env().enabled {
         return;
     }
@@ -67,6 +69,8 @@ pub fn spawn_detached_event(command: &str, duration: Duration) {
     child
         .args(["send-event", command, "--duration-ms"])
         .arg(duration.as_millis().to_string())
+        .arg(format!("--exit-code={exit_code}"))
+        .env(INVOCATION_ID_ENV, invocation_id())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -98,37 +102,11 @@ pub fn emit_command_event<T: AnalyticsTracker + ?Sized>(
         success: exit_code == 0,
         exit_code: u8::try_from(exit_code).ok(),
         duration_ms: i64::try_from(duration.as_millis()).ok(),
-        cli_version: env!("ORBIT_VERSION").parse().ok(),
+        cli_version: crate::version::get().parse().ok(),
     };
     track_event(
         tracker,
         action,
-        OrbitCliCommandContext::new(outcome),
-        coding_agent,
-    );
-}
-
-pub fn emit_tool_call_event<T: AnalyticsTracker + ?Sized>(
-    tracker: &T,
-    tool_name: &str,
-    success: bool,
-    duration: Duration,
-    coding_agent: Option<&str>,
-) {
-    let (Ok(command), Ok(tool_name)) = (MCP_COMMAND.parse(), tool_name.parse()) else {
-        return;
-    };
-    let outcome = orbit_cli_command::OrbitCliCommand {
-        command,
-        tool_name: Some(tool_name),
-        success,
-        exit_code: None,
-        duration_ms: i64::try_from(duration.as_millis()).ok(),
-        cli_version: env!("ORBIT_VERSION").parse().ok(),
-    };
-    track_event(
-        tracker,
-        MCP_TOOL_CALL_ACTION,
         OrbitCliCommandContext::new(outcome),
         coding_agent,
     );
@@ -171,7 +149,6 @@ impl From<&SetupRun> for orbit_cli_setup::OrbitCliSetup {
                     Component::Instructions => Some(Item::Instructions),
                     Component::Hooks => Some(Item::Hooks),
                     Component::Skill => Some(Item::Skill),
-                    Component::Mcp => Some(Item::Mcp),
                     Component::AgentPlugins => None,
                 })
                 .collect(),
@@ -209,7 +186,7 @@ fn track_event<T: AnalyticsTracker + ?Sized>(
 
 fn build_cli_context() -> OrbitCliContext {
     OrbitCliContext::new(orbit_cli::OrbitCli {
-        cli_version: env!("ORBIT_VERSION").parse().ok(),
+        cli_version: crate::version::get().parse().ok(),
         os: std::env::consts::OS.parse().ok(),
         arch: std::env::consts::ARCH.parse().ok(),
         distribution: detect_distribution(|key| std::env::var(key).ok())
@@ -219,18 +196,11 @@ fn build_cli_context() -> OrbitCliContext {
 
 fn build_common_context(coding_agent: Option<&str>) -> OrbitCommonContext {
     OrbitCommonContext::new(orbit_common::OrbitCommon {
-        deployment_type: None,
         surface: Some(orbit_common::OrbitCommonSurface::Cli),
-        environment: None,
         coding_agent: coding_agent
             .and_then(|a| a.parse::<orbit_common::OrbitCommonCodingAgent>().ok()),
         correlation_id: invocation_id().parse().ok(),
-        instance_id: None,
-        unique_instance_id: None,
-        host_name: None,
-        organization_id: None,
-        root_namespace_ids: None,
-        schema_version: None,
+        ..orbit_common::OrbitCommon::default()
     })
 }
 
@@ -379,7 +349,7 @@ mod tests {
         assert_eq!(command["success"], false);
         assert_eq!(command["exit_code"], 3);
         assert_eq!(command["duration_ms"], 1500);
-        assert_eq!(command["cli_version"], env!("ORBIT_VERSION"));
+        assert_eq!(command["cli_version"], crate::version::get());
     }
 
     #[test]
@@ -393,13 +363,12 @@ mod tests {
     fn every_event_reports_cli_build() {
         let tracker = orbit_analytics::InMemoryAnalyticsTracker::new();
         emit_command_event(&tracker, "query", 0, Duration::ZERO, None);
-        emit_tool_call_event(&tracker, "index", true, Duration::ZERO, None);
         emit_setup_event(&tracker, AGENTS_CONFIGURED_ACTION, &setup_run(), None);
         for event in tracker.drain() {
             let cli = context_data(&event, orbit_analytics::ORBIT_CLI_SCHEMA);
             assert_eq!(
                 cli["cli_version"],
-                env!("ORBIT_VERSION"),
+                crate::version::get(),
                 "{}",
                 event.action()
             );
@@ -421,10 +390,9 @@ mod tests {
     fn emitted_contexts_validate_against_iglu_schemas() {
         let tracker = orbit_analytics::InMemoryAnalyticsTracker::new();
         emit_command_event(&tracker, "query", 1, Duration::from_millis(42), None);
-        emit_tool_call_event(&tracker, "index", true, Duration::from_millis(9), None);
         emit_setup_event(&tracker, AGENTS_CONFIGURED_ACTION, &setup_run(), None);
         let events = tracker.drain();
-        assert_eq!(events[2].action(), "agents_configured");
+        assert_eq!(events[1].action(), "agents_configured");
         for event in events {
             assert_contexts_match_iglu_schemas(&event);
         }
@@ -452,7 +420,7 @@ mod tests {
         SetupRun {
             detected_agents: vec!["claude".into(), "codex".into()],
             selected_agents: vec!["claude".into()],
-            components: Component::from_flags(&[Component::Mcp], &[]).unwrap(),
+            components: Component::from_flags(&[], &[]).unwrap(),
             global: true,
             interactive: false,
             graph_first: Some(false),
@@ -475,27 +443,12 @@ mod tests {
         assert_eq!(setup["selected_agents"], serde_json::json!(["claude"]));
         assert_eq!(
             setup["components"],
-            serde_json::json!(["instructions", "hooks", "skill", "mcp"])
+            serde_json::json!(["instructions", "hooks", "skill"])
         );
         assert_eq!(setup["scope"], "global");
         assert_eq!(setup["outcome"], "applied");
         let common = context_data(&events[0], orbit_analytics::ORBIT_COMMON_SCHEMA);
         assert_eq!(common["coding_agent"], "codex");
-    }
-
-    #[test]
-    fn tool_call_reports_tool_name_under_mcp() {
-        let tracker = orbit_analytics::InMemoryAnalyticsTracker::new();
-        emit_tool_call_event(&tracker, "run_sql", false, Duration::from_millis(7), None);
-        let events = tracker.drain();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].action(), "mcp_tool_call");
-        let command = context_data(&events[0], orbit_analytics::ORBIT_CLI_COMMAND_SCHEMA);
-        assert_eq!(command["command"], "mcp");
-        assert_eq!(command["tool_name"], "run_sql");
-        assert_eq!(command["success"], false);
-        assert_eq!(command["duration_ms"], 7);
-        assert!(command["exit_code"].is_null());
     }
 
     #[test]

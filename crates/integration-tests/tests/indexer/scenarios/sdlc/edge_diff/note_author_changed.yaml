@@ -1,0 +1,19 @@
+description: After GitLab moves a deleted author's note to the Ghost user, the old AUTHORED edge is tombstoned and the Ghost edge kept
+scope: { namespace: 100 }
+
+steps:
+  - seed:
+      siphon_notes:
+        - { id: 2, note: Issue note, noteable_type: Issue, noteable_id: 200, author_id: 6, system: false, internal: false, traversal_path: "1/100/", created_at: "2024-01-16", updated_at: "2024-01-16" }
+    expect:
+      edges:
+        - { kind: AUTHORED, from: User, to: Note, count: 1, rows: [{ source_id: 6, target_id: 2 }] }
+
+  - seed:
+      checkpoint:
+        - { key: ns.100.Note, watermark: "2024-01-20 12:00:00.000000", cursor_values: "null", indexed_at: "2024-01-20 12:00:00.000000" }
+      siphon_notes:
+        - { id: 2, note: Issue note, noteable_type: Issue, noteable_id: 200, author_id: 99, system: false, internal: false, traversal_path: "1/100/", created_at: "2024-01-16", updated_at: "2024-01-20", _siphon_replicated_at: "2024-01-20 18:00:00" }
+    expect:
+      edges:
+        - { kind: AUTHORED, from: User, to: Note, count: 1, rows: [{ source_id: 99, target_id: 2 }] }

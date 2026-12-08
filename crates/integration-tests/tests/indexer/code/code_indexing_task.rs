@@ -4,7 +4,7 @@ use std::sync::Arc;
 use arrow::array::{Array, BooleanArray, Int64Array, StringArray};
 use chrono::{TimeZone, Utc};
 use clickhouse_client::{ClickHouseConfigurationExt, FromArrowColumn};
-use indexer::handler::Handler;
+use indexer::handler::{Handler, HandlerError};
 use indexer::locking::LockService;
 use indexer::modules::code::{
     ClickHouseStaleDataCleaner, CodeCheckpointStore, StaleDataCleaner, config::CodeTableNames,
@@ -144,11 +144,19 @@ async fn incremental_flag_records_language_timing_metrics() {
     };
     assert_eq!(
         by_language("gkg.indexer.code.language.files"),
-        BTreeMap::from([("python".to_string(), 2), ("javascript".to_string(), 1)])
+        BTreeMap::from([
+            ("python".to_string(), 2),
+            ("javascript".to_string(), 1),
+            ("markdown".to_string(), 1),
+        ])
     );
     assert_eq!(
         by_language("gkg.indexer.code.language.bytes"),
-        BTreeMap::from([("python".to_string(), 55), ("javascript".to_string(), 27)])
+        BTreeMap::from([
+            ("python".to_string(), 55),
+            ("javascript".to_string(), 27),
+            ("markdown".to_string(), 6),
+        ])
     );
 }
 
@@ -281,7 +289,6 @@ async fn indexes_repository() {
     assert_code_indexed(&clickhouse, project_id).await;
     assert_branch_indexed(&clickhouse, project_id, "main", traversal_path).await;
 
-    // Nested files should not have direct Branch --CONTAINS--> File edges
     assert_edge_count_for_traversal_path(
         &clickhouse,
         "CONTAINS",
@@ -357,11 +364,7 @@ async fn indexes_file_nodes_for_all_archive_files() {
             "src/main.py".to_string(),
         ])
     );
-    assert_eq!(
-        language_for(&files, "README.md"),
-        Some("unknown"),
-        "non-parsable markdown should use the stable unknown language"
-    );
+    assert_eq!(language_for(&files, "README.md"), Some("markdown"));
     assert_eq!(language_for(&files, "assets/logo.png"), Some("unknown"));
     assert_eq!(language_for(&files, "src/main.py"), Some("python"));
     assert_eq!(language_for(&files, "config/app.yml"), Some("yaml"));
@@ -390,7 +393,7 @@ async fn indexes_file_nodes_for_all_archive_files() {
     )
     .await;
 
-    assert_no_active_definitions(&clickhouse, project_id, "README.md").await;
+    assert_active_definitions(&clickhouse, project_id, "README.md", &["Project"]).await;
     assert_no_active_definitions(&clickhouse, project_id, "assets/logo.png").await;
     assert_no_active_definitions(&clickhouse, project_id, "config/app.yml").await;
     assert_active_definitions(
@@ -401,6 +404,7 @@ async fn indexes_file_nodes_for_all_archive_files() {
     )
     .await;
     assert_active_definitions(&clickhouse, project_id, "src/main.py", &["hello"]).await;
+    assert_active_definitions(&clickhouse, project_id, "Dockerfile", &["stage:scratch#0"]).await;
 }
 
 #[tokio::test]
@@ -503,8 +507,6 @@ async fn indexes_calls_and_extends_edges() {
     )
     .await;
 
-    // Both edges land in gl_code_edge per ontology routing
-    // (the schema version prefix is added at runtime).
     let ontology = integration_testkit::load_ontology();
     let calls_table = ontology.edge_table_for_relationship("CALLS").unwrap();
     let extends_table = ontology.edge_table_for_relationship("EXTENDS").unwrap();
@@ -529,10 +531,6 @@ async fn indexes_calls_and_extends_edges() {
         "expected at least one EXTENDS edge for Dog extends Animal, got {extends}"
     );
 
-    // Now run a real query through the compiler against the indexed data:
-    // CALLS traversal Definition -> Definition. The compiler resolves the
-    // CALLS edge through the embedded ontology (proves schema.yaml
-    // registration works) and the SQL must hit gl_code_edge.
     let json = format!(
         r#"{{
         "query_type": "traversal",
@@ -1055,8 +1053,8 @@ async fn does_not_checkpoint_or_stale_delete_when_writer_fails() {
         .await
         .expect_err("a task whose rows never land must fail so NATS redelivers it");
     assert!(
-        matches!(error, indexer::handler::HandlerError::Processing(_)),
-        "unexpected error: {error}"
+        matches!(error, HandlerError::Backpressure(_)),
+        "an unreachable graph store must not spend an attempt, got: {error}"
     );
 
     assert_file_is_active(&clickhouse, project_id, "src/Main.java").await;
@@ -1264,6 +1262,89 @@ async fn a_job_keeps_at_most_write_max_concurrent_inserts_in_flight() {
         "the parse must pause until one of the two in-flight inserts lands"
     );
     assert_file_is_active(&clickhouse, project_id, "src/Main.java").await;
+}
+
+enum ThrottledPart {
+    CheckpointStore,
+    Inserts,
+}
+
+#[tokio::test]
+async fn a_throttled_checkpoint_store_redelivers_the_task_without_spending_an_attempt() {
+    a_throttled_task_redelivers_without_spending_an_attempt(ThrottledPart::CheckpointStore, 66)
+        .await;
+}
+
+#[tokio::test]
+async fn throttled_inserts_redeliver_the_task_and_keep_the_circuit_closed() {
+    a_throttled_task_redelivers_without_spending_an_attempt(ThrottledPart::Inserts, 67).await;
+}
+
+async fn a_throttled_task_redelivers_without_spending_an_attempt(
+    part: ThrottledPart,
+    project_id: i64,
+) {
+    let traversal_path = format!("1/{project_id}/");
+    let clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project_id,
+        "main",
+        &[("src/main.py", "def main():\n    pass\n")],
+    );
+    let throttled = ThrottledUser::create(&clickhouse).await;
+    let (deps, handler) = match part {
+        ThrottledPart::CheckpointStore => {
+            let deps = CodeIndexingDeps::new(&mock, &throttled.clickhouse());
+            let handler = deps.code_indexing_task_handler();
+            (deps, handler)
+        }
+        ThrottledPart::Inserts => {
+            let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+            let handler =
+                deps.code_indexing_task_handler_with_writer(writer_for(throttled.config.clone()));
+            (deps, handler)
+        }
+    };
+
+    throttled.occupy_the_query_slot().await;
+    let result = handler
+        .handle(
+            handler_context(),
+            code_indexing_task_envelope(project_id, "commit1", 1, &traversal_path),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(HandlerError::Backpressure(_))),
+        "a throttled task must redeliver as backpressure, got {result:?}"
+    );
+
+    throttled.lift_the_limit().await;
+    let attempts = deps
+        .checkpoint_store
+        .load(
+            &TraversalPath::new_unchecked(&traversal_path),
+            project_id,
+            "main",
+        )
+        .await
+        .expect("checkpoint load")
+        .map_or(0, |checkpoint| checkpoint.attempts);
+    assert_eq!(attempts, 0, "a throttled task must not spend an attempt");
+    index_code(
+        &handler,
+        &clickhouse,
+        project_id,
+        "commit1",
+        1,
+        &traversal_path,
+    )
+    .await;
+    assert_file_is_active(&clickhouse, project_id, "src/main.py").await;
 }
 
 #[tokio::test]
@@ -1908,12 +1989,6 @@ async fn attempts(
     i64::extract_column(&result, 0).expect("attempts")
 }
 
-/// Verifies that stale edge cleanup is scoped to the specific project+branch
-/// and does not delete edges belonging to other projects in the same namespace.
-///
-/// This is the regression test for the fix in `stale_data_cleaner.rs` that
-/// replaced the namespace-wide `source_kind IN (...)` filter with a
-/// `source_id IN (subquery)` that pins to `project_id` and `branch`.
 #[tokio::test]
 async fn stale_edge_cleanup_does_not_affect_other_projects_in_namespace() {
     let project_a: i64 = 20;
@@ -2788,7 +2863,6 @@ async fn timed_out_job_writes_no_data(incremental: bool) {
     );
     let handler = deps.code_indexing_task_handler();
 
-    // First timeout: transient, so NATS redelivers for one retry.
     let mut first = code_indexing_task_envelope(project_id, "abc123", 1, "99/99/");
     first.attempt = 1;
     let result = handler.handle(handler_context(), first).await;
@@ -2797,7 +2871,6 @@ async fn timed_out_job_writes_no_data(incremental: bool) {
         "first timeout must retry (transient), not dead-letter; got {result:?}"
     );
 
-    // Second timeout: structurally stuck, so it dead-letters.
     let mut second = code_indexing_task_envelope(project_id, "abc123", 1, "99/99/");
     second.attempt = 2;
     let result = handler.handle(handler_context(), second).await;
@@ -2877,7 +2950,6 @@ async fn disk_is_clean_after_a_timed_out_job(incremental: bool) {
     let mock = MockGitlabServer::start().await;
     mock.add_project_with_slow_archive(project_id, "main");
 
-    // 1s budget vs a 3s fetch: the job is dropped mid-run, so cleanup runs via the TempDir drop.
     let deps = CodeIndexingDeps::new_with_pipeline_config(
         &mock,
         &clickhouse,
@@ -3010,7 +3082,96 @@ async fn cancelled_lease_wait_is_backpressure(incremental: bool) {
     );
 }
 
+async fn dockerfile_stages_variables_and_references(incremental: bool) {
+    let project_id: i64 = 2811;
+    let traversal_path = "1/2811/";
+    if incremental {
+        enable_incremental(traversal_path);
+    }
+    let clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project_id,
+        "main",
+        &[(
+            "Dockerfile",
+            "ARG GO=1.22\nFROM golang:${GO} AS builder\nENV CGO=0\nFROM alpine\nCOPY --from=builder /a /b\n",
+        )],
+    );
+    let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+    let handler = deps.code_indexing_task_handler();
+    index_code(
+        &handler,
+        &clickhouse,
+        project_id,
+        "dockerfile",
+        1,
+        traversal_path,
+    )
+    .await;
+
+    assert_active_definitions(
+        &clickhouse,
+        project_id,
+        "Dockerfile",
+        &["GO", "builder", "CGO", "stage:alpine#3"],
+    )
+    .await;
+    assert_eq!(
+        active_call_targets(&clickhouse, project_id, "gl_definition", "name").await,
+        BTreeSet::from([
+            ("builder".to_string(), "GO".to_string()),
+            ("stage:alpine#3".to_string(), "builder".to_string()),
+        ])
+    );
+    assert_eq!(
+        active_call_targets(&clickhouse, project_id, "gl_imported_symbol", "import_path").await,
+        BTreeSet::from([
+            ("builder".to_string(), "golang".to_string()),
+            ("stage:alpine#3".to_string(), "alpine".to_string()),
+        ])
+    );
+}
+
+async fn active_call_targets(
+    clickhouse: &integration_testkit::TestContext,
+    project_id: i64,
+    target_table: &str,
+    target_column: &str,
+) -> BTreeSet<(String, String)> {
+    let ontology = integration_testkit::load_ontology();
+    let edge_table = ontology.edge_table_for_relationship("CALLS").unwrap();
+    let result = clickhouse
+        .query(&format!(
+            "SELECT s.name AS source_name, target.{target_column} AS target_name \
+             FROM {edge_table} AS e FINAL \
+             INNER JOIN {} AS s FINAL ON s.id = e.source_id \
+             INNER JOIN {} AS target FINAL ON target.id = e.target_id \
+             WHERE e.relationship_kind = 'CALLS' AND e.project_id = {project_id} AND e._deleted = false \
+             AND s.project_id = {project_id} AND s._deleted = false AND target._deleted = false",
+            t("gl_definition"),
+            t(target_table),
+        ))
+        .await;
+    let mut pairs = BTreeSet::new();
+    for batch in &result {
+        let sources = ArrowUtils::get_column_by_name::<StringArray>(batch, "source_name")
+            .expect("source_name column");
+        let targets = ArrowUtils::get_column_by_name::<StringArray>(batch, "target_name")
+            .expect("target_name column");
+        for i in 0..batch.num_rows() {
+            pairs.insert((sources.value(i).to_string(), targets.value(i).to_string()));
+        }
+    }
+    pairs
+}
+
 both_engines! {
+    dockerfile_stages_variables_and_references,
     timed_out_job_writes_no_data,
     heartbeat_keeps_a_slow_job_alive_and_indexes_it,
     disk_is_clean_after_a_timed_out_job,

@@ -2,21 +2,22 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
+use compiler::{CompiledQueryContext, ExecMetrics};
 use labkit_events::BillingEvent;
 use opentelemetry::KeyValue;
 use orbit_observability::billing::events as spec;
-use query_engine::compiler::{CompiledQueryContext, ExecMetrics};
-use query_engine::pipeline::{PipelineError, PipelineObserver};
+use pipeline::{PipelineError, PipelineObserver};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::constants::{
-    CATEGORY, EVENT_TYPE, REALM_SAAS, UNIT_OF_MEASURE, feature_qualified_name, normalize_realm,
+    CATEGORY, EVENT_TYPE, REALM_SAAS, REALM_SM, UNIT_OF_MEASURE, feature_qualified_name,
+    normalize_realm,
 };
 use crate::inputs::BillingInputs;
 use crate::metrics::{
-    METRICS, REASON_EVENT_BUILD_FAILED, REASON_REALM_MISSING, REASON_REALM_UNRECOGNIZED,
-    REASON_ROOT_NAMESPACE_MISSING,
+    METRICS, REASON_EVENT_BUILD_FAILED, REASON_LICENSE_CHECKSUM_MISSING, REASON_REALM_MISSING,
+    REASON_REALM_UNRECOGNIZED, REASON_ROOT_NAMESPACE_MISSING,
 };
 use crate::tracker::BillingTracker;
 
@@ -41,6 +42,7 @@ struct BillingMetadata<'a> {
     source_type: &'a str,
     coding_agent: Option<&'a str>,
     is_gitlab_team_member: Option<bool>,
+    orbit_quota_exempt: Option<bool>,
     orbit_version: &'static str,
 }
 
@@ -64,6 +66,7 @@ impl BillingObserver {
     }
 
     fn build_metadata(&self) -> serde_json::Value {
+        let is_saas = self.inputs.realm.as_deref().and_then(normalize_realm) == Some(REALM_SAAS);
         let metadata = BillingMetadata {
             metrics: &self.metrics,
             query_type: self.query_type,
@@ -71,6 +74,7 @@ impl BillingObserver {
             source_type: &self.inputs.source_type,
             coding_agent: self.inputs.coding_agent.as_deref(),
             is_gitlab_team_member: self.inputs.is_gitlab_team_member,
+            orbit_quota_exempt: self.inputs.orbit_quota_exempt.filter(|_| is_saas),
             orbit_version: orbit_utils::version::get(),
         };
         serde_json::to_value(&metadata).unwrap_or_else(|e| {
@@ -119,6 +123,18 @@ impl BillingObserver {
                 "billing event skipped: root_namespace_id missing from SaaS JWT claims"
             );
             record_dropped(REASON_ROOT_NAMESPACE_MISSING);
+            return None;
+        }
+        if realm == REALM_SM && !self.inputs.has_license_checksum {
+            orbit_log_fields::debug!(
+                safe(GL_USER_ID) = self.inputs.user_id,
+                safe(SOURCE_TYPE) = self.inputs.source_type.as_str(),
+                safe(GL_GOVERNING_NAMESPACE_ID) = self.inputs.root_namespace_id,
+                safe(DEPLOYMENT_TYPE) = self.inputs.deployment_type.as_deref(),
+                safe(CORRELATION_ID) = correlation_id.as_str(),
+                "billing event skipped: license_checksum missing from SM JWT claims"
+            );
+            record_dropped(REASON_LICENSE_CHECKSUM_MISSING);
             return None;
         }
 
@@ -270,7 +286,7 @@ impl PipelineObserver for BillingObserver {
 mod tests {
     use std::sync::Arc;
 
-    use query_engine::pipeline::{PipelineError, PipelineObserver};
+    use pipeline::{PipelineError, PipelineObserver};
 
     use super::*;
     use crate::tracker::{FailingBillingTracker, InMemoryBillingTracker};
@@ -289,7 +305,9 @@ mod tests {
             deployment_type: Some(".com".into()),
             realm: Some("SaaS".into()),
             is_gitlab_team_member: Some(true),
+            orbit_quota_exempt: Some(true),
             coding_agent: Some("claude-code".into()),
+            has_license_checksum: false,
         }
     }
 
@@ -314,6 +332,7 @@ mod tests {
         assert_eq!(metadata["source_type"], "mcp");
         assert_eq!(metadata["coding_agent"], "claude-code");
         assert_eq!(metadata["is_gitlab_team_member"], true);
+        assert_eq!(metadata["orbit_quota_exempt"], true);
         assert_eq!(metadata["orbit_version"], orbit_utils::version::get());
     }
 
@@ -322,6 +341,7 @@ mod tests {
         let inputs = BillingInputs {
             coding_agent: None,
             is_gitlab_team_member: None,
+            orbit_quota_exempt: None,
             ..test_inputs()
         };
         let obs = BillingObserver::new(None, inputs);
@@ -330,6 +350,23 @@ mod tests {
 
         assert!(metadata["coding_agent"].is_null());
         assert!(metadata["is_gitlab_team_member"].is_null());
+        assert!(metadata["orbit_quota_exempt"].is_null());
+    }
+
+    #[test]
+    fn metadata_orbit_quota_exempt_null_off_saas() {
+        for realm in ["SM", "self-managed", "Dedicated"] {
+            let inputs = BillingInputs {
+                realm: Some(realm.into()),
+                orbit_quota_exempt: Some(true),
+                ..test_inputs()
+            };
+            let obs = BillingObserver::new(None, inputs);
+
+            let metadata = obs.build_metadata();
+
+            assert!(metadata["orbit_quota_exempt"].is_null(), "realm {realm}");
+        }
     }
 
     #[test]
@@ -340,6 +377,7 @@ mod tests {
             "source_type",
             "coding_agent",
             "is_gitlab_team_member",
+            "orbit_quota_exempt",
             "orbit_version",
         ];
         let metrics = serde_json::to_value(ExecMetrics::default()).unwrap();
@@ -382,6 +420,7 @@ mod tests {
         let tracker = Arc::new(InMemoryBillingTracker::default());
         let inputs = BillingInputs {
             realm: Some("self-managed".into()),
+            has_license_checksum: true,
             ..test_inputs()
         };
         let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);
@@ -424,7 +463,39 @@ mod tests {
         let tracker = Arc::new(InMemoryBillingTracker::default());
         let inputs = BillingInputs {
             realm: Some("self-managed".into()),
+            has_license_checksum: true,
             root_namespace_id: None,
+            ..test_inputs()
+        };
+        let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);
+        obs.set_query_type("traversal");
+        obs.finish(1, 0);
+
+        assert_eq!(tracker.count(), 1);
+    }
+
+    #[test]
+    fn billing_observer_skips_self_managed_without_license_checksum() {
+        for realm in ["SM", "self-managed"] {
+            let tracker = Arc::new(InMemoryBillingTracker::default());
+            let inputs = BillingInputs {
+                realm: Some(realm.into()),
+                has_license_checksum: false,
+                ..test_inputs()
+            };
+            let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);
+            obs.set_query_type("traversal");
+            obs.finish(1, 0);
+
+            assert_eq!(tracker.count(), 0, "realm {realm}");
+        }
+    }
+
+    #[test]
+    fn billing_observer_emits_saas_without_license_checksum() {
+        let tracker = Arc::new(InMemoryBillingTracker::default());
+        let inputs = BillingInputs {
+            has_license_checksum: false,
             ..test_inputs()
         };
         let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);

@@ -174,3 +174,103 @@ fn a_file_over_the_rewrite_budget_is_skipped_and_reported() {
         ("rewrite", "main.py")
     );
 }
+
+const GROUP_FUNCTIONS: &str = r#"
+stages:
+  - repeat: REPEAT
+    rules:
+      - match: '(module $$$PRE (function_definition $$$H) $$$BODY $G:function_definition $$$POST)'
+        replace: '(module @$ROOT $$$PRE (__group (function_definition $$$H) $$$BODY) $G $$$POST)'
+"#;
+
+fn groups_after_grouping(repeat: bool) -> usize {
+    let env = python_env(Limits::UNLIMITED);
+    let source =
+        "def a(): pass\nx = 1\ndef b(): pass\ny = 2\ndef c(): pass\nz = 3\ndef d(): pass\n";
+    let run = code_graph_incremental::Sentinel::new("test", "main.py", u64::MAX);
+    let (mut tree, _) = code_graph_incremental::treesitter::parse_with_sentinel(
+        source,
+        SupportLang::Python,
+        &env.lang,
+        "main.py",
+        &run,
+        usize::MAX,
+    )
+    .unwrap();
+    let yaml = GROUP_FUNCTIONS.replace("REPEAT", &repeat.to_string());
+    let stages = code_graph_incremental::rules::load_rules(&yaml, &env.lang).unwrap();
+    for stage in &stages {
+        code_graph_incremental::pattern::apply_stage(&mut tree, &env.lang, stage, &[]).unwrap();
+    }
+    tree.root()
+        .children()
+        .filter(|c| env.lang.kinds.resolve(c.kind() as u32) == "__group")
+        .count()
+}
+
+#[test]
+fn a_repeat_stage_runs_until_no_node_is_replaced() {
+    assert_eq!(groups_after_grouping(false), 1);
+    assert_eq!(groups_after_grouping(true), 3);
+}
+
+fn gitlab_ci_services(count: usize, limits: Limits) -> (Vec<Canonical>, Vec<Killed>, Env) {
+    let repo = tempfile::tempdir().unwrap();
+    let mut content = String::from("job:\n  services:\n");
+    for index in 0..count {
+        content.push_str(&format!("    - svc{index}:1\n"));
+    }
+    std::fs::write(repo.path().join(".gitlab-ci.yml"), content).unwrap();
+    let env = Env::with_limits(SupportLang::Yaml, limits).unwrap();
+    let (items, skipped) = rewrite_repo(&env, repo.path());
+    (items, skipped, env)
+}
+
+#[test]
+fn a_large_gitlab_ci_file_keeps_every_image_in_linear_time() {
+    const JOBS: usize = 700;
+    let job = |index: usize| {
+        format!(
+            "job{index}:\n  stage: build\n  image: img{index}:1\n  services:\n    - svc{index}:1\n  variables:\n    DB_IMAGE: db{index}:1\n    LEVEL: 3\n  script:\n{}",
+            "    - echo line\n".repeat(30)
+        )
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let content: String = (0..JOBS).map(job).collect();
+    std::fs::write(repo.path().join(".gitlab-ci.yml"), content).unwrap();
+    let env = Env::with_limits(
+        SupportLang::Yaml,
+        Limits {
+            file_rewrite_ms: 5_000,
+            ..Limits::UNLIMITED
+        },
+    )
+    .unwrap();
+
+    let (items, skipped) = rewrite_repo(&env, repo.path());
+
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let Canonical(tree, _) = &items[0];
+    assert_eq!(nodes(tree, C::Import).count(), 3 * JOBS);
+}
+
+#[test]
+fn a_gitlab_ci_file_over_the_rewrite_budget_is_skipped_and_reported() {
+    let (items, skipped, _) = gitlab_ci_services(200, Limits::UNLIMITED);
+    assert_eq!(items.len(), 1);
+    assert!(skipped.is_empty());
+
+    let (items, skipped, _) = gitlab_ci_services(
+        200,
+        Limits {
+            file_rewrite_ms: 0,
+            ..Limits::UNLIMITED
+        },
+    );
+
+    assert!(items.is_empty());
+    assert_eq!(
+        (skipped[0].label.as_ref(), skipped[0].path.as_str()),
+        ("rewrite", ".gitlab-ci.yml")
+    );
+}

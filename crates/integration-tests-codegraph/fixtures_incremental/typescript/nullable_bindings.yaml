@@ -1,0 +1,87 @@
+name: "TypeScript: a nullable, optional or non-null-asserted value takes its declared type"
+
+fixtures:
+  - path: src/probe.ts
+    content: |
+      class Client {
+        get() {}
+      }
+
+      class Other {
+        get() {}
+      }
+
+      function nullParam(c: Client | null) {
+        c.get();
+      }
+
+      function undefinedParam(c: Client | undefined) {
+        c.get();
+      }
+
+      function nullFirst(c: null | Client) {
+        c.get();
+      }
+
+      function undefinedFirst(c: undefined | Client) {
+        c.get();
+      }
+
+      function nullOrUndefined(c: Client | null | undefined) {
+        c.get();
+      }
+
+      function optionalParam(c?: Client) {
+        c.get();
+      }
+
+      function assertedLocal(x: Client | null) {
+        const c = x!;
+        c.get();
+      }
+
+      function assertedCall(x: Client | null) {
+        x!.get();
+      }
+
+      class Holder {
+        c: Client | null;
+
+        run() {
+          this.c!.get();
+        }
+      }
+
+      function either(c: Client | Other) {
+        c.get();
+      }
+
+      function literal(c: Client | "none") {
+        c.get();
+      }
+
+tests:
+  - name: "a nullable, optional or asserted value is typed from its declared type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["nullParam", "undefinedParam", "nullFirst", "undefinedFirst", "nullOrUndefined", "optionalParam", "assertedLocal", "assertedCall", "run"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 9 }
+      - { row: { caller: nullParam, owner: Client } }
+      - { row: { caller: undefinedParam, owner: Client } }
+      - { row: { caller: nullFirst, owner: Client } }
+      - { row: { caller: undefinedFirst, owner: Client } }
+      - { row: { caller: nullOrUndefined, owner: Client } }
+      - { row: { caller: optionalParam, owner: Client } }
+      - { row: { caller: assertedLocal, owner: Client } }
+      - { row: { caller: assertedCall, owner: Client } }
+      - { row: { caller: run, owner: Client } }
+
+  - name: "Control: a two-class or literal union is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["either", "literal"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }
