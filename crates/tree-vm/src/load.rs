@@ -476,13 +476,8 @@ pub fn plan(
     let mut tags = Tags::default();
     for (path, text) in modules {
         let y = yaml(path, text)?;
-        let head = y
-            .get("module")
-            .cloned()
-            .unwrap_or(Y::Object(Default::default()));
-        let applies = head.get("applies");
-        let when = applies
-            .and_then(|a| a.get("when"))
+        let applies = y.pointer("/module/applies");
+        let when = (y.pointer("/module/applies/when"))
             .map(Y::strs)
             .unwrap_or_default()
             .iter()
@@ -494,10 +489,13 @@ pub fn plan(
             None => None,
         };
         mods.push(Module {
-            name: head.get("name").map_or("", Y::str).to_owned(),
+            name: y.pointer("/module/name").map_or("", Y::str).to_owned(),
             applies,
             when,
-            imports: head.get("imports").map(Y::strs).unwrap_or_default(),
+            imports: y
+                .pointer("/module/imports")
+                .map(Y::strs)
+                .unwrap_or_default(),
             y,
         });
     }
@@ -691,13 +689,7 @@ pub fn plan(
         passes,
         scope_names,
         variants,
-        mount_kind: intern(
-            p.get("modules")
-                .and_then(|m| m.get("core"))
-                .and_then(|m| m.get("kinds"))
-                .and_then(|m| m.get("mount"))
-                .map_or("", Y::str),
-        ),
+        mount_kind: intern(p.pointer("/modules/core/kinds/mount").map_or("", Y::str)),
         settings,
         failures,
         sets: p
