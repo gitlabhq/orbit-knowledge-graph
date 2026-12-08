@@ -86,7 +86,18 @@ impl Pools {
 
     pub(super) async fn drain_releases(&self) {
         let mut keepers = std::mem::take(&mut *self.keepers.lock());
-        while keepers.join_next().await.is_some() {}
+        if keepers.is_empty() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            () = async {
+                while keepers.join_next().await.is_some() {}
+            } => {}
+            () = self.clock.sleep(self.lease_rules.ttl) => {
+                keepers.abort_all();
+            }
+        }
     }
 
     async fn acquire_for_task(
@@ -157,7 +168,8 @@ impl Pools {
                 observe_pool_step(&self.observer, pool, PoolStep::TimedOut { waited });
                 return Err(TaskError::defer(config.max_wait, "pool_wait"));
             };
-            self.clock.sleep(poll_delay.min(remaining)).await;
+            let jittered = spread_poll_delay(poll_delay, self.next_seat.load(Ordering::Relaxed));
+            self.clock.sleep(jittered.min(remaining)).await;
             poll_delay = poll_delay.saturating_mul(2).min(MAX_POLL_INTERVAL);
         }
     }
@@ -262,6 +274,12 @@ fn observe_pool_step(observer: &Arc<dyn Observer>, pool: String, step: PoolStep)
     observer.observe(&EngineEvent::Pool(PoolEvent { pool, step }));
 }
 
+fn spread_poll_delay(base: Duration, seed: u32) -> Duration {
+    const FACTORS_PERCENT: [u32; 5] = [75, 90, 100, 110, 125];
+    let percent = FACTORS_PERCENT[(seed as usize) % FACTORS_PERCENT.len()];
+    (base * percent) / 100
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "background permit keeper owns its port handles and cancellation channels"
@@ -315,13 +333,7 @@ async fn renew_shared_permit(
 ) -> PermitRenewal {
     match extend_lease_if_ours(store, rules, &mut seat.hold, &seat.key, now).await {
         Ok(Extension::Extended) => PermitRenewal::Extended,
-        Ok(Extension::Lost) => {
-            orbit_log_fields::warn!(
-                safe(POOL) = seat.key.pool.as_str(),
-                "a shared pool permit lost its lease during renewal"
-            );
-            PermitRenewal::Lost
-        }
+        Ok(Extension::Lost) => PermitRenewal::Lost,
         Err(error) => {
             orbit_log_fields::warn!(
                 safe(POOL) = seat.key.pool.as_str(),

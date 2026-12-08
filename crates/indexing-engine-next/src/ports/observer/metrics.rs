@@ -164,6 +164,7 @@ impl MetricsObserver {
                     ],
                 );
             }
+            LaneStep::Panicked(_) => {}
         }
     }
 

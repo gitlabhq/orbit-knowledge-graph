@@ -14,7 +14,7 @@ use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryBackend;
-use indexing_engine_next::{ClusterPoolConfig, Lane, LaneConfig, PoolConfig};
+use indexing_engine_next::{ClusterPoolConfig, Lane, LaneConfig, Permit, PoolConfig};
 use indexing_engine_next::{Engine, EngineConfig, LaneId, Worker};
 use support::{MINUTE, Run, SECOND, TestPlanner, TestWorker, events, nonzero, task_key, tenant};
 use tokio::sync::Notify;
@@ -674,4 +674,158 @@ async fn a_shared_pool_permit_survives_a_transient_renewal_error() {
     assert!(flaky_store.writes.load(Ordering::SeqCst) >= 3);
     assert_eq!(probe.completed.load(Ordering::SeqCst), 2);
     assert_eq!(probe.max_active.load(Ordering::SeqCst), 1);
+}
+
+struct DelayedDeleteStore {
+    inner: Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
+    delay: Duration,
+}
+
+#[async_trait]
+impl VersionedStore<PoolPermitKey, Lease> for DelayedDeleteStore {
+    async fn read(&self, key: &PoolPermitKey) -> anyhow::Result<Versioned<Lease>> {
+        self.inner.read(key).await
+    }
+
+    async fn write(
+        &self,
+        key: &PoolPermitKey,
+        expected: Revision,
+        value: &Lease,
+    ) -> anyhow::Result<WriteOutcome> {
+        self.inner.write(key, expected, value).await
+    }
+
+    async fn delete(
+        &self,
+        key: &PoolPermitKey,
+        expected: Revision,
+    ) -> anyhow::Result<DeleteOutcome> {
+        tokio::time::sleep(self.delay).await;
+        self.inner.delete(key, expected).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_drains_pending_shared_pool_release() {
+    let memory = MemoryBackend::default();
+    let base = memory.backend();
+    let delayed = Arc::new(DelayedDeleteStore {
+        inner: Arc::clone(&base.pool_permits),
+        delay: Duration::from_millis(500),
+    });
+    let backend = Backend {
+        pool_permits: delayed,
+        ..base.clone()
+    };
+    let probe = Arc::new(ConcurrencyProbe::default());
+    let engine = build_shared_engine(
+        backend,
+        cluster_pool(5 * SECOND),
+        SharedPoolWorker::<EngineA>::new(Some("shard-1"), Duration::ZERO, &probe),
+    );
+    engine
+        .submit::<SharedPoolWorker<EngineA>>(tenant(), 1)
+        .await
+        .expect("submit task");
+
+    let stop = Arc::new(Notify::new());
+    let serve = tokio::spawn({
+        let stop = Arc::clone(&stop);
+        async move { engine.serve(stop.notified()).await }
+    });
+
+    for _ in 0..50 {
+        if probe.completed.load(Ordering::SeqCst) == 1 && memory.is_idle() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stop.notify_one();
+    let _ = serve.await.expect("serve joins cleanly");
+
+    let key = PoolPermitKey {
+        pool: "storage".to_owned(),
+        key: Some("shard-1".to_owned()),
+        seat: 0,
+    };
+    let entry = base.pool_permits.read(&key).await.expect("read seat");
+    assert_eq!(
+        entry.value, None,
+        "shutdown must wait for delayed shared pool delete before returning"
+    );
+}
+
+struct LeakPermitWorker {
+    leaked: Arc<parking_lot::Mutex<Option<Permit>>>,
+    done: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Worker for LeakPermitWorker {
+    const NAME: &'static str = "leak_permit.worker";
+    type Access = Shared;
+    type Input = u64;
+    type Output = ();
+
+    fn key(input: &u64) -> Key {
+        task_key(*input)
+    }
+
+    async fn run(&self, ctx: &TaskContext<Shared>, _input: u64) -> Result<Outcome<()>, TaskError> {
+        let permit = ctx.pool("storage").key("shard-1").await?;
+        *self.leaked.lock() = Some(permit);
+        self.done.fetch_add(1, Ordering::SeqCst);
+        Ok(Outcome::done(()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_drain_times_out_if_a_permit_is_leaked() {
+    let memory = MemoryBackend::default();
+    let backend = memory.backend();
+    let ttl = backend.lease_rules.ttl;
+    let leaked = Arc::new(parking_lot::Mutex::new(None));
+    let done = Arc::new(AtomicUsize::new(0));
+    let config = EngineConfig::default()
+        .with_lane(
+            LaneId::new(LeakPermitWorker::NAME, Lane::DEFAULT),
+            LaneConfig::new(nonzero(1), 10 * MINUTE),
+        )
+        .with_pool("storage", cluster_pool(5 * SECOND));
+    let engine = Engine::builder()
+        .config(config)
+        .module(|module| {
+            module
+                .worker(LeakPermitWorker {
+                    leaked: Arc::clone(&leaked),
+                    done: Arc::clone(&done),
+                })
+                .pool("storage");
+        })
+        .build(backend)
+        .expect("engine builds");
+
+    engine
+        .submit::<LeakPermitWorker>(tenant(), 1)
+        .await
+        .expect("submit task");
+    let stop = Arc::new(Notify::new());
+    let serve = tokio::spawn({
+        let stop = Arc::clone(&stop);
+        async move { engine.serve(stop.notified()).await }
+    });
+
+    for _ in 0..50 {
+        if done.load(Ordering::SeqCst) == 1 && memory.is_idle() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stop.notify_one();
+    let _ = tokio::time::timeout(ttl + 5 * SECOND, serve)
+        .await
+        .expect("shutdown drain must time out instead of hanging on a leaked permit")
+        .expect("serve joins cleanly");
+    drop(leaked.lock().take());
 }

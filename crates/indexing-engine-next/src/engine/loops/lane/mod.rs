@@ -97,13 +97,12 @@ async fn run_lane_until_stopped(
             restart_delay = PULL_RETRY;
         }
         let message = describe_panic(payload);
-        orbit_log_fields::error!(
-            safe(TASK) = lane.worker(),
-            safe(LANE) = lane.lane().as_str(),
-            safe(ERROR_TYPE) = "lane_panicked",
-            expanded(ERROR_MESSAGE) = message.as_str(),
-            "a lane loop panicked and will restart"
-        );
+        let panicked = LaneEvent {
+            at: now,
+            lane: lane.clone(),
+            step: LaneStep::Panicked(Failure::new("lane_panicked", message)),
+        };
+        runner.engine.observer.observe(&EngineEvent::Lane(panicked));
         tokio::select! {
             biased;
             () = wait_for_stop(&mut stop) => return,

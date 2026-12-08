@@ -163,6 +163,13 @@ fn log_lane_event(event: &LaneEvent) {
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "the pull of a lane failed"
         ),
+        LaneStep::Panicked(failure) => orbit_log_fields::error!(
+            safe(TASK) = event.lane.worker(),
+            safe(LANE) = event.lane.lane().as_str(),
+            safe(ERROR_TYPE) = failure.kind,
+            expanded(ERROR_MESSAGE) = failure.message.as_str(),
+            "a lane loop panicked and will restart"
+        ),
     }
 }
 

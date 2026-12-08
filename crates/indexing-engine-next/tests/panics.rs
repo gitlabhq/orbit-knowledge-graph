@@ -7,6 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use indexing_engine_next::backend::{Backend, Delivery, TaskMessage, TaskQueue};
+use indexing_engine_next::event::{EngineEvent, LaneStep, Observer};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryBackend;
@@ -192,6 +193,19 @@ impl TaskQueue for PanicOnceOnPullQueue {
     }
 }
 
+#[derive(Default)]
+struct LanePanicObserver(AtomicUsize);
+
+impl Observer for LanePanicObserver {
+    fn observe(&self, event: &EngineEvent) {
+        if let EngineEvent::Lane(lane) = event
+            && matches!(lane.step, LaneStep::Panicked(_))
+        {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_panicking_lane_loop_restarts_and_keeps_serving_tasks() {
     let memory = MemoryBackend::default();
@@ -203,6 +217,7 @@ async fn a_panicking_lane_loop_restarts_and_keeps_serving_tasks() {
         }),
         ..base
     };
+    let panics = Arc::new(LanePanicObserver::default());
     let config = EngineConfig::default().with_lane(
         LaneId::new(TestWorker::NAME, Lane::DEFAULT),
         LaneConfig::new(nonzero(1), MINUTE),
@@ -210,6 +225,7 @@ async fn a_panicking_lane_loop_restarts_and_keeps_serving_tasks() {
     let engine = Engine::builder()
         .config(config)
         .ledger(memory.ledger())
+        .observer(Arc::clone(&panics))
         .module(|module| {
             module.worker(TestWorker::default());
         })
@@ -235,6 +251,7 @@ async fn a_panicking_lane_loop_restarts_and_keeps_serving_tasks() {
     stop.notify_one();
     let _ = serve.await;
 
+    assert_eq!(panics.0.load(Ordering::SeqCst), 1);
     assert!(
         memory.is_idle(),
         "lane loop must restart after panicking and complete queued tasks"
