@@ -14,7 +14,6 @@ ontology = { path = "../ontology" }
 
 arrow = { workspace = true }
 base64 = { workspace = true }
-cpu-time = { workspace = true }
 
 crossbeam-channel = { workspace = true }
 regex = { workspace = true }
@@ -51,3 +50,6 @@ required-features = ["code-graph"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+cpu-time = { workspace = true }

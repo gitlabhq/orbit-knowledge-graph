@@ -230,7 +230,6 @@ orbit-cli-graphql = { path = "crates/orbit-cli/graphql" }
 lasso = "0.7"
 pest_meta = "2.9.1"
 smol_str = "0.3"
-termtree = "1.0"
 tree-sitter = "0.26.3"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
