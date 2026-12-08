@@ -351,10 +351,13 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         Val::Node(l) if l.tree == b.ti => {
             let t = tree(cx, b);
             let mut up = t.nodes[l.node as usize].parent;
+            let free = up == NONE && l.node != t.root;
             while up != b.at && up != NONE {
                 up = t.nodes[up as usize].parent;
             }
-            if up == b.at { l.node } else { t.copy(l.node) }
+            (up == b.at || free)
+                .then_some(l.node)
+                .unwrap_or_else(|| t.copy(l.node))
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = cx.symbol(v);
@@ -415,19 +418,16 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                 let mut kids = Vec::new();
                 build(cx, b, elem, env, &mut kids);
                 if it.quant == Quant::Opt
-                    && kids.iter().all(|k| {
-                        tree(cx, b).nodes[*k as usize].kids.is_empty()
-                            && matches!(elem, Elem::Node(..))
-                    })
+                    && let Elem::Node(_, inner) = elem
                     && !kids.is_empty()
+                    && kids
+                        .iter()
+                        .all(|k| tree(cx, b).nodes[*k as usize].kids.is_empty())
+                    && inner
+                        .iter()
+                        .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
                 {
-                    if let Elem::Node(_, inner) = elem
-                        && inner
-                            .iter()
-                            .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
-                    {
-                        continue;
-                    }
+                    continue;
                 }
                 kids.retain(|k| *k != id);
                 let t = tree(cx, b);
