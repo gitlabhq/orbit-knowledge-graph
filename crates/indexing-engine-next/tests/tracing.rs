@@ -193,3 +193,88 @@ async fn engine_runs_worker_planner_and_reconciler_inside_tracing_spans_and_logs
         assert!(logs.contains(expected), "{expected} missing from:\n{logs}");
     }
 }
+
+#[tokio::test]
+async fn uncontended_pool_acquire_on_system_clock_does_not_log_pool_wait() {
+    let buffer = LogBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let memory = MemoryBackend::default();
+    let mut backend = memory.backend();
+    backend.clock = Arc::new(indexing_engine_next::backend::SystemClock);
+    let config = EngineConfig::default()
+        .with_lane(
+            LaneId::new("pool.worker", Lane::DEFAULT),
+            LaneConfig::new(nonzero(1), MINUTE),
+        )
+        .with_pool("parse", indexing_engine_next::PoolConfig::Local(nonzero(1)));
+    let done = Arc::new(Notify::new());
+    let signal = Arc::clone(&done);
+    let engine = Engine::builder()
+        .config(config)
+        .ledger(memory.ledger())
+        .module(|module| {
+            module
+                .pool("parse")
+                .worker(UncontendedPoolWorker { done: signal });
+        })
+        .build(backend)
+        .expect("the engine builds");
+
+    let stop = Arc::new(Notify::new());
+    let wait_stop = Arc::clone(&stop);
+    let serving_engine = engine.clone();
+    let serving = tokio::spawn(async move {
+        serving_engine
+            .serve(async move {
+                wait_stop.notified().await;
+            })
+            .await
+    });
+
+    engine
+        .submit::<UncontendedPoolWorker>(Tenant::new("tenant-1"), 1)
+        .await
+        .expect("the task submits");
+    done.notified().await;
+    stop.notify_one();
+    serving.await.unwrap().expect("the engine stops cleanly");
+
+    let logs = buffer.text();
+    assert!(
+        !logs.contains("a task waited for a pool permit"),
+        "unexpected pool wait log on uncontended acquire:\n{logs}"
+    );
+}
+
+struct UncontendedPoolWorker {
+    done: Arc<Notify>,
+}
+
+#[async_trait]
+impl Worker for UncontendedPoolWorker {
+    const NAME: &'static str = "pool.worker";
+    type Access = Shared;
+    type Input = u64;
+    type Output = ();
+
+    fn key(input: &Self::Input) -> Key {
+        Key::new("item", *input)
+    }
+
+    async fn run(
+        &self,
+        ctx: &TaskContext<Self::Access>,
+        _input: Self::Input,
+    ) -> Result<Outcome<Self::Output>, TaskError> {
+        let _permit = ctx.pool("parse").await?;
+        self.done.notify_one();
+        Ok(Outcome::done(()))
+    }
+}

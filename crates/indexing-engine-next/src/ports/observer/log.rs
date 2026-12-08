@@ -5,6 +5,8 @@ use super::{
     ReconcileEvent, ReconcileStep, TaskEvent, TaskStep, TriggerEvent, TriggerKind, TriggerStep,
 };
 
+const POOL_WAIT_LOG_THRESHOLD: Duration = Duration::from_millis(10);
+
 pub(crate) struct LogObserver;
 
 impl Observer for LogObserver {
@@ -166,11 +168,13 @@ fn log_lane_event(event: &LaneEvent) {
 
 fn log_pool_event(event: &PoolEvent) {
     match event.step {
-        PoolStep::Acquired { waited } if !waited.is_zero() => orbit_log_fields::debug!(
-            safe(POOL) = event.pool.as_str(),
-            safe(WAIT_DURATION_S) = waited.as_secs_f64(),
-            "a task waited for a pool permit"
-        ),
+        PoolStep::Acquired { waited } if waited >= POOL_WAIT_LOG_THRESHOLD => {
+            orbit_log_fields::debug!(
+                safe(POOL) = event.pool.as_str(),
+                safe(WAIT_DURATION_S) = waited.as_secs_f64(),
+                "a task waited for a pool permit"
+            );
+        }
         PoolStep::TimedOut { waited } => orbit_log_fields::warn!(
             safe(POOL) = event.pool.as_str(),
             safe(WAIT_DURATION_S) = waited.as_secs_f64(),
