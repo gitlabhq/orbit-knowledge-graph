@@ -1,4 +1,4 @@
-name: workspace index, list, and reset on the standard test repository
+name: workspace worktrees, hooks, schema, reset, and schema rebuilds
 git: init
 
 fixtures:
@@ -8,6 +8,157 @@ fixtures:
   - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
 
 cases:
+  - name: schema lists the DuckDB tables and columns
+    steps:
+      - run: [workspace, index, $REPO]
+      - run: [workspace, schema]
+        cwd: $DATA
+        assert:
+          - { contains: gl_directory }
+          - { contains: gl_file }
+          - { contains: gl_definition }
+          - { contains: gl_imported_symbol }
+          - { contains: gl_edge }
+          - { contains: id }
+          - { contains: name }
+          - { contains: path }
+          - { contains: project_id }
+
+  - name: raw schema is parseable JSON
+    steps:
+      - run: [workspace, index, $REPO]
+      - run: [workspace, schema, --raw]
+        cwd: $DATA
+        assert:
+          - { json: "", has: { table_name: gl_file } }
+          - { json: "", has: { table_name: gl_edge } }
+
+  - name: schema fails without an indexed graph
+    fixtures: []
+    git: ~
+    steps:
+      - run: [workspace, schema]
+        cwd: $DATA
+        exit: nonzero
+        assert: [{ stream: stderr, contains: no local graph found }]
+
+  - name: scoped schema excludes unrequested tables
+    steps:
+      - run: [workspace, index, $REPO]
+      - run: [workspace, schema, gl_file]
+        cwd: $DATA
+        assert:
+          - { contains: gl_file }
+          - { not_matches: "gl_directory" }
+          - { not_matches: "gl_edge" }
+
+  - name: scoped raw schema contains only the requested table
+    steps:
+      - run: [workspace, index, $REPO]
+      - run: [workspace, schema, --raw, gl_definition]
+        cwd: $DATA
+        assert:
+          - { json: "", has: { table_name: gl_definition } }
+          - { not_matches: '"gl_file"' }
+          - { not_matches: '"gl_directory"' }
+          - { not_matches: '"gl_edge"' }
+          - { not_matches: '"gl_imported_symbol"' }
+          - { not_matches: '"_orbit' }
+
+  - name: schema of an unknown table fails with a suggestion
+    steps:
+      - run: [workspace, index, $REPO]
+      - run: [workspace, schema, gl_typo]
+        cwd: $DATA
+        exit: nonzero
+        assert:
+          - { stream: stderr, contains: "no table named 'gl_typo'" }
+          - { stream: stderr, contains: "Run `orbit workspace schema` to list tables" }
+
+  - name: reset removes the graph and keeps settings
+    steps:
+      - run: [workspace, index, $REPO]
+      - modify: [{ path: $DATA/graph.duckdb, content: earlier release }]
+      - run: [config, set, telemetry.enabled, "false"]
+        cwd: $DATA
+      - run: [workspace, reset, --yes]
+        cwd: $DATA
+        assert:
+          - { files_absent: [$DATA/local, $DATA/var, $DATA/graph.duckdb] }
+          - { files_exist: [$DATA/settings.json] }
+      - run: [workspace, index, $REPO]
+      - run: &list [workspace, list, -F, json]
+        cwd: $DATA
+        assert: [{ json: "", len: 1 }]
+
+  - name: a reset dry run lists the graph and removes nothing
+    steps:
+      - run: [workspace, index, $REPO]
+      - run: [workspace, reset, --dry-run]
+        cwd: $DATA
+        assert: [{ stream: stderr, contains: local }]
+      - run: *list
+        cwd: $DATA
+        assert: [{ json: "", len: 1 }]
+
+  - name: reset waits for open readers and gives up without removing
+    steps:
+      - run: [workspace, index, $REPO]
+      - { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+      - { hold: reader, lock: "{{manifest:0.database_path}}.lock", shared: true }
+      - run: [workspace, reset, --yes]
+        env: { ORBIT_WAIT_TIMEOUT_MS: "200" }
+        exit: 75
+        assert: [{ stream: stderr, contains: gave up waiting }]
+      - run: *list
+        cwd: $DATA
+        assert: [{ json: "", len: 1 }]
+
+  - name: a schema rebuild at the same commit reindexes the whole repository
+    steps:
+      - &rebuild_setup
+        sh: |
+          rm -rf "$DATA" && mkdir "$DATA"
+          orbit workspace index . >/dev/null
+        cwd: $REPO
+      - &definitions
+        id: definitions
+        run: [workspace, sql, -F, json, "SELECT count(*) AS definitions FROM gl_definition"]
+        assert: [{ json: "0.definitions", ge: 1 }]
+      - &manifest { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+      - duckdb: "{{manifest:0.database_path}}"
+        sql: "UPDATE _orbit_meta SET value = 'outdated' WHERE key = 'local_ddl'"
+      - { run: [workspace, index, .], cwd: $REPO }
+      - &same_definitions
+        run: [workspace, sql, -F, json, "SELECT count(*) AS definitions FROM gl_definition"]
+        assert: [{ same_as: definitions }]
+      - &indexed
+        run: [workspace, list, -F, json]
+        assert: [{ json: "0.status", eq: "indexed" }]
+      - *rebuild_setup
+      - *definitions
+      - *manifest
+      - &age_revision
+        duckdb: "{{manifest:0.database_path}}"
+        sql: "UPDATE _orbit_meta SET value = 'outdated' WHERE key = 'code_index_revision'"
+      - { run: [workspace, index, .], cwd: $REPO }
+      - *same_definitions
+      - *indexed
+      - *rebuild_setup
+      - *definitions
+      - *manifest
+      - *age_revision
+      - { run: [context, src/main.py], cwd: $REPO }
+      - *same_definitions
+      - *indexed
+      - *rebuild_setup
+      - *definitions
+      - *manifest
+      - *age_revision
+      - { run: [grep, hello], cwd: $REPO }
+      - *same_definitions
+      - *indexed
+
   - name: worktrees are indexed with their own branch and commit
     steps:
       - { id: main_sha, sh: git rev-parse HEAD, cwd: $REPO }
@@ -24,25 +175,25 @@ cases:
       - run: [workspace, index, $TMP/wt-fix]
       - run: [workspace, sql, -F, json, "SELECT branch, commit_sha, count(*) AS files FROM gl_file WHERE name IS NOT NULL GROUP BY ALL ORDER BY branch"]
         assert:
-          - json:
-              eq:
-                - { branch: feature/tests, commit_sha: "{{feat_sha}}", files: 3 }
-                - { branch: fix/utils, commit_sha: "{{fix_sha}}", files: 2 }
-                - { branch: main, commit_sha: "{{main_sha}}", files: 2 }
+          - json: ""
+            eq:
+              - { branch: feature/tests, commit_sha: "{{feat_sha}}", files: 3 }
+              - { branch: fix/utils, commit_sha: "{{fix_sha}}", files: 2 }
+              - { branch: main, commit_sha: "{{main_sha}}", files: 2 }
       - run: [workspace, sql, -F, json, "SELECT name, count(*) AS n FROM gl_file WHERE name IN ('tests.py', 'main.py') GROUP BY name ORDER BY name"]
-        assert: [{ json: { eq: [{ name: main.py, n: 3 }, { name: tests.py, n: 1 }] } }]
+        assert: [{ json: "", eq: [{ "name": "main.py", "n": 3 }, { "name": "tests.py", "n": 1 }] }]
       - run: [workspace, sql, -F, json, "SELECT source_id, target_id FROM gl_edge WHERE relationship_kind = 'DEFINES' LIMIT 1"]
-        assert: [{ row_count: 1 }]
+        assert: [{ json: "", len: 1 }]
 
   - name: the gitlab hook recognizes the separate manifest
     steps:
       - run: [hook-guard, search, --gitlab]
         stdin: &hook_input "{\"cwd\": \"$REPO\", \"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"glab mr view 42\"}}\n"
-        assert: [{ stdout_eq: "" }]
+        assert: [{ eq: "" }]
       - run: [workspace, index, $REPO]
         assert: [{ files_absent: [$DATA/graph.duckdb] }]
       - run: [hook-guard, search, --gitlab]
         stdin: *hook_input
         assert:
-          - { json: { path: hookSpecificOutput.hookEventName, eq: PreToolUse } }
-          - { json: { path: hookSpecificOutput.additionalContext, contains: orbit } }
+          - { json: "hookSpecificOutput.hookEventName", eq: "PreToolUse" }
+          - { matches: '"additionalContext":\s*"[^"]*orbit' }

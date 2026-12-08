@@ -13,12 +13,12 @@ cases:
       - run: [workspace, index, --async]
         cwd: $REPO
         assert:
-          - { json: { path: status, eq: indexing } }
+          - { json: "status", eq: "indexing" }
           - { took_at_least: 1s }
 
       - run: &count [workspace, sql, -F, json, "SELECT count(*) AS n FROM gl_file"]
         cwd: $REPO
-        assert: [{ json: { path: 0.n, eq: 2 } }]
+        assert: [{ json: "0.n", eq: 2 }]
 
   - name: async that cannot get its locks exits 75
     steps:
@@ -30,7 +30,7 @@ cases:
         cwd: $REPO
         env: { ORBIT_WAIT_TIMEOUT_MS: "500" }
         exit: 75
-        assert: [{ stderr_contains: still waiting for readers }]
+        assert: [{ stream: stderr, contains: still waiting for readers }]
 
   - name: a read waits on the revision lock, then times out with 75
     steps:
@@ -41,14 +41,14 @@ cases:
         cwd: $REPO
         env: { ORBIT_WAIT_TIMEOUT_MS: "300" }
         exit: 75
-        assert: [{ stderr_contains: "(started" }]
+        assert: [{ stream: stderr, contains: "(started" }]
 
       - { release: writer, after: 2500ms }
       - run: *count
         cwd: $REPO
         assert:
-          - { json: { path: 0.n, eq: 1 } }
-          - { stderr_contains: waiting for the index of }
+          - { json: "0.n", eq: 1 }
+          - { stream: stderr, contains: waiting for the index of }
 
   - name: a running index is visible to async, wait, and reads
     fixtures: []
@@ -71,21 +71,21 @@ cases:
       - id: first
         run: [workspace, index, --async]
         cwd: $REPO
-        assert: [{ json: { path: status, eq: indexing } }]
+        assert: [{ json: "status", eq: "indexing" }]
 
       - id: second
         run: [workspace, index, --async]
         cwd: $REPO
-        assert: [{ json: { path: status, eq: queued } }]
+        assert: [{ json: "status", eq: "queued" }]
 
       - run: [workspace, index, --wait, --timeout, "0"]
         cwd: $REPO
         exit: 75
-        assert: [{ stderr_contains: "(started" }]
+        assert: [{ stream: stderr, contains: "(started" }]
 
       - run: *count
         cwd: $REPO
-        assert: [{ json: { path: 0.n, ge: 1500 } }]
+        assert: [{ json: "0.n", ge: 1500 }]
 
       - sh: "kill -9 {{second:pid}} {{first:pid}} || true"
 
@@ -98,20 +98,20 @@ cases:
       - &indexing
         run: [workspace, list, -F, json]
         retry: 20s
-        assert: [{ json: { path: 0.status, eq: indexing } }]
+        assert: [{ json: "0.status", eq: "indexing" }]
 
       - &kill { sh: "kill -9 {{started:pid}}" }
       - *indexing
       - run: *count
         cwd: $REPO
-        assert: [{ json: { path: 0.n, ge: 1500 } }]
+        assert: [{ json: "0.n", ge: 1500 }]
 
       - { id: started, run: [workspace, index, --async, --db, $TMP/custom.duckdb], cwd: $REPO }
       - *indexing
       - *kill
       - run: [workspace, sql, -F, json, --db, $TMP/custom.duckdb, "SELECT count(*) AS n FROM gl_file"]
         cwd: $REPO
-        assert: [{ json: { path: 0.n, ge: 1500 } }]
+        assert: [{ json: "0.n", ge: 1500 }]
 
   - name: sql and schema index a never-indexed repository but leave a stale head to refresh
     fixtures: []
@@ -125,13 +125,13 @@ cases:
       - { sh: git init -q && git add -A && git commit -qm initial, cwd: $TMP/second }
       - run: [workspace, schema]
         cwd: $TMP/first
-        assert: [{ stdout_contains: gl_definition }]
+        assert: [{ contains: gl_definition }]
 
-      - { run: *count, cwd: $TMP/first, assert: [{ json: { path: 0.n, eq: 1 } }] }
-      - { run: *count, cwd: $TMP/second, assert: [{ json: { path: 0.n, eq: 3 } }] }
+      - { run: *count, cwd: $TMP/first, assert: [{ json: "0.n", eq: 1 }] }
+      - { run: *count, cwd: $TMP/second, assert: [{ json: "0.n", eq: 3 }] }
       - modify: [{ path: $TMP/second/d.py, content: "def d(): pass\n" }]
       - { sh: git add -A && git commit -qm more, cwd: $TMP/second }
-      - { run: *count, cwd: $TMP/second, assert: [{ json: { path: 0.n, eq: 3 } }] }
+      - { run: *count, cwd: $TMP/second, assert: [{ json: "0.n", eq: 3 }] }
 
   - name: async index of a directory returns before the child finishes
     fixtures: []
@@ -176,7 +176,7 @@ cases:
       - { id: log, sh: ls var/*/detached-index.log, cwd: $DATA }
       - sh: cat "{{log}}"
         cwd: $DATA
-        assert: [{ stdout_contains: belongs to another checkout revision }]
+        assert: [{ contains: belongs to another checkout revision }]
 
       - sh: printf '%s' "$FAILED" | grep -F "{{log}}"
         env: { FAILED: "{{failed}}" }

@@ -16,7 +16,7 @@ cases:
       - run: [workspace, index, $REPO]
       - run: [workspace, index, $REPO]
       - run: &files [workspace, sql, -F, json, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
-        assert: [{ row_count: 2 }]
+        assert: [{ json: "", len: 2 }]
 
   - name: an incremental index follows the working tree
     fixtures:
@@ -26,23 +26,23 @@ cases:
     steps:
       - run: [workspace, index, $REPO]
       - run: &definitions [workspace, sql, -F, json, --repo, $REPO, "SELECT fqn AS n FROM gl_definition ORDER BY fqn"]
-        assert: [{ json: { eq: [{ n: Greeter }, { n: helper }] } }]
+        assert: [{ json: "", eq: [{ "n": "Greeter" }, { "n": "helper" }] }]
       - modify: [{ path: src/lib.rs, content: "pub fn helper() {}\npub fn draft() {}\n" }]
       - run: [workspace, index, $REPO]
       - run: *definitions
-        assert: [{ json: { eq: [{ n: Greeter }, { n: draft }, { n: helper }] } }]
+        assert: [{ json: "", eq: [{ "n": "Greeter" }, { "n": "draft" }, { "n": "helper" }] }]
       - { sh: git mv src/lib.rs src/main.rs, cwd: $REPO }
       - modify: [{ path: py/mod.py, content: "def py_fn():\n    pass\n" }]
       - { sh: "git add -A && git commit -qm 'rename, add python'", cwd: $REPO }
       - run: [workspace, index, $REPO]
       - run: *definitions
-        assert: [{ json: { eq: [{ n: Greeter }, { n: draft }, { n: helper }, { n: py.mod.py_fn }] } }]
+        assert: [{ json: "", eq: [{ "n": "Greeter" }, { "n": "draft" }, { "n": "helper" }, { "n": "py.mod.py_fn" }] }]
       - run: &paths [workspace, sql, -F, json, --repo, $REPO, "SELECT path AS n FROM gl_file ORDER BY path"]
-        assert: [{ json: { eq: [{ n: Cargo.toml }, { n: lib/greeter.rb }, { n: py/mod.py }, { n: src/main.rs }] } }]
+        assert: [{ json: "", eq: [{ "n": "Cargo.toml" }, { "n": "lib/greeter.rb" }, { "n": "py/mod.py" }, { "n": "src/main.rs" }] }]
       - delete: [Cargo.toml]
       - run: [workspace, index, $REPO]
       - run: *paths
-        assert: [{ json: { eq: [{ n: lib/greeter.rb }, { n: py/mod.py }, { n: src/main.rs }] } }]
+        assert: [{ json: "", eq: [{ "n": "lib/greeter.rb" }, { "n": "py/mod.py" }, { "n": "src/main.rs" }] }]
 
   - name: indexes and refreshes files git tracks under ignored directories
     fixtures:
@@ -56,29 +56,24 @@ cases:
       - modify: [{ path: .claude/local.py, content: "def local():\n    pass\n" }]
       - run: [workspace, index, $REPO]
       - run: &all_paths [workspace, sql, -F, json, "SELECT path AS n FROM gl_file ORDER BY path"]
-        assert: [{ json: { eq: [{ n: .claude/skills/demo/SKILL.md }, { n: .claude/tool.py }, { n: .gitignore }, { n: app.py }] } }]
+        assert: [{ json: "", eq: [{ "n": ".claude/skills/demo/SKILL.md" }, { "n": ".claude/tool.py" }, { "n": ".gitignore" }, { "n": "app.py" }] }]
       - run: &all_definitions [workspace, sql, -F, json, "SELECT fqn AS n FROM gl_definition ORDER BY fqn"]
-        assert: [{ json: { eq: [{ n: .claude.tool.tool }, { n: SKILL }, { n: "SKILL#Demo" }, { n: "SKILL#Demo#Usage" }, { n: app.app }] } }]
+        assert: [{ json: "", eq: [{ "n": ".claude.tool.tool" }, { "n": "SKILL" }, { "n": "SKILL#Demo" }, { "n": "SKILL#Demo#Usage" }, { "n": "app.app" }] }]
       - modify: [{ path: .claude/tool.py, content: "def tool():\n    pass\n\ndef added():\n    pass\n" }]
-      - &index_matches_full
+      - run: [workspace, index, $REPO]
+      - &full_graph
+        id: full
         sh: |
-          orbit workspace index "$REPO" >/dev/null
           rm -rf "$TMP/full"
           ORBIT_DATA_DIR="$TMP/full" orbit workspace index "$REPO" >/dev/null
-          orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/graph.json"
-          ORBIT_DATA_DIR="$TMP/full" orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/full.json"
-          diff "$TMP/graph.json" "$TMP/full.json"
+          ORBIT_DATA_DIR="$TMP/full" orbit workspace sql -F json "$GRAPH_TABLES"
+      - &graph_matches_full { sh: orbit workspace sql -F json "$GRAPH_TABLES", assert: [{ same_as: full }] }
       - modify: [{ path: .claude/tool.py, content: "def tool():\n    pass\n\ndef refreshed():\n    pass\n", mtime: +2s }]
       - run: [refresh, $REPO]
-      - &matches_full
-        sh: |
-          rm -rf "$TMP/full"
-          ORBIT_DATA_DIR="$TMP/full" orbit workspace index "$REPO" >/dev/null
-          orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/graph.json"
-          ORBIT_DATA_DIR="$TMP/full" orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/full.json"
-          diff "$TMP/graph.json" "$TMP/full.json"
+      - *full_graph
+      - *graph_matches_full
       - run: *all_definitions
-        assert: [{ row: { n: .claude.tool.refreshed } }]
+        assert: [{ json: "", has: { n: .claude.tool.refreshed } }]
 
   - name: a full index skips tracked ignored files whose directory was replaced
     fixtures:
@@ -95,7 +90,9 @@ cases:
           - { path: build, content: "not a directory\n" }
           - { path: shared/tool.py, content: "def tool():\n    pass\n" }
       - { sh: ln -s shared .claude, cwd: $REPO }
-      - *index_matches_full
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full
 
   - name: a full index skips replaced tracked ignored directories git status hides
     fixtures:
@@ -114,7 +111,7 @@ cases:
       - { sh: ln -s shared .claude, cwd: $REPO }
       - run: [workspace, index, $REPO]
       - run: *all_paths
-        assert: [{ json: { eq: [{ n: .claude }, { n: .gitignore }, { n: build }, { n: shared/tool.py }, { n: src/app.py }] } }]
+        assert: [{ json: "", eq: [{ "n": ".claude" }, { "n": ".gitignore" }, { "n": "build" }, { "n": "shared/tool.py" }, { "n": "src/app.py" }] }]
 
   - name: a tracked ignored file with a non-UTF-8 name is skipped
     os: linux
@@ -128,7 +125,7 @@ cases:
       - { sh: git add --force .claude && git commit -qm "track ignored files", cwd: $REPO }
       - run: [workspace, index, $REPO]
       - run: *all_paths
-        assert: [{ json: { eq: [{ n: .claude/tool.py }, { n: .gitignore }, { n: app.py }] } }]
+        assert: [{ json: "", eq: [{ "n": ".claude/tool.py" }, { "n": ".gitignore" }, { "n": "app.py" }] }]
 
   - name: an untracked file with a non-UTF-8 name does not fail the index
     os: linux
@@ -140,24 +137,24 @@ cases:
           - { path: new.py, content: "def new():\n    pass\n" }
       - run: [workspace, index, $REPO]
       - run: *all_paths
-        assert: [{ json: { eq: [{ n: app.py }, { n: new.py }] } }]
+        assert: [{ json: "", eq: [{ "n": "app.py" }, { "n": "new.py" }] }]
 
   - name: the db flag writes to a custom path and refuses another revision
     steps:
       - run: &index_custom [workspace, index, $REPO, --db, $TMP/custom.duckdb]
         assert: [{ files_exist: [$TMP/custom.duckdb] }]
       - run: [workspace, sql, -F, json, --db, $TMP/custom.duckdb, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
-        assert: [{ row_count: 2 }]
+        assert: [{ json: "", len: 2 }]
       - { sh: git commit -q --allow-empty -m "new revision", cwd: $REPO }
       - run: *index_custom
         exit: nonzero
-        assert: [{ stderr_contains: belongs to another checkout revision }]
+        assert: [{ stream: stderr, contains: belongs to another checkout revision }]
       - duckdb: $TMP/custom.duckdb
         sql: "UPDATE _orbit_meta SET value = 'outdated' WHERE key = 'local_ddl'"
       - { id: before, sh: cksum "$TMP/custom.duckdb" }
       - run: *index_custom
         exit: nonzero
-        assert: [{ stderr_contains: belongs to another checkout revision }]
+        assert: [{ stream: stderr, contains: belongs to another checkout revision }]
       - sh: cksum "$TMP/custom.duckdb"
         assert: [{ same_as: before }]
 
@@ -179,18 +176,18 @@ cases:
       - run: [workspace, index, $REPO]
       - run: [workspace, sql, -F, json, "SELECT path FROM gl_file WHERE name IS NOT NULL ORDER BY path"]
         assert:
-          - json:
-              eq:
-                - { path: .gitignore }
-                - { path: Dockerfile }
-                - { path: README.md }
-                - { path: assets/logo.png }
-                - { path: config/app.yml }
-                - { path: docs/only/README.md }
-                - { path: notes/local.md }
-                - { path: src/main.py }
+          - json: ""
+            eq:
+              - { path: .gitignore }
+              - { path: Dockerfile }
+              - { path: README.md }
+              - { path: assets/logo.png }
+              - { path: config/app.yml }
+              - { path: docs/only/README.md }
+              - { path: notes/local.md }
+              - { path: src/main.py }
       - run: [workspace, sql, -F, json, "SELECT count(*) AS c FROM gl_edge e JOIN gl_directory d ON d.id = e.source_id JOIN gl_file f ON f.id = e.target_id WHERE e.relationship_kind = 'CONTAINS' AND d.path = 'config' AND f.path = 'config/app.yml'"]
-        assert: [{ json: { eq: [{ c: 1 }] } }]
+        assert: [{ json: "", eq: [{ "c": 1 }] }]
 
   - name: an unindexable repository records its error in the manifest
     fixtures: []
@@ -200,7 +197,7 @@ cases:
       - run: [workspace, index, $REPO]
         exit: nonzero
       - run: [workspace, sql, -F, json, "SELECT CAST(status AS VARCHAR) AS status, error_message <> '' AS has_reason FROM _orbit_manifest"]
-        assert: [{ json: { eq: [{ status: error, has_reason: true }] } }]
+        assert: [{ json: "", eq: [{ "status": "error", "has_reason": true }] }]
 
   - name: nested repositories are indexed separately
     fixtures: [{ path: src/app.py, content: "def app(): pass\n" }]
@@ -210,7 +207,7 @@ cases:
       - run: [workspace, index, $REPO]
       - run: [workspace, index, $REPO/libs/utils]
       - run: [workspace, sql, -F, json, "SELECT count(DISTINCT id) AS ids, count(*) AS files FROM gl_file WHERE name IN ('app.py', 'helper.py')"]
-        assert: [{ json: { eq: [{ ids: 2, files: 2 }] } }]
+        assert: [{ json: "", eq: [{ "ids": 2, "files": 2 }] }]
 
   - name: nested repositories have distinct projects
     fixtures: []
@@ -224,7 +221,7 @@ cases:
       - run: [workspace, index, $TMP/repo-a]
       - run: [workspace, index, $TMP/repo-b]
       - run: [workspace, sql, -F, json, "SELECT count(*) AS files, count(DISTINCT project_id) AS projects FROM gl_file WHERE name = 'main.py'"]
-        assert: [{ json: { eq: [{ files: 2, projects: 2 }] } }]
+        assert: [{ json: "", eq: [{ "files": 2, "projects": 2 }] }]
 
   - name: reindexing a nested repository does not affect its parent
     fixtures: [{ path: src/app.py, content: "def app(): pass\n" }]
@@ -235,14 +232,14 @@ cases:
       - run: [workspace, index, $REPO/libs/core]
       - id: parent_files
         run: &app_files [workspace, sql, -F, json, "SELECT id, path FROM gl_file WHERE name = 'app.py' ORDER BY id"]
-        assert: [{ row_count: 1 }]
+        assert: [{ json: "", len: 1 }]
       - modify: [{ path: libs/core/src/extra.py, content: "def extra(): pass\n" }]
       - { sh: git add -A && git commit -qm "add extra", cwd: $REPO/libs/core }
       - run: [workspace, index, $REPO/libs/core]
       - run: *app_files
         assert: [{ same_as: parent_files }]
       - run: [workspace, sql, -F, json, "SELECT path FROM gl_file WHERE name = 'extra.py'"]
-        assert: [{ row_count: 1 }]
+        assert: [{ json: "", len: 1 }]
 
   - name: the index skips nested repositories the parent ignores
     fixtures:
@@ -257,31 +254,31 @@ cases:
       - run: [workspace, index, $REPO]
       - run: [workspace, list, -F, json]
         assert:
-          - { row: { repo_path: $REPO } }
-          - { row: { repo_path: $REPO/libs/utils } }
-          - { stdout_not_contains: /vendor/ }
+          - { json: "", has: { repo_path: $REPO } }
+          - { json: "", has: { repo_path: $REPO/libs/utils } }
+          - { not_matches: "/vendor/" }
 
   - name: the index defaults to the current directory
     steps:
       - run: [workspace, index]
         cwd: $REPO
       - run: [workspace, list, -F, json]
-        assert: [{ row: { repo_path: $REPO } }]
+        assert: [{ json: "", has: { repo_path: $REPO } }]
 
   - name: piped index prints one JSON document per repository
     steps:
       - run: [workspace, index, $REPO]
         assert:
-          - { json: { path: repository, eq: repo } }
-          - { json: { path: graph.files, ge: 2 } }
-          - { json: { path: graph.definitions, ge: 1 } }
-          - { json: { path: processing, is: object } }
+          - { json: "repository", eq: "repo" }
+          - { json: "graph.files", ge: 2 }
+          - { json: "graph.definitions", ge: 1 }
+          - { matches: '"processing":\s*\{' }
 
   - name: workspace sql indexes the current repository on first use
     steps:
       - run: [workspace, sql, -F, json, "SELECT COUNT(*) AS n FROM gl_file"]
         cwd: $REPO
-        assert: [{ json: { eq: [{ n: 2 }] } }]
+        assert: [{ json: "", eq: [{ "n": 2 }] }]
 
   - name: the index fails when the path has no git repository
     fixtures: [{ path: a.go, content: "package main\nfunc Alpha() {}\n" }]
@@ -289,7 +286,7 @@ cases:
     steps:
       - run: [workspace, index, $REPO]
         exit: nonzero
-        assert: [{ stderr_contains: no git repository found }]
+        assert: [{ stream: stderr, contains: no git repository found }]
 
   - name: the index fails when the repository has no commits
     fixtures: []
@@ -299,8 +296,8 @@ cases:
       - run: [workspace, index, $REPO]
         exit: nonzero
         assert: &no_commits
-          - { stderr_contains: has no commits yet }
-          - { stderr_not_contains: ambiguous argument }
+          - { stream: stderr, contains: has no commits yet }
+          - { stream: stderr, not_matches: "ambiguous argument" }
       - run: [workspace, index, --async, $REPO]
         exit: nonzero
         assert: *no_commits
@@ -312,4 +309,74 @@ cases:
       - { sh: git init -q && git commit -q --allow-empty -m x && rm -rf .git/objects, cwd: $REPO }
       - run: [workspace, index, $REPO]
         exit: nonzero
-        assert: [{ stderr_not_contains: has no commits yet }]
+        assert: [{ stream: stderr, not_matches: "has no commits yet" }]
+
+  - name: an incremental index matches a full index of the same tree
+    fixtures: &mixed_repo
+      - { path: lib/settings.rb, content: "class Settings\n  def self.load\n  end\nend\n" }
+
+      - path: config/application.rb
+        content: "require \"rails\"\nrequire_relative \"../lib/settings\"\n\nmodule Demo\n  class Application\n    def boot\n      config.eager_load = true\n      Settings.load\n    end\n  end\nend\n"
+
+      - { path: near.py, content: "def thing():\n    pass\n" }
+      - { path: far.py, content: "def thing():\n    pass\n" }
+      - { path: middle.py, content: "from far import *\n" }
+      - { path: hub.py, content: "from near import *\nfrom middle import *\n" }
+      - { path: app.py, content: "from hub import *\n\ndef run():\n    thing()\n" }
+      - { path: README.md, content: "# demo\n" }
+    steps:
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full
+      - modify: [{ path: lib/settings.rb, content: "class Settings\n  def self.load\n  end\n\n  def self.reload\n  end\nend\n" }]
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full
+      - modify: [{ path: lib/tools/runner.rb, content: "class Runner\n  def go\n    Settings.reload\n  end\nend\n" }]
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full
+      - sh: git mv near.py close.py
+        cwd: $REPO
+      - modify: [{ path: hub.py, content: "from close import *\nfrom middle import *\n" }]
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full
+      - delete: [far.py]
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full
+      - delete: [lib/tools]
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full
+
+  - name: a refresh matches a full index when files come and go
+    fixtures: *mixed_repo
+    steps:
+      - run: [workspace, index, $REPO]
+      - modify: [{ path: pkg/sub/deep.py, content: "def deep():\n    run()\n", mtime: +2s }]
+      - sh: git mv near.py close.py
+        cwd: $REPO
+      - modify: [{ path: hub.py, content: "from close import *\nfrom middle import *\n", mtime: +2s }]
+      - delete: [far.py]
+      - run: [refresh, $REPO]
+      - *full_graph
+      - *graph_matches_full
+
+  - name: a skip-worktree file stays out of full and incremental indexes
+    fixtures:
+      - { path: app.py, content: "def app():\n    pass\n" }
+      - { path: local.py, content: "def local():\n    pass\n" }
+    steps:
+      - { sh: git update-index --skip-worktree local.py, cwd: $REPO }
+      - modify: [{ path: local.py, content: "def edited():\n    pass\n" }]
+      - run: [workspace, index, $REPO]
+      - run: [workspace, sql, -F, json, "SELECT path FROM gl_file ORDER BY path"]
+        assert: [{ json: "", eq: [{ "path": "app.py" }] }]
+      - *full_graph
+      - *graph_matches_full
+      - modify: [{ path: local.py, content: "def edited_again():\n    pass\n", mtime: +2s }]
+      - run: [workspace, index, $REPO]
+      - *full_graph
+      - *graph_matches_full

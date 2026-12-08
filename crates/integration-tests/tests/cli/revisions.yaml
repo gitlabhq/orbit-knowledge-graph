@@ -21,25 +21,25 @@ cases:
       - run: [workspace, list, -F, json]
         cwd: $REPO
         assert:
-          - { row_count: 2 }
-          - { row: { commit_sha: "{{first}}", status: indexed } }
-          - { row: { commit_sha: "{{second}}", status: indexed } }
+          - { json: "", len: 2 }
+          - { json: "", has: { commit_sha: "{{first}}", status: indexed } }
+          - { json: "", has: { commit_sha: "{{second}}", status: indexed } }
 
       - run: [workspace, sql, -F, json, "SELECT commit_sha, count(*) AS files FROM gl_file GROUP BY commit_sha ORDER BY files"]
         cwd: $REPO
-        assert: [{ json: { eq: [{ commit_sha: "{{first}}", files: 2 }, { commit_sha: "{{second}}", files: 3 }] } }]
+        assert: [{ json: "", eq: [{ "commit_sha": "{{first}}", "files": 2 }, { "commit_sha": "{{second}}", "files": 3 }] }]
 
       - { sh: "git checkout -q --detach {{second}}", cwd: $REPO }
       - run: &scoped_files [workspace, sql, --repo, ., -F, json, "SELECT count(*) AS files FROM gl_file"]
         cwd: $REPO
-        assert: [{ json: { eq: [{ files: 3 }] } }]
+        assert: [{ json: "", eq: [{ "files": 3 }] }]
 
-      - &grep_hello { run: [grep, hello], cwd: $REPO, assert: [{ stdout_contains: src/main.py }] }
-      - &context_main { run: [context, src/main.py], cwd: $REPO, assert: [{ stdout_contains: hello }] }
+      - &grep_hello { run: [grep, hello], cwd: $REPO, assert: [{ contains: src/main.py }] }
+      - &context_main { run: [context, src/main.py], cwd: $REPO, assert: [{ contains: hello }] }
       - { sh: "git checkout -q --detach {{first}}", cwd: $REPO }
       - run: *scoped_files
         cwd: $REPO
-        assert: [{ json: { eq: [{ files: 2 }] } }]
+        assert: [{ json: "", eq: [{ "files": 2 }] }]
 
       - *grep_hello
       - *context_main
@@ -60,7 +60,7 @@ cases:
         run: [workspace, sql, "SELECT * FROM read_text('$TMP/outside/secret.txt')"]
         cwd: $DATA
         exit: nonzero
-        assert: &refused [{ stderr_matches: "disabled by configuration|configuration has been locked" }]
+        assert: &refused [{ stream: stderr, matches: "disabled by configuration|configuration has been locked" }]
 
       - &escape2 { run: [workspace, sql, "ATTACH '$TMP/outside/other.duckdb' AS other"], cwd: $DATA, exit: nonzero, assert: *refused }
       - &escape3 { run: [workspace, sql, "ATTACH '$DATA/../outside/other.duckdb' AS other"], cwd: $DATA, exit: nonzero, assert: *refused }
@@ -75,7 +75,7 @@ cases:
       - { <<: *escape6, cwd: $DATA/nested/.., env: { ORBIT_DATA_DIR: $DATA/nested/.. } }
       - run: [workspace, sql, -F, json, SELECT id FROM gl_probe]
         cwd: $DATA
-        assert: [{ json: { eq: [{ id: 7 }] } }]
+        assert: [{ json: "", eq: [{ "id": 7 }] }]
 
   - name: workspace queries match columns by name and include tables from each revision
     steps:
@@ -88,11 +88,11 @@ cases:
         sql: "CREATE TABLE gl_probe(path VARCHAR, name VARCHAR, added BIGINT); INSERT INTO gl_probe VALUES ('second.py', 'second', 7); CREATE TABLE gl_new(id BIGINT); INSERT INTO gl_new VALUES (42); CREATE TABLE _orbit_meta(key VARCHAR, value VARCHAR); INSERT INTO _orbit_meta VALUES ('indexed_commit', 'test')"
       - run: [workspace, sql, -F, json, SELECT * FROM gl_probe ORDER BY name]
         cwd: $DATA
-        assert: [{ json: { eq: [{ name: first, path: first.py }, { name: second, path: second.py, added: 7 }] } }]
+        assert: [{ json: "", eq: [{ "name": "first", "path": "first.py" }, { "name": "second", "path": "second.py", "added": 7 }] }]
 
       - run: [workspace, sql, -F, json, SELECT * FROM gl_new]
         cwd: $DATA
-        assert: [{ json: { eq: [{ id: 42 }] } }]
+        assert: [{ json: "", eq: [{ "id": 42 }] }]
 
       - { run: [workspace, schema, --raw], cwd: $DATA }
 
@@ -110,8 +110,8 @@ cases:
         run: [workspace, sql, -F, json, SELECT * FROM gl_probe]
         cwd: $DATA
         assert:
-          - { json: { eq: [{ id: 42 }] } }
-          - { stderr_contains: skipping incomplete revision }
+          - { json: "", eq: [{ "id": 42 }] }
+          - { stream: stderr, contains: skipping incomplete revision }
 
       - { duckdb: $DATA/a.duckdb, sql: DROP TABLE _orbit_meta }
       - *probe_skips
@@ -119,8 +119,8 @@ cases:
       - run: [workspace, sql, -F, json, SELECT * FROM gl_probe]
         cwd: $DATA
         assert:
-          - { json: { eq: [{ id: 42 }] } }
-          - { stderr_contains: skipping missing revision }
+          - { json: "", eq: [{ "id": 42 }] }
+          - { stream: stderr, contains: skipping missing revision }
 
       - run: [workspace, sql, --db, $DATA/a.duckdb, SELECT 1]
         cwd: $DATA
@@ -131,7 +131,7 @@ cases:
         sql: "UPDATE _orbit_manifest SET database_path = '$DATA/missing/revision.duckdb' WHERE repo_path = 'a'"
       - run: [workspace, sql, -F, json, SELECT * FROM gl_probe]
         cwd: $DATA
-        assert: [{ json: { eq: [{ id: 42 }] } }]
+        assert: [{ json: "", eq: [{ "id": 42 }] }]
 
       - run: [workspace, sql, --db, $DATA/missing/revision.duckdb, SELECT 1]
         cwd: $DATA
@@ -153,42 +153,42 @@ cases:
       - run: [workspace, list, -F, json]
         cwd: $DATA
         assert:
-          - { row_count: 2 }
-          - { row: { commit_sha: "{{first_sha}}", status: indexed } }
-          - { row: { commit_sha: "{{second_sha}}", status: indexed } }
+          - { json: "", len: 2 }
+          - { json: "", has: { commit_sha: "{{first_sha}}", status: indexed } }
+          - { json: "", has: { commit_sha: "{{second_sha}}", status: indexed } }
 
       - duckdb: $DATA/local/manifest.duckdb
         read_only: true
         query: SELECT count(DISTINCT database_path) FROM _orbit_manifest
-        assert: [{ stdout_eq: "2\n" }]
+        assert: [{ eq: "2\n" }]
 
       - { duckdb: first, query: SELECT count(*) FROM gl_file, assert: [{ same_as: first_files }] }
       - run: &scoped_commits [workspace, sql, -F, json, SELECT DISTINCT commit_sha FROM gl_file, --repo, $REPO]
         cwd: $REPO
-        assert: [{ json: { eq: [{ commit_sha: "{{second_sha}}" }] } }]
+        assert: [{ json: "", eq: [{ "commit_sha": "{{second_sha}}" }] }]
 
       - release: first
       - run: [workspace, sql, --repo, $REPO, --db, "{{manifest:0.database_path}}", "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
         exit: nonzero
         assert:
-          - { stdout_eq: "" }
-          - { stderr_contains: does not match the checkout revision }
+          - { eq: "" }
+          - { stream: stderr, contains: does not match the checkout revision }
 
       - duckdb: $DATA/local/manifest.duckdb
         read_only: true
         query: SELECT * FROM gl_file
         exit: nonzero
       - run: [workspace, sql, -F, json, SELECT DISTINCT commit_sha FROM gl_file]
-        assert: [{ row_count: 2 }]
+        assert: [{ json: "", len: 2 }]
 
       - { sh: "git checkout -q --detach {{first_sha}}", cwd: $REPO }
       - run: [workspace, sql, -F, json, SELECT DISTINCT commit_sha FROM gl_file]
         cwd: $REPO
-        assert: [{ row_count: 2 }]
+        assert: [{ json: "", len: 2 }]
 
       - run: *scoped_commits
         cwd: $REPO
-        assert: [{ json: { eq: [{ commit_sha: "{{first_sha}}" }] } }]
+        assert: [{ json: "", eq: [{ "commit_sha": "{{first_sha}}" }] }]
 
   - name: revision read locks block writers and release when the reader exits
     steps:
@@ -203,10 +203,10 @@ cases:
       - run: [workspace, index, --timeout, "1", $REPO]
         exit: 75
       - run: &files [workspace, sql, -F, json, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
-        assert: [{ row_count: 2 }]
+        assert: [{ json: "", len: 2 }]
 
       - run: [workspace, list, -F, json]
-      - kill: reader
+      - release: reader
       - { hold: probe, lock: "{{manifest:0.database_path}}.lock" }
       - release: probe
       - run: [workspace, index, $REPO]
@@ -223,8 +223,8 @@ cases:
         env: { ORBIT_WAIT_TIMEOUT_MS: "300" }
         exit: nonzero
         assert:
-          - { stdout_eq: "" }
-          - { stderr_contains: gave up waiting for the index of }
+          - { eq: "" }
+          - { stream: stderr, contains: gave up waiting for the index of }
 
       - { hold: probe, lock: "{{manifest:0.database_path}}.lock" }
       - release: probe
@@ -235,5 +235,5 @@ cases:
         retry: 10s
       - run: [workspace, list, -F, json]
       - release: second
-      - { wait: reader, assert: [{ row_count: 4 }] }
-      - { run: *files, assert: [{ row_count: 4 }] }
+      - { wait: reader, assert: [{ json: "", len: 4 }] }
+      - { run: *files, assert: [{ json: "", len: 4 }] }

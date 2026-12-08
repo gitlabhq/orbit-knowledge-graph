@@ -122,7 +122,6 @@ struct Step {
     sh: Option<String>,
     spawn: Option<String>,
     wait: Option<String>,
-    kill: Option<String>,
     modify: Option<Vec<FileSpec>>,
     delete: Option<Vec<Bytes>>,
     hold: Option<String>,
@@ -144,7 +143,7 @@ struct Step {
     #[serde(default)]
     exit: Exit,
     #[serde(default)]
-    assert: Vec<BTreeMap<String, Value>>,
+    assert: Vec<Assert>,
     retry: Option<Dur>,
 }
 
@@ -582,18 +581,6 @@ impl Run {
                 .remove(name)
                 .ok_or_else(|| format!("nothing spawned as {name}"))?
                 .finish()
-        } else if let Some(name) = &step.kill {
-            let mut proc = self
-                .spawned
-                .remove(name)
-                .ok_or_else(|| format!("nothing spawned as {name}"))?;
-            match proc.child.kill() {
-                Ok(()) => Outcome {
-                    code: Some(0),
-                    ..proc.finish()
-                },
-                Err(error) => Outcome::failed(error),
-            }
         } else if let Some(files) = &step.modify {
             let repo = PathBuf::from(self.var("REPO"));
             for file in files {
@@ -617,10 +604,17 @@ impl Run {
         } else if let Some(name) = &step.hold {
             self.hold(name, step)
         } else if let Some(name) = &step.release {
+            if let Some(mut proc) = self.spawned.remove(name) {
+                let _ = proc.child.kill();
+                return Ok(Some(Outcome {
+                    code: Some(0),
+                    ..proc.finish()
+                }));
+            }
             let held = self
                 .held
                 .remove(name)
-                .ok_or_else(|| format!("nothing held as {name}"))?;
+                .ok_or_else(|| format!("nothing held or spawned as {name}"))?;
             match (held, &step.after) {
                 (Held::Listen(listener), _) => {
                     let accepted = std::iter::from_fn(|| listener.accept().ok()).count();
@@ -701,169 +695,144 @@ impl Run {
         }
         let base = PathBuf::from(self.var("REPO"));
         for assertion in &step.assert {
-            let [(key, expected)] = assertion.iter().collect::<Vec<_>>()[..] else {
-                return Err(format!("an assertion has one key: {assertion:?}"));
-            };
-            check_one(key, expected, outcome, &self.outputs, &base)
-                .map_err(|error| format!("assert {key}: {error}"))?;
+            assertion
+                .check(outcome, &self.outputs, &base)
+                .map_err(|error| {
+                    let shown = serde_json::to_string(assertion).unwrap_or_default();
+                    format!("assert {shown}: {error}")
+                })?;
         }
         Ok(())
     }
 }
 
-fn check_one(
-    key: &str,
-    expected: &Value,
-    outcome: &Outcome,
-    outputs: &HashMap<String, Outcome>,
-    base: &Path,
-) -> Result<(), String> {
-    let bytes = |value: &Value| -> Result<Vec<u8>, String> {
-        serde_json::from_value::<Bytes>(value.clone())
-            .map(|b| b.0)
-            .map_err(|e| e.to_string())
-    };
-    let paths = |value: &Value| -> Result<Vec<PathBuf>, String> {
-        let list: Vec<Bytes> = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        Ok(list.iter().map(|p| p.path(base)).collect())
-    };
-    let duration = |value: &Value| -> Result<Duration, String> {
-        serde_json::from_value::<Dur>(value.clone())
-            .map(|d| d.0)
-            .map_err(|e| e.to_string())
-    };
-    let expect = |holds: bool, what: String| if holds { Ok(()) } else { Err(what) };
-    match key {
-        "same_as" => {
-            let id = expected.as_str().ok_or("same_as takes a step id")?;
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Assert {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eq: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contains: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_matches: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ge: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    len: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    same_as: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files_exist: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files_absent: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    took_at_least: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    took_under: Option<Value>,
+}
+
+impl Assert {
+    fn check(
+        &self,
+        outcome: &Outcome,
+        outputs: &HashMap<String, Outcome>,
+        base: &Path,
+    ) -> Result<(), String> {
+        let decode = |value: &Value| -> Result<Vec<u8>, String> {
+            serde_json::from_value::<Bytes>(value.clone())
+                .map(|b| b.0)
+                .map_err(|e| e.to_string())
+        };
+        let duration = |value: &Value| -> Result<Duration, String> {
+            serde_json::from_value::<Dur>(value.clone())
+                .map(|d| d.0)
+                .map_err(|e| e.to_string())
+        };
+        let expect = |holds: bool, what: String| if holds { Ok(()) } else { Err(what) };
+        if let Some(path) = &self.json {
+            let value = outcome.json()?;
+            let actual = json_at(&value, path)?;
+            if let Some(want) = &self.eq {
+                expect(actual == want, format!("{path} = {actual}"))?;
+            }
+            if let Some(min) = self.ge {
+                expect(
+                    actual.as_f64().is_some_and(|a| a >= min),
+                    format!("{path} = {actual}"),
+                )?;
+            }
+            let items = || {
+                actual
+                    .as_array()
+                    .ok_or_else(|| format!("{path} is not an array"))
+            };
+            if let Some(want) = &self.has {
+                let found = items()?.iter().any(|item| subset(want, item));
+                expect(found, format!("no element matches {want}"))?;
+            }
+            if let Some(len) = self.len {
+                let count = items()?.len();
+                expect(count == len, format!("{count} elements"))?;
+            }
+            return Ok(());
+        }
+        let text = outcome
+            .stream(self.stream.as_deref().unwrap_or("stdout"))
+            .ok_or("stream is stdout, stderr, or output")?;
+        if let Some(want) = &self.eq {
+            expect(text == decode(want)?, "text differs".into())?;
+        }
+        if let Some(part) = &self.contains {
+            let part = decode(part)?;
+            let found = part.is_empty() || text.windows(part.len()).any(|w| w == part);
+            expect(found, "missing".into())?;
+        }
+        let regex = |pattern: &str| regex::bytes::Regex::new(pattern).map_err(|e| e.to_string());
+        if let Some(pattern) = &self.matches {
+            expect(regex(pattern)?.is_match(&text), "no match".into())?;
+        }
+        if let Some(pattern) = &self.not_matches {
+            expect(!regex(pattern)?.is_match(&text), "matched".into())?;
+        }
+        if let Some(id) = &self.same_as {
             let other = outputs
                 .get(id)
                 .ok_or_else(|| format!("no output named {id}"))?;
             expect(
                 other.stdout == outcome.stdout,
-                format!("stdout differs from {id}:\n{}", other.describe()),
-            )
+                format!("differs from {id}:\n{}", other.describe()),
+            )?;
         }
-        "row_count" => {
-            let rows = outcome.json()?;
-            let count = rows.as_array().ok_or("stdout is not a JSON array")?.len();
-            expect(
-                Some(count as u64) == expected.as_u64(),
-                format!("{count} rows"),
-            )
-        }
-        "row" => {
-            let rows = outcome.json()?;
-            let found = rows
-                .as_array()
-                .ok_or("stdout is not a JSON array")?
-                .iter()
-                .any(|row| subset(expected, row));
-            expect(found, format!("no row matches {expected}"))
-        }
-        "json" => {
-            let spec = expected.as_object().ok_or("json takes {path, <op>}")?;
-            let path = spec.get("path").and_then(Value::as_str).unwrap_or("");
-            let value = outcome.json()?;
-            let actual = json_at(&value, path)?;
-            for (op, want) in spec.iter().filter(|(k, _)| *k != "path") {
-                let holds = match op.as_str() {
-                    "eq" => actual == want,
-                    "contains" => match (actual, want) {
-                        (Value::String(text), Value::String(part)) => text.contains(part.as_str()),
-                        (Value::Array(items), want) => items.contains(want),
-                        _ => false,
-                    },
-                    "ge" => actual
-                        .as_f64()
-                        .zip(want.as_f64())
-                        .is_some_and(|(a, w)| a >= w),
-                    "is" => json_type(actual) == want.as_str().unwrap_or_default(),
-                    other => return Err(format!("unknown json op {other}")),
-                };
-                expect(holds, format!("{path} = {actual}; want {op} {want}"))?;
-            }
-            Ok(())
-        }
-        "files_exist" => paths(expected)?.iter().try_for_each(|p| {
-            expect(
-                std::fs::symlink_metadata(p).is_ok(),
-                format!("{} is missing", p.display()),
-            )
-        }),
-        "files_absent" => paths(expected)?.iter().try_for_each(|p| {
-            expect(
-                std::fs::symlink_metadata(p).is_err(),
-                format!("{} exists", p.display()),
-            )
-        }),
-        "took_at_least" => {
-            let at_least = duration(expected)?;
-            expect(
-                outcome.elapsed >= at_least,
-                format!("took {:?}", outcome.elapsed),
-            )
-        }
-        "took_under" => {
-            let under = duration(expected)?;
-            expect(
-                outcome.elapsed < under,
-                format!("took {:?}", outcome.elapsed),
-            )
-        }
-        _ => {
-            let (stream, op) = key.split_once('_').ok_or("unknown assertion")?;
-            let text = outcome.stream(stream).ok_or("unknown assertion")?;
-            let find = |part: &[u8]| part.is_empty() || text.windows(part.len()).any(|w| w == part);
-            let regex = |pattern: &Value| {
-                regex::bytes::Regex::new(pattern.as_str().unwrap_or_default())
-                    .map_err(|e| e.to_string())
-            };
-            let shown = || format!("{expected}");
-            match op {
-                "contains" => expect(find(&bytes(expected)?), format!("missing {}", shown())),
-                "not_contains" => expect(!find(&bytes(expected)?), format!("found {}", shown())),
-                "eq" => expect(
-                    text == bytes(expected)?,
-                    format!("not equal to {}", shown()),
-                ),
-                "starts_with" => expect(
-                    text.starts_with(&bytes(expected)?),
-                    format!("does not start with {}", shown()),
-                ),
-                "ends_with" => expect(
-                    text.ends_with(&bytes(expected)?),
-                    format!("does not end with {}", shown()),
-                ),
-                "matches" => expect(
-                    regex(expected)?.is_match(&text),
-                    format!("does not match {}", shown()),
-                ),
-                "not_matches" => expect(
-                    !regex(expected)?.is_match(&text),
-                    format!("matches {}", shown()),
-                ),
-                "lines" => {
-                    let lines = String::from_utf8_lossy(&text).lines().count();
-                    expect(
-                        Some(lines as u64) == expected.as_u64(),
-                        format!("{lines} lines"),
-                    )
-                }
-                "count" => {
-                    let part = bytes(expected.get("text").ok_or("count takes {text, n}")?)?;
-                    let n = text
-                        .windows(part.len().max(1))
-                        .filter(|w| *w == &part[..])
-                        .count();
-                    expect(
-                        Some(n as u64) == expected["n"].as_u64(),
-                        format!("{n} occurrences"),
-                    )
-                }
-                _ => Err("unknown assertion".into()),
+        for (paths, exist) in [(&self.files_exist, true), (&self.files_absent, false)] {
+            for path in paths.iter().flatten() {
+                let path = base.join(OsStr::from_bytes(&decode(path)?));
+                let exists = std::fs::symlink_metadata(&path).is_ok();
+                expect(
+                    exists == exist,
+                    format!("{} exists: {exists}", path.display()),
+                )?;
             }
         }
+        if let Some(min) = &self.took_at_least {
+            let min = duration(min)?;
+            expect(
+                outcome.elapsed >= min,
+                format!("took {:?}", outcome.elapsed),
+            )?;
+        }
+        if let Some(max) = &self.took_under {
+            let max = duration(max)?;
+            expect(outcome.elapsed < max, format!("took {:?}", outcome.elapsed))?;
+        }
+        Ok(())
     }
 }
 
@@ -873,17 +842,6 @@ fn subset(expected: &Value, actual: &Value) -> bool {
             .iter()
             .all(|(k, v)| have.get(k).is_some_and(|a| subset(v, a))),
         _ => expected == actual,
-    }
-}
-
-fn json_type(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
     }
 }
 

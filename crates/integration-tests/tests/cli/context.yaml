@@ -13,10 +13,12 @@ cases:
       - id: ping
         run: &ping [context, Target.ping, --repo, $REPO]
         assert: &overload_order
-          - { stdout_count: { text: "<-- Caller.Caller ", n: 2 } }
-          - { stdout_count: { text: "<-- Caller.run ", n: 3 } }
+          - { matches: "(?s)(?:<-- Caller\\.Caller .*){2}" }
+          - { not_matches: "(?s)(?:<-- Caller\\.Caller .*){3}" }
+          - { matches: "(?s)(?:<-- Caller\\.run .*){3}" }
+          - { not_matches: "(?s)(?:<-- Caller\\.run .*){4}" }
 
-      - { run: *ping, assert: [{ stdout_matches: '(?s)public void ping\(\) \{\}.*Connections \(5 indexed\):' }] }
+      - { run: *ping, assert: [{ matches: '(?s)public void ping\(\) \{\}.*Connections \(5 indexed\):' }] }
       - &same_ping { run: *ping, assert: [{ same_as: ping }] }
       - *same_ping
       - *same_ping
@@ -30,7 +32,7 @@ cases:
       - id: target
         run: &target [context, Target, --repo, $REPO]
         assert: *overload_order
-      - { run: *target, assert: [{ stdout_matches: '(?s)public void ping\(\) \{\}.*Used via members \(5 indexed\):' }] }
+      - { run: *target, assert: [{ matches: '(?s)public void ping\(\) \{\}.*Used via members \(5 indexed\):' }] }
       - &same_target { run: *target, assert: [{ same_as: target }] }
       - *same_target
       - *same_target
@@ -42,12 +44,12 @@ cases:
       - *same_target
       - *same_target
       - run: [context, Caller.run, Caller.run, --repo, $REPO]
-        assert: [{ stdout_count: { text: "|    public void run(", n: 3 } }]
+        assert: [{ matches: "(?s)(?:\\|    public void run\\(.*){3}" }, { not_matches: "(?s)(?:\\|    public void run\\(.*){4}" }]
 
       - run: [context, src/Target.java, --repo, $REPO]
         assert:
-          - { stdout_contains: public class Target }
-          - { stdout_contains: "» indexed callers of ping: Caller (src/Caller.java:2), Caller (:3), run (:4), run (:5), run (:6)" }
+          - { contains: public class Target }
+          - { contains: "» indexed callers of ping: Caller (src/Caller.java:2), Caller (:3), run (:4), run (:5), run (:6)" }
 
   - name: file context bounds connections and keeps full definition follow-ups
     git: ~
@@ -63,16 +65,17 @@ cases:
       - run: [workspace, index, $REPO]
       - run: [context, src/models.py, --repo, $REPO]
         assert:
-          - { stdout_starts_with: "src/models.py:1-200\n" }
-          - { stdout_contains: "» src/models.py has 201 lines; `" }
-          - { stdout_contains: " context src/models.py:201-201` reads the rest\n" }
-          - { stdout_contains: "» indexed callers of entry_0: caller_0 (src/callers.py:3), caller_1 (:8), caller_2 (:13), caller_3 (:18), caller_4 (:23), +20 more, 25 in tests\n" }
+          - { matches: "\\Asrc/models\\.py:1-200\n" }
+          - { contains: "» src/models.py has 201 lines; `" }
+          - { contains: " context src/models.py:201-201` reads the rest\n" }
+          - { contains: "» indexed callers of entry_0: caller_0 (src/callers.py:3), caller_1 (:8), caller_2 (:13), caller_3 (:18), caller_4 (:23), +20 more, 25 in tests\n" }
 
       - run: [context, src.models.entry_0, --repo, $REPO]
         assert:
-          - { stdout_contains: return 0 }
-          - { stdout_count: { text: "[calls]", n: 50 } }
-          - { stdout_not_contains: connections omitted }
+          - { contains: return 0 }
+          - { matches: "(?s)(?:\\[calls\\].*){50}" }
+          - { not_matches: "(?s)(?:\\[calls\\].*){51}" }
+          - { not_matches: "connections omitted" }
 
   - name: context on a markdown section shows parent and child sections
     fixtures:
@@ -83,23 +86,25 @@ cases:
       - run: [workspace, index, $REPO]
       - run: [context, guide.Guide.Setup, --repo, $REPO]
         assert:
-          - { stdout_count: { text: "Connections (", n: 1 } }
-          - { stdout_contains: "Connections (4 indexed):" }
-          - { stdout_matches: '(?s)Connections \(.*<-- guide#Guide  \[defines\]' }
-          - { stdout_matches: '(?s)Connections \(.*--> guide#Guide#Setup#Windows  \[defines\]' }
-          - { stdout_not_matches: '(?s)Connections \(.*docs/guide\.md  \[defines\]' }
-          - { stdout_count: { text: "\n  --> ", n: 3 } }
-          - { stdout_matches: '(?s)\n  --> guide#Guide#Setup#Windows\s.*\n  --> guide#Guide#Setup#Linux\s.*\n  --> guide#Guide#Setup#macOS\s' }
+          - { matches: "(?s)(?:Connections \\(.*){1}" }
+          - { not_matches: "(?s)(?:Connections \\(.*){2}" }
+          - { contains: "Connections (4 indexed):" }
+          - { matches: '(?s)Connections \(.*<-- guide#Guide  \[defines\]' }
+          - { matches: '(?s)Connections \(.*--> guide#Guide#Setup#Windows  \[defines\]' }
+          - { not_matches: '(?s)Connections \(.*docs/guide\.md  \[defines\]' }
+          - { matches: "(?s)(?:\n  --> .*){3}" }
+          - { not_matches: "(?s)(?:\n  --> .*){4}" }
+          - { matches: '(?s)\n  --> guide#Guide#Setup#Windows\s.*\n  --> guide#Guide#Setup#Linux\s.*\n  --> guide#Guide#Setup#macOS\s' }
 
       - run: [context, guide.Guide.Setup.Linux, --repo, $REPO]
         assert:
-          - { stdout_contains: "Connections (1 indexed):" }
-          - { stdout_matches: '(?s)Connections \(.*<-- guide#Guide#Setup  \[defines\]' }
-          - { stdout_not_matches: '(?s)Connections \(.*-->' }
+          - { contains: "Connections (1 indexed):" }
+          - { matches: '(?s)Connections \(.*<-- guide#Guide#Setup  \[defines\]' }
+          - { not_matches: '(?s)Connections \(.*-->' }
 
       - run: [context, guide.Guide, --repo, $REPO]
         assert:
-          - { stdout_contains: "Connections (2 indexed):" }
-          - { stdout_matches: '(?s)Connections \(.*<-- docs/guide\.md  \[defines\]' }
-          - { stdout_matches: '(?s)Connections \(.*--> guide#Guide#Setup  \[defines\]' }
-          - { stdout_not_matches: '(?s)Connections \(.*Linux' }
+          - { contains: "Connections (2 indexed):" }
+          - { matches: '(?s)Connections \(.*<-- docs/guide\.md  \[defines\]' }
+          - { matches: '(?s)Connections \(.*--> guide#Guide#Setup  \[defines\]' }
+          - { not_matches: '(?s)Connections \(.*Linux' }

@@ -16,7 +16,7 @@ cases:
       - { spawn: r3, run: *files }
       - { spawn: r4, run: *files }
       - { spawn: r5, run: *files }
-      - { wait: r1, assert: [{ row_count: 2 }] }
+      - { wait: r1, assert: [{ json: "", len: 2 }] }
       - { wait: r2, assert: [{ same_as: r1 }] }
       - { wait: r3, assert: [{ same_as: r1 }] }
       - { wait: r4, assert: [{ same_as: r1 }] }
@@ -25,7 +25,7 @@ cases:
   - name: sequential reads are consistent
     steps:
       - run: [workspace, index, $REPO]
-      - { id: first, run: *files, assert: [{ row_count: 2 }] }
+      - { id: first, run: *files, assert: [{ json: "", len: 2 }] }
       - { run: *files, assert: [{ same_as: first }] }
       - { run: *files, assert: [{ same_as: first }] }
       - { run: *files, assert: [{ same_as: first }] }
@@ -41,7 +41,7 @@ cases:
     steps:
       - run: [workspace, index, $REPO]
       - { spawn: writer, run: [workspace, index, $REPO] }
-      - { run: *files, assert: [{ row_count: 2 }] }
+      - { run: *files, assert: [{ json: "", len: 2 }] }
       - wait: writer
 
   - name: concurrent writers both complete under the revision lock
@@ -51,7 +51,7 @@ cases:
       - { spawn: w2, run: [workspace, index, $REPO] }
       - wait: w1
       - wait: w2
-      - { run: *files, assert: [{ row_count: 2 }] }
+      - { run: *files, assert: [{ json: "", len: 2 }] }
 
   - name: a busy graph is reported in one line
     steps:
@@ -61,9 +61,9 @@ cases:
       - run: [workspace, sql, --all, "SELECT 1"]
         exit: nonzero
         assert:
-          - { stderr_lines: 1 }
-          - { stderr_starts_with: "The local graph is busy:" }
-          - { stderr_contains: "(PID $PID)" }
+          - { stream: stderr, matches: "\\A(?:[^\\n]*\\n){0}[^\\n]*\\n?\\z" }
+          - { stream: stderr, matches: "\\AThe local graph is busy:" }
+          - { stream: stderr, contains: "(PID $PID)" }
 
   - name: fresh repositories index concurrently into separate databases
     steps:
@@ -73,4 +73,4 @@ cases:
       - wait: one
       - wait: two
       - run: [workspace, sql, -F, json, "SELECT DISTINCT database_path FROM _orbit_manifest WHERE status = 'indexed'"]
-        assert: [{ row_count: 2 }]
+        assert: [{ json: "", len: 2 }]
