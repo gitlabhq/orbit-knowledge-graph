@@ -166,9 +166,9 @@ impl Cx<'_> {
             None => Vals::new(),
         }
     }
-    pub fn named(&self, c: &Call, name: &str) -> Option<Expr> {
+    pub fn named<'c>(&self, c: &'c Call, name: &str) -> Option<&'c Expr> {
         let n = intern(name);
-        c.named.iter().find(|x| x.0 == n).map(|x| x.1.clone())
+        c.named.iter().find(|x| x.0 == n).map(|x| &x.1)
     }
     pub fn sym(&mut self, c: &Call, i: usize, env: &Env) -> String {
         let v = self.arg(c, i, env);

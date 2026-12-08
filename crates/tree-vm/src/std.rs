@@ -227,8 +227,8 @@ fn within(cx: &mut Cx<'_>, at: Loc, stop: Option<&Elem>, env: &Env, scoped: bool
 
 fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let from = cx.arg(c, 0, env);
-    if let Some(t) = term_arg(c, 1).cloned() {
-        return lookup(cx, c, env, &from, &t);
+    if let Some(t) = term_arg(c, 1) {
+        return lookup(cx, c, env, &from, t);
     }
     let field = cx.named(c, "field").map(|f| match f {
         Expr::Lit(v) => intern(&v.first().map(|x| cx.text(*x)).unwrap_or_default()),
