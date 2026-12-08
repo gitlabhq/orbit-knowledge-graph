@@ -261,6 +261,15 @@ impl Cx<'_> {
             })
             .collect()
     }
+    pub fn anchored(
+        &mut self,
+        l: Loc,
+        (k, d, t): (&Option<Vec<u32>>, usize, &Elem),
+        env: &mut Env,
+    ) -> bool {
+        k.as_ref().is_none_or(|k| k.contains(&self.node(l).kind()))
+            && (self.up(l, d)).is_some_and(|a| term::matches(self, t, a, env))
+    }
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
         let mut cur = at;
         for _ in 0..depth {
@@ -364,14 +373,7 @@ impl Cx<'_> {
             env.truncate(mark);
             let timer = self.timer();
             let ok = match at.and_then(Val::loc) {
-                Some(l) => {
-                    c.kinds
-                        .as_ref()
-                        .is_none_or(|ks| ks.contains(&self.node(l).kind()))
-                        && self
-                            .up(l, c.depth)
-                            .is_some_and(|anchor| term::matches(self, &c.term, anchor, env))
-                }
+                Some(l) => self.anchored(l, (&c.kinds, c.depth, &c.term), env),
                 _ => matches!(c.term, Elem::Any),
             };
             let matched = self.spent(timer);

@@ -105,6 +105,10 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
             ok
         }),
         Elem::Capture(name, test, _) => {
+            let bound = get(env, *name).map(|v| v.contains(&Val::Node(at)));
+            if bound == Some(false) {
+                return false;
+            }
             if let Some((neg, t)) = test {
                 let mark = env.len();
                 let ok = matches(cx, t, at, env);
@@ -115,10 +119,9 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                     return false;
                 }
             }
-            if let Some(v) = get(env, *name) {
-                return v.contains(&Val::Node(at));
+            if bound.is_none() {
+                env.push((*name, Val::Node(at).one()));
             }
-            env.push((*name, Val::Node(at).one()));
             true
         }
         Elem::Node(heads, items) => {
