@@ -180,11 +180,11 @@ define:
     _: '$ROOT'
   'labelled($ROOT)':
     '(_ #labelled)': '$ROOT'
-  'targets($ROOT, $implicit)':
-    '(__call $K:(__callee /./))': 'if(read($K), read_targets($ROOT, $K, $implicit) or none) or if($implicit, implicit_members(class(reach($ROOT, scope, 1) or $ROOT), $ROOT, text($K)) or none)'
+  'targets($ROOT)':
+    '(__call $K:(__callee /./))': 'if(read($K), read_targets($ROOT, $K) or none) or implicit_members(class(reach($ROOT, scope, 1) or $ROOT), $ROOT, text($K))'
   'implicit_members($owner, $site, $name)': 'members($owner, $name, cursor_role($site))'
-  'read_targets($ROOT, $K, $implicit)':
-    _: 'if(read_member($K), read_member($K) | member_for($ROOT) or none) or site_members($ROOT, read($K) | read_target($implicit))'
+  'read_targets($ROOT, $K)':
+    _: 'if(read_member($K), read_member($K) | member_for($ROOT) or none) or site_members($ROOT, read($K) | read_target)'
   'read_member($ROOT)':
     _: 'if(read($ROOT) | named_value, none) or if(read($ROOT), declared_member($ROOT) or none)'
   'declared_member($ROOT)':
@@ -193,8 +193,7 @@ define:
     _: 'if(bound_as($ROOT) | class_owned, declared_in(text($ROOT), $ROOT) | class_owned or none)'
   'class_owned($ROOT)':
     _: 'if(belongs($ROOT, class($ROOT)), $ROOT or none)'
-  'read_target($ROOT, $implicit)':
-    _: 'if($implicit, named_value($ROOT)) or $ROOT'
+  'read_target($ROOT)': 'named_value($ROOT) or $ROOT'
   'impl_member($ROOT)':
     _: 'if(boundary($ROOT) | is_impl, $ROOT or none)'
   'impl_targets($ROOT)':

@@ -282,10 +282,8 @@ fn atom(p: Pair<'_, Rule>) -> Expr {
         Rule::data => sigil(p.as_str()),
         Rule::string => Expr::Lit(Val::sym(unquote(p.as_str())).one()),
         Rule::number => Expr::Lit(Val::Int(p.as_str().parse().unwrap_or(0)).one()),
-        Rule::literal => match p.as_str() {
-            "none" => Expr::Lit(Val::Stop.one()),
-            s => Expr::Lit(Val::sym(s).one()),
-        },
+        Rule::literal if p.as_str() == "none" => Expr::Lit(Val::Stop.one()),
+        Rule::literal if p.as_str() == "false" => Expr::Lit(Default::default()),
         _ => Expr::Lit(Val::sym(p.as_str()).one()),
     }
 }
@@ -587,7 +585,8 @@ pub fn plan(
                                 Some(_) => vals.extend(prev.iter().cloned()),
                                 None => vals.extend(raw.get(r).cloned().unwrap_or_default()),
                             },
-                            None => vals.push(x.clone()),
+                            None if x.str() != "false" => vals.push(x.clone()),
+                            None => {}
                         }
                     }
                     raw.insert(k, vals);
