@@ -68,10 +68,7 @@ impl Tree {
         let field = self.nodes[old as usize].spec.field;
         for &n in new {
             self.detach(n);
-            let spec = &mut self.nodes[n as usize].spec;
-            if spec.field == 0 {
-                spec.field = field;
-            }
+            self.nodes[n as usize].spec.field = field;
         }
         if p == NONE {
             if let [one] = new {

@@ -32,6 +32,7 @@ phases:
   - name: member
     rules:
     - '(__callee $ROOT:(__member))': 'none'
+      '(__binding $ROOT:(__member))': 'none'
       '(__member (__object $ROOT:(__member)))': 'none'
       (__member): 'if($ROOT | read, none)'
       '(__member $O:(__object))': 'union(edge(calls, reach($ROOT, scope, 1), $O | type | member(text($ROOT), site_role($ROOT)), resolution: reference), edge(calls, reach($ROOT, scope, 1), $O | type | unmatched(text($ROOT), site_role($ROOT)) | callable, resolution: reference), edge(imports, reach($ROOT, scope, 1), $O | type | unmatched(text($ROOT), site_role($ROOT)) | imported, site: $ROOT | binding_site, resolution: reference), edge(type_flow, reach($ROOT, scope, 1), $O | type | unmatched(text($ROOT), site_role($ROOT)) | produced, site: $ROOT, resolution: reference))'
