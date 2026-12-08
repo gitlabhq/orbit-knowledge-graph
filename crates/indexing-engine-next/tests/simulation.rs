@@ -248,7 +248,11 @@ impl RecordedEvents {
             .iter()
             .filter_map(|event| match event {
                 EngineEvent::Task(event) => Some(event.clone()),
-                EngineEvent::Lane(_) | EngineEvent::Trigger(_) | EngineEvent::Reconcile(_) => None,
+                EngineEvent::Lane(_)
+                | EngineEvent::Slot(_)
+                | EngineEvent::Pool(_)
+                | EngineEvent::Trigger(_)
+                | EngineEvent::Reconcile(_) => None,
             })
             .collect()
     }
@@ -291,13 +295,14 @@ async fn a_registered_observer_sees_every_step_of_a_task_with_its_identity() {
     assert!(events.iter().all(|event| event.task.id == events[0].task.id
         && event.task.tenant == Tenant::new("simulation")
         && event.task.worker == "simulation.write"));
-    assert_eq!(
+    assert!(matches!(
         events.last().map(|event| &event.step),
-        Some(&TaskStep::Finished {
+        Some(TaskStep::Finished {
             released_lease: true,
-            changed: true
+            changed: true,
+            ..
         })
-    );
+    ));
 }
 
 #[tokio::test(start_paused = true)]

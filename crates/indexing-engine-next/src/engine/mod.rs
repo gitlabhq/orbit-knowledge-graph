@@ -15,7 +15,7 @@ use crate::api::reconciler::Reconciler;
 use crate::api::worker::Worker;
 use crate::ports::Backend;
 use crate::ports::ledger::{Ledger, LogLedger};
-use crate::ports::observer::{LogObserver, Observer, Observers};
+use crate::ports::observer::{LogObserver, MetricsObserver, Observer, Observers};
 use crate::protocol::lease::HolderId;
 
 pub use submit::SubmitTask;
@@ -125,7 +125,8 @@ impl EngineBuilder {
             self.module.reconcilers,
             self.module.pools,
         );
-        let mut observers: Vec<Arc<dyn Observer>> = vec![Arc::new(LogObserver)];
+        let mut observers: Vec<Arc<dyn Observer>> =
+            vec![Arc::new(LogObserver), Arc::new(MetricsObserver::new())];
         observers.extend(self.observers);
         let ledger = self.ledger.unwrap_or_else(|| Arc::new(LogLedger));
         let holder = self
