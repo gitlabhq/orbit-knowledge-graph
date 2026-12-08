@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use opentelemetry::metrics::MeterProvider;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
-use orbit_observability::indexer::engine as metric;
+use orbit_observability::indexer::engine_next as metric;
 
 use indexing_engine_next::event::{EngineEvent, MetricsObserver, Observer, SlotStep};
 use indexing_engine_next::prelude::*;

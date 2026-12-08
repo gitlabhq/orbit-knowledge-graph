@@ -1,6 +1,6 @@
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Counter, Histogram, Meter, UpDownCounter};
-use orbit_observability::indexer::engine::{self, labels};
+use orbit_observability::indexer::engine_next::{self as engine, labels};
 
 use super::{
     EngineEvent, LaneEvent, LaneStep, Observer, PoolEvent, PoolStep, ReconcileEvent, ReconcileStep,
