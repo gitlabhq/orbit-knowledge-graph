@@ -248,30 +248,29 @@ fn root_guard(e: &Elem, root: u32) -> Option<(usize, Option<&Elem>)> {
 
 pub fn root_path(e: &Elem, root: u32, data: &FxHashMap<u32, Vals>) -> (usize, Option<Vec<u32>>) {
     let (depth, guard) = root_guard(e, root).unwrap_or((0, Some(e)));
-    let data_kinds = |x: &Expr| match x {
-        Expr::Call(c) if c.f == intern("data") => match c.args.first() {
-            Some(Expr::Lit(v)) if let Some(Val::Sym(name)) = v.first() => Some(
-                (data.get(name).into_iter().flatten())
-                    .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
-                    .collect(),
-            ),
-            _ => None,
-        },
-        _ => None,
-    };
-    let kinds = match guard {
-        Some(Elem::Node(heads, _)) => heads
-            .iter()
-            .map(|h| match h {
-                Head::Kind(k) => Some(vec![*k]),
-                Head::Hole(x) => data_kinds(x),
+    (depth, guard.and_then(|g| kinds(g, data)))
+}
+
+fn kinds(e: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
+    let all = |es: &mut dyn Iterator<Item = Option<Vec<u32>>>| es.collect::<Option<Vec<_>>>();
+    match e {
+        Elem::Capture(_, Some((false, t)), _) => kinds(t, data),
+        Elem::Alt(a) => all(&mut a.iter().map(|x| kinds(x, data))).map(|k| k.concat()),
+        Elem::Node(heads, _) => all(&mut heads.iter().map(|h| match h {
+            Head::Kind(k) => Some(vec![*k]),
+            Head::Hole(Expr::Call(c)) if c.f == intern("data") => match c.args.first() {
+                Some(Expr::Lit(v)) if let Some(Val::Sym(name)) = v.first() => Some(
+                    (data.get(name).into_iter().flatten())
+                        .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
+                        .collect(),
+                ),
                 _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(|k| k.concat()),
+            },
+            _ => None,
+        }))
+        .map(|k| k.concat()),
         _ => None,
-    };
-    (depth, kinds)
+    }
 }
 
 #[derive(Clone, Copy)]
