@@ -29,6 +29,7 @@ pub struct File {
     pub edges: std::collections::BTreeMap<(u16, usize), Adjacency>,
     pub set: u32,
     pub scope: u32,
+    pub memo: FxHashMap<(usize, u32, u32), u32>,
 }
 
 pub type Reads = FxHashMap<Block, u64>;
@@ -77,6 +78,7 @@ impl Store {
             edges: Default::default(),
             set,
             scope,
+            memo: FxHashMap::default(),
         });
         self.files.len() as u32 - 1
     }
@@ -98,7 +100,7 @@ impl Store {
     }
     pub fn row(&mut self, key: &Key) -> Option<u32> {
         let id = *self.derived.get(key)?;
-        self.valid(id).then_some(id)
+        (id as usize >= self.rows.len() || self.valid(id)).then_some(id)
     }
     fn valid(&mut self, id: u32) -> bool {
         let Some(mut row) = self.rows[id as usize].take() else {
@@ -117,9 +119,7 @@ impl Store {
     }
     pub fn insert(&mut self, key: Key, vals: Vals, deps: &mut Deps) -> (u32, &mut Row) {
         let id = self.rows.len() as u32;
-        if let Some(old) = self.derived.insert(key, id) {
-            self.rows[old as usize] = None;
-        }
+        self.derived.insert(key, id);
         let row = Row {
             vals,
             reads: deps.reads.drain().collect(),
@@ -146,6 +146,7 @@ impl Store {
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];
         file.version += 1;
+        file.memo.clear();
         self.epoch += 1;
         *self.sets.entry(file.set).or_default() += 1;
         &mut file.tree

@@ -94,14 +94,20 @@ phases:
 - name: canonicalize
   walks:
   - files
-  order: children_first
+  order: bottom_up
   budget:
     label: rewrite
     tree: file_rewrite_ms
 - name: normalize
   walks:
   - files
-  order: children_first
+  order: bottom_up
+  budget:
+    label: rewrite
+    tree: file_rewrite_ms
+- name: dissolve
+  walks:
+  - files
   budget:
     label: rewrite
     tree: file_rewrite_ms
@@ -118,7 +124,7 @@ phases:
 - name: project
   walks:
   - project
-  order: children_first
+  order: bottom_up
 - name: placeholders
   walks:
   - failures

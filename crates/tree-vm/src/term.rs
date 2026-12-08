@@ -97,14 +97,7 @@ fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
 pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
     match e {
         Elem::Any => true,
-        Elem::Alt(alts) => alts.iter().any(|a| {
-            let mark = env.len();
-            let ok = matches(cx, a, at, env);
-            if !ok {
-                env.truncate(mark);
-            }
-            ok
-        }),
+        Elem::Alt(alts) => alts.iter().any(|a| matches(cx, a, at, env)),
         Elem::Capture(name, test, _) => {
             let bound = get(env, *name).map(|v| v.contains(&Val::Node(at)));
             if bound == Some(false) {
@@ -131,25 +124,16 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                 return false;
             }
             let mark = env.len();
-            let mut seq = SmallVec::<[&Item; 4]>::new();
-            for it in items {
-                if !matches!(it.elem, Elem::Tag(..) | Elem::Text(_)) {
-                    seq.push(it);
-                } else if matches(cx, &it.elem, at, env) == it.neg {
-                    env.truncate(mark);
-                    return false;
-                }
-            }
-            let kids: SmallVec<[(Loc, u32); 8]> = cx
-                .node(at)
-                .children()
-                .map(|k| (k.loc(), k.field()))
-                .collect();
-            if !sequence(cx, &seq, &kids, env) {
+            let (flat, seq): (SmallVec<[&Item; 4]>, SmallVec<[&Item; 4]>) =
+                (items.iter()).partition(|it| matches!(it.elem, Elem::Tag(..) | Elem::Text(_)));
+            let ok = flat
+                .iter()
+                .all(|it| matches(cx, &it.elem, at, env) != it.neg)
+                && sequence(cx, &seq, at, env);
+            if !ok {
                 env.truncate(mark);
-                return false;
             }
-            true
+            ok
         }
         Elem::Text(t) => text_ok(cx, t, Val::Node(at), env),
         Elem::Tag(k, v) => match (cx.node(at).tag(*k), v) {
@@ -162,69 +146,111 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
     }
 }
 
-fn fits(cx: &mut Cx<'_>, it: &Item, k: (Loc, u32), env: &mut Env) -> bool {
-    it.field.is_none_or(|f| f == k.1) && matches(cx, &it.elem, k.0, env)
+fn fits(cx: &mut Cx<'_>, it: &Item, k: Loc, env: &mut Env) -> bool {
+    it.field.is_none_or(|f| f == cx.store.node(k).field()) && matches(cx, &it.elem, k, env)
 }
 
-fn spread(cx: &mut Cx<'_>, it: &Item, scope: &[(Loc, u32)], env: &mut Env) {
+fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: bool) -> u32 {
+    let t = cx.store.node(at).tree;
+    let root = cx.program.root;
+    let (mut k, end, anchored) = match get(env, root).map(|v| v.as_slice()) {
+        Some([Val::Node(l)]) if l.tree == at.tree && root_guard(&it.elem, root).is_some() => {
+            let mut cur = l.node;
+            while cur != NONE && t.nodes[cur as usize].parent != at.node {
+                cur = t.nodes[cur as usize].parent;
+            }
+            (
+                cur,
+                t.nodes.get(cur as usize).map_or(NONE, |n| n.next),
+                true,
+            )
+        }
+        _ => (from, NONE, false),
+    };
+    let memo =
+        (!anchored && closed(&it.elem, env)).then_some((it as *const Item as usize, at.node, from));
+    let misses = &cx.store.files[at.tree as usize].memo;
+    if memo.is_some_and(|m| misses.contains_key(&m)) {
+        cx.read(crate::store::Block::Tree(at.tree));
+        return NONE;
+    }
     let mark = env.len();
-    let got: Vals = scope
-        .iter()
-        .filter(|&&k| {
-            let ok = fits(cx, it, k, env);
+    while k != end {
+        let ok = fits(cx, it, Loc::new(at.tree as usize, k), env)
+            && (!anchored
+                || cx
+                    .store
+                    .node(at)
+                    .tree
+                    .kids(at.node)
+                    .skip_while(|&x| x != from)
+                    .any(|x| x == k));
+        if !keep || !ok {
             env.truncate(mark);
-            ok
-        })
-        .map(|k| Val::Node(k.0))
-        .collect();
-    if let Elem::Capture(n, ..) = it.elem {
-        env.push((n, got));
+        }
+        if ok {
+            return k;
+        }
+        k = cx.store.node(at).tree.nodes[k as usize].next;
+    }
+    if let Some(m) = memo {
+        cx.store.files[at.tree as usize].memo.insert(m, NONE);
+    }
+    NONE
+}
+
+fn closed(e: &Elem, env: &Env) -> bool {
+    let head = |h: &Head| !matches!(h, Head::Hole(_) | Head::Not(_));
+    match e {
+        Elem::Node(hs, items) => hs.iter().all(head) && items.iter().all(|i| closed(&i.elem, env)),
+        Elem::Alt(a) => a.iter().all(|x| closed(x, env)),
+        Elem::Capture(n, t, _) => {
+            get(env, *n).is_none() && t.as_ref().is_none_or(|t| closed(&t.1, env))
+        }
+        Elem::Tag(_, t) => !matches!(t, Some(Text::Hole(_))),
+        Elem::Text(t) => !matches!(t, Text::Hole(_)),
+        Elem::Any => true,
+        Elem::Hole(..) | Elem::Extend(..) => false,
     }
 }
 
-fn sequence(cx: &mut Cx<'_>, items: &[&Item], kids: &[(Loc, u32)], env: &mut Env) -> bool {
-    let mut pos = 0;
+fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {
+    let first = cx.store.node(at).tree.nodes[at.node as usize].first;
+    let mut pos = first;
     for (i, it) in items.iter().enumerate() {
-        let mark = env.len();
         if it.neg {
-            let any = kids.iter().any(|&k| fits(cx, it, k, env));
-            env.truncate(mark);
-            if any {
+            if find(cx, it, at, first, env, false) != NONE {
                 return false;
             }
             continue;
         }
         if it.quant == Quant::Star {
-            let next = items[i + 1..]
-                .iter()
-                .find(|x| !x.neg && x.quant != Quant::Star);
-            let end = next
-                .and_then(|n| {
-                    (pos..kids.len()).find(|&j| {
-                        let m = fits(cx, n, kids[j], env);
-                        env.truncate(mark);
-                        m
-                    })
-                })
-                .unwrap_or(kids.len());
-            spread(cx, it, &kids[pos..end], env);
+            let end = (items[i + 1..].iter())
+                .find(|x| !x.neg && x.quant != Quant::Star)
+                .map_or(NONE, |n| find(cx, n, at, pos, env, false));
+            let (mut got, mut k, mark) = (Vals::new(), pos, env.len());
+            while k != end {
+                let l = Loc::new(at.tree as usize, k);
+                if fits(cx, it, l, env) {
+                    got.push(Val::Node(l));
+                }
+                env.truncate(mark);
+                k = cx.store.node(at).tree.nodes[k as usize].next;
+            }
+            if let Elem::Capture(n, ..) = it.elem {
+                env.push((n, got));
+            }
             pos = end;
             continue;
         }
-        match (pos..kids.len()).find(|&j| {
-            let m = fits(cx, it, kids[j], env);
-            if !m {
-                env.truncate(mark);
-            }
-            m
-        }) {
-            Some(j) => pos = j + 1,
-            None if it.quant == Quant::Opt => {
+        match find(cx, it, at, pos, env, true) {
+            NONE if it.quant == Quant::Opt => {
                 if let Elem::Capture(n, ..) = it.elem {
                     env.push((n, Vals::new()));
                 }
             }
-            None => return false,
+            NONE => return false,
+            j => pos = cx.store.node(at).tree.nodes[j as usize].next,
         }
     }
     true
@@ -362,15 +388,13 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         Val::Node(l) if l.tree == b.ti => {
             let t = tree(cx, b);
             let mut up = t.nodes[l.node as usize].parent;
+            let free = up == NONE && l.node != t.root;
             while up != b.at && up != NONE {
                 up = t.nodes[up as usize].parent;
             }
-            let loose = t.nodes[l.node as usize].parent == NONE && l.node != t.root;
-            if up == b.at || loose {
-                l.node
-            } else {
-                t.copy(l.node)
-            }
+            (up == b.at || free)
+                .then_some(l.node)
+                .unwrap_or_else(|| t.copy(l.node))
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = cx.symbol(v);
@@ -388,10 +412,7 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         Val::Stop => return,
     };
     if let Some(k) = rk {
-        let s = cx.symbol(Val::Node(Loc {
-            tree: b.ti,
-            node: id,
-        }));
+        let s = cx.symbol(Val::Node(Loc::new(b.ti as usize, id)));
         let spec = &mut tree(cx, b).nodes[id as usize].spec;
         spec.kind = k;
         spec.sym = s;
@@ -431,18 +452,14 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                 let mut kids = Vec::new();
                 build(cx, b, elem, env, &mut kids);
                 if it.quant == Quant::Opt
-                    && kids
-                        .iter()
-                        .all(|k| tree(cx, b).is_leaf(*k) && matches!(elem, Elem::Node(..)))
+                    && let Elem::Node(_, inner) = elem
                     && !kids.is_empty()
+                    && kids.iter().all(|k| tree(cx, b).is_leaf(*k))
+                    && inner
+                        .iter()
+                        .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
                 {
-                    if let Elem::Node(_, inner) = elem
-                        && inner
-                            .iter()
-                            .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
-                    {
-                        continue;
-                    }
+                    continue;
                 }
                 kids.retain(|k| *k != id);
                 let t = tree(cx, b);

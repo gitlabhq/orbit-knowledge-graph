@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::{Loc, Val};
 use crate::eval::Cx;
@@ -199,15 +199,7 @@ pub fn walk(
                 let order = c.store.files[f].tree.order(c.store.files[f].tree.root);
                 order.into_iter().any(|n| {
                     terms.iter().any(|t| {
-                        crate::term::matches(
-                            &mut c,
-                            t,
-                            Loc {
-                                tree: f as u32,
-                                node: n,
-                            },
-                            &mut Default::default(),
-                        )
+                        crate::term::matches(&mut c, t, Loc::new(f, n), &mut Default::default())
                     })
                 })
             });
@@ -288,7 +280,7 @@ pub fn walk(
                                     mount,
                                     (f as u32, start, scope),
                                     (pass, &phase.name, observer),
-                                    phase.children_first,
+                                    phase.bottom_up,
                                     (&mut reads, deadline, &mut cut),
                                 )
                                 && pass.repeat
@@ -308,7 +300,7 @@ pub fn walk(
                     let reason = plan.failures.get(label).cloned().unwrap_or_default();
                     if let Some(t) = fail(&file.tree.name, &file.tree.grammar, &reason) {
                         file.set = plan.sets.get("failures").copied().unwrap_or(0);
-                        file.tree = t;
+                        (file.tree, file.memo) = (t, FxHashMap::default());
                     }
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
@@ -358,7 +350,7 @@ fn run_pass(
     mount: &Mount<'_>,
     (f, start, scope): (u32, u32, usize),
     (pass, phase, observer): (&Pass, &str, Option<&dyn Observer>),
-    children_first: bool,
+    bottom_up: bool,
     (reads, deadline, cut): (&mut Reads, Option<Instant>, &mut bool),
 ) -> bool {
     if pass.groups.is_empty() {
@@ -366,7 +358,7 @@ fn run_pass(
     }
     let tree = &store.files[f as usize].tree;
     let start = if start == NONE { tree.root } else { start };
-    let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !children_first));
+    let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !bottom_up));
     let mut changed = false;
     let mut cx = cx(plan, store, out, (scope, phase, observer));
     cx.deadline = deadline;
@@ -413,9 +405,9 @@ fn run_pass(
         }
         let tree = &cx.store.files[f as usize].tree;
         n = match next {
-            Some(r) if children_first => tree.step(r, start, false),
+            Some(r) if bottom_up => tree.step(r, start, false),
             Some(r) => r,
-            None => tree.step(n, start, !children_first),
+            None => tree.step(n, start, !bottom_up),
         };
     }
     let cases = pass

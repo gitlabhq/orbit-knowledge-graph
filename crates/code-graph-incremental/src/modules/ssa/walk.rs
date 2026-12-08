@@ -207,7 +207,8 @@ impl<'t> Build<'t> {
         }
 
         if let Some(groups) = &children {
-            let visited = |n: Node<'t>| groups.iter().flatten().any(|&g| g == n.id);
+            let groups: rustc_hash::FxHashSet<u32> = groups.iter().flatten().copied().collect();
+            let visited = |n: Node<'t>| groups.contains(&n.id);
             let phi = k.phi;
             let mut skipped: Vec<_> = c
                 .children()

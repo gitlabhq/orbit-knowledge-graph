@@ -211,12 +211,8 @@ impl Session {
         self.store.node(at)
     }
     pub fn nodes(&self) -> impl Iterator<Item = Node<'_>> {
-        (0..self.store.files.len()).map(|i| {
-            self.store.node(Loc {
-                tree: i as u32,
-                node: self.store.files[i].tree.root,
-            })
-        })
+        (0..self.store.files.len())
+            .map(|i| self.store.node(Loc::new(i, self.store.files[i].tree.root)))
     }
     pub fn links(&self) -> impl Iterator<Item = Link<'_>> {
         self.store.files.iter().enumerate().flat_map(move |(i, f)| {
@@ -229,10 +225,7 @@ impl Session {
                     from.into_iter().flat_map(move |n| {
                         a.out[n].iter().map(move |e| Link {
                             kind: EdgeKind(k),
-                            from: self.store.node(Loc {
-                                tree: i as u32,
-                                node: *n,
-                            }),
+                            from: self.store.node(Loc::new(i, *n)),
                             to: self.store.node(e.other),
                         })
                     })

@@ -9,7 +9,7 @@ pipeline: |
     core:
       kinds: { mount: __mount }
   phases:
-    - { name: shape, walks: [each], order: children_first, budget: { label: rewrite, tree: rewrite_steps } }
+    - { name: shape, walks: [each], order: bottom_up, budget: { label: rewrite, tree: rewrite_steps } }
 modules:
   shape.yaml: |
     module:

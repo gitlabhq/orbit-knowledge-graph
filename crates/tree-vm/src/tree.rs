@@ -272,10 +272,7 @@ impl<'a> Node<'a> {
         &self.tree.nodes[self.id as usize]
     }
     pub fn loc(&self) -> Loc {
-        Loc {
-            tree: self.ti,
-            node: self.id,
-        }
+        Loc::new(self.ti as usize, self.id)
     }
     pub fn spec(&self) -> &'a NodeSpec {
         &self.n().spec

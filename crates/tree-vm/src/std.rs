@@ -200,10 +200,7 @@ fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
                 let sees = &cx.program.scopes[cx.scope].sees;
                 for (i, f) in cx.store.files.iter().enumerate() {
                     if f.set == *s && sees.contains(&f.scope) {
-                        out.push(Loc {
-                            tree: i as u32,
-                            node: f.tree.root,
-                        });
+                        out.push(Loc::new(i, f.tree.root));
                     }
                 }
             }
@@ -269,10 +266,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                         .collect()
                 }
                 (_, "parent", _) => cx.up(s, 1).into_iter().collect(),
-                (_, "scope", _) => match cx.up(s, 1) {
-                    Some(p) => vec![cx.owner(p)],
-                    None => Vec::new(),
-                },
+                (_, "scope", _) => cx.up(s, 1).into_iter().map(|p| cx.owner(p)).collect(),
                 (_, "child", _) => cx.node(s).children().map(|k| k.loc()).collect(),
                 (_, _, Some(k)) => cx
                     .edges(k as u16, s, slot)
