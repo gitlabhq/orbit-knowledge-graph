@@ -117,14 +117,12 @@ pub struct GraphEdge {
     #[serde(rename = "type")]
     pub edge_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub depth: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_id: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<usize>,
 }
 
-type EdgeKey = (String, i64, String, i64, String, Option<i64>);
+type EdgeKey = (String, i64, String, i64, String);
 
 #[derive(Clone, Copy)]
 pub struct GraphFormatter;
@@ -283,7 +281,6 @@ impl GraphFormatter {
                 let Some(dst_type) = row.get_column_string(&meta.dst_type_column) else {
                     continue;
                 };
-                let depth = row.get_column_i64(&format!("{}depth", meta.column_prefix));
 
                 let key = (
                     src_type.clone(),
@@ -291,7 +288,6 @@ impl GraphFormatter {
                     dst_type.clone(),
                     dst_id,
                     edge_type.clone(),
-                    depth,
                 );
                 if !edge_set.insert(key) {
                     continue;
@@ -303,7 +299,6 @@ impl GraphFormatter {
                     to: dst_type,
                     to_id: dst_id,
                     edge_type,
-                    depth,
                     path_id: None,
                     step: None,
                 });
@@ -455,7 +450,6 @@ impl GraphFormatter {
                     to: to.entity_type.clone(),
                     to_id: to.id,
                     edge_type,
-                    depth: None,
                     path_id: Some(path_id),
                     step: Some(hop_idx),
                 });
@@ -536,14 +530,7 @@ impl GraphFormatter {
                 )
             };
 
-            let key = (
-                from.clone(),
-                from_id,
-                to.clone(),
-                to_id,
-                rel_type.clone(),
-                None,
-            );
+            let key = (from.clone(), from_id, to.clone(), to_id, rel_type.clone());
             if !edge_set.insert(key) {
                 continue;
             }
@@ -567,7 +554,6 @@ impl GraphFormatter {
                 to,
                 to_id,
                 edge_type: rel_type,
-                depth: None,
                 path_id: None,
                 step: None,
             });

@@ -39,7 +39,7 @@ pub trait Worker: Send + Sync + 'static {
 pub struct TaskContext<A: Access> {
     pools: Arc<dyn PoolAccess>,
     access: A,
-    slot: Mutex<Option<OwnedSemaphorePermit>>,
+    slot: Mutex<Option<Permit>>,
 }
 
 pub struct PoolRequest<'a> {
@@ -50,6 +50,15 @@ pub struct PoolRequest<'a> {
 
 pub struct Permit {
     _held: OwnedSemaphorePermit,
+    on_release: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Some(release) = self.on_release.take() {
+            release();
+        }
+    }
 }
 
 #[async_trait]
@@ -58,13 +67,19 @@ pub(crate) trait PoolAccess: Send + Sync {
 }
 
 impl Permit {
-    pub(crate) fn new(held: OwnedSemaphorePermit) -> Self {
-        Self { _held: held }
+    pub(crate) fn with_release(
+        held: OwnedSemaphorePermit,
+        on_release: impl FnOnce() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            _held: held,
+            on_release: Some(Box::new(on_release)),
+        }
     }
 }
 
 impl<A: Access> TaskContext<A> {
-    pub(crate) fn new(pools: Arc<dyn PoolAccess>, access: A, slot: OwnedSemaphorePermit) -> Self {
+    pub(crate) fn new(pools: Arc<dyn PoolAccess>, access: A, slot: Permit) -> Self {
         Self {
             pools,
             access,

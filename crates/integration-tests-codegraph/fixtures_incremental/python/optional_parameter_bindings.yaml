@@ -1,0 +1,105 @@
+name: "Python: a parameter annotated Optional[T] or T | None takes the type T"
+
+fixtures:
+  - path: app/probe.py
+    content: |
+      import typing
+      from typing import List, Optional, Union
+
+
+      class Client:
+          def get(self):
+              pass
+
+
+      class Other:
+          def get(self):
+              pass
+
+
+      def optional(c: Optional[Client]):
+          c.get()
+
+
+      def qualified(c: typing.Optional[Client]):
+          c.get()
+
+
+      def union_none(c: Union[Client, None]):
+          c.get()
+
+
+      def none_union(c: Union[None, Client]):
+          c.get()
+
+
+      def pipe_none(c: Client | None):
+          c.get()
+
+
+      def none_pipe(c: None | Client):
+          c.get()
+
+
+      def defaulted(c: Optional[Client] = None):
+          c.get()
+
+
+      def listed(c: List[Client]):
+          c.get()
+
+
+      def either(c: Union[Client, Other]):
+          c.get()
+
+
+      def none_last(c: Union[Client, Other, None]):
+          c.get()
+
+
+      def none_middle(c: Union[Client, None, Other]):
+          c.get()
+
+
+      def none_first(c: Union[None, Client, Other]):
+          c.get()
+
+
+      def pipe_three(c: Client | Other | None):
+          c.get()
+
+
+      def pipe_middle(c: Client | None | Other):
+          c.get()
+
+
+      def pipe_either(c: Client | Other):
+          c.get()
+
+
+      def qualified_list(c: typing.List[Client]):
+          c.get()
+
+tests:
+  - name: "an Optional or None-union parameter is typed from its inner type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["optional", "qualified", "union_none", "none_union", "pipe_none", "none_pipe", "defaulted"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 7 }
+      - { row: { caller: optional, owner: Client } }
+      - { row: { caller: qualified, owner: Client } }
+      - { row: { caller: union_none, owner: Client } }
+      - { row: { caller: none_union, owner: Client } }
+      - { row: { caller: pipe_none, owner: Client } }
+      - { row: { caller: none_pipe, owner: Client } }
+      - { row: { caller: defaulted, owner: Client } }
+
+  - name: "Control: a List or a union of two or more classes is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["listed", "either", "none_last", "none_middle", "none_first", "pipe_three", "pipe_middle", "pipe_either", "qualified_list"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }

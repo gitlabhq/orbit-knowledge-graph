@@ -1,0 +1,16 @@
+id: indexing-engine-next-no-pull-in-select
+language: rust
+severity: error
+message: Do not call .pull(...) inside tokio::select!; await pull directly and nack on shutdown instead.
+note: NATS pull futures accumulate in-flight messages across batch.next().await, so cancelling mid-pull leaks unacked messages until ack_wait. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/engine/**
+rule:
+  kind: macro_invocation
+  all:
+    - has:
+        field: macro
+        regex: 'select$'
+    - has:
+        kind: token_tree
+        regex: '\.pull\s*\('

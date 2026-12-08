@@ -7,7 +7,6 @@ use crate::api::config::{MAX_TASK_AGE, format_duration};
 use crate::api::lane::{LaneId, is_valid_name};
 use crate::api::reconciler::TICK_LIMIT;
 use crate::api::trigger::Trigger;
-use crate::ports::Backend;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BuildError {
@@ -41,8 +40,6 @@ pub enum BuildError {
         planner: &'static str,
         timer: &'static str,
     },
-    #[error("the planner {planner} fires on events, but the backend has no event stream")]
-    NoEventStream { planner: &'static str },
     #[error(
         "the reconciler {reconciler} runs every {}, but one tick may last {}",
         format_duration(*every),
@@ -203,28 +200,6 @@ fn reject_invalid_or_duplicate(
                 kind,
                 name: name.to_owned(),
             });
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn reject_event_triggers_without_event_stream(
-    builder: &EngineBuilder,
-    backend: &Backend,
-) -> Result<(), BuildError> {
-    if backend.events.is_some() {
-        return Ok(());
-    }
-    for entry in &builder.module.planners {
-        for trigger in &entry.triggers {
-            match trigger {
-                Trigger::Timer(_) => {}
-                Trigger::Stream { .. } | Trigger::Done(_) => {
-                    return Err(BuildError::NoEventStream {
-                        planner: entry.name,
-                    });
-                }
-            }
         }
     }
     Ok(())

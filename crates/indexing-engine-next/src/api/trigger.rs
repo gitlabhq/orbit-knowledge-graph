@@ -90,6 +90,10 @@ impl EventBatch {
             .collect()
     }
 
+    pub fn payloads(&self) -> impl Iterator<Item = &[u8]> {
+        self.events.iter().map(|event| event.payload.as_slice())
+    }
+
     pub fn outputs<W: Worker>(&self) -> Result<Vec<W::Output>, serde_json::Error> {
         let subject = done_subject(W::NAME);
         self.events
@@ -104,6 +108,12 @@ impl EventBatch {
             events,
             source_lane,
         }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.events
+            .first()
+            .is_some_and(|event| event.subject.starts_with("orbit.done."))
     }
 
     pub(crate) fn source_lane(&self) -> Option<&Lane> {

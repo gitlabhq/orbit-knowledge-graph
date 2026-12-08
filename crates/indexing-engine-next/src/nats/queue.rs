@@ -26,8 +26,14 @@ pub(super) struct NatsTaskQueue {
     consumers: Mutex<HashMap<LaneId, PullConsumer>>,
 }
 
-struct NatsInFlight {
+pub(super) struct NatsInFlight {
     message: Message,
+}
+
+impl NatsInFlight {
+    pub(super) fn new(message: Message) -> Self {
+        Self { message }
+    }
 }
 
 impl NatsTaskQueue {
@@ -103,7 +109,7 @@ impl TaskQueue for NatsTaskQueue {
             };
             deliveries.push(Delivery {
                 message: task,
-                in_flight: Box::new(NatsInFlight { message }),
+                in_flight: Box::new(NatsInFlight::new(message)),
                 delivery_count,
             });
         }

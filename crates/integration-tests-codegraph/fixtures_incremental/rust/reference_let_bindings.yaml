@@ -1,4 +1,4 @@
-name: "Rust: a let bound to a reference of a local keeps the local's type"
+name: "Rust: a local bound or reassigned to a reference of a local keeps the local's type"
 
 fixtures:
   - path: Cargo.toml
@@ -42,6 +42,22 @@ fixtures:
           d.put();
       }
 
+      pub fn reassigned() {
+          let o = Other::new();
+          let c = Client::new();
+          let mut d = &o;
+          d = &c;
+          d.get();
+      }
+
+      pub fn reassigned_mut() {
+          let mut o = Other::new();
+          let mut c = Client::new();
+          let mut d = &mut o;
+          d = &mut c;
+          d.get();
+      }
+
       pub fn shared() {
           let c = Client::new();
           let d = &c;
@@ -81,3 +97,13 @@ tests:
       - { row_count: 2 }
       - { row: { target: Client::get } }
       - { row: { target: Other::put } }
+
+  - name: "A local reassigned to a reference of another local takes that local's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['reassigned', 'reassigned_mut'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: reassigned, target: Client::get } }
+      - { row: { caller: reassigned_mut, target: Client::get } }
