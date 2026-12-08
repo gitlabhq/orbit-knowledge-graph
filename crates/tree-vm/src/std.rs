@@ -44,6 +44,10 @@ fn union(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for i in 0..c.args.len() {
         out.extend(cx.arg(c, i, env));
     }
+    settle(out)
+}
+
+fn settle(out: Vals) -> Vals {
     let stop = out.contains(&Val::Stop);
     let mut out = dedup(live(&out));
     if out.is_empty() && stop {
@@ -94,12 +98,7 @@ fn map(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for v in live(&cx.arg(c, 0, env)) {
         out.extend(cx.apply(c, 1, env, v.one()));
     }
-    let stop = out.contains(&Val::Stop);
-    let mut out = dedup(live(&out));
-    if out.is_empty() && stop {
-        out.push(Val::Stop);
-    }
-    out
+    settle(out)
 }
 
 fn find(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
@@ -471,7 +470,6 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         }
         "lower" => syms(strs.iter().map(|s| s.to_lowercase()).collect()),
         "length" => strs.iter().map(|s| Val::Int(s.len() as i64)).collect(),
-        "count" => Val::Int(strs.len() as i64).one(),
         "strip" => {
             let p = arg(cx, 2);
             syms(

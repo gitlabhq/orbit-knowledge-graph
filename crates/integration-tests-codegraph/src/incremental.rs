@@ -112,8 +112,6 @@ fn default_limits() -> Config {
     let mut limits = Config {
         max_inputs: pipeline.max_files,
         max_tree_depth: pipeline.max_tree_depth,
-        max_set_input_bytes: pipeline.max_manifest_bytes,
-        max_tree_edges: pipeline.max_file_edges,
         ..Config::UNLIMITED
     };
     for (name, ms) in [

@@ -347,6 +347,19 @@ impl Engine {
         let mut failures = Vec::new();
         let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
         let (files, failed) = (set("per_input"), set("failures"));
+        let failed_tree = |name: &str, grammar: &str, reason: &str| {
+            let input = Input {
+                name,
+                grammar: Some(grammar),
+                print: Fingerprint::default(),
+                bytes: 0,
+                content: Content::Skipped(reason),
+            };
+            let built = self
+                .frontend
+                .build(resolve(failed), &[input], &self.config, meter);
+            Some(built.ok()?.0)
+        };
         let mut routed: Vec<(usize, &str)> = Vec::new();
         for (idx, (name, print, text, skipped)) in held.iter().enumerate() {
             let Some(route) = (self.routing.route)(name) else {
@@ -357,17 +370,7 @@ impl Engine {
                 if reason.is_empty() {
                     return;
                 }
-                let input = Input {
-                    name,
-                    grammar: Some(route),
-                    print: *print,
-                    bytes: 0,
-                    content: Content::Skipped(&reason),
-                };
-                if let Ok((t, _)) =
-                    self.frontend
-                        .build(resolve(failed), &[input], &self.config, meter)
-                {
+                if let Some(t) = failed_tree(name, route, &reason) {
                     store.add(t, failed, scope);
                 }
                 failures.push(Failure {
@@ -468,7 +471,20 @@ impl Engine {
                 .contains(&tree.grammar)
                 .then_some((tree, scope))
         };
-        run::walk(&self.plan, &mut store, &mut out, &mount, meter)?;
+        let cuts = run::walk(
+            &self.plan,
+            &mut store,
+            &mut out,
+            (&mount, &failed_tree),
+            (meter, &self.config.budgets),
+        )?;
+        for (name, label, reason) in cuts {
+            self.kill(&Stop {
+                label: label.clone(),
+                ..Stop::new(&label, &name, Axis::Time, 0, 0)
+            });
+            failures.push(Failure { name, reason });
+        }
         let held = held.into_iter().map(|h| (h.0, h.1, h.2)).collect();
         Ok((
             Session {

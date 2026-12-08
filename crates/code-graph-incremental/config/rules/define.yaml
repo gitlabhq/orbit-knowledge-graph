@@ -63,7 +63,7 @@ define:
     _: 'if(value_call($ROOT), none) or difference(read($ROOT), union(read($ROOT) | named_value, instances(read($ROOT))))'
   'lub($ROOT, $types)':
     _: 'if(intersect($types, opaque), none) or if(difference($types, $types | class_value), none) or least($ROOT, map(map($types, $ta => lineage(nodes($ta))), $tc => held_by_all($tc, $types)))'
-  'held_by_all($cand, $types)': 'map(intersect(text(map($types, $tu => map(intersect(lineage(nodes($tu)), $cand), $tv => $tu)), count), text($types, count)), $tw => $cand)'
+  'held_by_all($cand, $types)': 'map(intersect(count(map($types, $tu => map(intersect(lineage(nodes($tu)), $cand), $tv => $tu))), count($types)), $tw => $cand)'
   'least($ROOT, $common)': 'group(difference($common, $common | strictly_above), $x => "k", only)'
   'class_value($ROOT)':
     _: 'if(is_class(nodes($ROOT)), $ROOT or none)'

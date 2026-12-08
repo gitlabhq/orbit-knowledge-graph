@@ -9742,7 +9742,6 @@ dependencies = [
  "pest_derive",
  "regex",
  "rustc-hash 2.1.3",
- "serde",
  "serde-saphyr 1.1.0",
  "serde_json",
  "smallvec",

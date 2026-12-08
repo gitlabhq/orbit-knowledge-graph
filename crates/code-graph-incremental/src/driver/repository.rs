@@ -37,11 +37,7 @@ pub fn repository<E: std::fmt::Display>(
         .map_err(|e| Error::Load(tree_vm::Error::new("thread_pool", e.to_string())))?;
     let work = || -> Result<Report, Error> {
         let engine = crate::engine(&[])
-            .config(tree_vm::Config {
-                threads: options.threads,
-                stack_bytes: WORKER_STACK_BYTES,
-                ..options.limits.clone()
-            })
+            .config(options.limits.clone())
             .observer(options.observer.clone())
             .build()?;
         let files = repository.usage().files;

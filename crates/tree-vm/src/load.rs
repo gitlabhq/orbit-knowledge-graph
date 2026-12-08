@@ -3,7 +3,6 @@ use std::sync::Arc;
 use pest::Parser;
 use pest::iterators::Pair;
 use regex::Regex;
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use rustc_hash::FxHashMap;
 
@@ -56,56 +55,21 @@ impl Y {
     }
 }
 
-impl<'de> Deserialize<'de> for Y {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Y;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("yaml")
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Y, E> {
-                Ok(Y::Str(v.to_owned()))
-            }
-            fn visit_bool<E>(self, v: bool) -> Result<Y, E> {
-                Ok(Y::Str(v.to_string()))
-            }
-            fn visit_i64<E>(self, v: i64) -> Result<Y, E> {
-                Ok(Y::Str(v.to_string()))
-            }
-            fn visit_u64<E>(self, v: u64) -> Result<Y, E> {
-                Ok(Y::Str(v.to_string()))
-            }
-            fn visit_f64<E>(self, v: f64) -> Result<Y, E> {
-                Ok(Y::Str(v.to_string()))
-            }
-            fn visit_unit<E>(self) -> Result<Y, E> {
-                Ok(Y::Str("none".into()))
-            }
-            fn visit_none<E>(self) -> Result<Y, E> {
-                Ok(Y::Str("none".into()))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Y, A::Error> {
-                let mut out = Vec::new();
-                while let Some(x) = a.next_element()? {
-                    out.push(x);
-                }
-                Ok(Y::List(out))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Y, A::Error> {
-                let mut out = Vec::new();
-                while let Some((k, v)) = a.next_entry::<Y, Y>()? {
-                    out.push((k.str().to_owned(), v));
-                }
-                Ok(Y::Map(out))
-            }
-        }
-        d.deserialize_any(V)
-    }
+pub fn yaml(name: &str, text: &str) -> Result<Y, Error> {
+    let v = serde_saphyr::from_str(text).map_err(|e| Error::new("yaml", format!("{name}: {e}")))?;
+    Ok(from_json(v))
 }
 
-pub fn yaml(name: &str, text: &str) -> Result<Y, Error> {
-    serde_saphyr::from_str(text).map_err(|e| Error::new("yaml", format!("{name}: {e}")))
+fn from_json(v: serde_json::Value) -> Y {
+    match v {
+        serde_json::Value::Array(l) => Y::List(l.into_iter().map(from_json).collect()),
+        serde_json::Value::Object(m) => {
+            Y::Map(m.into_iter().map(|(k, v)| (k, from_json(v))).collect())
+        }
+        serde_json::Value::String(s) => Y::Str(s),
+        serde_json::Value::Null => Y::Str("none".into()),
+        other => Y::Str(other.to_string()),
+    }
 }
 
 fn fail(what: &str, src: &str, e: impl std::fmt::Display) -> Error {
@@ -425,6 +389,7 @@ pub struct Phase {
     pub name: String,
     pub walks: Vec<u32>,
     pub children_first: bool,
+    pub budget: Option<(String, String)>,
 }
 
 pub struct Plan {
@@ -485,6 +450,10 @@ pub fn plan(
                 .map(|s| intern(s))
                 .collect(),
             children_first: ph.get("order").is_some_and(|o| o.str() == "children_first"),
+            budget: ph.get("budget").and_then(|b| {
+                let label = b.get("label").or(ph.get("name"))?.str().to_owned();
+                Some((label, b.get("tree")?.str().to_owned()))
+            }),
         })
         .collect();
     let mut failures = FxHashMap::default();

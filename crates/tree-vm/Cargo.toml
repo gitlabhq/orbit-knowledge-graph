@@ -22,8 +22,8 @@ pest = { workspace = true }
 pest_derive = { workspace = true }
 regex = { workspace = true }
 rustc-hash = { workspace = true }
-serde = { workspace = true }
 serde-saphyr = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
 smallvec = { workspace = true }
 stacker = { workspace = true }
 twox-hash = { workspace = true, features = ["xxhash3_64", "xxhash3_128"] }

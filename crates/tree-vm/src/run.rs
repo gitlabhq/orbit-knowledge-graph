@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -60,23 +61,15 @@ impl ::std::fmt::Display for Stop {
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub threads: usize,
-    pub stack_bytes: usize,
     pub max_tree_depth: usize,
     pub max_inputs: usize,
-    pub max_set_input_bytes: u64,
-    pub max_tree_edges: usize,
     pub budgets: Vec<(String, u64)>,
 }
 
 impl Config {
     pub const UNLIMITED: Config = Config {
-        threads: 0,
-        stack_bytes: 0,
         max_tree_depth: 0,
         max_inputs: 0,
-        max_set_input_bytes: 0,
-        max_tree_edges: 0,
         budgets: Vec::new(),
     };
     pub fn budget(mut self, name: &str, ms: u64) -> Self {
@@ -123,6 +116,8 @@ impl Observer for () {
     fn on(&self, _: &str, _: Event<'_>) {}
 }
 
+pub type Fail<'a> = dyn Fn(&str, &str, &str) -> Option<Tree> + 'a;
+
 pub type Mount<'a> = dyn Fn(u32, &str, &str, &str) -> Option<(Tree, u32)> + 'a;
 
 fn cx<'a>(plan: &'a Plan, store: &'a mut Store, out: &'a mut Vec<u8>, scope: usize) -> Cx<'a> {
@@ -139,6 +134,8 @@ fn cx<'a>(plan: &'a Plan, store: &'a mut Store, out: &'a mut Vec<u8>, scope: usi
         staged: Vec::new(),
         wrote: Vec::new(),
         steps: 0,
+        deadline: None,
+        cut: false,
     }
 }
 
@@ -146,9 +143,10 @@ pub fn walk(
     plan: &Plan,
     store: &mut Store,
     out: &mut Vec<u8>,
-    mount: &Mount<'_>,
-    meter: &Meter,
-) -> Result<(), Stop> {
+    (mount, fail): (&Mount<'_>, &Fail<'_>),
+    (meter, budgets): (&Meter, &[(String, u64)]),
+) -> Result<Vec<(String, String, String)>, Stop> {
+    let mut cuts = Vec::new();
     for (&base, conds) in &plan.variants {
         let files: Vec<usize> = (0..store.files.len())
             .filter(|&f| store.files[f].scope == base)
@@ -183,6 +181,8 @@ pub fn walk(
     }
     for (pi, phase) in plan.phases.iter().enumerate() {
         let n = store.files.len();
+        let ms = (phase.budget.as_ref())
+            .and_then(|(_, b)| budgets.iter().find(|x| x.0 == *b).map(|x| x.1));
         let mut seen: Vec<Option<Reads>> = vec![None; n];
         let mut chunks = vec![Vec::new(); n];
         let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
@@ -203,6 +203,8 @@ pub fn walk(
                 meter.spend()?;
                 let host = store.files[f].scope as usize;
                 let mut reads = Reads::default();
+                let deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+                let mut cut = false;
                 chunks[f].clear();
                 let old = std::mem::take(&mut wrote[f]);
                 let mut regions = vec![(NONE, host, None)];
@@ -214,16 +216,18 @@ pub fn walk(
                         .into_iter()
                         .flatten();
                     for pass in hosted.chain(own) {
-                        while run_pass(
-                            plan,
-                            store,
-                            (&mut chunks[f], &mut wrote[f]),
-                            mount,
-                            (f as u32, start, scope),
-                            pass,
-                            phase.children_first,
-                            &mut reads,
-                        ) && pass.repeat
+                        while !cut
+                            && run_pass(
+                                plan,
+                                store,
+                                (&mut chunks[f], &mut wrote[f]),
+                                mount,
+                                (f as u32, start, scope),
+                                pass,
+                                phase.children_first,
+                                (&mut reads, deadline, &mut cut),
+                            )
+                            && pass.repeat
                         {}
                     }
                     if i == 0 {
@@ -231,6 +235,17 @@ pub fn walk(
                         regions.extend(mounts.iter().map(|&(m, s)| (m, s as usize, Some(host))));
                     }
                     i += 1;
+                }
+                if let Some((label, _)) = phase.budget.as_ref().filter(|_| cut) {
+                    chunks[f].clear();
+                    wrote[f].clear();
+                    let file = &mut store.files[f];
+                    let reason = plan.failures.get(label).cloned().unwrap_or_default();
+                    if let Some(t) = fail(&file.tree.name, &file.tree.grammar, &reason) {
+                        file.set = plan.sets.get("failures").copied().unwrap_or(0);
+                        file.tree = t;
+                    }
+                    cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
                 let new: FxHashSet<_> = wrote[f].iter().copied().collect();
                 let had: FxHashSet<_> = old.iter().copied().collect();
@@ -262,7 +277,7 @@ pub fn walk(
         }
         out.extend(chunks.concat());
     }
-    Ok(())
+    Ok(cuts)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -274,7 +289,7 @@ fn run_pass(
     (f, start, scope): (u32, u32, usize),
     pass: &Pass,
     children_first: bool,
-    reads: &mut Reads,
+    (reads, deadline, cut): (&mut Reads, Option<Instant>, &mut bool),
 ) -> bool {
     if pass.groups.is_empty() {
         return false;
@@ -286,6 +301,7 @@ fn run_pass(
     );
     let mut changed = false;
     let mut cx = cx(plan, store, out, scope);
+    cx.deadline = deadline;
     let root = plan.program.root;
     for n in order {
         for g in &pass.groups {
@@ -327,6 +343,7 @@ fn run_pass(
             }
         }
     }
+    *cut = cx.cut;
     wrote.append(&mut cx.wrote);
     reads.extend(
         cx.reads

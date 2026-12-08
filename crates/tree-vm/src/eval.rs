@@ -65,6 +65,8 @@ pub struct Cx<'a> {
     pub staged: Vec<(Loc, u32)>,
     pub wrote: Vec<(u16, Loc, Edge)>,
     pub steps: u64,
+    pub deadline: Option<std::time::Instant>,
+    pub cut: bool,
 }
 
 impl Cx<'_> {
@@ -139,6 +141,16 @@ impl Cx<'_> {
     }
     pub fn eval(&mut self, e: &Expr, env: &Env) -> Vals {
         self.steps += 1;
+        if self.steps & 255 == 1
+            && self
+                .deadline
+                .is_some_and(|d| d <= std::time::Instant::now())
+        {
+            self.cut = true;
+        }
+        if self.cut {
+            return Vals::new();
+        }
         match e {
             Expr::Var(v) => term::get(env, *v).cloned().unwrap_or_default(),
             Expr::Lit(v) => v.clone(),
@@ -252,7 +264,7 @@ impl Cx<'_> {
                 };
                 let reads = self.reads.pop().unwrap_or_default();
                 let b = self.busy.get_mut(&key).expect("open call");
-                if !b.2 || b.1 == vals {
+                if !b.2 || b.1 == vals || self.cut {
                     break (vals, reads);
                 }
                 b.1 = vals;
@@ -260,7 +272,7 @@ impl Cx<'_> {
             }
         });
         self.busy.remove(&key);
-        if self.cyclic >= depth {
+        if self.cyclic >= depth && !self.cut {
             self.cyclic = usize::MAX;
             self.store.derived.insert(
                 key,
