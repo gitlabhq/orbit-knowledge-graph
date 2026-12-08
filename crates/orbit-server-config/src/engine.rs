@@ -192,8 +192,6 @@ pub struct EntityHandlerConfig {
     /// Maximum number of items bound into each SystemNote resolver lookup.
     pub system_notes_resolve_lookup_batch_size: usize,
 
-    pub edge_diff_max_concurrent_reads: usize,
-
     /// ClickHouse `max_threads` for each SDLC datalake page read.
     pub datalake_max_threads: u64,
 }
@@ -675,7 +673,7 @@ mod tests {
 
     #[test]
     fn system_notes_lookup_batch_size_overrides_from_yaml() {
-        let yaml = "system_notes_resolve_lookup_batch_size: 2048\nedge_diff_max_concurrent_reads: 4\ndatalake_max_threads: 8\n";
+        let yaml = "system_notes_resolve_lookup_batch_size: 2048\ndatalake_max_threads: 8\n";
         let cfg: EntityHandlerConfig = orbit_utils::yaml::from_str(yaml).expect("valid yaml");
         assert_eq!(cfg.system_notes_resolve_lookup_batch_size, 2_048);
         assert!(cfg.batch_size_overrides.is_empty());

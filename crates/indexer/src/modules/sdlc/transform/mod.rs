@@ -74,3 +74,16 @@ impl TransformRegistry {
         }
     }
 }
+
+pub(in crate::modules::sdlc) async fn transform_blocks(
+    transform: &dyn BlockTransform,
+    blocks: &[RecordBatch],
+) -> Result<Vec<Vec<RecordBatch>>, HandlerError> {
+    let mut outputs: Vec<Vec<RecordBatch>> = vec![Vec::new(); transform.outputs().len()];
+    for block in blocks {
+        for output in transform.transform(block).await? {
+            outputs[output.output_index].push(output.batch);
+        }
+    }
+    Ok(outputs)
+}

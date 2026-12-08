@@ -78,7 +78,6 @@ engine:
   handlers:
     entity-handler:
       system_notes_resolve_lookup_batch_size: 1000
-      edge_diff_max_concurrent_reads: 4
       datalake_max_threads: 8
       batch_size_overrides: {}
     code-indexing-task:

@@ -16,11 +16,6 @@ pub(crate) fn test_metrics() -> SdlcMetrics {
     SdlcMetrics::with_meter(&crate::testkit::test_meter())
 }
 
-pub(in crate::modules::sdlc) fn test_previous_rows_client()
--> super::previous_rows::PreviousRowsClient {
-    super::previous_rows::PreviousRowsClient::new(Arc::new(EmptyDatalake), 1)
-}
-
 struct PassthroughTransform {
     outputs: Vec<String>,
 }

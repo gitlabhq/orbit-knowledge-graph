@@ -1,15 +1,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Int64Array, StringArray, new_null_array,
-};
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, new_null_array};
 use arrow::compute::kernels::boolean::or;
 use arrow::compute::kernels::cmp::distinct;
 use arrow::compute::{cast, concat_batches, filter_record_batch, interleave};
 use arrow::datatypes::{DataType, Int64Type, Schema};
 use arrow::record_batch::RecordBatch;
-use futures::{StreamExt, TryStreamExt, stream};
+use arrow::row::{OwnedRow, RowConverter, SortField};
 use ontology::constants::{
     DEFAULT_PRIMARY_KEY, DELETED_COLUMN, TRAVERSAL_PATH_COLUMN, VERSION_COLUMN,
 };
@@ -19,7 +17,7 @@ use orbit_utils::strings::quote_ident;
 use serde_json::json;
 
 use super::datalake::DatalakeQuery;
-use super::transform::BlockTransform;
+use super::transform::{BlockTransform, transform_blocks};
 use crate::handler::HandlerError;
 
 const PREVIOUS_ROWS_SQL: &str = "SELECT * EXCEPT (_deleted) \
@@ -34,29 +32,19 @@ const PREVIOUS_ROWS_SQL: &str = "SELECT * EXCEPT (_deleted) \
 
 const KEYS_PER_GRAPH_READ: usize = 10_000;
 
-const EDGE_KEY_COLUMNS: [&str; 6] = [
-    TRAVERSAL_PATH_COLUMN,
-    "relationship_kind",
-    "source_id",
-    "source_kind",
-    "target_id",
-    "target_kind",
+const NODE_KEY: [(&str, DataType); 2] = [
+    (TRAVERSAL_PATH_COLUMN, DataType::Utf8),
+    (DEFAULT_PRIMARY_KEY, DataType::Int64),
 ];
 
-#[derive(Clone)]
-pub(in crate::modules::sdlc) struct PreviousRowsClient {
-    graph: Arc<dyn DatalakeQuery>,
-    max_concurrent_reads: usize,
-}
-
-impl PreviousRowsClient {
-    pub fn new(graph: Arc<dyn DatalakeQuery>, max_concurrent_reads: usize) -> Self {
-        Self {
-            graph,
-            max_concurrent_reads: max_concurrent_reads.max(1),
-        }
-    }
-}
+const EDGE_KEY: [(&str, DataType); 6] = [
+    (TRAVERSAL_PATH_COLUMN, DataType::Utf8),
+    ("relationship_kind", DataType::Utf8),
+    ("source_id", DataType::Int64),
+    ("source_kind", DataType::Utf8),
+    ("target_id", DataType::Int64),
+    ("target_kind", DataType::Utf8),
+];
 
 #[derive(Debug, Clone)]
 pub(in crate::modules::sdlc) struct PreviousRows {
@@ -68,22 +56,6 @@ pub(in crate::modules::sdlc) struct ComparedPage {
     pub outputs: Vec<Vec<RecordBatch>>,
     pub previous_rows: usize,
     pub stale_edges: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct NodeKey {
-    traversal_path: String,
-    id: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct EdgeKey {
-    traversal_path: String,
-    relationship_kind: String,
-    source_id: i64,
-    source_kind: String,
-    target_id: i64,
-    target_kind: String,
 }
 
 impl PreviousRows {
@@ -131,111 +103,140 @@ impl PreviousRows {
 
     pub async fn compare_page(
         &self,
-        client: &PreviousRowsClient,
+        graph: &dyn DatalakeQuery,
         transform: &dyn BlockTransform,
         blocks: Vec<RecordBatch>,
     ) -> Result<ComparedPage, HandlerError> {
         let rows = keep_newest_row_per_key(blocks)?;
-        let node_output = output_index(transform, &self.node_table)?;
+        let node_output = transform
+            .outputs()
+            .iter()
+            .position(|output| *output == self.node_table)
+            .ok_or_else(|| compare_error(format!("no output for '{}'", self.node_table)))?;
 
         let (mut outputs, previous) = tokio::try_join!(
             transform_blocks(transform, &rows),
-            self.read_previous_rows(client, &rows),
+            self.read_previous_rows(graph, &rows),
         )?;
+        let Some(previous) = previous else {
+            return Ok(ComparedPage {
+                outputs,
+                previous_rows: 0,
+                stale_edges: 0,
+            });
+        };
 
         let mut page_edges = HashSet::new();
-        for (index, batches) in outputs.iter().enumerate() {
-            if index == node_output {
-                continue;
-            }
-            for batch in batches {
-                page_edges.extend(edge_keys(batch)?);
-            }
+        for (_, batch) in edge_batches(&outputs, node_output) {
+            page_edges.extend(keys(batch, &EDGE_KEY)?);
         }
 
-        let previous_rows = previous.as_ref().map_or(0, RecordBatch::num_rows);
-        let changed = match previous {
-            Some(previous) => keep_rows_whose_edge_columns_changed(&previous, &rows)?,
-            None => None,
-        };
-        let old_outputs = match changed {
-            Some(changed) => {
-                let tombstones = shape_as_page_tombstones(&changed, &rows)?;
-                transform_blocks(transform, &[tombstones]).await?
-            }
-            None => Vec::new(),
-        };
-
+        let page_rows = page_rows_of(&previous, &rows)?;
+        let changed = edge_columns_changed(&previous, &rows, &page_rows)?;
+        let changed_rows: Vec<(usize, usize)> = page_rows
+            .iter()
+            .zip(changed.iter())
+            .filter_map(|(row, changed)| changed.unwrap_or(false).then_some(*row))
+            .collect();
+        let replayed = filter_record_batch(&previous, &changed).map_err(arrow_error)?;
         let mut stale_edges = 0;
-        for (index, batches) in old_outputs.into_iter().enumerate() {
-            if index == node_output {
-                continue;
+        if replayed.num_rows() > 0 {
+            let tombstones = shape_as_page_tombstones(&replayed, &rows, &changed_rows)?;
+            let old_outputs = transform_blocks(transform, &[tombstones]).await?;
+            let mut stale = Vec::new();
+            for (index, batch) in edge_batches(&old_outputs, node_output) {
+                let keep: BooleanArray = keys(batch, &EDGE_KEY)?
+                    .into_iter()
+                    .map(|key| Some(!page_edges.contains(&key)))
+                    .collect();
+                let batch = filter_record_batch(batch, &keep).map_err(arrow_error)?;
+                stale_edges += batch.num_rows();
+                stale.push((index, batch));
             }
-            for batch in batches {
-                let stale = drop_edges_in(&batch, &page_edges)?;
-                stale_edges += stale.num_rows();
-                if stale.num_rows() > 0 {
-                    outputs[index].push(stale);
-                }
+            for (index, batch) in stale {
+                outputs[index].push(batch);
             }
         }
 
         Ok(ComparedPage {
             outputs,
-            previous_rows,
+            previous_rows: previous.num_rows(),
             stale_edges,
         })
     }
 
     async fn read_previous_rows(
         &self,
-        client: &PreviousRowsClient,
+        graph: &dyn DatalakeQuery,
         rows: &[RecordBatch],
     ) -> Result<Option<RecordBatch>, HandlerError> {
-        let mut keys = BTreeSet::new();
+        let mut paths = Vec::new();
+        let mut ids = Vec::new();
         for block in rows {
-            keys.extend(node_keys(block)?);
-        }
-        let keys: Vec<NodeKey> = keys.into_iter().collect();
-
-        let reads: Vec<_> = keys
-            .chunks(KEYS_PER_GRAPH_READ)
-            .map(|chunk| {
-                let paths: Vec<&str> = chunk
+            let path = cast(
+                column_array(block, TRAVERSAL_PATH_COLUMN)?.as_ref(),
+                &DataType::Utf8,
+            )
+            .map_err(arrow_error)?;
+            let id = cast(
+                column_array(block, DEFAULT_PRIMARY_KEY)?.as_ref(),
+                &DataType::Int64,
+            )
+            .map_err(arrow_error)?;
+            paths.extend(
+                path.as_string::<i32>()
                     .iter()
-                    .map(|key| key.traversal_path.as_str())
-                    .collect();
-                let ids: Vec<i64> = chunk.iter().map(|key| key.id).collect();
-                client
-                    .graph
-                    .query_batches(&self.sql, json!({ "paths": paths, "ids": ids }), None)
-            })
-            .collect();
-        let previous: Vec<Vec<RecordBatch>> = stream::iter(reads)
-            .buffer_unordered(client.max_concurrent_reads)
-            .try_collect()
-            .await
-            .map_err(|err| compare_error(format!("reading the previous rows: {err}")))?;
-        let previous: Vec<RecordBatch> = previous.into_iter().flatten().collect();
+                    .map(|path| path.unwrap_or_default().to_string()),
+            );
+            ids.extend(id.as_primitive::<Int64Type>().values().iter().copied());
+        }
+
+        let mut previous = Vec::new();
+        for (paths, ids) in paths
+            .chunks(KEYS_PER_GRAPH_READ)
+            .zip(ids.chunks(KEYS_PER_GRAPH_READ))
+        {
+            let found = graph
+                .query_batches(&self.sql, json!({ "paths": paths, "ids": ids }), None)
+                .await
+                .map_err(|err| compare_error(format!("reading the previous rows: {err}")))?;
+            previous.extend(found);
+        }
 
         let Some(schema) = previous.first().map(RecordBatch::schema) else {
             return Ok(None);
         };
-        let previous = concat_batches(&schema, &previous).map_err(arrow_error)?;
-        Ok(Some(previous))
+        concat_batches(&schema, &previous)
+            .map(Some)
+            .map_err(arrow_error)
     }
 }
 
+fn edge_batches(
+    outputs: &[Vec<RecordBatch>],
+    node_output: usize,
+) -> impl Iterator<Item = (usize, &RecordBatch)> {
+    outputs
+        .iter()
+        .enumerate()
+        .filter(move |(index, _)| *index != node_output)
+        .flat_map(|(index, batches)| batches.iter().map(move |batch| (index, batch)))
+}
+
 fn keep_newest_row_per_key(blocks: Vec<RecordBatch>) -> Result<Vec<RecordBatch>, HandlerError> {
-    let mut newest: HashMap<NodeKey, (i64, usize, usize)> = HashMap::new();
+    let mut newest: HashMap<OwnedRow, (i64, usize, usize)> = HashMap::new();
     for (block_index, block) in blocks.iter().enumerate() {
-        let versions = int64_column(block, VERSION_COLUMN)?;
-        for (row, key) in node_keys(block)?.into_iter().enumerate() {
+        let versions = cast(
+            column_array(block, VERSION_COLUMN)?.as_ref(),
+            &DataType::Int64,
+        )
+        .map_err(arrow_error)?;
+        let versions = versions.as_primitive::<Int64Type>();
+        for (row, key) in keys(block, &NODE_KEY)?.into_iter().enumerate() {
             let version = versions.value(row);
-            if newest.get(&key).is_some_and(|known| known.0 > version) {
-                continue;
+            if newest.get(&key).is_none_or(|known| known.0 <= version) {
+                newest.insert(key, (version, block_index, row));
             }
-            newest.insert(key, (version, block_index, row));
         }
     }
 
@@ -246,13 +247,8 @@ fn keep_newest_row_per_key(blocks: Vec<RecordBatch>) -> Result<Vec<RecordBatch>,
     for (_, block, row) in newest.into_values() {
         keep[block][row] = true;
     }
-
     let mut kept = Vec::new();
     for (block, mask) in blocks.iter().zip(keep) {
-        if mask.iter().all(|keep_row| *keep_row) {
-            kept.push(block.clone());
-            continue;
-        }
         let filtered =
             filter_record_batch(block, &BooleanArray::from(mask)).map_err(arrow_error)?;
         if filtered.num_rows() > 0 {
@@ -262,19 +258,22 @@ fn keep_newest_row_per_key(blocks: Vec<RecordBatch>) -> Result<Vec<RecordBatch>,
     Ok(kept)
 }
 
-fn keep_rows_whose_edge_columns_changed(
+fn edge_columns_changed(
     previous: &RecordBatch,
     rows: &[RecordBatch],
-) -> Result<Option<RecordBatch>, HandlerError> {
-    let page_rows = page_rows_of(previous, rows)?;
-
-    let mut changed = boolean_array(page_column_for(rows, DELETED_COLUMN, &page_rows)?)?;
+    page_rows: &[(usize, usize)],
+) -> Result<BooleanArray, HandlerError> {
+    let deleted = page_column_for(rows, DELETED_COLUMN, page_rows)?;
+    let mut changed = cast(deleted.as_ref(), &DataType::Boolean)
+        .map_err(arrow_error)?
+        .as_boolean()
+        .clone();
     for field in previous.schema().fields() {
         let name = field.name();
         if name == TRAVERSAL_PATH_COLUMN || name == DEFAULT_PRIMARY_KEY {
             continue;
         }
-        let page_column = page_column_for(rows, name, &page_rows)?;
+        let page_column = page_column_for(rows, name, page_rows)?;
         let previous_column = cast(
             column_array(previous, name)?.as_ref(),
             page_column.data_type(),
@@ -283,36 +282,30 @@ fn keep_rows_whose_edge_columns_changed(
         let differs = distinct(&previous_column, &page_column).map_err(arrow_error)?;
         changed = or(&changed, &differs).map_err(arrow_error)?;
     }
-
-    let changed_rows = filter_record_batch(previous, &changed).map_err(arrow_error)?;
-    Ok((changed_rows.num_rows() > 0).then_some(changed_rows))
+    Ok(changed)
 }
 
 fn shape_as_page_tombstones(
-    previous: &RecordBatch,
+    replayed: &RecordBatch,
     rows: &[RecordBatch],
+    page_rows: &[(usize, usize)],
 ) -> Result<RecordBatch, HandlerError> {
     let Some(page_schema) = rows.first().map(RecordBatch::schema) else {
         return Err(compare_error("the page has no rows".to_string()));
     };
-    let page_rows = page_rows_of(previous, rows)?;
-
+    let count = replayed.num_rows();
     let mut fields = Vec::new();
     let mut arrays: Vec<ArrayRef> = Vec::new();
     for field in page_schema.fields() {
         let page_type = field.data_type();
         let array = if field.name() == VERSION_COLUMN {
-            page_column_for(rows, VERSION_COLUMN, &page_rows)?
+            page_column_for(rows, VERSION_COLUMN, page_rows)?
         } else if field.name() == DELETED_COLUMN {
-            cast(
-                &BooleanArray::from(vec![true; previous.num_rows()]),
-                page_type,
-            )
-            .map_err(arrow_error)?
-        } else if let Some(column) = previous.column_by_name(field.name()) {
+            cast(&BooleanArray::from(vec![true; count]), page_type).map_err(arrow_error)?
+        } else if let Some(column) = replayed.column_by_name(field.name()) {
             cast(column.as_ref(), page_type).map_err(arrow_error)?
         } else {
-            new_null_array(page_type, previous.num_rows())
+            new_null_array(page_type, count)
         };
         fields.push(field.as_ref().clone().with_nullable(true));
         arrays.push(array);
@@ -326,22 +319,18 @@ fn page_rows_of(
 ) -> Result<Vec<(usize, usize)>, HandlerError> {
     let mut locations = HashMap::new();
     for (block, page_block) in rows.iter().enumerate() {
-        for (row, key) in node_keys(page_block)?.into_iter().enumerate() {
+        for (row, key) in keys(page_block, &NODE_KEY)?.into_iter().enumerate() {
             locations.insert(key, (block, row));
         }
     }
-
-    let mut page_rows = Vec::new();
-    for key in node_keys(previous)? {
-        let Some(location) = locations.get(&key) else {
-            return Err(compare_error(format!(
-                "the graph returned key {} that is not on the page",
-                key.id
-            )));
-        };
-        page_rows.push(*location);
-    }
-    Ok(page_rows)
+    keys(previous, &NODE_KEY)?
+        .iter()
+        .map(|key| {
+            locations.get(key).copied().ok_or_else(|| {
+                compare_error("the graph returned a key that is not on the page".to_string())
+            })
+        })
+        .collect()
 }
 
 fn page_column_for(
@@ -357,84 +346,22 @@ fn page_column_for(
     interleave(&inputs, page_rows).map_err(arrow_error)
 }
 
-async fn transform_blocks(
-    transform: &dyn BlockTransform,
-    blocks: &[RecordBatch],
-) -> Result<Vec<Vec<RecordBatch>>, HandlerError> {
-    let mut outputs: Vec<Vec<RecordBatch>> = vec![Vec::new(); transform.outputs().len()];
-    for block in blocks {
-        for output in transform.transform(block).await? {
-            outputs[output.output_index].push(output.batch);
-        }
-    }
-    Ok(outputs)
-}
-
-fn output_index(transform: &dyn BlockTransform, table: &str) -> Result<usize, HandlerError> {
-    transform
-        .outputs()
+fn keys(batch: &RecordBatch, columns: &[(&str, DataType)]) -> Result<Vec<OwnedRow>, HandlerError> {
+    let arrays = columns
         .iter()
-        .position(|output| output == table)
-        .ok_or_else(|| compare_error(format!("the transform has no output for '{table}'")))
-}
-
-fn drop_edges_in(
-    batch: &RecordBatch,
-    page_edges: &HashSet<EdgeKey>,
-) -> Result<RecordBatch, HandlerError> {
-    let keep: Vec<bool> = edge_keys(batch)?
-        .iter()
-        .map(|key| !page_edges.contains(key))
-        .collect();
-    filter_record_batch(batch, &BooleanArray::from(keep)).map_err(arrow_error)
-}
-
-fn node_keys(block: &RecordBatch) -> Result<Vec<NodeKey>, HandlerError> {
-    let paths = string_column(block, TRAVERSAL_PATH_COLUMN)?;
-    let ids = int64_column(block, DEFAULT_PRIMARY_KEY)?;
-    Ok((0..block.num_rows())
-        .map(|row| NodeKey {
-            traversal_path: paths.value(row).to_string(),
-            id: ids.value(row),
+        .map(|(name, data_type)| {
+            cast(column_array(batch, name)?.as_ref(), data_type).map_err(arrow_error)
         })
-        .collect())
-}
-
-fn edge_keys(batch: &RecordBatch) -> Result<Vec<EdgeKey>, HandlerError> {
-    let [path, kind, source_id, source_kind, target_id, target_kind] = EDGE_KEY_COLUMNS;
-    let paths = string_column(batch, path)?;
-    let kinds = string_column(batch, kind)?;
-    let source_ids = int64_column(batch, source_id)?;
-    let source_kinds = string_column(batch, source_kind)?;
-    let target_ids = int64_column(batch, target_id)?;
-    let target_kinds = string_column(batch, target_kind)?;
-    Ok((0..batch.num_rows())
-        .map(|row| EdgeKey {
-            traversal_path: paths.value(row).to_string(),
-            relationship_kind: kinds.value(row).to_string(),
-            source_id: source_ids.value(row),
-            source_kind: source_kinds.value(row).to_string(),
-            target_id: target_ids.value(row),
-            target_kind: target_kinds.value(row).to_string(),
-        })
-        .collect())
-}
-
-fn string_column(block: &RecordBatch, column: &str) -> Result<StringArray, HandlerError> {
-    let array =
-        cast(column_array(block, column)?.as_ref(), &DataType::Utf8).map_err(arrow_error)?;
-    Ok(array.as_string::<i32>().clone())
-}
-
-fn int64_column(block: &RecordBatch, column: &str) -> Result<Int64Array, HandlerError> {
-    let array =
-        cast(column_array(block, column)?.as_ref(), &DataType::Int64).map_err(arrow_error)?;
-    Ok(array.as_primitive::<Int64Type>().clone())
-}
-
-fn boolean_array(array: ArrayRef) -> Result<BooleanArray, HandlerError> {
-    let array = cast(array.as_ref(), &DataType::Boolean).map_err(arrow_error)?;
-    Ok(array.as_boolean().clone())
+        .collect::<Result<Vec<_>, _>>()?;
+    let converter = RowConverter::new(
+        columns
+            .iter()
+            .map(|(_, data_type)| SortField::new(data_type.clone()))
+            .collect(),
+    )
+    .map_err(arrow_error)?;
+    let rows = converter.convert_columns(&arrays).map_err(arrow_error)?;
+    Ok(rows.iter().map(|row| row.owned()).collect())
 }
 
 fn column_array(block: &RecordBatch, column: &str) -> Result<ArrayRef, HandlerError> {
@@ -454,9 +381,10 @@ fn compare_error(message: String) -> HandlerError {
 
 #[cfg(test)]
 mod tests {
-    use arrow::array::{TimestampMicrosecondArray, UInt32Array};
+    use arrow::array::{Int64Array, StringArray, TimestampMicrosecondArray, UInt32Array};
     use arrow::datatypes::{Field, TimeUnit};
     use async_trait::async_trait;
+    use futures::stream;
 
     use super::*;
     use crate::modules::sdlc::datalake::{DatalakeError, RecordBatchStream};
@@ -504,10 +432,10 @@ mod tests {
         }
 
         async fn transform(&self, block: &RecordBatch) -> Result<Vec<TableBatch>, HandlerError> {
-            let paths = string_column(block, "traversal_path")?;
-            let ids = int64_column(block, "id")?;
-            let runners = int64_column(block, "runner_id")?;
-            let deleted = boolean_array(column_array(block, "_deleted")?)?;
+            let paths = string_column(block, "traversal_path");
+            let ids = int64_column(block, "id");
+            let runners = int64_column(block, "runner_id");
+            let deleted = boolean_column(block, "_deleted");
             let versions = column_array(block, "_version")?;
 
             let rows: Vec<u32> = (0..block.num_rows())
@@ -568,8 +496,30 @@ mod tests {
         }
     }
 
-    fn client(graph: impl DatalakeQuery + 'static) -> PreviousRowsClient {
-        PreviousRowsClient::new(Arc::new(graph), 1)
+    fn cast_to(block: &RecordBatch, column: &str, data_type: &DataType) -> ArrayRef {
+        cast(
+            column_array(block, column).expect("column").as_ref(),
+            data_type,
+        )
+        .expect("cast")
+    }
+
+    fn string_column(block: &RecordBatch, column: &str) -> StringArray {
+        cast_to(block, column, &DataType::Utf8)
+            .as_string::<i32>()
+            .clone()
+    }
+
+    fn int64_column(block: &RecordBatch, column: &str) -> Int64Array {
+        cast_to(block, column, &DataType::Int64)
+            .as_primitive::<Int64Type>()
+            .clone()
+    }
+
+    fn boolean_column(block: &RecordBatch, column: &str) -> BooleanArray {
+        cast_to(block, column, &DataType::Boolean)
+            .as_boolean()
+            .clone()
     }
 
     struct JobRow {
@@ -651,11 +601,10 @@ mod tests {
     fn written_edges(compared: &ComparedPage) -> Vec<(i64, i64, i64, bool)> {
         let mut edges = Vec::new();
         for batch in &compared.outputs[1] {
-            let sources = int64_column(batch, "source_id").expect("source_id");
-            let targets = int64_column(batch, "target_id").expect("target_id");
-            let versions = int64_column(batch, "_version").expect("_version");
-            let deleted = boolean_array(column_array(batch, "_deleted").expect("_deleted"))
-                .expect("_deleted");
+            let sources = int64_column(batch, "source_id");
+            let targets = int64_column(batch, "target_id");
+            let versions = int64_column(batch, "_version");
+            let deleted = boolean_column(batch, "_deleted");
             for row in 0..batch.num_rows() {
                 edges.push((
                     sources.value(row),
@@ -673,9 +622,9 @@ mod tests {
         compared.outputs[0].iter().map(RecordBatch::num_rows).sum()
     }
 
-    async fn compare(graph: impl DatalakeQuery + 'static, rows: &[JobRow]) -> ComparedPage {
+    async fn compare(graph: impl DatalakeQuery, rows: &[JobRow]) -> ComparedPage {
         previous_rows()
-            .compare_page(&client(graph), &transform(), page(rows))
+            .compare_page(&graph, &transform(), page(rows))
             .await
             .expect("compares the page")
     }
@@ -738,11 +687,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_graph_read_fails_the_page() {
         let result = previous_rows()
-            .compare_page(
-                &client(FailingDatalake),
-                &transform(),
-                page(&[live(5, 10, 30)]),
-            )
+            .compare_page(&FailingDatalake, &transform(), page(&[live(5, 10, 30)]))
             .await;
 
         assert!(result.is_err());

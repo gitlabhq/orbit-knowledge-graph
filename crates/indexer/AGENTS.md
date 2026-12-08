@@ -89,8 +89,7 @@ so a new key writes a new edge row and the old one stays live. A delete arrives 
 lake key plus defaults, so its FK columns are empty and the transform writes no edge tombstone.
 `modules::sdlc::previous_rows::PreviousRows` closes both gaps on incremental pages. Full loads
 skip it. It keeps the newest page row per key. Then it reads the latest live graph row of each key
-by primary key. Each read binds 10,000 keys, and `edge_diff_max_concurrent_reads` caps the reads in
-flight. A graph row is replayed when its edge columns changed or its page row is a delete. The
+by primary key, 10,000 keys per read. A graph row is replayed when its edge columns changed or its page row is a delete. The
 replayed row takes the page row's version and `_deleted = true`. The pipeline's own transform then
 runs on it. Every edge it emits that the page does not write becomes a tombstone. Edges are written
 before node rows, so a retried page still reads the replaced row. Plan building fails for a node

@@ -123,13 +123,10 @@ pub async fn register_handlers(
         metrics.clone(),
         config.engine.datalake_retry.clone(),
         Arc::clone(&transform_registry),
-        previous_rows::PreviousRowsClient::new(
-            Arc::new(Datalake::new(
-                Arc::new(clients.graph.clone()),
-                entity_handler_config.datalake_max_threads,
-            )),
-            entity_handler_config.edge_diff_max_concurrent_reads,
-        ),
+        Arc::new(Datalake::new(
+            Arc::new(clients.graph.clone()),
+            entity_handler_config.datalake_max_threads,
+        )),
     ));
 
     let global_policy = sdlc_dispatch_topic_policy()

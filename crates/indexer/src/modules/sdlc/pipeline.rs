@@ -8,7 +8,6 @@ use orbit_log_fields::{debug, info, warn};
 use serde_json::Value;
 use thiserror::Error;
 
-use super::previous_rows::PreviousRowsClient;
 use crate::handler::HandlerError;
 use crate::nats::ProgressNotifier;
 use crate::observer::{IndexingMode, IndexingObserver};
@@ -20,7 +19,7 @@ use super::datalake::{
 use super::metrics::SdlcMetrics;
 use super::paging::{block_size_for, first_page_limit, next_page_limit};
 use super::plan::{Cursor, CursorFilter, Plan, PreparedQuery};
-use super::transform::{BlockTransform, TransformRegistry};
+use super::transform::{TransformRegistry, transform_blocks};
 use crate::checkpoint::{Checkpoint, CheckpointStore, WindowBounds};
 use crate::durability::{RunDurability, WriteDurability};
 use orbit_arrow::batch_slice_bytes;
@@ -148,7 +147,7 @@ pub(in crate::modules::sdlc) struct Pipeline {
     metrics: SdlcMetrics,
     retry_config: DatalakeRetryConfig,
     registry: Arc<TransformRegistry>,
-    previous_rows: PreviousRowsClient,
+    graph: Arc<dyn DatalakeQuery>,
 }
 
 impl Pipeline {
@@ -158,7 +157,7 @@ impl Pipeline {
         metrics: SdlcMetrics,
         retry_config: DatalakeRetryConfig,
         registry: Arc<TransformRegistry>,
-        previous_rows: PreviousRowsClient,
+        graph: Arc<dyn DatalakeQuery>,
     ) -> Self {
         Self {
             datalake,
@@ -166,7 +165,7 @@ impl Pipeline {
             metrics,
             retry_config,
             registry,
-            previous_rows,
+            graph,
         }
     }
 
@@ -257,7 +256,7 @@ impl Pipeline {
             let grouped = match previous_rows {
                 Some(previous) => {
                     let compared = previous
-                        .compare_page(&self.previous_rows, transform.as_ref(), batches)
+                        .compare_page(self.graph.as_ref(), transform.as_ref(), batches)
                         .await?;
                     if compared.stale_edges > 0 {
                         debug!(
@@ -268,7 +267,7 @@ impl Pipeline {
                     }
                     compared.outputs
                 }
-                None => self.transform_page(transform.as_ref(), batches).await?,
+                None => transform_blocks(transform.as_ref(), &batches).await?,
             };
             let transform_elapsed = transform_start.elapsed();
             self.metrics
@@ -502,20 +501,6 @@ impl Pipeline {
         .await
     }
 
-    async fn transform_page(
-        &self,
-        transform: &dyn BlockTransform,
-        batches: Vec<RecordBatch>,
-    ) -> Result<Vec<Vec<RecordBatch>>, HandlerError> {
-        let mut grouped: Vec<Vec<RecordBatch>> = vec![Vec::new(); transform.outputs().len()];
-        for block in batches {
-            for output in transform.transform(&block).await? {
-                grouped[output.output_index].push(output.batch);
-            }
-        }
-        Ok(grouped)
-    }
-
     async fn save_batch_progress(
         &self,
         position_key: &str,
@@ -541,9 +526,7 @@ mod tests {
     use crate::checkpoint::CheckpointError;
     use crate::modules::sdlc::datalake::{DatalakeError, RecordBatchStream, ScanStats};
     use crate::modules::sdlc::partitioning::PartitionAssignment;
-    use crate::modules::sdlc::test_helpers::{
-        passthrough_registry, test_metrics, test_previous_rows_client,
-    };
+    use crate::modules::sdlc::test_helpers::{passthrough_registry, test_metrics};
     use crate::observer::NoOpObserver;
     use crate::testkit::test_writer;
     use arrow::array::{BooleanArray, Int64Array, StringArray};
@@ -782,7 +765,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
         let plan = simple_plan("Test");
 
@@ -813,7 +796,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
         let result = pipeline
             .run_plan(
@@ -862,7 +845,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
 
         pipeline
@@ -921,7 +904,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
         pipeline
             .run_plan(
@@ -950,7 +933,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
         let plan = simple_plan("Failing");
 
@@ -1027,7 +1010,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
 
         let plan = simple_plan("Missing");
@@ -1057,7 +1040,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
 
         let plan = simple_plan("Unavailable");
@@ -1093,7 +1076,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
 
         let plan = simple_plan("Test");
@@ -1133,7 +1116,7 @@ mod tests {
                 halving_min_block_size: 1024,
             },
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
 
         let plan = simple_plan("Test");
@@ -1174,7 +1157,7 @@ mod tests {
                 halving_min_block_size: 2_048,
             },
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
 
         let plan = simple_plan("Test");
@@ -1256,7 +1239,7 @@ mod tests {
                 halving_min_block_size: 1_024,
             },
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
 
         let plan = simple_plan("Test");
@@ -1293,7 +1276,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
         let plan = simple_plan("Test");
 
@@ -1373,7 +1356,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_previous_rows_client(),
+            Arc::new(EmptyDatalake),
         );
         let plan = simple_plan("Test");
 
