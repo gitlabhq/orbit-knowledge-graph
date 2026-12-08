@@ -8,7 +8,7 @@ use crate::tree::{Node, Tree};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Block {
     Tree(u32),
-    Edge(u32, u16, usize),
+    Edge(u32, u16, u32),
     Set(u32),
 }
 
@@ -36,8 +36,8 @@ pub struct File {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Key {
-    Call(u32, Vec<Val>),
-    Index(usize, Vec<Val>),
+    Call(u32, Box<[Val]>),
+    Index(usize, Box<[Val]>),
 }
 
 #[derive(Clone, Default)]
@@ -49,13 +49,18 @@ pub struct Deps {
 #[derive(Clone)]
 pub struct Row {
     pub key: Key,
-    pub vals: Vals,
+    pub vals: Box<[Val]>,
     pub reads: Box<[(Block, u64)]>,
     pub rows: Box<[u32]>,
+    pub extra: Option<Box<Extra>>,
+    pub checked: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct Extra {
     pub wrote: Box<[(u16, Loc, Edge)]>,
     pub out: Box<[u8]>,
-    pub map: Option<Box<FxHashMap<u32, Vec<Loc>>>>,
-    pub checked: u64,
+    pub map: FxHashMap<u32, Vec<Loc>>,
 }
 
 #[derive(Clone, Default)]
@@ -96,7 +101,7 @@ impl Store {
         match b {
             Block::Tree(f) => self.files[f as usize].version,
             Block::Edge(f, k, d) => {
-                (self.files[f as usize].edges.get(&(k, d))).map_or(0, |a| a.version)
+                (self.files[f as usize].edges.get(&(k, d as usize))).map_or(0, |a| a.version)
             }
             Block::Set(s) => self.sets.get(&s).copied().unwrap_or(0),
         }
@@ -165,12 +170,10 @@ impl Store {
         let (id, hash) = (self.rows.len() as u32, FxBuildHasher.hash_one(&key));
         self.rows.push(Some(Box::new(Row {
             key,
-            vals,
+            vals: vals.into_iter().collect(),
             reads: deps.reads.drain().collect(),
             rows: deps.rows.drain().collect(),
-            wrote: Box::default(),
-            out: Box::default(),
-            map: None,
+            extra: None,
             checked: 0,
         })));
         let rows = &self.rows;

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::base::{Loc, Val, Vals, dedup, intern, live, resolve};
 use crate::run::{Event, Outcome};
-use crate::store::{Block, Deps, Edge, Key, Store};
+use crate::store::{Block, Deps, Edge, Extra, Key, Store};
 use crate::term::{self, Call, Elem, Env, Expr};
 use crate::tree::{NONE, Node};
 
@@ -152,7 +152,7 @@ impl Cx<'_> {
         self.store.node(at)
     }
     pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> Vec<Edge> {
-        self.read(Block::Edge(at.tree, kind, slot));
+        self.read(Block::Edge(at.tree, kind, slot as u32));
         self.store.edges(kind, at, slot).to_vec()
     }
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: Box<[Val]>) {
@@ -271,7 +271,9 @@ impl Cx<'_> {
             key.push(Val::Stop);
         }
         let size = key.len();
-        let key = Key::Call(f, key);
+        let boxed = key.as_slice().into();
+        self.key = key;
+        let key = Key::Call(f, boxed);
         let timer = self.timer();
         if let Some(&i) = self.calls.get(&key) {
             self.busy[i].1 = true;
@@ -284,14 +286,13 @@ impl Cx<'_> {
         if let Some(id) = self.store.row(&key) {
             self.depend(id);
             let row = self.store.rows[id as usize].as_ref().expect("valid row");
-            self.wrote.extend(row.wrote.iter().cloned());
-            self.out.extend_from_slice(&row.out);
-            let sizes = [size, row.reads.len(), row.vals.len(), 0, 0];
-            let vals = row.vals.clone();
-            self.observe(timer, &d.name, sizes, Outcome::Hit, id);
-            if let Key::Call(_, k) = key {
-                self.key = k;
+            if let Some(x) = &row.extra {
+                self.wrote.extend(x.wrote.iter().cloned());
+                self.out.extend_from_slice(&x.out);
             }
+            let sizes = [size, row.reads.len(), row.vals.len(), 0, 0];
+            let vals = Vals::from_slice(&row.vals);
+            self.observe(timer, &d.name, sizes, Outcome::Hit, id);
             return vals;
         }
         let (wrote, out) = (self.wrote.len(), self.out.len());
@@ -326,7 +327,14 @@ impl Cx<'_> {
             self.cyclic = usize::MAX;
             sizes[4] = self.merged - merged;
             let (id, row) = self.store.insert(key, vals.clone(), &mut deps);
-            (row.wrote, row.out) = (self.wrote[wrote..].into(), self.out[out..].into());
+            if wrote < self.wrote.len() || out < self.out.len() {
+                let (wrote, out) = (self.wrote[wrote..].into(), self.out[out..].into());
+                row.extra = Some(Box::new(Extra {
+                    wrote,
+                    out,
+                    ..Default::default()
+                }));
+            }
             self.spare.push(deps);
             self.depend(id);
             id

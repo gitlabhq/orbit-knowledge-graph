@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::{Loc, Val, Vals, dedup, intern, live, preorder, resolve};
 use crate::eval::{Cx, Module, Native};
 use crate::run::Outcome;
-use crate::store::{Block, Key};
+use crate::store::{Block, Extra, Key};
 use crate::term::{Call, Elem, Env, Expr};
 use crate::tree::NAMED_FLAG;
 
@@ -295,7 +295,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             args.push(Val::Stop);
         }
         let size = args.len();
-        let id = Key::Index(c as *const Call as usize, args);
+        let id = Key::Index(c as *const Call as usize, args.into());
         let timer = cx.timer();
         let hit = cx.store.row(&id);
         let rid = hit.unwrap_or_else(|| {
@@ -317,7 +317,10 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             }
             let (id, row) = cx.store.insert(id, vals, &mut deps);
             cx.spare.push(deps);
-            row.map = Some(Box::new(map));
+            row.extra = Some(Box::new(Extra {
+                map,
+                ..Default::default()
+            }));
             id
         });
         cx.depend(rid);
@@ -328,9 +331,9 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             Some(want) => {
                 for w in want {
                     out.extend(
-                        row.map
+                        row.extra
                             .iter()
-                            .flat_map(|m| m.get(w))
+                            .flat_map(|x| x.map.get(w))
                             .flatten()
                             .map(|l| Val::Node(*l)),
                     );
