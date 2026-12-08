@@ -440,9 +440,10 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
     (all, by_key)
 }
 
-fn regex(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Regex {
+fn regex(cx: &mut Cx<'_>, c: &Call, env: &Env) -> std::sync::Arc<Regex> {
     let s = cx.sym(c, 2, env);
-    let new = || Regex::new(s.trim_matches('"')).unwrap_or_else(|_| Regex::new("$^").expect("re"));
+    let re = |p: &str| Regex::new(p).map(std::sync::Arc::new);
+    let new = || re(s.trim_matches('"')).unwrap_or_else(|_| re("$^").expect("re"));
     cx.store.regexes.entry(s).or_insert_with(new).clone()
 }
 
@@ -526,6 +527,6 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 
 fn data(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let name = intern(cx.sym(c, 0, env));
-    let data = cx.program.scopes[cx.scope].data.get(&name);
-    data.into_iter().flatten().map(|&s| Val::Sym(s)).collect()
+    let data = &cx.program.scopes[cx.scope].data;
+    data.get(&name).cloned().unwrap_or_default()
 }

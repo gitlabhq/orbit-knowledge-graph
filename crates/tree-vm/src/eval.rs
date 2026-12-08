@@ -45,7 +45,7 @@ pub enum Function {
 #[derive(Default, Clone)]
 pub struct Scope {
     pub names: FxHashMap<u32, u32>,
-    pub data: FxHashMap<u32, Vec<u32>>,
+    pub data: FxHashMap<u32, Vals>,
     pub sees: Vec<u32>,
 }
 

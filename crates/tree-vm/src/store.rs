@@ -66,7 +66,7 @@ pub struct Store {
     pub epoch: u64,
     pub sets: FxHashMap<u32, u64>,
     pub owners: FxHashMap<(u16, Loc, Edge), u32>,
-    pub regexes: FxHashMap<&'static str, regex::Regex>,
+    pub regexes: FxHashMap<&'static str, std::sync::Arc<regex::Regex>>,
 }
 
 impl Store {

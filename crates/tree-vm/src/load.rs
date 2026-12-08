@@ -612,7 +612,7 @@ pub fn plan(
             let mut set: FxHashMap<String, Vec<Vec<String>>> = FxHashMap::default();
             for (k, v) in &raw {
                 sc.data
-                    .insert(intern(k), v.iter().map(|x| intern(x.str())).collect());
+                    .insert(intern(k), v.iter().map(|x| Val::sym(x.str())).collect());
                 set.insert(k.clone(), v.iter().map(|x| x.strs()).collect());
             }
             settings.push(set);
