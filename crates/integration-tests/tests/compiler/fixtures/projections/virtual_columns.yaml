@@ -232,3 +232,16 @@ cases:
                 - { column_name: observability_trace_id, service: observability, lookup: pipeline_trace_id }
                 - { column_name: observability_trace_duration_nano, service: observability, lookup: pipeline_trace_duration }
                 - { column_name: observability_trace_error_count, service: observability, lookup: pipeline_trace_error_count }
+
+  - name: An equality filter on an observability column is rejected as unsupported
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"filters":{"observability_trace_id":"abc"}}]}
+      gql: |
+        MATCH (p:Pipeline {id: 1}) WHERE p.observability_trace_id = 'abc' RETURN p
+    physical:
+      clickhouse:
+        rejected:
+          phase: validate
+          reason: schema
+          contains: [observability_trace_id, operator "eq" is not supported]
