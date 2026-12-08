@@ -1,5 +1,5 @@
 cases:
-  - name: Package BUILT_BY filters CI edges by kind and both endpoint types
+  - name: Package BUILT_BY filters default-table edges by kind and both endpoint types
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"pkg","entity":"Package","columns":["name","version","package_type"],"filters":{"package_type":"npm"}},{"id":"pl","entity":"Pipeline","columns":["id","status"]}],"relationships":[{"type":"BUILT_BY","from":"pkg","to":"pl"}],"limit":25}
@@ -9,7 +9,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter _orbit_edge_0.relationship_kind = 'BUILT_BY', _orbit_edge_0.source_kind = 'Package', _orbit_edge_0.target_kind = 'Pipeline' (Deduplicate Final (Scan Table(gl_ci_edge) AS _orbit_edge_0)))
+            - (Filter _orbit_edge_0.relationship_kind = 'BUILT_BY', _orbit_edge_0.source_kind = 'Package', _orbit_edge_0.target_kind = 'Pipeline', ... (Deduplicate Final (Scan Table(gl_edge) AS _orbit_edge_0)))
             - (Filter pkg.package_type = 'npm', ... (Deduplicate Final (Scan Table(gl_package) AS pkg)))
         emitted:
           expect: ["(Limit 26 (_))"]
@@ -24,5 +24,5 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter _orbit_edge_0.relationship_kind = 'CREATED_MR', _orbit_edge_0.source_kind = 'AgentSession', _orbit_edge_0.target_kind = 'MergeRequest' (Deduplicate Final (Scan Table(gl_edge) AS _orbit_edge_0)))
+            - (Filter _orbit_edge_0.relationship_kind = 'CREATED_MR', _orbit_edge_0.source_kind = 'AgentSession', _orbit_edge_0.target_kind = 'MergeRequest', ... (Deduplicate Final (Scan Table(gl_edge) AS _orbit_edge_0)))
             - (Filter w.flow_type = 'developer', ... (Deduplicate Final (Scan Table(gl_agent_session) AS w)))

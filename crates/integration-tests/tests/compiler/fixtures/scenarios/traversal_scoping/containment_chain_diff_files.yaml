@@ -34,5 +34,5 @@ cases:
             - gl_group AS _orbit_scope FINAL WHERE
             - _orbit_scope.full_path = 'g701'
             - AS g FINAL
-            - relationship_kind = 'CONTAINS'
+            - p.namespace_id IN (SELECT id FROM _orbit_relation_
           not_contains: []

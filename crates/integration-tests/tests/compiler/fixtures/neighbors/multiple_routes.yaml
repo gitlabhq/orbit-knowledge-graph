@@ -1,4 +1,4 @@
-name: Multiple neighbor edge routes keep per-arm predicates and disable fusion
+name: Multiple neighbor FK arms keep per-arm predicates and disable fusion
 
 query:
   json: |
@@ -16,6 +16,8 @@ physical:
     emitted:
       expect:
         - (Union ALL AS _orbit_neighbor_edge (_) (_))
-        - (Filter _orbit_neighbor_edge_arm.source_kind = 'MergeRequest', _orbit_neighbor_edge_arm.source_id = 1, _orbit_neighbor_edge_arm.relationship_kind IN ['IN_PROJECT', 'HAS_HEAD_PIPELINE'], ... (Scan Table(gl_ci_edge) AS _orbit_neighbor_edge_arm))
-        - (Filter _orbit_neighbor_edge_arm.source_kind = 'MergeRequest', _orbit_neighbor_edge_arm.source_id = 1, _orbit_neighbor_edge_arm.relationship_kind IN ['IN_PROJECT', 'HAS_HEAD_PIPELINE'], ... (Scan Table(gl_edge) AS _orbit_neighbor_edge_arm))
+        - (Filter _orbit_neighbor_edge_arm.source_kind = 'MergeRequest', _orbit_neighbor_edge_arm.source_id = 1, _orbit_neighbor_edge_arm.relationship_kind IN ['IN_PROJECT', 'HAS_HEAD_PIPELINE'], ... (_))
+      occurrences:
+        - pattern: (Scan Table(gl_merge_request) AS _orbit_neighbor_edge_arm_arm)
+          count: 2
       reject: ["(Bind _orbit_fused (_))"]

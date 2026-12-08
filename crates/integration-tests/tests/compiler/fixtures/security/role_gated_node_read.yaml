@@ -1,4 +1,4 @@
-name: A role-gated entity keeps its node read under a covered filter
+name: A role-gated FK-backed entity keeps its node read and state filter
 
 security: { admin: true, access_level: 50 }
 
@@ -15,8 +15,9 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (Filter _orbit_edge_0.source_tags HAS ANY ['state:detected'], ... (Scan Table(gl_sec_edge) AS _orbit_edge_0))
+        - (Scan Table(gl_vulnerability.project_id) AS _orbit_edge_0_arm)
+        - (Filter v.state = 'detected', ... (_))
         - (Scan Table(gl_vulnerability) AS v)
-      reject: ["(Filter v.state = 'detected', ... (_))"]
+      reject: ["(Filter _orbit_edge_0.source_tags HAS ANY ['state:detected'], ... (_))"]
     final_ast:
       expect: ["(Filter StartsWith(v.traversal_path, '1/'), ... (Scan Table(gl_vulnerability) AS v))"]

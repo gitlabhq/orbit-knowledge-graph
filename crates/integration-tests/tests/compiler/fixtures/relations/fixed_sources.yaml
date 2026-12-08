@@ -74,7 +74,8 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter _orbit_edge_0._deleted = false (Deduplicate LimitBy ... (Filter _orbit_edge_0.target_id = 1, ... (_))))
+            - (Filter _orbit_edge_0.relationship_kind = 'HAS_HEAD_PIPELINE', ..., _orbit_edge_0.target_id = 1, _orbit_edge_0.source_id >= 1, _orbit_edge_0.source_id <= 10000 (_))
+            - (Scan Table(gl_merge_request.head_pipeline_id) AS _orbit_edge_0)
             - (Scan Table(gl_job) AS j)
 
   - name: FK endpoints narrow current holder rows

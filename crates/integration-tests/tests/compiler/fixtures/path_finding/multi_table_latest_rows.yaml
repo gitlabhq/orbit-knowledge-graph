@@ -1,4 +1,4 @@
-name: CI path frontiers select current edge versions
+name: Path frontiers over default-table and FK arms select current edge versions
 
 query:
   json: |
@@ -15,7 +15,9 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (PathFinding a->b depth=2 forward=1 backward=1 scoped=true tables=[gl_ci_edge] relationships=[CHILD_OF, AUTO_CANCELED_BY] ... (_) (_))
+        - (PathFinding a->b depth=2 forward=1 backward=1 scoped=true tables=[gl_edge, gl_job.auto_canceled_by_id, gl_pipeline.auto_canceled_by_id] relationships=[CHILD_OF, AUTO_CANCELED_BY] ... (_) (_))
     emitted:
       expect:
-        - (Deduplicate Final (Scan Table(gl_ci_edge) AS _orbit_e1))
+        - (Deduplicate Final (Scan Table(gl_edge) AS _orbit_e1_arm))
+        - (Deduplicate Final (Scan Table(gl_job) AS _orbit_e1_arm_arm))
+        - (Deduplicate Final (Scan Table(gl_pipeline) AS _orbit_e1_arm_arm))

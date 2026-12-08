@@ -1,5 +1,5 @@
 cases:
-  - name: Multi-table alternatives expose one typed stored relation
+  - name: Multi-arm alternatives expose one typed stored relation
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"a","entity":"Pipeline","node_ids":[99000]},{"id":"b","entity":"Pipeline"}],"relationships":[{"type":["CHILD_OF","AUTO_CANCELED_BY"],"from":"a","to":"b"}]}
@@ -13,5 +13,6 @@ cases:
         planned:
           expect:
             - (Deduplicate LimitBy ... (_))
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_pipeline.auto_canceled_by_id) AS _orbit_edge_0)
             - (Project _orbit_edge_0.relationship_kind AS _orbit_e0_kind, ... (_))

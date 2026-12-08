@@ -14,5 +14,6 @@ cases:
       clickhouse:
         sql:
           contains:
+            - parent.id = child.parent_id
+          not_contains:
             - gl_edge
-          not_contains: []

@@ -16,6 +16,6 @@ cases:
           contains:
             - gl_group AS _orbit_scope FINAL
             - _orbit_scope.full_path = 'old'
-            - gl_edge
+            - gl_project
             - AS g FINAL
           not_contains: []
