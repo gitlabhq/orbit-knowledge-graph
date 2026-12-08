@@ -230,7 +230,7 @@ define:
   'implicit_call($ROOT)':
     '(__call #implicit_self)': '$ROOT'
   'declares($ROOT, $def, $name)':
-    _: 'if(intersect($ROOT, $def), $ROOT or none)'
+    _: 'if(intersect($ROOT, union($def, stored($def) | boundary | intersect((__scope)))), $ROOT or none)'
     (__binding (__declaration)): 'if(intersect(text($ROOT), text($name)), $ROOT or none)'
   'first_member($ROOT, $name, $role)': 'find(members($ROOT, $name, $role), $m => $m)'
   'distinct_from($ROOT, $def)':
