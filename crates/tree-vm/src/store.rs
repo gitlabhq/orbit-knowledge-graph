@@ -71,6 +71,7 @@ pub struct Cache {
     pub rows: Vec<Option<Box<Row>>>,
     index: hashbrown::HashTable<u32>,
     pub floor: u32,
+    drained: Option<u32>,
     pub file: u32,
     clock: u32,
     bytes: u64,
@@ -108,10 +109,10 @@ impl Cache {
         let n = key.1.len() + vals.len();
         let bytes = size_of::<Row>() + 24 + n * 16 + deps.reads.len() * 16 + deps.rows.len() * 4;
         let bytes = (bytes + more) as u32;
-        if self.bytes + bytes as u64 > self.budget {
-            let old = self.rows[..self.floor as usize].iter().enumerate();
+        if self.bytes + bytes as u64 > self.budget && self.drained != Some(self.floor) {
+            let old = self.index.iter().filter(|&&id| id < self.floor);
             let mut victims: Vec<_> =
-                (old.filter_map(|(id, r)| Some((r.as_ref()?.prio, id as u32)))).collect();
+                (old.filter_map(|&id| Some((self.rows[id as usize].as_ref()?.prio, id)))).collect();
             victims.sort_unstable();
             for (prio, id) in victims {
                 if self.bytes + bytes as u64 <= self.budget / 8 * 7 {
@@ -119,6 +120,9 @@ impl Cache {
                 }
                 self.clock = prio;
                 self.remove(id);
+            }
+            if self.bytes + bytes as u64 > self.budget {
+                self.drained = Some(self.floor);
             }
         }
         let (id, hash, prio) = (
