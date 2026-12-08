@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use crate::base::{Loc, Val, Vals};
+use crate::base::{Loc, Val, Vals, intern};
 use crate::tree::{Node, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -62,11 +62,7 @@ pub struct Store {
 impl Store {
     pub fn add(&mut self, mut tree: Tree, set: u32, scope: u32) -> u32 {
         let root = tree.root;
-        tree.set_tag(
-            root,
-            crate::base::intern("root"),
-            crate::base::Val::sym("true"),
-        );
+        tree.set_tag(root, intern("root"), Val::sym("true"));
         self.files.push(File {
             tree,
             version: 0,

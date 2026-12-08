@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::base::{Loc, NAMED, Val, intern, preorder, resolve};
+use crate::base::{LABELLED, Loc, NAMED, Val, intern, preorder, resolve};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeKind(pub u16);
@@ -262,10 +262,11 @@ impl<'a> Node<'a> {
         self.at(self.tree.root)
     }
     pub fn tag(&self, k: u32) -> Option<Val> {
-        if k == NAMED {
-            return self.spec().named.then(|| Val::sym("true"));
+        match k {
+            NAMED => self.spec().named.then(|| Val::sym("true")),
+            LABELLED => (self.spec().synth && self.spec().sym != 0).then(|| Val::sym("true")),
+            _ => self.n().tags.iter().find(|t| t.0 == k).map(|t| t.1),
         }
-        self.n().tags.iter().find(|t| t.0 == k).map(|t| t.1)
     }
     pub fn child(&self, kind: u32) -> Option<Node<'a>> {
         self.children().find(|k| k.kind() == kind)
