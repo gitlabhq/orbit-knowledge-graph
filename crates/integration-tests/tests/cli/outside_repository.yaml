@@ -3,151 +3,136 @@ name: setup and index outside a repository and from subdirectories
 cases:
   - name: setup outside a repository succeeds and suggests indexing by path
     steps:
-      - run: [setup, claude, --yes]
+      - $: orbit setup claude --yes
         cwd: $HOME
-        assert:
-          - { files_exist: [$HOME/.claude/settings.json] }
-          - { files_absent: [$HOME/.claude/CLAUDE.md] }
-          - { stream: output, contains: not a git repository }
-          - { stream: output, not_matches: "orbit workspace index \\." }
+        output: [not a git repository, "!orbit workspace index ."]
+      - { $: test -e $HOME/.claude/settings.json && test ! -e $HOME/.claude/CLAUDE.md }
 
   - name: ORBIT_NO_GITLAB keeps duo setup and its hook off GitLab
     steps:
       - { hold: gitlab, listen: true }
-      - run: [setup, duo, --yes, --no-index]
+      - $: orbit setup duo --yes --no-index
         cwd: $HOME
         env: &signed_in
           GITLAB_TOKEN: glpat-test
           GITLAB_URL: "{{gitlab}}"
           ORBIT_NO_GITLAB: "1"
           ORBIT_TELEMETRY_ENABLED: "false"
-        assert: [{ stream: output, contains: GitLab search is off }]
-
-      - sh: cat "$HOME/.gitlab/duo/hooks.json"
-        assert: [{ contains: 'hook-guard instructions --no-gitlab"' }]
-
-      - run: [hook-guard, instructions, --no-gitlab]
+        output: [GitLab search is off]
+      - $: cat "$HOME/.gitlab/duo/hooks.json"
+        stdout: ['hook-guard instructions --no-gitlab"']
+      - $: orbit hook-guard instructions --no-gitlab
         cwd: $HOME
         env: *signed_in
-        assert: [{ not_matches: "GitLab" }]
-
+        stdout: ["!GitLab"]
       - release: gitlab
-        assert: [{ eq: "0" }]
+        stdout: "0"
 
   - name: an empty ORBIT_NO_GITLAB leaves setup as it was
     steps:
-      - run: [setup, duo, --yes, --no-index, --skill, wrapper]
+      - $: orbit setup duo --yes --no-index --skill wrapper
         cwd: $HOME
         env:
           GITLAB_TOKEN: glpat-test
           GITLAB_URL: http://127.0.0.1:9
           ORBIT_NO_GITLAB: ""
           ORBIT_TELEMETRY_ENABLED: "false"
-        assert: [{ stream: output, not_matches: "GitLab search is off" }]
-
-      - sh: cat "$HOME/.gitlab/duo/hooks.json"
-        assert: [{ not_matches: "--no-gitlab" }]
+        output: ["!GitLab search is off"]
+      - $: cat "$HOME/.gitlab/duo/hooks.json"
+        stdout: ["!--no-gitlab"]
 
   - name: index outside a repository names the resolved folder for scripts
     steps:
-      - run: [workspace, index, .]
+      - $: orbit workspace index .
         cwd: $HOME
         exit: nonzero
-        assert: [{ stream: output, contains: no git repository found in $HOME. Pass }]
+        output: [no git repository found in $HOME. Pass]
 
   - name: index from a repository subdirectory indexes the repository
     steps:
       - &repository_with_subdirectory
-        sh: |
+        $: |
           mkdir -p repo/src/deep && cd repo
           printf 'fn main() {}\n' >src/main.rs
           git init -q && git add . && git commit -qm init
         cwd: $HOME
-
-      - run: [workspace, index, .]
+      - $: orbit workspace index .
         cwd: $HOME/repo/src/deep
-        assert: [{ stream: output, contains: '"path": "$HOME/repo"' }]
+        output: ['"path": "$HOME/repo"']
 
   - name: setup without indexing from a subdirectory suggests a command that works
     steps:
       - *repository_with_subdirectory
-      - run: [setup, claude, --yes, --no-index]
+      - $: orbit setup claude --yes --no-index
         cwd: $HOME/repo/src/deep
-        assert: [{ stream: output, contains: orbit workspace index . }]
-
-      - run: [workspace, index, .]
+        output: [orbit workspace index .]
+      - $: orbit workspace index .
         cwd: $HOME/repo/src/deep
 
   - name: setup with dir judges the project root, not the working folder
     steps:
       - *repository_with_subdirectory
-      - modify: [{ path: $TMP/elsewhere/.keep }]
-      - sh: |
+      - files: { $TMP/elsewhere/.keep: "" }
+      - $: |
           printed=$(orbit setup claude --yes --no-index --dir "$HOME/repo" 2>&1)
           printf '%s' "$printed" | tr -d ' \n\342\224\202'
         cwd: $TMP/elsewhere
-        assert:
-          - { not_matches: "notagitrepository" }
-          - { contains: orbitworkspaceindex$HOME/repo }
+        stdout: ["!notagitrepository", orbitworkspaceindex$HOME/repo]
 
   - name: setup says when the agent plugin is skipped and leaves it off the configured card
-    fixtures: [{ path: $HOME/shim-bin/claude, content: "#!/bin/sh\necho '2.1.286 (Claude Code)'\n" }]
+    files: { $HOME/shim-bin/claude: "#!/bin/sh\necho '2.1.286 (Claude Code)'\n" }
     env: { PATH: "$HOME/shim-bin:$PATH" }
     steps:
-      - &executable_shim { sh: chmod +x "$HOME/shim-bin/claude" }
-      - run: [setup, claude, --yes, --no-index]
+      - &executable_shim { $: chmod +x "$HOME/shim-bin/claude" }
+      - $: orbit setup claude --yes --no-index
         cwd: $HOME
-        assert:
-          - { stream: output, contains: "WARNING: Orbit plugin requires Claude Code" }
-          - { stream: output, contains: 2.1.287+ (you have 2.1.286) }
-          - { stream: output, matches: "(?s)(?:WARNING: Orbit plugin requires.*){1}" }
-          - { stream: output, not_matches: "(?s)(?:WARNING: Orbit plugin requires.*){2}" }
-          - { stream: output, not_matches: "gets no Orbit instructions" }
-          - { stream: output, matches: "(?s)Configured.*Claude Code   hooks, skill  " }
-          - { stream: output, not_matches: "(?s)Configured.*agent plugins" }
-          - { files_absent: [$HOME/.claude/orbit] }
+        output:
+          - "WARNING: Orbit plugin requires Claude Code"
+          - 2.1.287+ (you have 2.1.286)
+          - "/(?s)(?:WARNING: Orbit plugin requires.*){1}/"
+          - "!/(?s)(?:WARNING: Orbit plugin requires.*){2}/"
+          - "!gets no Orbit instructions"
+          - "/(?s)Configured.*Claude Code   hooks, skill  /"
+          - "!/(?s)Configured.*agent plugins/"
+      - { $: test ! -e $HOME/.claude/orbit }
 
   - name: setup lists agent plugins when the plugin is installed
-    fixtures: [{ path: $HOME/shim-bin/claude, content: "#!/bin/sh\necho '99.0.0 (Claude Code)'\n" }]
+    files: { $HOME/shim-bin/claude: "#!/bin/sh\necho '99.0.0 (Claude Code)'\n" }
     env: { PATH: "$HOME/shim-bin:$PATH" }
     steps:
       - *executable_shim
-      - run: [setup, claude, --yes, --no-index]
+      - $: orbit setup claude --yes --no-index
         cwd: $HOME
-        assert:
-          - { stream: output, not_matches: "WARNING: Orbit plugin requires" }
-          - { stream: output, matches: "(?s)Configured.*skill, agent plugins" }
-          - { files_exist: [$HOME/.claude/orbit] }
+        output: ["!WARNING: Orbit plugin requires", "/(?s)Configured.*skill, agent plugins/"]
+      - { $: test -e $HOME/.claude/orbit }
 
   - name: a dry run does not plan the agent plugin when it would be skipped
-    fixtures: [{ path: $HOME/shim-bin/claude, content: "#!/bin/sh\necho '2.1.286 (Claude Code)'\n" }]
+    files: { $HOME/shim-bin/claude: "#!/bin/sh\necho '2.1.286 (Claude Code)'\n" }
     env: { PATH: "$HOME/shim-bin:$PATH" }
     steps:
       - *executable_shim
-      - run: [setup, claude, --yes, --no-index, --dry-run]
+      - $: orbit setup claude --yes --no-index --dry-run
         cwd: $HOME
-        assert:
-          - { stream: output, contains: "WARNING: Orbit plugin requires Claude Code" }
-          - { stream: output, matches: "(?s)Plan" }
-          - { stream: output, not_matches: "(?s)Plan.*claude_plugin" }
-          - { stream: output, not_matches: "(?s)Plan.*agent plugins" }
+        output:
+          - "WARNING: Orbit plugin requires Claude Code"
+          - "/(?s)Plan/"
+          - "!/(?s)Plan.*claude_plugin/"
+          - "!/(?s)Plan.*agent plugins/"
 
   - name: a dry run plans the agent plugin when claude is new enough
-    fixtures: [{ path: $HOME/shim-bin/claude, content: "#!/bin/sh\necho '99.0.0 (Claude Code)'\n" }]
+    files: { $HOME/shim-bin/claude: "#!/bin/sh\necho '99.0.0 (Claude Code)'\n" }
     env: { PATH: "$HOME/shim-bin:$PATH" }
     steps:
       - *executable_shim
-      - run: [setup, claude, --yes, --no-index, --dry-run]
+      - $: orbit setup claude --yes --no-index --dry-run
         cwd: $HOME
-        assert:
-          - { stream: output, not_matches: "WARNING: Orbit plugin requires" }
-          - { stream: output, matches: "(?s)Plan.*claude_plugin" }
+        output: ["!WARNING: Orbit plugin requires", "/(?s)Plan.*claude_plugin/"]
 
   - name: a dry run reports no plugin skip when agent plugins are not selected
-    fixtures: [{ path: $HOME/shim-bin/claude, content: "#!/bin/sh\necho '2.1.286 (Claude Code)'\n" }]
+    files: { $HOME/shim-bin/claude: "#!/bin/sh\necho '2.1.286 (Claude Code)'\n" }
     env: { PATH: "$HOME/shim-bin:$PATH" }
     steps:
       - *executable_shim
-      - run: [setup, claude, --yes, --no-index, --dry-run, --skip, agent-plugins]
+      - $: orbit setup claude --yes --no-index --dry-run --skip agent-plugins
         cwd: $HOME
-        assert: [{ stream: output, not_matches: "WARNING: Orbit plugin requires" }]
+        output: ["!WARNING: Orbit plugin requires"]

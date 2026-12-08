@@ -1,199 +1,193 @@
 name: workspace worktrees, hooks, schema, reset, and schema rebuilds
 git: init
 
-fixtures:
-  - path: src/main.py
-    content: "from utils import read_file\n\nclass Base:\n    def setup(self):\n        pass\n\ndef hello():\n    print('hello')\n\nclass App(Base):\n    def run(self):\n        hello()\n        read_file('x')\n"
+files:
+  src/main.py: |
+    from utils import read_file
 
-  - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
+    class Base:
+        def setup(self):
+            pass
+
+    def hello():
+        print('hello')
+
+    class App(Base):
+        def run(self):
+            hello()
+            read_file('x')
+  src/utils.py: |
+    import os
+
+    def read_file(path):
+        return open(path).read()
 
 cases:
   - name: schema lists the DuckDB tables and columns
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [workspace, schema]
+      - $: orbit workspace index $REPO
+      - $: orbit workspace schema
         cwd: $DATA
-        assert:
-          - { contains: gl_directory }
-          - { contains: gl_file }
-          - { contains: gl_definition }
-          - { contains: gl_imported_symbol }
-          - { contains: gl_edge }
-          - { contains: id }
-          - { contains: name }
-          - { contains: path }
-          - { contains: project_id }
+        stdout:
+          - gl_directory
+          - gl_file
+          - gl_definition
+          - gl_imported_symbol
+          - gl_edge
+          - id
+          - name
+          - path
+          - project_id
 
   - name: raw schema is parseable JSON
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [workspace, schema, --raw]
+      - $: orbit workspace index $REPO
+      - $: orbit workspace schema --raw
         cwd: $DATA
-        assert:
-          - { json: "", has: { table_name: gl_file } }
-          - { json: "", has: { table_name: gl_edge } }
+        has: [table_name: gl_file, table_name: gl_edge]
 
   - name: schema fails without an indexed graph
-    fixtures: []
+    files: ~
     git: ~
     steps:
-      - run: [workspace, schema]
+      - $: orbit workspace schema
         cwd: $DATA
         exit: nonzero
-        assert: [{ stream: stderr, contains: no local graph found }]
+        stderr: [no local graph found]
 
   - name: scoped schema excludes unrequested tables
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [workspace, schema, gl_file]
+      - $: orbit workspace index $REPO
+      - $: orbit workspace schema gl_file
         cwd: $DATA
-        assert:
-          - { contains: gl_file }
-          - { not_matches: "gl_directory" }
-          - { not_matches: "gl_edge" }
+        stdout: [gl_file, "!gl_directory", "!gl_edge"]
 
   - name: scoped raw schema contains only the requested table
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [workspace, schema, --raw, gl_definition]
+      - $: orbit workspace index $REPO
+      - $: orbit workspace schema --raw gl_definition
         cwd: $DATA
-        assert:
-          - { json: "", has: { table_name: gl_definition } }
-          - { not_matches: '"gl_file"' }
-          - { not_matches: '"gl_directory"' }
-          - { not_matches: '"gl_edge"' }
-          - { not_matches: '"gl_imported_symbol"' }
-          - { not_matches: '"_orbit' }
+        has: [table_name: gl_definition]
+        stdout: ['!"gl_file"', '!"gl_directory"', '!"gl_edge"', '!"gl_imported_symbol"', '!"_orbit']
 
   - name: schema of an unknown table fails with a suggestion
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [workspace, schema, gl_typo]
+      - $: orbit workspace index $REPO
+      - $: orbit workspace schema gl_typo
         cwd: $DATA
         exit: nonzero
-        assert:
-          - { stream: stderr, contains: "no table named 'gl_typo'" }
-          - { stream: stderr, contains: "Run `orbit workspace schema` to list tables" }
+        stderr: ["no table named 'gl_typo'", "Run `orbit workspace schema` to list tables"]
 
   - name: reset removes the graph and keeps settings
     steps:
-      - run: [workspace, index, $REPO]
-      - modify: [{ path: $DATA/graph.duckdb, content: earlier release }]
-      - run: [config, set, telemetry.enabled, "false"]
+      - $: orbit workspace index $REPO
+      - files: { $DATA/graph.duckdb: earlier release }
+      - $: orbit config set telemetry.enabled false
         cwd: $DATA
-      - run: [workspace, reset, --yes]
+      - $: orbit workspace reset --yes
         cwd: $DATA
-        assert:
-          - { files_absent: [$DATA/local, $DATA/var, $DATA/graph.duckdb] }
-          - { files_exist: [$DATA/settings.json] }
-      - run: [workspace, index, $REPO]
-      - run: &list [workspace, list, -F, json]
+      - { $: test ! -e $DATA/local && test ! -e $DATA/var && test ! -e $DATA/graph.duckdb && test -e $DATA/settings.json }
+      - $: orbit workspace index $REPO
+      - $: &list orbit workspace list -F json
         cwd: $DATA
-        assert: [{ json: "", len: 1 }]
+        rows: 1
 
   - name: a reset dry run lists the graph and removes nothing
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [workspace, reset, --dry-run]
+      - $: orbit workspace index $REPO
+      - $: orbit workspace reset --dry-run
         cwd: $DATA
-        assert: [{ stream: stderr, contains: local }]
-      - run: *list
+        stderr: [local]
+      - $: *list
         cwd: $DATA
-        assert: [{ json: "", len: 1 }]
+        rows: 1
 
   - name: reset waits for open readers and gives up without removing
     steps:
-      - run: [workspace, index, $REPO]
-      - { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+      - $: orbit workspace index $REPO
+      - { id: manifest, $: orbit workspace sql -F json 'SELECT database_path FROM _orbit_manifest' }
       - { hold: reader, lock: "{{manifest:0.database_path}}.lock", shared: true }
-      - run: [workspace, reset, --yes]
+      - $: orbit workspace reset --yes
         env: { ORBIT_WAIT_TIMEOUT_MS: "200" }
         exit: 75
-        assert: [{ stream: stderr, contains: gave up waiting }]
-      - run: *list
+        stderr: [gave up waiting]
+      - $: *list
         cwd: $DATA
-        assert: [{ json: "", len: 1 }]
+        rows: 1
 
   - name: a schema rebuild at the same commit reindexes the whole repository
     steps:
       - &rebuild_setup
-        sh: |
+        $: |
           rm -rf "$DATA" && mkdir "$DATA"
           orbit workspace index . >/dev/null
-        cwd: $REPO
       - &definitions
         id: definitions
-        run: [workspace, sql, -F, json, "SELECT count(*) AS definitions FROM gl_definition"]
-        assert: [{ json: "0.definitions", ge: 1 }]
-      - &manifest { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+        $: orbit workspace sql -F json 'SELECT count(*) AS definitions FROM gl_definition'
+        at_least: { 0.definitions: 1 }
+      - &manifest { id: manifest, $: orbit workspace sql -F json 'SELECT database_path FROM _orbit_manifest' }
       - duckdb: "{{manifest:0.database_path}}"
         sql: "UPDATE _orbit_meta SET value = 'outdated' WHERE key = 'local_ddl'"
-      - { run: [workspace, index, .], cwd: $REPO }
+      - { $: orbit workspace index . }
       - &same_definitions
-        run: [workspace, sql, -F, json, "SELECT count(*) AS definitions FROM gl_definition"]
-        assert: [{ same_as: definitions }]
+        $: orbit workspace sql -F json 'SELECT count(*) AS definitions FROM gl_definition'
+        same_as: definitions
       - &indexed
-        run: [workspace, list, -F, json]
-        assert: [{ json: "0.status", eq: "indexed" }]
+        $: orbit workspace list -F json
+        json: { 0.status: indexed }
       - *rebuild_setup
       - *definitions
       - *manifest
       - &age_revision
         duckdb: "{{manifest:0.database_path}}"
         sql: "UPDATE _orbit_meta SET value = 'outdated' WHERE key = 'code_index_revision'"
-      - { run: [workspace, index, .], cwd: $REPO }
+      - { $: orbit workspace index . }
       - *same_definitions
       - *indexed
       - *rebuild_setup
       - *definitions
       - *manifest
       - *age_revision
-      - { run: [context, src/main.py], cwd: $REPO }
+      - { $: orbit context src/main.py }
       - *same_definitions
       - *indexed
       - *rebuild_setup
       - *definitions
       - *manifest
       - *age_revision
-      - { run: [grep, hello], cwd: $REPO }
+      - { $: orbit grep hello }
       - *same_definitions
       - *indexed
 
   - name: worktrees are indexed with their own branch and commit
     steps:
-      - { id: main_sha, sh: git rev-parse HEAD, cwd: $REPO }
-      - { sh: git worktree add -q -b feature/tests $TMP/wt-feat, cwd: $REPO }
-      - modify: [{ path: $TMP/wt-feat/src/tests.py, content: "def test_hello(): pass\n" }]
-      - { sh: git add -A && git commit -qm "add tests", cwd: $TMP/wt-feat }
-      - { id: feat_sha, sh: git rev-parse HEAD, cwd: $TMP/wt-feat }
-      - { sh: "git worktree add -q -b fix/utils $TMP/wt-fix {{main_sha}}", cwd: $REPO }
-      - modify: [{ path: $TMP/wt-fix/src/utils.py, content: "def patched(): return True\n" }]
-      - { sh: git add -A && git commit -qm "patch utils", cwd: $TMP/wt-fix }
-      - { id: fix_sha, sh: git rev-parse HEAD, cwd: $TMP/wt-fix }
-      - run: [workspace, index, $REPO]
-      - run: [workspace, index, $TMP/wt-feat]
-      - run: [workspace, index, $TMP/wt-fix]
-      - run: [workspace, sql, -F, json, "SELECT branch, commit_sha, count(*) AS files FROM gl_file WHERE name IS NOT NULL GROUP BY ALL ORDER BY branch"]
-        assert:
-          - json: ""
-            eq:
-              - { branch: feature/tests, commit_sha: "{{feat_sha}}", files: 3 }
-              - { branch: fix/utils, commit_sha: "{{fix_sha}}", files: 2 }
-              - { branch: main, commit_sha: "{{main_sha}}", files: 2 }
-      - run: [workspace, sql, -F, json, "SELECT name, count(*) AS n FROM gl_file WHERE name IN ('tests.py', 'main.py') GROUP BY name ORDER BY name"]
-        assert: [{ json: "", eq: [{ "name": "main.py", "n": 3 }, { "name": "tests.py", "n": 1 }] }]
-      - run: [workspace, sql, -F, json, "SELECT source_id, target_id FROM gl_edge WHERE relationship_kind = 'DEFINES' LIMIT 1"]
-        assert: [{ json: "", len: 1 }]
+      - { id: main_sha, $: git rev-parse HEAD }
+      - { $: git worktree add -q -b feature/tests $TMP/wt-feat }
+      - files: { $TMP/wt-feat/src/tests.py: "def test_hello(): pass\n" }
+      - { $: git add -A && git commit -qm "add tests", cwd: $TMP/wt-feat }
+      - { id: feat_sha, $: git rev-parse HEAD, cwd: $TMP/wt-feat }
+      - { $: "git worktree add -q -b fix/utils $TMP/wt-fix {{main_sha}}" }
+      - files: { $TMP/wt-fix/src/utils.py: "def patched(): return True\n" }
+      - { $: git add -A && git commit -qm "patch utils", cwd: $TMP/wt-fix }
+      - { id: fix_sha, $: git rev-parse HEAD, cwd: $TMP/wt-fix }
+      - $: orbit workspace index $REPO
+      - $: orbit workspace index $TMP/wt-feat
+      - $: orbit workspace index $TMP/wt-fix
+      - $: orbit workspace sql -F json 'SELECT branch, commit_sha, count(*) AS files FROM gl_file WHERE name IS NOT NULL GROUP BY ALL ORDER BY branch'
+        rows: [{ branch: feature/tests, commit_sha: "{{feat_sha}}", files: 3 }, { branch: fix/utils, commit_sha: "{{fix_sha}}", files: 2 }, { branch: main, commit_sha: "{{main_sha}}", files: 2 }]
+      - $: orbit workspace sql -F json "SELECT name, count(*) AS n FROM gl_file WHERE name IN ('tests.py', 'main.py') GROUP BY name ORDER BY name"
+        rows: [{ name: main.py, n: 3 }, { name: tests.py, n: 1 }]
+      - $: orbit workspace sql -F json "SELECT source_id, target_id FROM gl_edge WHERE relationship_kind = 'DEFINES' LIMIT 1"
+        rows: 1
 
   - name: the gitlab hook recognizes the separate manifest
     steps:
-      - run: [hook-guard, search, --gitlab]
+      - $: orbit hook-guard search --gitlab
         stdin: &hook_input "{\"cwd\": \"$REPO\", \"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"glab mr view 42\"}}\n"
-        assert: [{ eq: "" }]
-      - run: [workspace, index, $REPO]
-        assert: [{ files_absent: [$DATA/graph.duckdb] }]
-      - run: [hook-guard, search, --gitlab]
+        stdout: ""
+      - $: orbit workspace index $REPO
+      - { $: test ! -e $DATA/graph.duckdb }
+      - $: orbit hook-guard search --gitlab
         stdin: *hook_input
-        assert:
-          - { json: "hookSpecificOutput.hookEventName", eq: "PreToolUse" }
-          - { matches: '"additionalContext":\s*"[^"]*orbit' }
+        json: { hookSpecificOutput.hookEventName: PreToolUse }
+        stdout: ['/"additionalContext":\s*"[^"]*orbit/']

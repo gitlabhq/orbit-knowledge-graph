@@ -3,108 +3,85 @@ git: init
 
 cases:
   - name: context relationship order is stable across overloads
-    fixtures:
-      - { path: src/Target.java, content: "public class Target {\n    public Target() {}\n    public void ping() {}\n}\n" }
-      - path: src/Caller.java
-        content: "public class Caller {\n    public Caller(Target t) { t.ping(); }\n    public Caller(Target t, int n) { t.ping(); }\n    public void run(Target t) { t.ping(); }\n    public void run(Target t, int n) { t.ping(); }\n    public void run(Target t, int n, int m) { t.ping(); }\n}\n"
-
+    files:
+      src/Target.java: |
+        public class Target {
+            public Target() {}
+            public void ping() {}
+        }
+      src/Caller.java: |
+        public class Caller {
+            public Caller(Target t) { t.ping(); }
+            public Caller(Target t, int n) { t.ping(); }
+            public void run(Target t) { t.ping(); }
+            public void run(Target t, int n) { t.ping(); }
+            public void run(Target t, int n, int m) { t.ping(); }
+        }
     steps:
-      - run: [workspace, index, $REPO]
+      - $: orbit workspace index $REPO
       - id: ping
-        run: &ping [context, Target.ping, --repo, $REPO]
-        assert: &overload_order
-          - { matches: "(?s)(?:<-- Caller\\.Caller .*){2}" }
-          - { not_matches: "(?s)(?:<-- Caller\\.Caller .*){3}" }
-          - { matches: "(?s)(?:<-- Caller\\.run .*){3}" }
-          - { not_matches: "(?s)(?:<-- Caller\\.run .*){4}" }
-
-      - { run: *ping, assert: [{ matches: '(?s)public void ping\(\) \{\}.*Connections \(5 indexed\):' }] }
-      - &same_ping { run: *ping, assert: [{ same_as: ping }] }
-      - *same_ping
-      - *same_ping
-      - *same_ping
-      - *same_ping
-      - *same_ping
-      - *same_ping
-      - *same_ping
-      - *same_ping
-      - *same_ping
+        $: &ping orbit context Target.ping --repo $REPO
+        stdout: &overload_order
+          - '/(?s)(?:<-- Caller\.Caller .*){2}/'
+          - '!/(?s)(?:<-- Caller\.Caller .*){3}/'
+          - '/(?s)(?:<-- Caller\.run .*){3}/'
+          - '!/(?s)(?:<-- Caller\.run .*){4}/'
+      - { $: *ping, stdout: ['/(?s)public void ping\(\) \{\}.*Connections \(5 indexed\):/'] }
+      - { $: *ping, same_as: ping, repeat: 10 }
       - id: target
-        run: &target [context, Target, --repo, $REPO]
-        assert: *overload_order
-      - { run: *target, assert: [{ matches: '(?s)public void ping\(\) \{\}.*Used via members \(5 indexed\):' }] }
-      - &same_target { run: *target, assert: [{ same_as: target }] }
-      - *same_target
-      - *same_target
-      - *same_target
-      - *same_target
-      - *same_target
-      - *same_target
-      - *same_target
-      - *same_target
-      - *same_target
-      - run: [context, Caller.run, Caller.run, --repo, $REPO]
-        assert: [{ matches: "(?s)(?:\\|    public void run\\(.*){3}" }, { not_matches: "(?s)(?:\\|    public void run\\(.*){4}" }]
-
-      - run: [context, src/Target.java, --repo, $REPO]
-        assert:
-          - { contains: public class Target }
-          - { contains: "» indexed callers of ping: Caller (src/Caller.java:2), Caller (:3), run (:4), run (:5), run (:6)" }
+        $: &target orbit context Target --repo $REPO
+        stdout: *overload_order
+      - { $: *target, stdout: ['/(?s)public void ping\(\) \{\}.*Used via members \(5 indexed\):/'] }
+      - { $: *target, same_as: target, repeat: 10 }
+      - $: orbit context Caller.run Caller.run --repo $REPO
+        stdout: ['/(?s)(?:\|    public void run\(.*){3}/', '!/(?s)(?:\|    public void run\(.*){4}/']
+      - $: orbit context src/Target.java --repo $REPO
+        stdout:
+          - public class Target
+          - "» indexed callers of ping: Caller (src/Caller.java:2), Caller (:3), run (:4), run (:5), run (:6)"
 
   - name: file context bounds connections and keeps full definition follow-ups
     git: ~
     steps:
-      - sh: |
+      - $: |
           mkdir -p src tests
           awk 'BEGIN { for (i = 0; i < 67; i++) printf "def entry_%d():\n    return %d\n\n", i, i }' >src/models.py
           awk 'BEGIN { for (i = 0; i < 25; i++) printf "import dependency_%d\nfrom models import entry_0\ndef caller_%d():\n    return entry_0()\n\n", i, i }' >src/callers.py
           cp src/callers.py tests/callers.py
           git init -q && git add -A && git commit -qm initial
-        cwd: $REPO
-
-      - run: [workspace, index, $REPO]
-      - run: [context, src/models.py, --repo, $REPO]
-        assert:
-          - { matches: "\\Asrc/models\\.py:1-200\n" }
-          - { contains: "» src/models.py has 201 lines; `" }
-          - { contains: " context src/models.py:201-201` reads the rest\n" }
-          - { contains: "» indexed callers of entry_0: caller_0 (src/callers.py:3), caller_1 (:8), caller_2 (:13), caller_3 (:18), caller_4 (:23), +20 more, 25 in tests\n" }
-
-      - run: [context, src.models.entry_0, --repo, $REPO]
-        assert:
-          - { contains: return 0 }
-          - { matches: "(?s)(?:\\[calls\\].*){50}" }
-          - { not_matches: "(?s)(?:\\[calls\\].*){51}" }
-          - { not_matches: "connections omitted" }
+      - $: orbit workspace index $REPO
+      - $: orbit context src/models.py --repo $REPO
+        stdout:
+          - "/\\Asrc/models\\.py:1-200\n/"
+          - "» src/models.py has 201 lines; `"
+          - " context src/models.py:201-201` reads the rest\n"
+          - "» indexed callers of entry_0: caller_0 (src/callers.py:3), caller_1 (:8), caller_2 (:13), caller_3 (:18), caller_4 (:23), +20 more, 25 in tests\n"
+      - $: orbit context src.models.entry_0 --repo $REPO
+        stdout: [return 0, '/(?s)(?:\[calls\].*){50}/', '!/(?s)(?:\[calls\].*){51}/', "!connections omitted"]
 
   - name: context on a markdown section shows parent and child sections
-    fixtures:
-      - path: docs/guide.md
-        content: "# Guide\n\nIntro.\n\n## Setup\n\nInstall it.\n\n### Windows\n\nUse winget.\n\n### Linux\n\nUse apt.\n\n### macOS\n\nUse brew.\n"
-
+    files: { docs/guide.md: "# Guide\n\nIntro.\n\n## Setup\n\nInstall it.\n\n### Windows\n\nUse winget.\n\n### Linux\n\nUse apt.\n\n### macOS\n\nUse brew.\n" }
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [context, guide.Guide.Setup, --repo, $REPO]
-        assert:
-          - { matches: "(?s)(?:Connections \\(.*){1}" }
-          - { not_matches: "(?s)(?:Connections \\(.*){2}" }
-          - { contains: "Connections (4 indexed):" }
-          - { matches: '(?s)Connections \(.*<-- guide#Guide  \[defines\]' }
-          - { matches: '(?s)Connections \(.*--> guide#Guide#Setup#Windows  \[defines\]' }
-          - { not_matches: '(?s)Connections \(.*docs/guide\.md  \[defines\]' }
-          - { matches: "(?s)(?:\n  --> .*){3}" }
-          - { not_matches: "(?s)(?:\n  --> .*){4}" }
-          - { matches: '(?s)\n  --> guide#Guide#Setup#Windows\s.*\n  --> guide#Guide#Setup#Linux\s.*\n  --> guide#Guide#Setup#macOS\s' }
-
-      - run: [context, guide.Guide.Setup.Linux, --repo, $REPO]
-        assert:
-          - { contains: "Connections (1 indexed):" }
-          - { matches: '(?s)Connections \(.*<-- guide#Guide#Setup  \[defines\]' }
-          - { not_matches: '(?s)Connections \(.*-->' }
-
-      - run: [context, guide.Guide, --repo, $REPO]
-        assert:
-          - { contains: "Connections (2 indexed):" }
-          - { matches: '(?s)Connections \(.*<-- docs/guide\.md  \[defines\]' }
-          - { matches: '(?s)Connections \(.*--> guide#Guide#Setup  \[defines\]' }
-          - { not_matches: '(?s)Connections \(.*Linux' }
+      - $: orbit workspace index $REPO
+      - $: orbit context guide.Guide.Setup --repo $REPO
+        stdout:
+          - '/(?s)(?:Connections \(.*){1}/'
+          - '!/(?s)(?:Connections \(.*){2}/'
+          - "Connections (4 indexed):"
+          - '/(?s)Connections \(.*<-- guide#Guide  \[defines\]/'
+          - '/(?s)Connections \(.*--> guide#Guide#Setup#Windows  \[defines\]/'
+          - '!/(?s)Connections \(.*docs/guide\.md  \[defines\]/'
+          - "/(?s)(?:\n  --> .*){3}/"
+          - "!/(?s)(?:\n  --> .*){4}/"
+          - '/(?s)\n  --> guide#Guide#Setup#Windows\s.*\n  --> guide#Guide#Setup#Linux\s.*\n  --> guide#Guide#Setup#macOS\s/'
+      - $: orbit context guide.Guide.Setup.Linux --repo $REPO
+        stdout:
+          - "Connections (1 indexed):"
+          - '/(?s)Connections \(.*<-- guide#Guide#Setup  \[defines\]/'
+          - '!/(?s)Connections \(.*-->/'
+      - $: orbit context guide.Guide --repo $REPO
+        stdout:
+          - "Connections (2 indexed):"
+          - '/(?s)Connections \(.*<-- docs/guide\.md  \[defines\]/'
+          - '/(?s)Connections \(.*--> guide#Guide#Setup  \[defines\]/'
+          - '!/(?s)Connections \(.*Linux/'

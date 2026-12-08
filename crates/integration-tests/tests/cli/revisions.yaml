@@ -1,81 +1,84 @@
 name: checkout revisions keep separate databases and locks
 git: init
 
-fixtures:
-  - path: src/main.py
-    content: "from utils import read_file\n\nclass Base:\n    def setup(self):\n        pass\n\ndef hello():\n    print('hello')\n\nclass App(Base):\n    def run(self):\n        hello()\n        read_file('x')\n"
+files:
+  src/main.py: |
+    from utils import read_file
 
-  - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
+    class Base:
+        def setup(self):
+            pass
+
+    def hello():
+        print('hello')
+
+    class App(Base):
+        def run(self):
+            hello()
+            read_file('x')
+  src/utils.py: |
+    import os
+
+    def read_file(path):
+        return open(path).read()
 
 cases:
   - name: a checkout revision journey through the CLI
     steps:
-      - { id: first, sh: git rev-parse HEAD, cwd: $REPO }
-      - { run: [workspace, index, .], cwd: $REPO }
-      - { sh: git switch -qc feature, cwd: $REPO }
-      - modify: [{ path: feature.py, content: "def revision_feature(): return 42\n" }]
-      - { sh: git add feature.py && git commit -qm "add feature", cwd: $REPO }
-      - { id: second, sh: git rev-parse HEAD, cwd: $REPO }
-      - { run: [workspace, index, .], cwd: $REPO }
-      - { run: [workspace, index, .], cwd: $REPO }
-      - run: [workspace, list, -F, json]
-        cwd: $REPO
-        assert:
-          - { json: "", len: 2 }
-          - { json: "", has: { commit_sha: "{{first}}", status: indexed } }
-          - { json: "", has: { commit_sha: "{{second}}", status: indexed } }
-
-      - run: [workspace, sql, -F, json, "SELECT commit_sha, count(*) AS files FROM gl_file GROUP BY commit_sha ORDER BY files"]
-        cwd: $REPO
-        assert: [{ json: "", eq: [{ "commit_sha": "{{first}}", "files": 2 }, { "commit_sha": "{{second}}", "files": 3 }] }]
-
-      - { sh: "git checkout -q --detach {{second}}", cwd: $REPO }
-      - run: &scoped_files [workspace, sql, --repo, ., -F, json, "SELECT count(*) AS files FROM gl_file"]
-        cwd: $REPO
-        assert: [{ json: "", eq: [{ "files": 3 }] }]
-
-      - &grep_hello { run: [grep, hello], cwd: $REPO, assert: [{ contains: src/main.py }] }
-      - &context_main { run: [context, src/main.py], cwd: $REPO, assert: [{ contains: hello }] }
-      - { sh: "git checkout -q --detach {{first}}", cwd: $REPO }
-      - run: *scoped_files
-        cwd: $REPO
-        assert: [{ json: "", eq: [{ "files": 2 }] }]
-
+      - { id: first, $: git rev-parse HEAD }
+      - { $: orbit workspace index . }
+      - { $: git switch -qc feature }
+      - files: { feature.py: "def revision_feature(): return 42\n" }
+      - { $: git add feature.py && git commit -qm "add feature" }
+      - { id: second, $: git rev-parse HEAD }
+      - { $: orbit workspace index ., repeat: 2 }
+      - $: orbit workspace list -F json
+        rows: 2
+        has: [{ commit_sha: "{{first}}", status: indexed }, { commit_sha: "{{second}}", status: indexed }]
+      - $: orbit workspace sql -F json 'SELECT commit_sha, count(*) AS files FROM gl_file GROUP BY commit_sha ORDER BY files'
+        rows: [{ commit_sha: "{{first}}", files: 2 }, { commit_sha: "{{second}}", files: 3 }]
+      - { $: "git checkout -q --detach {{second}}" }
+      - $: &scoped_files orbit workspace sql --repo . -F json 'SELECT count(*) AS files FROM gl_file'
+        rows: [3]
+      - &grep_hello { $: orbit grep hello, stdout: [src/main.py] }
+      - &context_main { $: orbit context src/main.py, stdout: [hello] }
+      - { $: "git checkout -q --detach {{first}}" }
+      - $: *scoped_files
+        rows: [2]
       - *grep_hello
       - *context_main
 
   - name: workspace sql cannot escape the data directory
     steps:
       - &seed_manifest
-        run: [workspace, index, $REPO]
+        $: orbit workspace index $REPO
       - duckdb: $DATA/local/manifest.duckdb
         sql: "DELETE FROM _orbit_manifest; INSERT INTO _orbit_manifest (repo_path, project_id, commit_sha, database_path, status) VALUES ('a', 1, 'test', '$DATA/a.duckdb', 'indexed')"
       - duckdb: $DATA/a.duckdb
         sql: "CREATE TABLE gl_probe(id BIGINT); INSERT INTO gl_probe VALUES (7); CREATE TABLE _orbit_meta(key VARCHAR, value VARCHAR); INSERT INTO _orbit_meta VALUES ('indexed_commit', 'test')"
-      - modify: [{ path: $TMP/outside/secret.txt, content: secret }]
+      - files: { $TMP/outside/secret.txt: secret }
       - { duckdb: $TMP/outside/other.duckdb, sql: "CREATE TABLE t(i INT)" }
-      - modify: [{ path: $DATA/nested/.keep }]
-      - { sh: ln -s "$TMP/outside" "$DATA/link" }
+      - files: { $DATA/nested/.keep: "" }
+      - { $: ln -s "$TMP/outside" "$DATA/link" }
       - &escape1
-        run: [workspace, sql, "SELECT * FROM read_text('$TMP/outside/secret.txt')"]
+        $: orbit workspace sql "SELECT * FROM read_text('$TMP/outside/secret.txt')"
         cwd: $DATA
         exit: nonzero
-        assert: &refused [{ stream: stderr, matches: "disabled by configuration|configuration has been locked" }]
-
-      - &escape2 { run: [workspace, sql, "ATTACH '$TMP/outside/other.duckdb' AS other"], cwd: $DATA, exit: nonzero, assert: *refused }
-      - &escape3 { run: [workspace, sql, "ATTACH '$DATA/../outside/other.duckdb' AS other"], cwd: $DATA, exit: nonzero, assert: *refused }
-      - &escape4 { run: [workspace, sql, "ATTACH '$DATA/link/other.duckdb' AS other"], cwd: $DATA, exit: nonzero, assert: *refused }
-      - &escape5 { run: [workspace, sql, INSTALL spatial], cwd: $DATA, exit: nonzero, assert: *refused }
-      - &escape6 { run: [workspace, sql, SET enable_external_access = true], cwd: $DATA, exit: nonzero, assert: *refused }
+        stderr: &refused ["/disabled by configuration|configuration has been locked/"]
+      - &escape2 { $: orbit workspace sql "ATTACH '$TMP/outside/other.duckdb' AS other", cwd: $DATA, exit: nonzero, stderr: *refused }
+      - &escape3 { $: orbit workspace sql "ATTACH '$DATA/../outside/other.duckdb' AS other", cwd: $DATA, exit: nonzero, stderr: *refused }
+      - &escape4 { $: orbit workspace sql "ATTACH '$DATA/link/other.duckdb' AS other", cwd: $DATA, exit: nonzero, stderr: *refused }
+      - &escape5 { $: orbit workspace sql 'INSTALL spatial', cwd: $DATA, exit: nonzero, stderr: *refused }
+      - &escape6 { $: orbit workspace sql 'SET enable_external_access = true', cwd: $DATA, exit: nonzero, stderr: *refused }
       - { <<: *escape1, cwd: $DATA/nested/.., env: { ORBIT_DATA_DIR: $DATA/nested/.. } }
       - { <<: *escape2, cwd: $DATA/nested/.., env: { ORBIT_DATA_DIR: $DATA/nested/.. } }
       - { <<: *escape3, cwd: $DATA/nested/.., env: { ORBIT_DATA_DIR: $DATA/nested/.. } }
       - { <<: *escape4, cwd: $DATA/nested/.., env: { ORBIT_DATA_DIR: $DATA/nested/.. } }
       - { <<: *escape5, cwd: $DATA/nested/.., env: { ORBIT_DATA_DIR: $DATA/nested/.. } }
       - { <<: *escape6, cwd: $DATA/nested/.., env: { ORBIT_DATA_DIR: $DATA/nested/.. } }
-      - run: [workspace, sql, -F, json, SELECT id FROM gl_probe]
+      - $: orbit workspace sql -F json 'SELECT id FROM gl_probe'
         cwd: $DATA
-        assert: [{ json: "", eq: [{ "id": 7 }] }]
+        rows: [7]
 
   - name: workspace queries match columns by name and include tables from each revision
     steps:
@@ -86,15 +89,13 @@ cases:
         sql: "CREATE TABLE gl_probe(name VARCHAR, path VARCHAR); INSERT INTO gl_probe VALUES ('first', 'first.py'); CREATE TABLE _orbit_meta(key VARCHAR, value VARCHAR); INSERT INTO _orbit_meta VALUES ('indexed_commit', 'test')"
       - duckdb: $DATA/b.duckdb
         sql: "CREATE TABLE gl_probe(path VARCHAR, name VARCHAR, added BIGINT); INSERT INTO gl_probe VALUES ('second.py', 'second', 7); CREATE TABLE gl_new(id BIGINT); INSERT INTO gl_new VALUES (42); CREATE TABLE _orbit_meta(key VARCHAR, value VARCHAR); INSERT INTO _orbit_meta VALUES ('indexed_commit', 'test')"
-      - run: [workspace, sql, -F, json, SELECT * FROM gl_probe ORDER BY name]
+      - $: orbit workspace sql -F json 'SELECT * FROM gl_probe ORDER BY name'
         cwd: $DATA
-        assert: [{ json: "", eq: [{ "name": "first", "path": "first.py" }, { "name": "second", "path": "second.py", "added": 7 }] }]
-
-      - run: [workspace, sql, -F, json, SELECT * FROM gl_new]
+        rows: [{ name: first, path: first.py }, { name: second, path: second.py, added: 7 }]
+      - $: orbit workspace sql -F json 'SELECT * FROM gl_new'
         cwd: $DATA
-        assert: [{ json: "", eq: [{ "id": 42 }] }]
-
-      - { run: [workspace, schema, --raw], cwd: $DATA }
+        rows: [42]
+      - { $: orbit workspace schema --raw, cwd: $DATA }
 
   - name: workspace queries skip abandoned and missing revisions
     steps:
@@ -107,133 +108,112 @@ cases:
         sql: "CREATE TABLE gl_probe(id BIGINT); INSERT INTO gl_probe VALUES (42); CREATE TABLE _orbit_meta(key VARCHAR, value VARCHAR); INSERT INTO _orbit_meta VALUES ('indexed_commit', 'test')"
       - { duckdb: $DATA/a.duckdb, sql: DELETE FROM _orbit_meta }
       - &probe_skips
-        run: [workspace, sql, -F, json, SELECT * FROM gl_probe]
+        $: orbit workspace sql -F json 'SELECT * FROM gl_probe'
         cwd: $DATA
-        assert:
-          - { json: "", eq: [{ "id": 42 }] }
-          - { stream: stderr, contains: skipping incomplete revision }
-
+        rows: [42]
+        stderr: [skipping incomplete revision]
       - { duckdb: $DATA/a.duckdb, sql: DROP TABLE _orbit_meta }
       - *probe_skips
-      - delete: [$DATA/a.duckdb, $DATA/a.duckdb.lock]
-      - run: [workspace, sql, -F, json, SELECT * FROM gl_probe]
+      - files: { $DATA/a.duckdb: ~, $DATA/a.duckdb.lock: ~ }
+      - $: orbit workspace sql -F json 'SELECT * FROM gl_probe'
         cwd: $DATA
-        assert:
-          - { json: "", eq: [{ "id": 42 }] }
-          - { stream: stderr, contains: skipping missing revision }
-
-      - run: [workspace, sql, --db, $DATA/a.duckdb, SELECT 1]
+        rows: [42]
+        stderr: [skipping missing revision]
+      - $: orbit workspace sql --db $DATA/a.duckdb 'SELECT 1'
         cwd: $DATA
         exit: nonzero
-        assert: [{ files_absent: [$DATA/a.duckdb.lock] }]
-
+      - { $: test ! -e $DATA/a.duckdb.lock }
       - duckdb: $DATA/local/manifest.duckdb
         sql: "UPDATE _orbit_manifest SET database_path = '$DATA/missing/revision.duckdb' WHERE repo_path = 'a'"
-      - run: [workspace, sql, -F, json, SELECT * FROM gl_probe]
+      - $: orbit workspace sql -F json 'SELECT * FROM gl_probe'
         cwd: $DATA
-        assert: [{ json: "", eq: [{ "id": 42 }] }]
-
-      - run: [workspace, sql, --db, $DATA/missing/revision.duckdb, SELECT 1]
+        rows: [42]
+      - $: orbit workspace sql --db $DATA/missing/revision.duckdb 'SELECT 1'
         cwd: $DATA
         exit: nonzero
-        assert: [{ files_absent: [$DATA/missing] }]
+      - { $: test ! -e $DATA/missing }
 
   - name: revisions keep their data and do not share write locks
     steps:
-      - { id: first_sha, sh: git rev-parse HEAD, cwd: $REPO }
-      - run: [workspace, index, $REPO]
-      - &manifest { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+      - { id: first_sha, $: git rev-parse HEAD }
+      - $: orbit workspace index $REPO
+      - &manifest { id: manifest, $: orbit workspace sql -F json 'SELECT database_path FROM _orbit_manifest' }
       - { hold: first, duckdb: "{{manifest:0.database_path}}" }
       - { id: first_files, duckdb: first, query: SELECT count(*) FROM gl_file }
       - { duckdb: first, query: SELECT * FROM _orbit_manifest, exit: nonzero }
-      - modify: [{ path: new.py, content: "def second_revision(): pass\n" }]
-      - { sh: git add -A && git commit -qm "second revision", cwd: $REPO }
-      - { id: second_sha, sh: git rev-parse HEAD, cwd: $REPO }
-      - run: [workspace, index, $REPO]
-      - run: [workspace, list, -F, json]
+      - files: { new.py: "def second_revision(): pass\n" }
+      - { $: git add -A && git commit -qm "second revision" }
+      - { id: second_sha, $: git rev-parse HEAD }
+      - $: orbit workspace index $REPO
+      - $: orbit workspace list -F json
         cwd: $DATA
-        assert:
-          - { json: "", len: 2 }
-          - { json: "", has: { commit_sha: "{{first_sha}}", status: indexed } }
-          - { json: "", has: { commit_sha: "{{second_sha}}", status: indexed } }
-
+        rows: 2
+        has: [{ commit_sha: "{{first_sha}}", status: indexed }, { commit_sha: "{{second_sha}}", status: indexed }]
       - duckdb: $DATA/local/manifest.duckdb
         read_only: true
         query: SELECT count(DISTINCT database_path) FROM _orbit_manifest
-        assert: [{ eq: "2\n" }]
-
-      - { duckdb: first, query: SELECT count(*) FROM gl_file, assert: [{ same_as: first_files }] }
-      - run: &scoped_commits [workspace, sql, -F, json, SELECT DISTINCT commit_sha FROM gl_file, --repo, $REPO]
-        cwd: $REPO
-        assert: [{ json: "", eq: [{ "commit_sha": "{{second_sha}}" }] }]
-
+        stdout: "2\n"
+      - { duckdb: first, query: SELECT count(*) FROM gl_file, same_as: first_files }
+      - $: &scoped_commits orbit workspace sql -F json 'SELECT DISTINCT commit_sha FROM gl_file' --repo $REPO
+        rows: ["{{second_sha}}"]
       - release: first
-      - run: [workspace, sql, --repo, $REPO, --db, "{{manifest:0.database_path}}", "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
+      - $: orbit workspace sql --repo $REPO --db {{manifest:0.database_path}} 'SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50'
         exit: nonzero
-        assert:
-          - { eq: "" }
-          - { stream: stderr, contains: does not match the checkout revision }
-
+        stdout: ""
+        stderr: [does not match the checkout revision]
       - duckdb: $DATA/local/manifest.duckdb
         read_only: true
         query: SELECT * FROM gl_file
         exit: nonzero
-      - run: [workspace, sql, -F, json, SELECT DISTINCT commit_sha FROM gl_file]
-        assert: [{ json: "", len: 2 }]
-
-      - { sh: "git checkout -q --detach {{first_sha}}", cwd: $REPO }
-      - run: [workspace, sql, -F, json, SELECT DISTINCT commit_sha FROM gl_file]
-        cwd: $REPO
-        assert: [{ json: "", len: 2 }]
-
-      - run: *scoped_commits
-        cwd: $REPO
-        assert: [{ json: "", eq: [{ "commit_sha": "{{first_sha}}" }] }]
+      - $: orbit workspace sql -F json 'SELECT DISTINCT commit_sha FROM gl_file'
+        rows: 2
+      - { $: "git checkout -q --detach {{first_sha}}" }
+      - $: orbit workspace sql -F json 'SELECT DISTINCT commit_sha FROM gl_file'
+        rows: 2
+      - $: *scoped_commits
+        rows: ["{{first_sha}}"]
 
   - name: revision read locks block writers and release when the reader exits
     steps:
-      - run: [workspace, index, $REPO]
+      - $: orbit workspace index $REPO
       - *manifest
       - spawn: reader
-        run: [workspace, sql, "SELECT sum(sin(i)) FROM range(1000000000000) t(i)"]
+        $: orbit workspace sql 'SELECT sum(sin(i)) FROM range(1000000000000) t(i)'
       - hold: probe
         lock: "{{manifest:0.database_path}}.lock"
         exit: nonzero
         retry: 10s
-      - run: [workspace, index, --timeout, "1", $REPO]
+      - $: orbit workspace index --timeout 1 $REPO
         exit: 75
-      - run: &files [workspace, sql, -F, json, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
-        assert: [{ json: "", len: 2 }]
-
-      - run: [workspace, list, -F, json]
+      - $: &files orbit workspace sql -F json 'SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50'
+        rows: 2
+      - $: orbit workspace list -F json
       - release: reader
       - { hold: probe, lock: "{{manifest:0.database_path}}.lock" }
       - release: probe
-      - run: [workspace, index, $REPO]
+      - $: orbit workspace index $REPO
 
   - name: a busy revision fails the whole query and releases prior locks
     steps:
-      - sh: cp -R "$REPO" "$TMP/two"
-      - run: [workspace, index, $REPO]
-      - run: [workspace, index, $TMP/two]
+      - $: cp -R "$REPO" "$TMP/two"
+      - $: orbit workspace index $REPO
+      - $: orbit workspace index $TMP/two
       - id: manifest
-        run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest ORDER BY database_path"]
+        $: orbit workspace sql -F json 'SELECT database_path FROM _orbit_manifest ORDER BY database_path'
       - { hold: second, lock: "{{manifest:1.database_path}}.lock" }
-      - run: *files
+      - $: *files
         env: { ORBIT_WAIT_TIMEOUT_MS: "300" }
         exit: nonzero
-        assert:
-          - { eq: "" }
-          - { stream: stderr, contains: gave up waiting for the index of }
-
+        stdout: ""
+        stderr: [gave up waiting for the index of]
       - { hold: probe, lock: "{{manifest:0.database_path}}.lock" }
       - release: probe
-      - { spawn: reader, run: *files }
+      - { spawn: reader, $: *files }
       - hold: probe
         lock: "{{manifest:0.database_path}}.lock"
         exit: nonzero
         retry: 10s
-      - run: [workspace, list, -F, json]
+      - $: orbit workspace list -F json
       - release: second
-      - { wait: reader, assert: [{ json: "", len: 4 }] }
-      - { run: *files, assert: [{ json: "", len: 4 }] }
+      - { wait: reader, rows: 4 }
+      - { $: *files, rows: 4 }

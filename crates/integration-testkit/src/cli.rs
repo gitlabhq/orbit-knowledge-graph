@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -81,8 +82,7 @@ struct Case {
     os: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
-    #[serde(default)]
-    fixtures: Vec<Value>,
+    files: Option<Value>,
     git: Option<GitSetup>,
     steps: Vec<Value>,
 }
@@ -104,30 +104,37 @@ impl Case {
     }
 }
 
+type Files = BTreeMap<Bytes, Option<FileBody>>;
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileSpec {
-    path: Bytes,
-    #[serde(default)]
-    content: Bytes,
-    mtime: Option<Dur>,
+#[serde(untagged)]
+enum FileBody {
+    Text(Bytes),
+    Timed(TimedFile),
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimedFile {
+    content: Bytes,
+    mtime: Dur,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Step {
     id: Option<String>,
-    run: Option<Vec<String>>,
-    sh: Option<String>,
+    #[serde(rename = "$")]
+    shell: Option<String>,
     spawn: Option<String>,
     wait: Option<String>,
-    modify: Option<Vec<FileSpec>>,
-    delete: Option<Vec<Bytes>>,
+    files: Option<Files>,
     hold: Option<String>,
     lock: Option<String>,
     #[serde(default)]
     shared: bool,
-    listen: Option<bool>,
+    #[serde(default)]
+    listen: bool,
     duckdb: Option<String>,
     sql: Option<String>,
     query: Option<String>,
@@ -141,12 +148,42 @@ struct Step {
     stdin: Option<Bytes>,
     #[serde(default)]
     exit: Exit,
-    #[serde(default)]
-    assert: Vec<Assert>,
     retry: Option<Dur>,
+    #[serde(default = "once")]
+    repeat: usize,
+    stdout: Option<Text>,
+    stderr: Option<Text>,
+    output: Option<Text>,
+    rows: Option<Rows>,
+    #[serde(default)]
+    json: BTreeMap<String, Value>,
+    #[serde(default)]
+    has: Vec<Value>,
+    #[serde(default)]
+    at_least: BTreeMap<String, f64>,
+    same_as: Option<String>,
+    took_at_least: Option<Dur>,
 }
 
-#[derive(Deserialize, Default, Clone)]
+fn once() -> usize {
+    1
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Text {
+    Exact(Bytes),
+    All(Vec<Bytes>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Rows {
+    Count(usize),
+    Exact(Vec<Value>),
+}
+
+#[derive(Deserialize, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(from = "String")]
 struct Bytes(Vec<u8>);
 
@@ -168,6 +205,12 @@ impl From<String> for Bytes {
             rest = if hex.is_some() { &tail[3..] } else { tail };
         }
         Self(out)
+    }
+}
+
+impl Bytes {
+    fn shown(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.0)
     }
 }
 
@@ -235,15 +278,6 @@ impl<T: Into<Vec<u8>>, E: std::fmt::Display> From<Result<T, E>> for Outcome {
 }
 
 impl Outcome {
-    fn stream(&self, name: &str) -> Option<Vec<u8>> {
-        match name {
-            "stdout" => Some(self.stdout.clone()),
-            "stderr" => Some(self.stderr.clone()),
-            "output" => Some([&self.stdout[..], &self.stderr[..]].concat()),
-            _ => None,
-        }
-    }
-
     fn json(&self) -> Result<Value, String> {
         serde_json::from_slice(&self.stdout)
             .map_err(|e| format!("stdout is not one JSON value: {e}"))
@@ -306,13 +340,20 @@ impl Proc {
         })
     }
 
+    fn kill(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{}", self.child.id())])
+            .status();
+        let _ = self.child.kill();
+    }
+
     fn finish(mut self) -> Outcome {
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
             if self.began.elapsed() > PROCESS_DEADLINE {
-                let _ = self.child.kill();
+                self.kill();
                 break self.child.wait().unwrap();
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -335,17 +376,18 @@ enum Held {
 struct Run {
     _tmp: tempfile::TempDir,
     vars: HashMap<&'static str, String>,
+    bin_dir: String,
     env: BTreeMap<String, String>,
     outputs: HashMap<String, Outcome>,
-    spawned: HashMap<String, Proc>,
+    spawned: HashMap<String, VecDeque<Proc>>,
     held: HashMap<String, Held>,
     releases: Vec<JoinHandle<()>>,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        for proc in self.spawned.values_mut() {
-            let _ = proc.child.kill();
+        for proc in self.spawned.values_mut().flatten() {
+            proc.kill();
         }
         for release in self.releases.drain(..) {
             let _ = release.join();
@@ -374,15 +416,7 @@ impl Run {
             ("DATA", dir("data")),
             ("HOME", dir("home")),
             ("PID", std::process::id().to_string()),
-            ("ORBIT", orbit.display().to_string()),
-            (
-                "PATH",
-                format!(
-                    "{}:{}",
-                    bin_dir.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            ),
+            ("PATH", std::env::var("PATH").unwrap_or_default()),
             ("DEPS", bin_dir.join("deps").display().to_string()),
         ]);
         let defaults = [
@@ -401,6 +435,7 @@ impl Run {
         let mut run = Self {
             _tmp: tmp,
             vars,
+            bin_dir: bin_dir.display().to_string(),
             env: BTreeMap::new(),
             outputs: HashMap::new(),
             spawned: HashMap::new(),
@@ -412,16 +447,13 @@ impl Run {
             .into_iter()
             .map(|(k, v)| Ok((k, run.template(&v)?)))
             .collect::<Result<_, String>>()?;
-        for fixture in &case.fixtures {
-            run.write(&run.decode(fixture)?)?;
+        if let Some(files) = &case.files {
+            run.write(&run.decode(files)?)?;
         }
         if case.git.is_some() {
-            let init = Step {
-                sh: Some("git init -q && git add -A && git commit -qm initial".into()),
-                cwd: Some(run.vars["REPO"].clone()),
-                ..Step::default()
-            };
-            run.steps_from(vec![init])?;
+            let init =
+                serde_json::json!({ "$": "git init -q && git add -A && git commit -qm initial" });
+            run.step(&run.decode(&init)?)?;
         }
         Ok(run)
     }
@@ -429,23 +461,21 @@ impl Run {
     fn steps(&mut self, case: &Case) -> Result<(), String> {
         for (index, raw) in case.steps.iter().enumerate() {
             let shown = serde_json::to_string(raw).unwrap_or_default();
-            let step = self
-                .decode(raw)
-                .map_err(|e| format!("step {index} {shown}\n{e}"))?;
-            self.steps_from(vec![step])
+            self.decode(raw)
+                .and_then(|step| self.step(&step))
                 .map_err(|e| format!("step {index} {shown}\n{e}"))?;
         }
         Ok(())
     }
 
-    fn steps_from(&mut self, steps: Vec<Step>) -> Result<(), String> {
-        for step in steps {
+    fn step(&mut self, step: &Step) -> Result<(), String> {
+        for _ in 0..step.repeat {
             let deadline = step.retry.as_ref().map(|d| Instant::now() + d.0);
             let outcome = loop {
-                let Some(outcome) = self.execute(&step)? else {
+                let Some(outcome) = self.execute(step)? else {
                     break None;
                 };
-                match self.check(&step, &outcome) {
+                match self.check(step, &outcome) {
                     Ok(()) => break Some(outcome),
                     Err(_) if deadline.is_some_and(|d| Instant::now() < d) => {
                         if let Some(name) = &step.hold {
@@ -478,7 +508,7 @@ impl Run {
             ),
             Value::Object(map) => Value::Object(
                 map.iter()
-                    .map(|(k, v)| Ok((k.clone(), self.expand(v)?)))
+                    .map(|(k, v)| Ok((self.template(k)?, self.expand(v)?)))
                     .collect::<Result<_, String>>()?,
             ),
             other => other.clone(),
@@ -531,79 +561,76 @@ impl Run {
         Ok(out)
     }
 
-    fn command(&self, step: &Step) -> Result<Option<Command>, String> {
-        let mut command = match (&step.run, &step.sh) {
-            (Some(args), None) => {
-                let mut command = Command::new(&self.vars["ORBIT"]);
-                command.args(args);
-                command
-            }
-            (None, Some(script)) => {
-                let mut command = Command::new("sh");
-                command.args(["-ec", script]);
-                command
-            }
-            (None, None) => return Ok(None),
-            _ => return Err("a step has either run or sh".into()),
-        };
-        let cwd = step.cwd.as_ref().unwrap_or(&self.vars["TMP"]);
+    fn command(&self, step: &Step, script: &str) -> Command {
+        let mut env = self.env.clone();
+        env.extend(step.env.clone());
+        let path = format!(
+            "{}:{}",
+            self.bin_dir,
+            env.remove("PATH").unwrap_or_default()
+        );
+        let mut command = Command::new("/bin/sh");
         command
+            .args(["-ec", script])
             .env_clear()
-            .envs(&self.env)
-            .envs(&step.env)
-            .current_dir(cwd);
-        Ok(Some(command))
+            .envs(env)
+            .env("PATH", path)
+            .current_dir(step.cwd.as_ref().unwrap_or(&self.vars["REPO"]))
+            .process_group(0);
+        command
     }
 
-    fn write(&self, spec: &FileSpec) -> Result<(), String> {
-        let path = Path::new(&self.vars["REPO"]).join(OsStr::from_bytes(&spec.path.0));
-        let error = |e: std::io::Error| format!("{}: {e}", path.display());
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(error)?;
-        std::fs::write(&path, &spec.content.0).map_err(error)?;
-        if let Some(offset) = &spec.mtime {
-            let file = std::fs::File::options()
-                .write(true)
-                .open(&path)
+    fn write(&self, files: &Files) -> Result<(), String> {
+        for (path, body) in files {
+            let path = Path::new(&self.vars["REPO"]).join(OsStr::from_bytes(&path.0));
+            let error = |e: std::io::Error| format!("{}: {e}", path.display());
+            let Some(body) = body else {
+                match std::fs::symlink_metadata(&path).map_err(error)?.is_dir() {
+                    true => std::fs::remove_dir_all(&path),
+                    false => std::fs::remove_file(&path),
+                }
                 .map_err(error)?;
-            file.set_modified(SystemTime::now() + offset.0)
-                .map_err(error)?;
+                continue;
+            };
+            let (content, mtime) = match body {
+                FileBody::Text(content) => (content, None),
+                FileBody::Timed(timed) => (&timed.content, Some(timed.mtime.0)),
+            };
+            std::fs::create_dir_all(path.parent().unwrap()).map_err(error)?;
+            std::fs::write(&path, &content.0).map_err(error)?;
+            if let Some(offset) = mtime {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|file| file.set_modified(SystemTime::now() + offset))
+                    .map_err(error)?;
+            }
         }
         Ok(())
     }
 
-    fn delete(&self, path: &Bytes) -> Result<(), String> {
-        let path = Path::new(&self.vars["REPO"]).join(OsStr::from_bytes(&path.0));
-        let error = |e: std::io::Error| format!("{}: {e}", path.display());
-        match std::fs::symlink_metadata(&path).map_err(error)?.is_dir() {
-            true => std::fs::remove_dir_all(&path),
-            false => std::fs::remove_file(&path),
-        }
-        .map_err(error)
-    }
-
     fn execute(&mut self, step: &Step) -> Result<Option<Outcome>, String> {
         let began = Instant::now();
-        let command = self.command(step)?;
-        let mut outcome: Outcome = if let Some(name) = &step.spawn {
-            let command = command.ok_or("spawn needs run or sh")?;
-            let proc = Proc::start(command, step.stdin.as_ref())?;
-            self.spawned.insert(name.clone(), proc);
-            return Ok(None);
-        } else if let Some(command) = command {
-            Proc::start(command, step.stdin.as_ref())?.finish()
+        let mut outcome: Outcome = if let Some(script) = &step.shell {
+            let proc = Proc::start(self.command(step, script), step.stdin.as_ref())?;
+            match &step.spawn {
+                Some(name) => {
+                    self.spawned
+                        .entry(name.clone())
+                        .or_default()
+                        .push_back(proc);
+                    return Ok(None);
+                }
+                None => proc.finish(),
+            }
         } else if let Some(name) = &step.wait {
             self.spawned
-                .remove(name)
+                .get_mut(name)
+                .and_then(VecDeque::pop_front)
                 .ok_or_else(|| format!("nothing spawned as {name}"))?
                 .finish()
-        } else if step.modify.is_some() || step.delete.is_some() {
-            for file in step.modify.iter().flatten() {
-                self.write(file)?;
-            }
-            for path in step.delete.iter().flatten() {
-                self.delete(path)?;
-            }
-            Ok::<_, String>("").into()
+        } else if let Some(files) = &step.files {
+            self.write(files).map(|()| "").into()
         } else if let Some(name) = &step.hold {
             let held = self.acquire(step);
             if let Ok(Held::Listen(listener)) = &held {
@@ -648,7 +675,7 @@ impl Run {
             locked.map(|()| Held::Lock(file)).map_err(|e| e.to_string())
         } else if let Some(path) = &step.duckdb {
             open_db(path, step.read_only).map(Held::Db)
-        } else if step.listen == Some(true) {
+        } else if step.listen {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             Ok(Held::Listen(listener))
@@ -658,8 +685,8 @@ impl Run {
     }
 
     fn release(&mut self, name: &str, step: &Step) -> Result<Outcome, String> {
-        if let Some(mut proc) = self.spawned.remove(name) {
-            let _ = proc.child.kill();
+        if let Some(mut proc) = self.spawned.get_mut(name).and_then(VecDeque::pop_front) {
+            proc.kill();
             return Ok(Outcome {
                 code: Some(0),
                 ..proc.finish()
@@ -691,144 +718,150 @@ impl Run {
             Exit::Code(code) => outcome.code == Some(code),
             Exit::Any(Nonzero::Nonzero) => outcome.code != Some(0),
         };
-        if !exited {
-            return Err("unexpected exit".into());
-        }
-        let base = PathBuf::from(&self.vars["REPO"]);
-        for assertion in &step.assert {
-            assertion
-                .check(outcome, &self.outputs, &base)
-                .map_err(|error| {
-                    let shown = serde_json::to_string(assertion).unwrap_or_default();
-                    format!("assert {shown}: {error}")
-                })?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct Assert {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stream: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    json: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    eq: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    contains: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    matches: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    not_matches: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ge: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    has: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    len: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    same_as: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    files_exist: Option<Vec<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    files_absent: Option<Vec<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    took_at_least: Option<Value>,
-}
-
-impl Assert {
-    fn check(
-        &self,
-        outcome: &Outcome,
-        outputs: &HashMap<String, Outcome>,
-        base: &Path,
-    ) -> Result<(), String> {
-        let decode = |value: &Value| -> Result<Vec<u8>, String> {
-            serde_json::from_value::<Bytes>(value.clone())
-                .map(|b| b.0)
-                .map_err(|e| e.to_string())
-        };
-        let duration = |value: &Value| -> Result<Duration, String> {
-            serde_json::from_value::<Dur>(value.clone())
-                .map(|d| d.0)
-                .map_err(|e| e.to_string())
-        };
-        let expect = |holds: bool, what: String| if holds { Ok(()) } else { Err(what) };
-        if let Some(path) = &self.json {
-            let value = outcome.json()?;
-            let actual = json_at(&value, path)?;
-            if let Some(want) = &self.eq {
-                expect(actual == want, format!("{path} = {actual}"))?;
+        expect(exited, "unexpected exit".into())?;
+        let output = [&outcome.stdout[..], &outcome.stderr[..]].concat();
+        for (name, want, text) in [
+            ("stdout", &step.stdout, &outcome.stdout),
+            ("stderr", &step.stderr, &outcome.stderr),
+            ("output", &step.output, &output),
+        ] {
+            if let Some(want) = want {
+                check_text(text, want).map_err(|e| format!("{name}: {e}"))?;
             }
-            if let Some(min) = self.ge {
-                expect(
-                    actual.as_f64().is_some_and(|a| a >= min),
-                    format!("{path} = {actual}"),
-                )?;
-            }
-            let items = || {
-                actual
-                    .as_array()
-                    .ok_or_else(|| format!("{path} is not an array"))
-            };
-            if let Some(want) = &self.has {
-                let found = items()?.iter().any(|item| subset(want, item));
-                expect(found, format!("no element matches {want}"))?;
-            }
-            if let Some(len) = self.len {
-                let count = items()?.len();
-                expect(count == len, format!("{count} elements"))?;
-            }
-            return Ok(());
         }
-        let text = outcome
-            .stream(self.stream.as_deref().unwrap_or("stdout"))
-            .ok_or("stream is stdout, stderr, or output")?;
-        if let Some(want) = &self.eq {
-            expect(text == decode(want)?, "text differs".into())?;
+        if step.rows.is_some()
+            || !step.json.is_empty()
+            || !step.has.is_empty()
+            || !step.at_least.is_empty()
+        {
+            check_json(step, &outcome.json()?)?;
         }
-        if let Some(part) = &self.contains {
-            let part = decode(part)?;
-            let found = part.is_empty() || text.windows(part.len()).any(|w| w == part);
-            expect(found, "missing".into())?;
-        }
-        let regex = |pattern: &str| regex::bytes::Regex::new(pattern).map_err(|e| e.to_string());
-        if let Some(pattern) = &self.matches {
-            expect(regex(pattern)?.is_match(&text), "no match".into())?;
-        }
-        if let Some(pattern) = &self.not_matches {
-            expect(!regex(pattern)?.is_match(&text), "matched".into())?;
-        }
-        if let Some(id) = &self.same_as {
-            let other = outputs
+        if let Some(id) = &step.same_as {
+            let other = self
+                .outputs
                 .get(id)
                 .ok_or_else(|| format!("no output named {id}"))?;
             expect(
                 other.stdout == outcome.stdout,
-                format!("differs from {id}:\n{}", other.describe()),
+                format!("stdout differs from {id}:\n{}", other.describe()),
             )?;
         }
-        for (paths, exist) in [(&self.files_exist, true), (&self.files_absent, false)] {
-            for path in paths.iter().flatten() {
-                let path = base.join(OsStr::from_bytes(&decode(path)?));
-                let exists = std::fs::symlink_metadata(&path).is_ok();
-                expect(
-                    exists == exist,
-                    format!("{} exists: {exists}", path.display()),
-                )?;
-            }
-        }
-        if let Some(min) = &self.took_at_least {
-            let min = duration(min)?;
+        if let Some(min) = &step.took_at_least {
             expect(
-                outcome.elapsed >= min,
+                outcome.elapsed >= min.0,
                 format!("took {:?}", outcome.elapsed),
             )?;
         }
         Ok(())
     }
+}
+
+fn expect(holds: bool, what: String) -> Result<(), String> {
+    if holds { Ok(()) } else { Err(what) }
+}
+
+fn regex(pattern: &str) -> Result<regex::bytes::Regex, String> {
+    regex::bytes::Regex::new(pattern).map_err(|e| e.to_string())
+}
+
+fn check_text(text: &[u8], want: &Text) -> Result<(), String> {
+    match want {
+        Text::Exact(want) => {
+            let wild = want.0.windows(4).any(|w| w == b"[..]")
+                || want.0.split(|&b| b == b'\n').any(|line| line == b"...");
+            let holds = match wild {
+                true => regex(&wildcard(&want.shown()))?.is_match(text),
+                false => want.0 == text,
+            };
+            expect(holds, format!("expected\n{}", want.shown()))
+        }
+        Text::All(items) => items.iter().try_for_each(|item| {
+            let (negate, body) = match item.0.strip_prefix(b"!") {
+                Some(body) => (true, body),
+                None => (false, &item.0[..]),
+            };
+            let found = match body.strip_prefix(b"/").and_then(|b| b.strip_suffix(b"/")) {
+                Some(pattern) => regex(&String::from_utf8_lossy(pattern))?.is_match(text),
+                None => body.is_empty() || text.windows(body.len()).any(|w| w == body),
+            };
+            expect(found != negate, format!("fails {}", item.shown()))
+        }),
+    }
+}
+
+fn wildcard(want: &str) -> String {
+    let lines: Vec<&str> = want.split_inclusive('\n').collect();
+    let mut pattern = String::from(r"(?s)\A");
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim_end_matches('\n') == "..." {
+            pattern.push_str(match index + 1 == lines.len() {
+                true => ".*",
+                false => r"(?:[^\n]*\n)*",
+            });
+            continue;
+        }
+        let parts: Vec<String> = line.split("[..]").map(regex::escape).collect();
+        pattern.push_str(&parts.join(r"[^\n]*"));
+    }
+    pattern.push_str(r"\z");
+    pattern
+}
+
+fn check_json(step: &Step, value: &Value) -> Result<(), String> {
+    let rows = || value.as_array().ok_or("stdout is not a JSON array");
+    match &step.rows {
+        Some(Rows::Count(count)) => {
+            let have = rows()?.len();
+            expect(have == *count, format!("{have} rows"))?;
+        }
+        Some(Rows::Exact(want)) => {
+            let have = rows()?;
+            let same = have.len() == want.len()
+                && have
+                    .iter()
+                    .zip(want)
+                    .all(|(have, want)| match (have, want) {
+                        (_, Value::Object(_)) => have == want,
+                        (Value::Object(row), want) => {
+                            row.len() == 1 && row.values().all(|v| v == want)
+                        }
+                        _ => false,
+                    });
+            expect(
+                same,
+                format!("rows differ from {}", Value::Array(want.clone())),
+            )?;
+        }
+        None => {}
+    }
+    for (path, want) in &step.json {
+        let have = json_at(value, path)?;
+        let holds = match want
+            .as_str()
+            .and_then(|w| w.strip_prefix('/')?.strip_suffix('/'))
+        {
+            Some(pattern) => {
+                let text = have
+                    .as_str()
+                    .map_or_else(|| have.to_string(), str::to_string);
+                regex(pattern)?.is_match(text.as_bytes())
+            }
+            None => have == want,
+        };
+        expect(holds, format!("{path} = {have}"))?;
+    }
+    for want in &step.has {
+        let found = rows()?.iter().any(|row| subset(want, row));
+        expect(found, format!("no row matches {want}"))?;
+    }
+    for (path, min) in &step.at_least {
+        let have = json_at(value, path)?;
+        expect(
+            have.as_f64().is_some_and(|h| h >= *min),
+            format!("{path} = {have}"),
+        )?;
+    }
+    Ok(())
 }
 
 fn subset(expected: &Value, actual: &Value) -> bool {

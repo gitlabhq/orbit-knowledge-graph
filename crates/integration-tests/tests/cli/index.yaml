@@ -4,379 +4,433 @@ git: init
 env:
   GRAPH_TABLES: "SELECT 'd' t, x::VARCHAR r FROM gl_directory x UNION ALL SELECT 'f', x::VARCHAR FROM gl_file x UNION ALL SELECT 'def', x::VARCHAR FROM gl_definition x UNION ALL SELECT 'imp', x::VARCHAR FROM gl_imported_symbol x UNION ALL SELECT 'e', x::VARCHAR FROM gl_edge x ORDER BY ALL"
 
-fixtures:
-  - path: src/main.py
-    content: "from utils import read_file\n\nclass Base:\n    def setup(self):\n        pass\n\ndef hello():\n    print('hello')\n\nclass App(Base):\n    def run(self):\n        hello()\n        read_file('x')\n"
-
-  - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
-
 cases:
   - name: reindexing is idempotent
+    files: &repo_files
+      src/main.py: |
+        from utils import read_file
+
+        class Base:
+            def setup(self):
+                pass
+
+        def hello():
+            print('hello')
+
+        class App(Base):
+            def run(self):
+                hello()
+                read_file('x')
+      src/utils.py: |
+        import os
+
+        def read_file(path):
+            return open(path).read()
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [workspace, index, $REPO]
-      - run: &files [workspace, sql, -F, json, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
-        assert: [{ json: "", len: 2 }]
+      - $: orbit workspace index $REPO
+        repeat: 2
+      - $: &files orbit workspace sql -F json 'SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50'
+        rows: 2
 
   - name: an incremental index follows the working tree
-    fixtures:
-      - { path: Cargo.toml, content: "[package]\nname = \"demo\"\n" }
-      - { path: lib/greeter.rb, content: "class Greeter\nend\n" }
-      - { path: src/lib.rs, content: "pub fn helper() {}\n" }
+    files:
+      Cargo.toml: |
+        [package]
+        name = "demo"
+      lib/greeter.rb: |
+        class Greeter
+        end
+      src/lib.rs: "pub fn helper() {}\n"
     steps:
-      - run: [workspace, index, $REPO]
-      - run: &definitions [workspace, sql, -F, json, --repo, $REPO, "SELECT fqn AS n FROM gl_definition ORDER BY fqn"]
-        assert: [{ json: "", eq: [{ "n": "Greeter" }, { "n": "helper" }] }]
-      - modify: [{ path: src/lib.rs, content: "pub fn helper() {}\npub fn draft() {}\n" }]
-      - run: [workspace, index, $REPO]
-      - run: *definitions
-        assert: [{ json: "", eq: [{ "n": "Greeter" }, { "n": "draft" }, { "n": "helper" }] }]
-      - { sh: git mv src/lib.rs src/main.rs, cwd: $REPO }
-      - modify: [{ path: py/mod.py, content: "def py_fn():\n    pass\n" }]
-      - { sh: "git add -A && git commit -qm 'rename, add python'", cwd: $REPO }
-      - run: [workspace, index, $REPO]
-      - run: *definitions
-        assert: [{ json: "", eq: [{ "n": "Greeter" }, { "n": "draft" }, { "n": "helper" }, { "n": "py.mod.py_fn" }] }]
-      - run: &paths [workspace, sql, -F, json, --repo, $REPO, "SELECT path AS n FROM gl_file ORDER BY path"]
-        assert: [{ json: "", eq: [{ "n": "Cargo.toml" }, { "n": "lib/greeter.rb" }, { "n": "py/mod.py" }, { "n": "src/main.rs" }] }]
-      - delete: [Cargo.toml]
-      - run: [workspace, index, $REPO]
-      - run: *paths
-        assert: [{ json: "", eq: [{ "n": "lib/greeter.rb" }, { "n": "py/mod.py" }, { "n": "src/main.rs" }] }]
+      - $: orbit workspace index $REPO
+      - $: &definitions orbit workspace sql -F json --repo $REPO 'SELECT fqn AS n FROM gl_definition ORDER BY fqn'
+        rows: [Greeter, helper]
+      - files: { src/lib.rs: "pub fn helper() {}\npub fn draft() {}\n" }
+      - $: orbit workspace index $REPO
+      - $: *definitions
+        rows: [Greeter, draft, helper]
+      - { $: git mv src/lib.rs src/main.rs }
+      - files: { py/mod.py: "def py_fn():\n    pass\n" }
+      - { $: "git add -A && git commit -qm 'rename, add python'" }
+      - $: orbit workspace index $REPO
+      - $: *definitions
+        rows: [Greeter, draft, helper, py.mod.py_fn]
+      - $: &paths orbit workspace sql -F json --repo $REPO 'SELECT path AS n FROM gl_file ORDER BY path'
+        rows: [Cargo.toml, lib/greeter.rb, py/mod.py, src/main.rs]
+      - files: { Cargo.toml: ~ }
+      - $: orbit workspace index $REPO
+      - $: *paths
+        rows: [lib/greeter.rb, py/mod.py, src/main.rs]
 
   - name: indexes and refreshes files git tracks under ignored directories
-    fixtures:
-      - { path: .gitignore, content: ".claude/\n" }
-      - { path: app.py, content: "def app():\n    pass\n" }
+    files:
+      .gitignore: ".claude/\n"
+      app.py: |
+        def app():
+            pass
     steps:
-      - modify:
-          - { path: .claude/skills/demo/SKILL.md, content: "# Demo\n\n## Usage\n" }
-          - { path: .claude/tool.py, content: "def tool():\n    pass\n" }
-      - { sh: git add --force .claude/skills/demo/SKILL.md .claude/tool.py && git commit -qm "track ignored files", cwd: $REPO }
-      - modify: [{ path: .claude/local.py, content: "def local():\n    pass\n" }]
-      - run: [workspace, index, $REPO]
-      - run: &all_paths [workspace, sql, -F, json, "SELECT path AS n FROM gl_file ORDER BY path"]
-        assert: [{ json: "", eq: [{ "n": ".claude/skills/demo/SKILL.md" }, { "n": ".claude/tool.py" }, { "n": ".gitignore" }, { "n": "app.py" }] }]
-      - run: &all_definitions [workspace, sql, -F, json, "SELECT fqn AS n FROM gl_definition ORDER BY fqn"]
-        assert: [{ json: "", eq: [{ "n": ".claude.tool.tool" }, { "n": "SKILL" }, { "n": "SKILL#Demo" }, { "n": "SKILL#Demo#Usage" }, { "n": "app.app" }] }]
-      - modify: [{ path: .claude/tool.py, content: "def tool():\n    pass\n\ndef added():\n    pass\n" }]
-      - run: [workspace, index, $REPO]
+      - files:
+          .claude/skills/demo/SKILL.md: |
+            # Demo
+
+            ## Usage
+          .claude/tool.py: |
+            def tool():
+                pass
+      - { $: git add --force .claude/skills/demo/SKILL.md .claude/tool.py && git commit -qm "track ignored files" }
+      - files: { .claude/local.py: "def local():\n    pass\n" }
+      - $: orbit workspace index $REPO
+      - $: &all_paths orbit workspace sql -F json 'SELECT path AS n FROM gl_file ORDER BY path'
+        rows: [.claude/skills/demo/SKILL.md, .claude/tool.py, .gitignore, app.py]
+      - $: &all_definitions orbit workspace sql -F json 'SELECT fqn AS n FROM gl_definition ORDER BY fqn'
+        rows: [.claude.tool.tool, SKILL, SKILL#Demo, SKILL#Demo#Usage, app.app]
+      - files: { .claude/tool.py: "def tool():\n    pass\n\ndef added():\n    pass\n" }
+      - $: orbit workspace index $REPO
       - &full_graph
         id: full
-        sh: |
+        $: |
           rm -rf "$TMP/full"
           ORBIT_DATA_DIR="$TMP/full" orbit workspace index "$REPO" >/dev/null
           ORBIT_DATA_DIR="$TMP/full" orbit workspace sql -F json "$GRAPH_TABLES"
-      - &graph_matches_full { sh: orbit workspace sql -F json "$GRAPH_TABLES", assert: [{ same_as: full }] }
-      - modify: [{ path: .claude/tool.py, content: "def tool():\n    pass\n\ndef refreshed():\n    pass\n", mtime: +2s }]
-      - run: [refresh, $REPO]
+      - &graph_matches_full { $: orbit workspace sql -F json "$GRAPH_TABLES", same_as: full }
+      - files: { .claude/tool.py: { content: "def tool():\n    pass\n\ndef refreshed():\n    pass\n", mtime: +2s } }
+      - $: orbit refresh $REPO
       - *full_graph
       - *graph_matches_full
-      - run: *all_definitions
-        assert: [{ json: "", has: { n: .claude.tool.refreshed } }]
+      - $: *all_definitions
+        has: [n: .claude.tool.refreshed]
 
   - name: a full index skips tracked ignored files whose directory was replaced
-    fixtures:
-      - { path: .gitignore, content: ".claude/\nbuild/\n" }
-      - { path: app.py, content: "def app():\n    pass\n" }
+    files:
+      .gitignore: |
+        .claude/
+        build/
+      app.py: |
+        def app():
+            pass
     steps:
-      - modify:
-          - { path: .claude/tool.py, content: "def tool():\n    pass\n" }
-          - { path: build/out.py, content: "def out():\n    pass\n" }
-      - { sh: git add --force .claude/tool.py build/out.py && git commit -qm "track ignored files", cwd: $REPO }
-      - run: [workspace, index, $REPO]
-      - delete: [build, .claude]
-      - modify:
-          - { path: build, content: "not a directory\n" }
-          - { path: shared/tool.py, content: "def tool():\n    pass\n" }
-      - { sh: ln -s shared .claude, cwd: $REPO }
-      - run: [workspace, index, $REPO]
+      - files:
+          .claude/tool.py: |
+            def tool():
+                pass
+          build/out.py: |
+            def out():
+                pass
+      - { $: git add --force .claude/tool.py build/out.py && git commit -qm "track ignored files" }
+      - $: orbit workspace index $REPO
+      - files: { build: ~, .claude: ~ }
+      - files:
+          build: "not a directory\n"
+          shared/tool.py: |
+            def tool():
+                pass
+      - { $: ln -s shared .claude }
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
 
   - name: a full index skips replaced tracked ignored directories git status hides
-    fixtures:
-      - { path: .gitignore, content: ".claude/\nbuild/\n" }
-      - { path: src/app.py, content: "def app():\n    pass\n" }
+    files:
+      .gitignore: |
+        .claude/
+        build/
+      src/app.py: |
+        def app():
+            pass
     steps:
-      - modify:
-          - { path: .claude/tool.py, content: "def tool():\n    pass\n" }
-          - { path: build/out.py, content: "def out():\n    pass\n" }
-      - { sh: git add --force .claude/tool.py build/out.py && git commit -qm "track ignored files", cwd: $REPO }
-      - { sh: git sparse-checkout set --cone src .claude, cwd: $REPO }
-      - modify: [{ path: build, content: "not a directory\n" }]
-      - { sh: git update-index --assume-unchanged .claude/tool.py, cwd: $REPO }
-      - delete: [.claude]
-      - modify: [{ path: shared/tool.py, content: "def tool():\n    pass\n" }]
-      - { sh: ln -s shared .claude, cwd: $REPO }
-      - run: [workspace, index, $REPO]
-      - run: *all_paths
-        assert: [{ json: "", eq: [{ "n": ".claude" }, { "n": ".gitignore" }, { "n": "build" }, { "n": "shared/tool.py" }, { "n": "src/app.py" }] }]
+      - files:
+          .claude/tool.py: |
+            def tool():
+                pass
+          build/out.py: |
+            def out():
+                pass
+      - { $: git add --force .claude/tool.py build/out.py && git commit -qm "track ignored files" }
+      - { $: git sparse-checkout set --cone src .claude }
+      - files: { build: "not a directory\n" }
+      - { $: git update-index --assume-unchanged .claude/tool.py }
+      - files: { .claude: ~ }
+      - files: { shared/tool.py: "def tool():\n    pass\n" }
+      - { $: ln -s shared .claude }
+      - $: orbit workspace index $REPO
+      - $: *all_paths
+        rows: [.claude, .gitignore, build, shared/tool.py, src/app.py]
 
   - name: a tracked ignored file with a non-UTF-8 name is skipped
     os: linux
-    fixtures:
-      - { path: .gitignore, content: ".claude/\n" }
-      - { path: app.py, content: "def app():\n    pass\n" }
+    files:
+      .gitignore: ".claude/\n"
+      app.py: |
+        def app():
+            pass
     steps:
-      - modify:
-          - { path: .claude/tool.py, content: "def tool():\n    pass\n" }
-          - { path: 'b".claude/\xff.py"', content: "def bad():\n    pass\n" }
-      - { sh: git add --force .claude && git commit -qm "track ignored files", cwd: $REPO }
-      - run: [workspace, index, $REPO]
-      - run: *all_paths
-        assert: [{ json: "", eq: [{ "n": ".claude/tool.py" }, { "n": ".gitignore" }, { "n": "app.py" }] }]
+      - files:
+          .claude/tool.py: |
+            def tool():
+                pass
+          'b".claude/\xff.py"': |
+            def bad():
+                pass
+      - { $: git add --force .claude && git commit -qm "track ignored files" }
+      - $: orbit workspace index $REPO
+      - $: *all_paths
+        rows: [.claude/tool.py, .gitignore, app.py]
 
   - name: an untracked file with a non-UTF-8 name does not fail the index
     os: linux
-    fixtures:
-      - { path: app.py, content: "def app():\n    pass\n" }
+    files: { app.py: "def app():\n    pass\n" }
     steps:
-      - modify:
-          - { path: 'b"\xff.py"', content: "def bad():\n    pass\n" }
-          - { path: new.py, content: "def new():\n    pass\n" }
-      - run: [workspace, index, $REPO]
-      - run: *all_paths
-        assert: [{ json: "", eq: [{ "n": "app.py" }, { "n": "new.py" }] }]
+      - files:
+          'b"\xff.py"': |
+            def bad():
+                pass
+          new.py: |
+            def new():
+                pass
+      - $: orbit workspace index $REPO
+      - $: *all_paths
+        rows: [app.py, new.py]
 
   - name: the db flag writes to a custom path and refuses another revision
+    files: *repo_files
     steps:
-      - run: &index_custom [workspace, index, $REPO, --db, $TMP/custom.duckdb]
-        assert: [{ files_exist: [$TMP/custom.duckdb] }]
-      - run: [workspace, sql, -F, json, --db, $TMP/custom.duckdb, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"]
-        assert: [{ json: "", len: 2 }]
-      - { sh: git commit -q --allow-empty -m "new revision", cwd: $REPO }
-      - run: *index_custom
+      - $: &index_custom orbit workspace index $REPO --db $TMP/custom.duckdb
+      - { $: test -e $TMP/custom.duckdb }
+      - $: orbit workspace sql -F json --db $TMP/custom.duckdb 'SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50'
+        rows: 2
+      - { $: git commit -q --allow-empty -m "new revision" }
+      - $: *index_custom
         exit: nonzero
-        assert: [{ stream: stderr, contains: belongs to another checkout revision }]
+        stderr: [belongs to another checkout revision]
       - duckdb: $TMP/custom.duckdb
         sql: "UPDATE _orbit_meta SET value = 'outdated' WHERE key = 'local_ddl'"
-      - { id: before, sh: cksum "$TMP/custom.duckdb" }
-      - run: *index_custom
+      - { id: before, $: cksum "$TMP/custom.duckdb" }
+      - $: *index_custom
         exit: nonzero
-        assert: [{ stream: stderr, contains: belongs to another checkout revision }]
-      - sh: cksum "$TMP/custom.duckdb"
-        assert: [{ same_as: before }]
+        stderr: [belongs to another checkout revision]
+      - $: cksum "$TMP/custom.duckdb"
+        same_as: before
 
   - name: indexes git tree files that no parser reads
-    fixtures:
-      - { path: src/main.py, content: "def hello(): pass\n" }
-      - { path: README.md, content: "# Project\n" }
-      - { path: config/app.yml, content: "enabled: true\n" }
-      - { path: Dockerfile, content: "FROM scratch\n" }
-      - { path: .gitignore, content: "target/\n" }
-      - { path: assets/logo.png, content: "fake png bytes\n" }
-      - { path: docs/only/README.md, content: "# Nested\n" }
-      - { path: docs/deleted.md, content: "# Deleted\n" }
+    files:
+      src/main.py: "def hello(): pass\n"
+      README.md: "# Project\n"
+      config/app.yml: "enabled: true\n"
+      Dockerfile: "FROM scratch\n"
+      .gitignore: "target/\n"
+      assets/logo.png: "fake png bytes\n"
+      docs/only/README.md: "# Nested\n"
+      docs/deleted.md: "# Deleted\n"
     steps:
-      - delete: [docs/deleted.md]
-      - modify:
-          - { path: notes/local.md, content: "# Local\n" }
-          - { path: target/ignored.md, content: "# Ignored\n" }
-      - run: [workspace, index, $REPO]
-      - run: [workspace, sql, -F, json, "SELECT path FROM gl_file WHERE name IS NOT NULL ORDER BY path"]
-        assert:
-          - json: ""
-            eq:
-              - { path: .gitignore }
-              - { path: Dockerfile }
-              - { path: README.md }
-              - { path: assets/logo.png }
-              - { path: config/app.yml }
-              - { path: docs/only/README.md }
-              - { path: notes/local.md }
-              - { path: src/main.py }
-      - run: [workspace, sql, -F, json, "SELECT count(*) AS c FROM gl_edge e JOIN gl_directory d ON d.id = e.source_id JOIN gl_file f ON f.id = e.target_id WHERE e.relationship_kind = 'CONTAINS' AND d.path = 'config' AND f.path = 'config/app.yml'"]
-        assert: [{ json: "", eq: [{ "c": 1 }] }]
+      - files: { docs/deleted.md: ~ }
+      - files: { notes/local.md: "# Local\n", target/ignored.md: "# Ignored\n" }
+      - $: orbit workspace index $REPO
+      - $: orbit workspace sql -F json 'SELECT path FROM gl_file WHERE name IS NOT NULL ORDER BY path'
+        rows: [.gitignore, Dockerfile, README.md, assets/logo.png, config/app.yml, docs/only/README.md, notes/local.md, src/main.py]
+      - $: orbit workspace sql -F json "SELECT count(*) AS c FROM gl_edge e JOIN gl_directory d ON d.id = e.source_id JOIN gl_file f ON f.id = e.target_id WHERE e.relationship_kind = 'CONTAINS' AND d.path = 'config' AND f.path = 'config/app.yml'"
+        rows: [1]
 
   - name: an unindexable repository records its error in the manifest
-    fixtures: []
     git: ~
     steps:
-      - { sh: git init -q, cwd: $REPO }
-      - run: [workspace, index, $REPO]
+      - { $: git init -q }
+      - $: orbit workspace index $REPO
         exit: nonzero
-      - run: [workspace, sql, -F, json, "SELECT CAST(status AS VARCHAR) AS status, error_message <> '' AS has_reason FROM _orbit_manifest"]
-        assert: [{ json: "", eq: [{ "status": "error", "has_reason": true }] }]
+      - $: orbit workspace sql -F json "SELECT CAST(status AS VARCHAR) AS status, error_message <> '' AS has_reason FROM _orbit_manifest"
+        rows: [{ status: error, has_reason: true }]
 
   - name: nested repositories are indexed separately
-    fixtures: [{ path: src/app.py, content: "def app(): pass\n" }]
+    files: { src/app.py: "def app(): pass\n" }
     steps:
-      - modify: [{ path: libs/utils/src/helper.py, content: "def helper(): pass\n" }]
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $REPO/libs/utils }
-      - run: [workspace, index, $REPO]
-      - run: [workspace, index, $REPO/libs/utils]
-      - run: [workspace, sql, -F, json, "SELECT count(DISTINCT id) AS ids, count(*) AS files FROM gl_file WHERE name IN ('app.py', 'helper.py')"]
-        assert: [{ json: "", eq: [{ "ids": 2, "files": 2 }] }]
+      - files: { libs/utils/src/helper.py: "def helper(): pass\n" }
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $REPO/libs/utils }
+      - $: orbit workspace index $REPO
+      - $: orbit workspace index $REPO/libs/utils
+      - $: orbit workspace sql -F json "SELECT count(DISTINCT id) AS ids, count(*) AS files FROM gl_file WHERE name IN ('app.py', 'helper.py')"
+        rows: [{ ids: 2, files: 2 }]
 
   - name: nested repositories have distinct projects
-    fixtures: []
     git: ~
     steps:
-      - modify:
-          - { path: $TMP/repo-a/src/main.py, content: "def version_a(): pass\n" }
-          - { path: $TMP/repo-b/src/main.py, content: "def version_b(): pass\n" }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $TMP/repo-a }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $TMP/repo-b }
-      - run: [workspace, index, $TMP/repo-a]
-      - run: [workspace, index, $TMP/repo-b]
-      - run: [workspace, sql, -F, json, "SELECT count(*) AS files, count(DISTINCT project_id) AS projects FROM gl_file WHERE name = 'main.py'"]
-        assert: [{ json: "", eq: [{ "files": 2, "projects": 2 }] }]
+      - files:
+          $TMP/repo-a/src/main.py: "def version_a(): pass\n"
+          $TMP/repo-b/src/main.py: "def version_b(): pass\n"
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $TMP/repo-a }
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $TMP/repo-b }
+      - $: orbit workspace index $TMP/repo-a
+      - $: orbit workspace index $TMP/repo-b
+      - $: orbit workspace sql -F json "SELECT count(*) AS files, count(DISTINCT project_id) AS projects FROM gl_file WHERE name = 'main.py'"
+        rows: [{ files: 2, projects: 2 }]
 
   - name: reindexing a nested repository does not affect its parent
-    fixtures: [{ path: src/app.py, content: "def app(): pass\n" }]
+    files: { src/app.py: "def app(): pass\n" }
     steps:
-      - modify: [{ path: libs/core/src/core.py, content: "def core(): pass\n" }]
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $REPO/libs/core }
-      - run: [workspace, index, $REPO]
-      - run: [workspace, index, $REPO/libs/core]
+      - files: { libs/core/src/core.py: "def core(): pass\n" }
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $REPO/libs/core }
+      - $: orbit workspace index $REPO
+      - $: orbit workspace index $REPO/libs/core
       - id: parent_files
-        run: &app_files [workspace, sql, -F, json, "SELECT id, path FROM gl_file WHERE name = 'app.py' ORDER BY id"]
-        assert: [{ json: "", len: 1 }]
-      - modify: [{ path: libs/core/src/extra.py, content: "def extra(): pass\n" }]
-      - { sh: git add -A && git commit -qm "add extra", cwd: $REPO/libs/core }
-      - run: [workspace, index, $REPO/libs/core]
-      - run: *app_files
-        assert: [{ same_as: parent_files }]
-      - run: [workspace, sql, -F, json, "SELECT path FROM gl_file WHERE name = 'extra.py'"]
-        assert: [{ json: "", len: 1 }]
+        $: &app_files orbit workspace sql -F json "SELECT id, path FROM gl_file WHERE name = 'app.py' ORDER BY id"
+        rows: 1
+      - files: { libs/core/src/extra.py: "def extra(): pass\n" }
+      - { $: git add -A && git commit -qm "add extra", cwd: $REPO/libs/core }
+      - $: orbit workspace index $REPO/libs/core
+      - $: *app_files
+        same_as: parent_files
+      - $: orbit workspace sql -F json "SELECT path FROM gl_file WHERE name = 'extra.py'"
+        rows: 1
 
   - name: the index skips nested repositories the parent ignores
-    fixtures:
-      - { path: .gitignore, content: "vendor/\n" }
-      - { path: src/app.py, content: "def app(): pass\n" }
+    files: { .gitignore: "vendor/\n", src/app.py: "def app(): pass\n" }
     steps:
-      - modify:
-          - { path: vendor/dependency/dep.py, content: "def dep(): pass\n" }
-          - { path: libs/utils/helper.py, content: "def helper(): pass\n" }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $REPO/vendor/dependency }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $REPO/libs/utils }
-      - run: [workspace, index, $REPO]
-      - run: [workspace, list, -F, json]
-        assert:
-          - { json: "", has: { repo_path: $REPO } }
-          - { json: "", has: { repo_path: $REPO/libs/utils } }
-          - { not_matches: "/vendor/" }
+      - files:
+          vendor/dependency/dep.py: "def dep(): pass\n"
+          libs/utils/helper.py: "def helper(): pass\n"
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $REPO/vendor/dependency }
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $REPO/libs/utils }
+      - $: orbit workspace index $REPO
+      - $: orbit workspace list -F json
+        has: [repo_path: $REPO, repo_path: $REPO/libs/utils]
+        stdout: ["!//vendor//"]
 
   - name: the index defaults to the current directory
+    files: *repo_files
     steps:
-      - run: [workspace, index]
-        cwd: $REPO
-      - run: [workspace, list, -F, json]
-        assert: [{ json: "", has: { repo_path: $REPO } }]
+      - $: orbit workspace index
+      - $: orbit workspace list -F json
+        has: [repo_path: $REPO]
 
   - name: piped index prints one JSON document per repository
+    files: *repo_files
     steps:
-      - run: [workspace, index, $REPO]
-        assert:
-          - { json: "repository", eq: "repo" }
-          - { json: "graph.files", ge: 2 }
-          - { json: "graph.definitions", ge: 1 }
-          - { matches: '"processing":\s*\{' }
+      - $: orbit workspace index $REPO
+        json: { repository: repo }
+        at_least: { graph.files: 2, graph.definitions: 1 }
+        stdout: ['/"processing":\s*\{/']
 
   - name: workspace sql indexes the current repository on first use
+    files: *repo_files
     steps:
-      - run: [workspace, sql, -F, json, "SELECT COUNT(*) AS n FROM gl_file"]
-        cwd: $REPO
-        assert: [{ json: "", eq: [{ "n": 2 }] }]
+      - $: orbit workspace sql -F json 'SELECT COUNT(*) AS n FROM gl_file'
+        rows: [2]
 
   - name: the index fails when the path has no git repository
-    fixtures: [{ path: a.go, content: "package main\nfunc Alpha() {}\n" }]
+    files: { a.go: "package main\nfunc Alpha() {}\n" }
     git: ~
     steps:
-      - run: [workspace, index, $REPO]
+      - $: orbit workspace index $REPO
         exit: nonzero
-        assert: [{ stream: stderr, contains: no git repository found }]
+        stderr: [no git repository found]
 
   - name: the index fails when the repository has no commits
-    fixtures: []
     git: ~
     steps:
-      - { sh: git init -q, cwd: $REPO }
-      - run: [workspace, index, $REPO]
+      - { $: git init -q }
+      - $: orbit workspace index $REPO
         exit: nonzero
-        assert: &no_commits
-          - { stream: stderr, contains: has no commits yet }
-          - { stream: stderr, not_matches: "ambiguous argument" }
-      - run: [workspace, index, --async, $REPO]
+        stderr: &no_commits [has no commits yet, "!ambiguous argument"]
+      - $: orbit workspace index --async $REPO
         exit: nonzero
-        assert: *no_commits
+        stderr: *no_commits
 
   - name: the index does not report an unreadable repository as empty
-    fixtures: []
     git: ~
     steps:
-      - { sh: git init -q && git commit -q --allow-empty -m x && rm -rf .git/objects, cwd: $REPO }
-      - run: [workspace, index, $REPO]
+      - { $: git init -q && git commit -q --allow-empty -m x && rm -rf .git/objects }
+      - $: orbit workspace index $REPO
         exit: nonzero
-        assert: [{ stream: stderr, not_matches: "has no commits yet" }]
+        stderr: ["!has no commits yet"]
 
   - name: an incremental index matches a full index of the same tree
-    fixtures: &mixed_repo
-      - { path: lib/settings.rb, content: "class Settings\n  def self.load\n  end\nend\n" }
+    files: &mixed_repo
+      lib/settings.rb: |
+        class Settings
+          def self.load
+          end
+        end
+      config/application.rb: |
+        require "rails"
+        require_relative "../lib/settings"
 
-      - path: config/application.rb
-        content: "require \"rails\"\nrequire_relative \"../lib/settings\"\n\nmodule Demo\n  class Application\n    def boot\n      config.eager_load = true\n      Settings.load\n    end\n  end\nend\n"
+        module Demo
+          class Application
+            def boot
+              config.eager_load = true
+              Settings.load
+            end
+          end
+        end
+      near.py: |
+        def thing():
+            pass
+      far.py: |
+        def thing():
+            pass
+      middle.py: "from far import *\n"
+      hub.py: |
+        from near import *
+        from middle import *
+      app.py: |
+        from hub import *
 
-      - { path: near.py, content: "def thing():\n    pass\n" }
-      - { path: far.py, content: "def thing():\n    pass\n" }
-      - { path: middle.py, content: "from far import *\n" }
-      - { path: hub.py, content: "from near import *\nfrom middle import *\n" }
-      - { path: app.py, content: "from hub import *\n\ndef run():\n    thing()\n" }
-      - { path: README.md, content: "# demo\n" }
+        def run():
+            thing()
+      README.md: "# demo\n"
     steps:
-      - run: [workspace, index, $REPO]
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
-      - modify: [{ path: lib/settings.rb, content: "class Settings\n  def self.load\n  end\n\n  def self.reload\n  end\nend\n" }]
-      - run: [workspace, index, $REPO]
+      - files: { lib/settings.rb: "class Settings\n  def self.load\n  end\n\n  def self.reload\n  end\nend\n" }
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
-      - modify: [{ path: lib/tools/runner.rb, content: "class Runner\n  def go\n    Settings.reload\n  end\nend\n" }]
-      - run: [workspace, index, $REPO]
+      - files: { lib/tools/runner.rb: "class Runner\n  def go\n    Settings.reload\n  end\nend\n" }
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
-      - sh: git mv near.py close.py
-        cwd: $REPO
-      - modify: [{ path: hub.py, content: "from close import *\nfrom middle import *\n" }]
-      - run: [workspace, index, $REPO]
+      - $: git mv near.py close.py
+      - files: { hub.py: "from close import *\nfrom middle import *\n" }
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
-      - delete: [far.py]
-      - run: [workspace, index, $REPO]
+      - files: { far.py: ~ }
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
-      - delete: [lib/tools]
-      - run: [workspace, index, $REPO]
+      - files: { lib/tools: ~ }
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full
 
   - name: a refresh matches a full index when files come and go
-    fixtures: *mixed_repo
+    files: *mixed_repo
     steps:
-      - run: [workspace, index, $REPO]
-      - modify: [{ path: pkg/sub/deep.py, content: "def deep():\n    run()\n", mtime: +2s }]
-      - sh: git mv near.py close.py
-        cwd: $REPO
-      - modify: [{ path: hub.py, content: "from close import *\nfrom middle import *\n", mtime: +2s }]
-      - delete: [far.py]
-      - run: [refresh, $REPO]
+      - $: orbit workspace index $REPO
+      - files: { pkg/sub/deep.py: { content: "def deep():\n    run()\n", mtime: +2s } }
+      - $: git mv near.py close.py
+      - files: { hub.py: { content: "from close import *\nfrom middle import *\n", mtime: +2s } }
+      - files: { far.py: ~ }
+      - $: orbit refresh $REPO
       - *full_graph
       - *graph_matches_full
 
   - name: a skip-worktree file stays out of full and incremental indexes
-    fixtures:
-      - { path: app.py, content: "def app():\n    pass\n" }
-      - { path: local.py, content: "def local():\n    pass\n" }
+    files:
+      app.py: |
+        def app():
+            pass
+      local.py: |
+        def local():
+            pass
     steps:
-      - { sh: git update-index --skip-worktree local.py, cwd: $REPO }
-      - modify: [{ path: local.py, content: "def edited():\n    pass\n" }]
-      - run: [workspace, index, $REPO]
-      - run: [workspace, sql, -F, json, "SELECT path FROM gl_file ORDER BY path"]
-        assert: [{ json: "", eq: [{ "path": "app.py" }] }]
+      - { $: git update-index --skip-worktree local.py }
+      - files: { local.py: "def edited():\n    pass\n" }
+      - $: orbit workspace index $REPO
+      - $: orbit workspace sql -F json 'SELECT path FROM gl_file ORDER BY path'
+        rows: [app.py]
       - *full_graph
       - *graph_matches_full
-      - modify: [{ path: local.py, content: "def edited_again():\n    pass\n", mtime: +2s }]
-      - run: [workspace, index, $REPO]
+      - files: { local.py: { content: "def edited_again():\n    pass\n", mtime: +2s } }
+      - $: orbit workspace index $REPO
       - *full_graph
       - *graph_matches_full

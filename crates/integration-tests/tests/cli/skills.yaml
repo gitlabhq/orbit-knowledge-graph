@@ -4,73 +4,45 @@ env: { PATH: /nonexistent-orbit-test-path }
 cases:
   - name: skills lists and serves local content without a remote environment
     steps:
-      - run: [skills]
-        assert:
-          - { stream: stderr, eq: "warning: no GitLab credential found; using the embedded local skill\n" }
-          - { matches: "\\Aorbit — " }
-          - { contains: Orbit CLI }
-
-      - run: [skills, get, orbit]
-        assert:
-          - { contains: "name: orbit-cli" }
-          - { contains: references/local/cli.md }
-          - { contains: "`orbit skills get orbit [path]`" }
-
-      - run: [skills, get, orbit, SKILL.md]
-        assert: [{ matches: . }]
-
+      - $: orbit skills
+        stdout: ['/\Aorbit — /', Orbit CLI]
+        stderr: "warning: no GitLab credential found; using the embedded local skill\n"
+      - $: orbit skills get orbit
+        stdout: ["name: orbit-cli", references/local/cli.md, "`orbit skills get orbit [path]`"]
+      - $: orbit skills get orbit SKILL.md
+        stdout: ["/./"]
       - id: canonical
-        run: [skills, get, orbit, references/local/cli.md]
-        assert:
-          - { matches: . }
-          - { not_matches: "skills get orbit <path>" }
-
-      - run: [skills, orbit, references/local/cli.md]
-        assert: [{ same_as: canonical }]
-
-      - run: [skills, references/local/cli.md]
-        assert: [{ same_as: canonical }]
-
-      - run: [skill, SKILL.md]
+        $: orbit skills get orbit references/local/cli.md
+        stdout: ["/./", "!skills get orbit <path>"]
+      - $: orbit skills orbit references/local/cli.md
+        same_as: canonical
+      - $: orbit skills references/local/cli.md
+        same_as: canonical
+      - $: orbit skill SKILL.md
 
   - name: skills help presents get as the canonical command
     steps:
-      - run: [skills, --help]
-        assert:
-          - { contains: "get   Print an instance-matched agent skill file." }
-          - { not_matches: "NAME_OR_PATH" }
-
-      - run: [skills, get, --help]
-        assert:
-          - { contains: "Print a file from an agent skill served by the selected instance. The orbit skill is composed with local CLI guidance; other skills are printed as the server returns them." }
-
-          - { contains: "Usage: orbit skills get <NAME> [PATH]" }
+      - $: orbit skills --help
+        stdout: ["get   Print an instance-matched agent skill file.", "!NAME_OR_PATH"]
+      - $: orbit skills get --help
+        stdout:
+          - "Print a file from an agent skill served by the selected instance. The orbit skill is composed with local CLI guidance; other skills are printed as the server returns them."
+          - "Usage: orbit skills get <NAME> [PATH]"
 
   - name: skills reject unknown names and paths
     steps:
-      - run: [skills, get, unknown-name]
+      - $: orbit skills get unknown-name
         exit: nonzero
-        assert:
-          - { eq: "" }
-          - { stream: stderr, contains: 'could not fetch the "unknown-name" skill' }
-          - { stream: stderr, contains: no GitLab credential found }
-          - { stream: stderr, not_matches: "embedded local skill" }
-
-      - run: [skills, get, references/local/cli.md]
+        stdout: ""
+        stderr: ['could not fetch the "unknown-name" skill', no GitLab credential found, "!embedded local skill"]
+      - $: orbit skills get references/local/cli.md
         exit: nonzero
-        assert:
-          - { eq: "" }
-          - { stream: stderr, contains: 'invalid skill name "references/local/cli.md"' }
-          - { stream: stderr, not_matches: "path shorthand" }
-
-      - run: [skills, get, orbit, references/does-not-exist.md]
+        stdout: ""
+        stderr: ['invalid skill name "references/local/cli.md"', "!path shorthand"]
+      - $: orbit skills get orbit references/does-not-exist.md
         exit: nonzero
-        assert: &lists_files
-          - { eq: "" }
-          - { stream: stderr, contains: Available files }
-          - { stream: stderr, contains: SKILL.md }
-          - { stream: stderr, contains: "skills get <name> [path]" }
-
-      - { run: [skills, get, orbit, ../Cargo.toml], exit: nonzero, assert: *lists_files }
-      - { run: [skills, get, orbit, /etc/passwd], exit: nonzero, assert: *lists_files }
-      - { run: [skills, get, orbit, references/local/../../../secret], exit: nonzero, assert: *lists_files }
+        stdout: ""
+        stderr: &lists_files [Available files, SKILL.md, "skills get <name> [path]"]
+      - { $: orbit skills get orbit ../Cargo.toml, exit: nonzero, stdout: "", stderr: *lists_files }
+      - { $: orbit skills get orbit /etc/passwd, exit: nonzero, stdout: "", stderr: *lists_files }
+      - { $: orbit skills get orbit references/local/../../../secret, exit: nonzero, stdout: "", stderr: *lists_files }

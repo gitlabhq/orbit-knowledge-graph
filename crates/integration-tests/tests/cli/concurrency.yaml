@@ -1,76 +1,72 @@
 name: concurrent readers, writers, and locks on the local graph
 git: init
 
-fixtures: &test_repo
-  - path: src/main.py
-    content: "from utils import read_file\n\nclass Base:\n    def setup(self):\n        pass\n\ndef hello():\n    print('hello')\n\nclass App(Base):\n    def run(self):\n        hello()\n        read_file('x')\n"
+files: &test_repo
+  src/main.py: |
+    from utils import read_file
 
-  - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
+    class Base:
+        def setup(self):
+            pass
+
+    def hello():
+        print('hello')
+
+    class App(Base):
+        def run(self):
+            hello()
+            read_file('x')
+  src/utils.py: |
+    import os
+
+    def read_file(path):
+        return open(path).read()
 
 cases:
   - name: concurrent readers see the same rows
     steps:
-      - run: [workspace, index, $REPO]
-      - { spawn: r1, run: &files [workspace, sql, -F, json, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"] }
-      - { spawn: r2, run: *files }
-      - { spawn: r3, run: *files }
-      - { spawn: r4, run: *files }
-      - { spawn: r5, run: *files }
-      - { wait: r1, assert: [{ json: "", len: 2 }] }
-      - { wait: r2, assert: [{ same_as: r1 }] }
-      - { wait: r3, assert: [{ same_as: r1 }] }
-      - { wait: r4, assert: [{ same_as: r1 }] }
-      - { wait: r5, assert: [{ same_as: r1 }] }
+      - $: orbit workspace index $REPO
+      - { spawn: r, repeat: 5, $: &files "orbit workspace sql -F json 'SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50'" }
+      - { wait: r, rows: 2 }
+      - { wait: r, repeat: 4, same_as: r }
 
   - name: sequential reads are consistent
     steps:
-      - run: [workspace, index, $REPO]
-      - { id: first, run: *files, assert: [{ json: "", len: 2 }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
-      - { run: *files, assert: [{ same_as: first }] }
+      - $: orbit workspace index $REPO
+      - { id: first, $: *files, rows: 2 }
+      - { $: *files, same_as: first, repeat: 10 }
 
   - name: a reader during a writer sees the graph
     steps:
-      - run: [workspace, index, $REPO]
-      - { spawn: writer, run: [workspace, index, $REPO] }
-      - { run: *files, assert: [{ json: "", len: 2 }] }
+      - $: orbit workspace index $REPO
+      - { spawn: writer, $: orbit workspace index $REPO }
+      - { $: *files, rows: 2 }
       - wait: writer
 
   - name: concurrent writers both complete under the revision lock
     steps:
-      - run: [workspace, index, $REPO]
-      - { spawn: w1, run: [workspace, index, $REPO] }
-      - { spawn: w2, run: [workspace, index, $REPO] }
+      - $: orbit workspace index $REPO
+      - { spawn: w1, $: orbit workspace index $REPO }
+      - { spawn: w2, $: orbit workspace index $REPO }
       - wait: w1
       - wait: w2
-      - { run: *files, assert: [{ json: "", len: 2 }] }
+      - { $: *files, rows: 2 }
 
   - name: a busy graph is reported in one line
     steps:
-      - run: [workspace, index, $REPO]
-      - { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+      - $: orbit workspace index $REPO
+      - { id: manifest, $: orbit workspace sql -F json 'SELECT database_path FROM _orbit_manifest' }
       - { hold: writer, duckdb: "{{manifest:0.database_path}}" }
-      - run: [workspace, sql, --all, "SELECT 1"]
+      - $: orbit workspace sql --all 'SELECT 1'
         exit: nonzero
-        assert:
-          - { stream: stderr, matches: "\\A(?:[^\\n]*\\n){0}[^\\n]*\\n?\\z" }
-          - { stream: stderr, matches: "\\AThe local graph is busy:" }
-          - { stream: stderr, contains: "(PID $PID)" }
+        stderr: "The local graph is busy:[..](PID $PID)[..]\n"
 
   - name: fresh repositories index concurrently into separate databases
     steps:
-      - sh: cp -R "$REPO" "$TMP/two"
-      - { spawn: one, run: [workspace, index, $REPO] }
-      - { spawn: two, run: [workspace, index, $TMP/two] }
+      - $: cp -R "$REPO" "$TMP/two"
+      - { spawn: one, $: orbit workspace index $REPO }
+      - { spawn: two, $: orbit workspace index $TMP/two }
       - wait: one
       - wait: two
-      - run: [workspace, sql, -F, json, "SELECT DISTINCT database_path FROM _orbit_manifest WHERE status = 'indexed'"]
-        assert: [{ json: "", len: 2 }]
+      - $: orbit workspace sql -F json "SELECT DISTINCT database_path FROM _orbit_manifest WHERE status = 'indexed'"
+        rows: 2

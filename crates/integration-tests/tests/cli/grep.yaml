@@ -1,173 +1,176 @@
 name: orbit grep searches text and names the definitions around matches
 git: init
 
-fixtures:
-  - { path: src/lib.rs, content: &two_types "pub struct Database;\n\nimpl Database {\n    pub fn execute(&self) {}\n}\n\npub struct Cache;\n\nimpl Cache {\n    pub fn execute(&self) {}\n}\n\npub fn save(database: &Database) {\n    database.execute();\n}\n\npub fn warm(cache: &Cache) {\n    cache.execute();\n}\n\npub fn mixed(database: &Database, remote: &external::Remote) {\n    database.execute();\n    remote.execute();\n}\n" }
-
 cases:
   - name: the first grep on a new machine indexes the repository
-    fixtures: [{ path: greeter.py, content: "def greet_visitor(): pass\n" }]
+    files: { greeter.py: "def greet_visitor(): pass\n" }
     steps:
-      - run: [grep, greet_visitor]
-        cwd: $REPO
-        assert: [{ contains: greeter.py }]
+      - $: orbit grep greet_visitor
+        stdout: [greeter.py]
 
   - name: grep lists matching lines with their definitions and context reads them
-    fixtures:
-      - path: src/main.py
-        content: "from utils import read_file\n\nclass Base:\n    def setup(self):\n        pass\n\ndef hello():\n    print('hello')\n\nclass App(Base):\n    def run(self):\n        hello()\n        read_file('x')\n"
+    files:
+      src/main.py: |
+        from utils import read_file
 
-      - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
+        class Base:
+            def setup(self):
+                pass
 
+        def hello():
+            print('hello')
+
+        class App(Base):
+            def run(self):
+                hello()
+                read_file('x')
+      src/utils.py: |
+        import os
+
+        def read_file(path):
+            return open(path).read()
     steps:
-      - run: [workspace, index, $REPO]
-      - run: [grep, open, --repo, $REPO]
-        assert: [{ contains: "src/utils.py:4:    return open(path).read()  » read_file\n" }]
-
-      - run: [context, src.utils.read_file, --repo, $REPO]
-        assert: [{ matches: "\\Asrc\\.utils\\.read_file  \\[" }]
-
+      - $: orbit workspace index $REPO
+      - $: orbit grep open --repo $REPO
+        stdout: ["src/utils.py:4:    return open(path).read()  » read_file\n"]
+      - $: orbit context src.utils.read_file --repo $REPO
+        stdout: "src.utils.read_file  [[..]\n..."
       - id: file
-        run: [context, src/utils.py, --repo, $REPO]
-        assert:
-          - { matches: "\\Asrc/utils\\.py:1-4\n1\\|import os\n" }
-          - { matches: "» indexed callers of read_file: run \\(src/main\\.py:11\\)\n\\z" }
-
-      - run: [context, src/utils.py, src.utils.read_file, src.utils.read_file, --repo, $REPO]
-        assert:
-          - { contains: "{{file}}\n" }
-          - { matches: "(?s)(?:return open\\(path\\)\\.read\\(\\).*){2}" }
-          - { not_matches: "(?s)(?:return open\\(path\\)\\.read\\(\\).*){3}" }
-
-      - run: [grep, App|read_file|READ_FILE, --repo, $REPO]
-        assert: [{ stream: output, contains: "src/utils.py:3:def read_file(path):\n" }]
-
-      - run: [grep, App|missing_symbol, --repo, $REPO]
-        assert: [{ stream: output, contains: "orbit: no matches for missing_symbol\n" }]
-
-      - run: [context, src/utils.py:3-4, --repo, $REPO]
-        assert:
-          - { stream: output, contains: "3|def read_file(path):" }
-          - { stream: output, contains: "» indexed callers of read_file: run (src/main.py:11)" }
-
-      - run: [context, src/utils.py:4, --repo, $REPO]
-        assert: [{ stream: output, contains: "4|    return open(path).read()" }]
-
-      - run: [context, src, --repo, $REPO]
-        assert: [{ stream: output, contains: "Dir:  src  (2 files," }]
-
-      - run: [grep, open, src/main.py, --repo, $REPO]
+        $: orbit context src/utils.py --repo $REPO
+        stdout: "src/utils.py:1-4\n1|import os\n...\n» indexed callers of read_file: run (src/main.py:11)\n"
+      - $: orbit context src/utils.py src.utils.read_file src.utils.read_file --repo $REPO
+        stdout:
+          - "{{file}}\n"
+          - '/(?s)(?:return open\(path\)\.read\(\).*){2}/'
+          - '!/(?s)(?:return open\(path\)\.read\(\).*){3}/'
+      - $: orbit grep 'App|read_file|READ_FILE' --repo $REPO
+        output: ["src/utils.py:3:def read_file(path):\n"]
+      - $: orbit grep 'App|missing_symbol' --repo $REPO
+        output: ["orbit: no matches for missing_symbol\n"]
+      - $: orbit context src/utils.py:3-4 --repo $REPO
+        output: ["3|def read_file(path):", "» indexed callers of read_file: run (src/main.py:11)"]
+      - $: orbit context src/utils.py:4 --repo $REPO
+        output: ["4|    return open(path).read()"]
+      - $: orbit context src --repo $REPO
+        output: ["Dir:  src  (2 files,"]
+      - $: orbit grep open src/main.py --repo $REPO
         exit: nonzero
-        assert:
-          - { eq: "" }
-          - { stream: stderr, contains: "orbit: 0 matching lines in src/main.py; 1 in 1 files of src, most in src/utils.py\n" }
-
-      - run: [grep, read_file, lib/utils.py, --repo, $REPO]
-        assert: [{ stream: stderr, contains: "orbit: lib/utils.py not found; searched src/utils.py\n" }]
-
-      - run: [context, src.utils.read_file, src.utils.read, --repo, $REPO]
-        assert:
-          - { matches: "\\A» src\\.utils\\.read does not exist\n" }
-          - { contains: "src.utils.read_file  [Function]" }
-
-      - run: [context, src.utils.read_file, "' OR true --", --repo, $REPO]
-        assert:
-          - { matches: "\\A» ' OR true -- does not exist\n" }
-          - { contains: "src.utils.read_file  [Function]" }
-
-      - run: [context, src.utils.read_file, ../outside.py, --repo, $REPO]
-        assert:
-          - { matches: "\\A» \\.\\./outside\\.py does not exist\n" }
-          - { contains: "src.utils.read_file  [Function]" }
-
-      - run: [context, src.utils.read_file, src/utils.py:40, --repo, $REPO]
+        stdout: ""
+        stderr: ["orbit: 0 matching lines in src/main.py; 1 in 1 files of src, most in src/utils.py\n"]
+      - $: orbit grep read_file lib/utils.py --repo $REPO
+        stderr: ["orbit: lib/utils.py not found; searched src/utils.py\n"]
+      - $: orbit context src.utils.read_file src.utils.read --repo $REPO
+        stdout: ["/\\A» src\\.utils\\.read does not exist\n/", "src.utils.read_file  [Function]"]
+      - $: orbit context src.utils.read_file "' OR true --" --repo $REPO
+        stdout: ["/\\A» ' OR true -- does not exist\n/", "src.utils.read_file  [Function]"]
+      - $: orbit context src.utils.read_file ../outside.py --repo $REPO
+        stdout: ["/\\A» \\.\\./outside\\.py does not exist\n/", "src.utils.read_file  [Function]"]
+      - $: orbit context src.utils.read_file src/utils.py:40 --repo $REPO
         exit: nonzero
-        assert: [{ eq: "" }]
-
-      - run: [grep, "|", --repo, $REPO]
+        stdout: ""
+      - $: orbit grep '|' --repo $REPO
         exit: nonzero
-        assert: [{ stream: stderr, contains: no usable search terms }]
-
-      - run: [grep, "||", --repo, $REPO]
+        stderr: [no usable search terms]
+      - $: orbit grep '||' --repo $REPO
         exit: nonzero
-        assert: [{ stream: stderr, contains: no usable search terms }]
-
-      - run: [grep, " | ", --repo, $REPO]
+        stderr: [no usable search terms]
+      - $: orbit grep ' | ' --repo $REPO
         exit: nonzero
-        assert: [{ stream: stderr, contains: no usable search terms }]
+        stderr: [no usable search terms]
 
   - name: grep only suggests tracked files for a missing path
-    fixtures: [{ path: src/utils.py, content: "def read_file():\n    pass\n" }]
+    files: { src/utils.py: "def read_file():\n    pass\n" }
     steps:
-      - modify: [{ path: extra/utils.py, content: "def read_file():\n    pass\n" }]
-      - run: [grep, read_file, lib/utils.py, --repo, $REPO]
-        assert: [{ stream: stderr, contains: "orbit: lib/utils.py not found; searched src/utils.py\n" }]
+      - files: { extra/utils.py: "def read_file():\n    pass\n" }
+      - $: orbit grep read_file lib/utils.py --repo $REPO
+        stderr: ["orbit: lib/utils.py not found; searched src/utils.py\n"]
 
   - name: grep names the owner and marks test code
-    fixtures:
-      - { path: server.go, content: "package main\n\ntype Server struct{}\n\nfunc (s *Server) Start() {\n\tping()\n}\n" }
-      - path: src/lib.rs
-        content: "pub fn serve() {\n    ping();\n}\n\n#[cfg(feature = \"testkit\")]\npub fn fake() {\n    ping();\n}\n\n#[cfg(test)]\nmod tests {\n    fn helper() {\n        ping();\n    }\n}\n\npub struct Server;\n\nimpl Server {\n    pub fn start(&self) {\n        ping();\n    }\n}\n"
+    files:
+      server.go: "package main\n\ntype Server struct{}\n\nfunc (s *Server) Start() {\n\tping()\n}\n"
+      src/lib.rs: |
+        pub fn serve() {
+            ping();
+        }
 
+        #[cfg(feature = "testkit")]
+        pub fn fake() {
+            ping();
+        }
+
+        #[cfg(test)]
+        mod tests {
+            fn helper() {
+                ping();
+            }
+        }
+
+        pub struct Server;
+
+        impl Server {
+            pub fn start(&self) {
+                ping();
+            }
+        }
     steps:
-      - run: [grep, ping, --repo, $REPO]
-        assert:
-          - { contains: "src/lib.rs:2:    ping();  » serve\n" }
-          - { contains: "src/lib.rs:7:    ping();  » fake [test]\n" }
-          - { contains: "src/lib.rs:13:        ping();  » helper [test]\n" }
-          - { contains: "src/lib.rs:21:        ping();  » Server::start\n" }
-          - { contains: "server.go:6:\tping()  » Server::Start\n" }
+      - $: orbit grep ping --repo $REPO
+        stdout:
+          - "src/lib.rs:2:    ping();  » serve\n"
+          - "src/lib.rs:7:    ping();  » fake [test]\n"
+          - "src/lib.rs:13:        ping();  » helper [test]\n"
+          - "src/lib.rs:21:        ping();  » Server::start\n"
+          - "server.go:6:\tping()  » Server::Start\n"
 
   - name: grep names the type a searched call resolves to
+    files: &repo_files { src/lib.rs: "pub struct Database;\n\nimpl Database {\n    pub fn execute(&self) {}\n}\n\npub struct Cache;\n\nimpl Cache {\n    pub fn execute(&self) {}\n}\n\npub fn save(database: &Database) {\n    database.execute();\n}\n\npub fn warm(cache: &Cache) {\n    cache.execute();\n}\n\npub fn mixed(database: &Database, remote: &external::Remote) {\n    database.execute();\n    remote.execute();\n}\n" }
     steps:
-      - run: [grep, '\.execute\(', --repo, $REPO]
-        assert:
-          - { eq: "src/lib.rs:14:    database.execute();  » save → Database::execute\nsrc/lib.rs:18:    cache.execute();  » warm → Cache::execute\nsrc/lib.rs:22:    database.execute();  » mixed\nsrc/lib.rs:23:    remote.execute();  » mixed\n" }
-
-      - run: [grep, Database::execute, --repo, $REPO]
-        assert:
-          - { eq: "src/lib.rs:4:    pub fn execute(&self) {}  » Database::execute\nsrc/lib.rs:14:    database.execute();  » save → Database::execute\n" }
-
-      - run: [grep, fn execute, --repo, $REPO]
-        assert:
-          - { stream: stderr, contains: "the graph resolves 2 callers of Database::execute (src/lib.rs:4); calls it could not resolve are not listed: save (src/lib.rs:13), mixed (src/lib.rs:21)" }
+      - $: orbit grep '\.execute\(' --repo $REPO
+        stdout: "src/lib.rs:14:    database.execute();  » save → Database::execute\nsrc/lib.rs:18:    cache.execute();  » warm → Cache::execute\nsrc/lib.rs:22:    database.execute();  » mixed\nsrc/lib.rs:23:    remote.execute();  » mixed\n"
+      - $: orbit grep Database::execute --repo $REPO
+        stdout: "src/lib.rs:4:    pub fn execute(&self) {}  » Database::execute\nsrc/lib.rs:14:    database.execute();  » save → Database::execute\n"
+      - $: orbit grep 'fn execute' --repo $REPO
+        stderr:
+          - "the graph resolves 2 callers of Database::execute (src/lib.rs:4); calls it could not resolve are not listed: save (src/lib.rs:13), mixed (src/lib.rs:21)"
 
   - name: grep names each unresolved method once for several types
+    files: *repo_files
     steps:
-      - run: [grep, Database::execute|Cache::execute, --repo, $REPO]
-        assert: [{ stream: stderr, contains: "2 more calls to execute( have no resolved type" }]
+      - $: orbit grep 'Database::execute|Cache::execute' --repo $REPO
+        stderr: ["2 more calls to execute( have no resolved type"]
 
   - name: grep searches a file name as text, not as a type and method
-    fixtures:
-      - { path: README.md, content: "# Demo\n\nSee [guide](docs/guide.md).\n" }
-      - { path: src/lib.rs, content: "pub fn run() {\n    open(\"README.md\");\n}\n" }
+    files:
+      README.md: |
+        # Demo
+
+        See [guide](docs/guide.md).
+      src/lib.rs: |
+        pub fn run() {
+            open("README.md");
+        }
     steps:
-      - run: [grep, README.md, --repo, $REPO]
-        assert:
-          - { eq: "src/lib.rs:2:    open(\"README.md\");  » run\n" }
-          - { stream: stderr, not_matches: "have no resolved type" }
+      - $: orbit grep README.md --repo $REPO
+        stdout: "src/lib.rs:2:    open(\"README.md\");  » run\n"
+        stderr: ["!have no resolved type"]
 
   - name: grep inverts a type-qualified search like rg
+    files: *repo_files
     steps:
-      - run: [grep, -v, Database::execute, --repo, $REPO]
-        assert: [{ matches: "\\A(?:[^\\n]*\\n){23}[^\\n]*\\n?\\z" }]
+      - $: orbit grep -v Database::execute --repo $REPO
+        stdout: ['/\A(?:[^\n]*\n){23}[^\n]*\n?\z/']
 
   - name: grep refreshes files that only a type-qualified search finds
+    files: *repo_files
     steps:
-      - run: [grep, Database::execute, --repo, $REPO]
-      - modify:
-          - path: src/lib.rs
-            content: "use std::fmt;\n\npub struct Database;\n\nimpl Database {\n    pub fn execute(&self) {}\n}\n\npub struct Cache;\n\nimpl Cache {\n    pub fn execute(&self) {}\n}\n\npub fn save(database: &Database) {\n    database.execute();\n}\n\npub fn warm(cache: &Cache) {\n    cache.execute();\n}\n\npub fn mixed(database: &Database, remote: &external::Remote) {\n    database.execute();\n    remote.execute();\n}\n"
-
-      - run: [grep, Database::execute, --repo, $REPO]
-        assert:
-          - { eq: "src/lib.rs:6:    pub fn execute(&self) {}  » Database::execute\nsrc/lib.rs:16:    database.execute();  » save → Database::execute\n" }
+      - $: orbit grep Database::execute --repo $REPO
+      - files: { src/lib.rs: "use std::fmt;\n\npub struct Database;\n\nimpl Database {\n    pub fn execute(&self) {}\n}\n\npub struct Cache;\n\nimpl Cache {\n    pub fn execute(&self) {}\n}\n\npub fn save(database: &Database) {\n    database.execute();\n}\n\npub fn warm(cache: &Cache) {\n    cache.execute();\n}\n\npub fn mixed(database: &Database, remote: &external::Remote) {\n    database.execute();\n    remote.execute();\n}\n" }
+      - $: orbit grep Database::execute --repo $REPO
+        stdout: "src/lib.rs:6:    pub fn execute(&self) {}  » Database::execute\nsrc/lib.rs:16:    database.execute();  » save → Database::execute\n"
 
   - name: grep counts the types that searched calls resolve to
-    fixtures: []
     git: ~
     steps:
-      - sh: |
+      - $: |
           mkdir -p src
           awk 'BEGIN {
             printf "pub struct Database;\nimpl Database {\n    pub fn execute(&self) {}\n}\npub struct Cache;\nimpl Cache {\n    pub fn execute(&self) {}\n}\n"
@@ -175,50 +178,44 @@ cases:
             for (i = 0; i < 3; i++) printf "pub fn warm_%d(cache: &Cache) {\n    cache.execute();\n}\n", i
           }' >src/lib.rs
           git init -q && git add -A && git commit -qm initial
-        cwd: $REPO
-
-      - run: [grep, '\.execute\(', --repo, $REPO]
-        assert: [{ stream: stderr, contains: "11 of 11 matching lines call a resolved type: Database::execute (8), Cache::execute (3)" }]
+      - $: orbit grep '\.execute\(' --repo $REPO
+        stderr: ["11 of 11 matching lines call a resolved type: Database::execute (8), Cache::execute (3)"]
 
   - name: grep function context prints the function around each match
-    fixtures:
-      - { path: src/lib.rs, content: "pub fn first() {\n    let value = 1;\n    ping(value);\n}\n\npub fn second() {\n    let other = 2;\n}\n" }
+    files: { src/lib.rs: "pub fn first() {\n    let value = 1;\n    ping(value);\n}\n\npub fn second() {\n    let other = 2;\n}\n" }
     steps:
-      - run: [grep, -W, ping, --repo, $REPO]
-        assert:
-          - { eq: "src/lib.rs-1-pub fn first() {\nsrc/lib.rs-2-    let value = 1;\nsrc/lib.rs:3:    ping(value);  » first\nsrc/lib.rs-4-}\n" }
+      - $: orbit grep -W ping --repo $REPO
+        stdout: "src/lib.rs-1-pub fn first() {\nsrc/lib.rs-2-    let value = 1;\nsrc/lib.rs:3:    ping(value);  » first\nsrc/lib.rs-4-}\n"
 
   - name: grep chains like rg
-    fixtures:
-      - { path: src/a.rs, content: "fn serve() {\n    Ping::send();\n}\n" }
-      - { path: src/b.rs, content: "fn idle() {}\n" }
+    files:
+      src/a.rs: |
+        fn serve() {
+            Ping::send();
+        }
+      src/b.rs: "fn idle() {}\n"
     steps:
-      - { run: [grep, --files, src, --repo, $REPO], assert: [{ eq: "src/a.rs\nsrc/b.rs\n" }] }
-      - { run: [grep, -L, Ping, src, --repo, $REPO], assert: [{ eq: "src/b.rs\n" }] }
-      - { run: [grep, -l, --null, Ping, src, --repo, $REPO], assert: [{ eq: "src/a.rs\0" }] }
-      - { run: [grep, -o, "Ping::send", src, --repo, $REPO], assert: [{ eq: "src/a.rs:2:Ping::send\n" }] }
-      - { run: [grep, -c, ping, src, --repo, $REPO], assert: [{ eq: "src/a.rs:1\n" }] }
-      - { run: [grep, -e, "-> u8", src, --repo, $REPO], exit: nonzero, assert: [{ stream: stderr, not_matches: "unexpected argument" }] }
-      - run: [grep, ping, src, --repo, $REPO]
-        assert:
-          - { eq: "src/a.rs:2:    Ping::send();  » serve\n" }
-          - { stream: stderr, contains: "orbit: 0 exact matches" }
-
-      - modify: [{ path: $TMP/elsewhere/notes.txt, content: "alpha\nbeta\n" }]
-      - run: [grep, beta, $TMP/elsewhere/notes.txt, --repo, $REPO]
-        assert: [{ eq: "$TMP/elsewhere/notes.txt:2:beta\n" }]
-
-      - run: [grep, -n, beta]
-        cwd: $REPO
+      - { $: orbit grep --files src --repo $REPO, stdout: "src/a.rs\nsrc/b.rs\n" }
+      - { $: orbit grep -L Ping src --repo $REPO, stdout: "src/b.rs\n" }
+      - { $: orbit grep -l --null Ping src --repo $REPO, stdout: "src/a.rs\0" }
+      - { $: orbit grep -o Ping::send src --repo $REPO, stdout: "src/a.rs:2:Ping::send\n" }
+      - { $: orbit grep -c ping src --repo $REPO, stdout: "src/a.rs:1\n" }
+      - { $: orbit grep -e '-> u8' src --repo $REPO, exit: nonzero, stderr: ["!unexpected argument"] }
+      - $: orbit grep ping src --repo $REPO
+        stdout: "src/a.rs:2:    Ping::send();  » serve\n"
+        stderr: ["orbit: 0 exact matches"]
+      - files: { $TMP/elsewhere/notes.txt: "alpha\nbeta\n" }
+      - $: orbit grep beta $TMP/elsewhere/notes.txt --repo $REPO
+        stdout: "$TMP/elsewhere/notes.txt:2:beta\n"
+      - $: orbit grep -n beta
         stdin: "alpha\nbeta\n"
-        assert: [{ eq: "2:beta\n" }]
+        stdout: "2:beta\n"
 
   - name: context reads a file outside the repository
-    fixtures: [{ path: src/a.rs, content: "fn serve() {}\n" }]
+    files: { src/a.rs: "fn serve() {}\n" }
     steps:
-      - modify: [{ path: $TMP/elsewhere/notes.txt, content: "alpha\nbeta\n" }]
-      - run: [context, $TMP/elsewhere/notes.txt, --repo, $REPO]
-        assert: [{ eq: "$TMP/elsewhere/notes.txt:1-2\n1|alpha\n2|beta\n" }]
-
-      - run: [context, "$TMP/elsewhere/notes.txt:2-2", --repo, $REPO]
-        assert: [{ eq: "$TMP/elsewhere/notes.txt:2-2\n2|beta\n" }]
+      - files: { $TMP/elsewhere/notes.txt: "alpha\nbeta\n" }
+      - $: orbit context $TMP/elsewhere/notes.txt --repo $REPO
+        stdout: "$TMP/elsewhere/notes.txt:1-2\n1|alpha\n2|beta\n"
+      - $: orbit context $TMP/elsewhere/notes.txt:2-2 --repo $REPO
+        stdout: "$TMP/elsewhere/notes.txt:2-2\n2|beta\n"

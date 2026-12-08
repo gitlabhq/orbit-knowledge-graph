@@ -1,61 +1,52 @@
 name: background indexes, revision locks, and recovery
 git: init
-fixtures: [{ path: a.py, content: "def a(): pass\n" }]
+files: { a.py: "def a(): pass\n" }
 
 cases:
   - name: async waits for open readers so the next read sees the new graph
     steps:
-      - { run: [workspace, index], cwd: $REPO }
-      - &manifest { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+      - { $: orbit workspace index }
+      - &manifest { id: manifest, $: orbit workspace sql -F json 'SELECT database_path FROM _orbit_manifest' }
       - { hold: reader, lock: "{{manifest:0.database_path}}.lock", shared: true }
-      - modify: [{ path: b.py, content: "def b(): pass\n" }]
+      - files: { b.py: "def b(): pass\n" }
       - { release: reader, after: 1500ms }
-      - run: [workspace, index, --async]
-        cwd: $REPO
-        assert:
-          - { json: "status", eq: "indexing" }
-          - { took_at_least: 1s }
-
-      - run: &count [workspace, sql, -F, json, "SELECT count(*) AS n FROM gl_file"]
-        cwd: $REPO
-        assert: [{ json: "0.n", eq: 2 }]
+      - $: orbit workspace index --async
+        json: { status: indexing }
+        took_at_least: 1s
+      - $: &count orbit workspace sql -F json 'SELECT count(*) AS n FROM gl_file'
+        rows: [2]
 
   - name: async that cannot get its locks exits 75
     steps:
-      - { run: [workspace, index], cwd: $REPO }
+      - { $: orbit workspace index }
       - *manifest
       - { hold: reader, lock: "{{manifest:0.database_path}}.lock", shared: true }
-      - modify: [{ path: b.py, content: "def b(): pass\n" }]
-      - run: [workspace, index, --async]
-        cwd: $REPO
+      - files: { b.py: "def b(): pass\n" }
+      - $: orbit workspace index --async
         env: { ORBIT_WAIT_TIMEOUT_MS: "500" }
         exit: 75
-        assert: [{ stream: stderr, contains: still waiting for readers }]
+        stderr: [still waiting for readers]
 
   - name: a read waits on the revision lock, then times out with 75
     steps:
-      - { run: [workspace, index], cwd: $REPO }
+      - { $: orbit workspace index }
       - *manifest
       - { hold: writer, lock: "{{manifest:0.database_path}}.lock" }
-      - run: [workspace, sql, SELECT 1]
-        cwd: $REPO
+      - $: orbit workspace sql 'SELECT 1'
         env: { ORBIT_WAIT_TIMEOUT_MS: "300" }
         exit: 75
-        assert: [{ stream: stderr, contains: "(started" }]
-
+        stderr: ["(started"]
       - { release: writer, after: 2500ms }
-      - run: *count
-        cwd: $REPO
-        assert:
-          - { json: "0.n", eq: 1 }
-          - { stream: stderr, contains: waiting for the index of }
+      - $: *count
+        rows: [1]
+        stderr: [waiting for the index of]
 
   - name: a running index is visible to async, wait, and reads
-    fixtures: []
+    files: ~
     git: ~
     steps:
       - &big_repo
-        sh: |
+        $: |
           i=0
           while [ "$i" -lt 30 ]; do mkdir -p "pkg$i"; i=$((i + 1)); done
           awk -v files=1500 'BEGIN {
@@ -66,78 +57,63 @@ cases:
             }
           }'
           git init -q && git add -A && git commit -qm initial
-        cwd: $REPO
-
       - id: first
-        run: [workspace, index, --async]
-        cwd: $REPO
-        assert: [{ json: "status", eq: "indexing" }]
-
+        $: orbit workspace index --async
+        json: { status: indexing }
       - id: second
-        run: [workspace, index, --async]
-        cwd: $REPO
-        assert: [{ json: "status", eq: "queued" }]
-
-      - run: [workspace, index, --wait, --timeout, "0"]
-        cwd: $REPO
+        $: orbit workspace index --async
+        json: { status: queued }
+      - $: orbit workspace index --wait --timeout 0
         exit: 75
-        assert: [{ stream: stderr, contains: "(started" }]
-
-      - run: *count
-        cwd: $REPO
-        assert: [{ json: "0.n", ge: 1500 }]
-
-      - sh: "kill -9 {{second:pid}} {{first:pid}} || true"
+        stderr: ["(started"]
+      - $: *count
+        at_least: { 0.n: 1500 }
+      - $: "kill -9 {{second:pid}} {{first:pid}} || true"
 
   - name: a killed index is recovered by the next read in the workspace and in an explicit db
-    fixtures: []
+    files: ~
     git: ~
     steps:
       - *big_repo
-      - { id: started, run: [workspace, index, --async], cwd: $REPO }
+      - { id: started, $: orbit workspace index --async }
       - &indexing
-        run: [workspace, list, -F, json]
+        $: orbit workspace list -F json
         retry: 20s
-        assert: [{ json: "0.status", eq: "indexing" }]
-
-      - &kill { sh: "kill -9 {{started:pid}}" }
+        json: { 0.status: indexing }
+      - &kill { $: "kill -9 {{started:pid}}" }
       - *indexing
-      - run: *count
-        cwd: $REPO
-        assert: [{ json: "0.n", ge: 1500 }]
-
-      - { id: started, run: [workspace, index, --async, --db, $TMP/custom.duckdb], cwd: $REPO }
+      - $: *count
+        at_least: { 0.n: 1500 }
+      - { id: started, $: orbit workspace index --async --db $TMP/custom.duckdb }
       - *indexing
       - *kill
-      - run: [workspace, sql, -F, json, --db, $TMP/custom.duckdb, "SELECT count(*) AS n FROM gl_file"]
-        cwd: $REPO
-        assert: [{ json: "0.n", ge: 1500 }]
+      - $: orbit workspace sql -F json --db $TMP/custom.duckdb 'SELECT count(*) AS n FROM gl_file'
+        at_least: { 0.n: 1500 }
 
   - name: sql and schema index a never-indexed repository but leave a stale head to refresh
-    fixtures: []
+    files: ~
     git: ~
     steps:
-      - modify:
-          - { path: $TMP/first/a.py, content: "def a(): pass\n" }
-          - { path: $TMP/second/b.py, content: "def b(): pass\n" }
-          - { path: $TMP/second/c.py, content: "def c(): pass\n" }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $TMP/first }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $TMP/second }
-      - run: [workspace, schema]
+      - files:
+          $TMP/first/a.py: "def a(): pass\n"
+          $TMP/second/b.py: "def b(): pass\n"
+          $TMP/second/c.py: "def c(): pass\n"
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $TMP/first }
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $TMP/second }
+      - $: orbit workspace schema
         cwd: $TMP/first
-        assert: [{ contains: gl_definition }]
-
-      - { run: *count, cwd: $TMP/first, assert: [{ json: "0.n", eq: 1 }] }
-      - { run: *count, cwd: $TMP/second, assert: [{ json: "0.n", eq: 3 }] }
-      - modify: [{ path: $TMP/second/d.py, content: "def d(): pass\n" }]
-      - { sh: git add -A && git commit -qm more, cwd: $TMP/second }
-      - { run: *count, cwd: $TMP/second, assert: [{ json: "0.n", eq: 3 }] }
+        stdout: [gl_definition]
+      - { $: *count, cwd: $TMP/first, rows: [1] }
+      - { $: *count, cwd: $TMP/second, rows: [3] }
+      - files: { $TMP/second/d.py: "def d(): pass\n" }
+      - { $: git add -A && git commit -qm more, cwd: $TMP/second }
+      - { $: *count, cwd: $TMP/second, rows: [3] }
 
   - name: async index of a directory returns before the child finishes
-    fixtures: []
+    files: ~
     git: ~
     steps:
-      - sh: |
+      - $: |
           mkdir -p big small && cd big
           i=0
           while [ "$i" -lt 30 ]; do mkdir -p "pkg$i"; i=$((i + 1)); done
@@ -150,32 +126,24 @@ cases:
           }'
           git init -q && git add -A && git commit -qm initial
           cd ../small && printf 'def a(): pass\n' >a.py && git init -q && git add -A && git commit -qm initial
-        cwd: $REPO
-
       - id: started
-        run: [workspace, index, --async, .]
-        cwd: $REPO
-
-      - sh: "kill -0 {{started:pid}} && kill -9 {{started:pid}}"
+        $: orbit workspace index --async .
+      - $: "kill -0 {{started:pid}} && kill -9 {{started:pid}}"
 
   - name: a failed background index leaves its error in the log
-    fixtures: []
+    files: ~
     git: ~
     steps:
-      - modify:
-          - { path: $TMP/first/a.py, content: "def a(): pass\n" }
-          - { path: $TMP/second/b.py, content: "def b(): pass\n" }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $TMP/first }
-      - { sh: git init -q && git add -A && git commit -qm initial, cwd: $TMP/second }
-      - { run: [workspace, index, --db, $TMP/custom.duckdb], cwd: $TMP/first }
+      - files: { $TMP/first/a.py: "def a(): pass\n", $TMP/second/b.py: "def b(): pass\n" }
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $TMP/first }
+      - { $: git init -q && git add -A && git commit -qm initial, cwd: $TMP/second }
+      - { $: orbit workspace index --db $TMP/custom.duckdb, cwd: $TMP/first }
       - id: failed
-        sh: "! orbit workspace index --async --db $TMP/custom.duckdb 2>&1"
+        $: "! orbit workspace index --async --db $TMP/custom.duckdb 2>&1"
         cwd: $TMP/second
-
-      - { id: log, sh: ls var/*/detached-index.log, cwd: $DATA }
-      - sh: cat "{{log}}"
+      - { id: log, $: ls var/*/detached-index.log, cwd: $DATA }
+      - $: cat "{{log}}"
         cwd: $DATA
-        assert: [{ contains: belongs to another checkout revision }]
-
-      - sh: printf '%s' "$FAILED" | grep -F "{{log}}"
+        stdout: [belongs to another checkout revision]
+      - $: printf '%s' "$FAILED" | grep -F "{{log}}"
         env: { FAILED: "{{failed}}" }
