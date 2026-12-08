@@ -658,13 +658,10 @@ pub fn plan(
         }
     }
     for (i, sees) in sees_of.iter().enumerate() {
-        let mut v: Vec<u32> = sees
-            .iter()
-            .filter_map(|s| scope_names.iter().position(|n| n == s))
+        program_scopes[i].sees = (0..scope_names.len())
+            .filter(|&x| i * x == 0 || x == i || sees.contains(&scope_names[x]))
             .map(|x| x as u32)
             .collect();
-        v.push(i as u32);
-        program_scopes[i].sees = v;
     }
     Ok(Plan {
         program: Program {

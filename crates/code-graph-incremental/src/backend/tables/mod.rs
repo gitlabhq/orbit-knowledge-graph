@@ -541,17 +541,8 @@ impl Sink<'_> {
             .map(|t| BatchBuilder::new(&t.specs, 0))
             .collect::<Result<Vec<_>, _>>()?;
         let mut out = Vec::new();
-        let directory = |line: &Line<'_>| tables[shapes[line.shape].table].entity == "Directory";
-        let mut directories: Option<String> = None;
-        self.lines(output, |line| {
-            if directory(&line) {
-                if directories.as_deref().is_none_or(|d| line.tree < d) {
-                    directories = Some(line.tree.to_string());
-                }
-            }
-            Ok(())
-        })?;
         let mut ids = Ids::default();
+        let mut directories = FxHashSet::default();
         self.lines(output, |line| {
             let shape = &shapes[line.shape];
             let Some((seed, parts)) = &shape.id else {
@@ -563,7 +554,7 @@ impl Sink<'_> {
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
             let written = scope.writes(&tables[at].entity, line.tree)
-                && (!directory(&line) || Some(line.tree) == directories.as_deref());
+                && (tables[at].entity != "Directory" || directories.insert(id));
             ids.insert(
                 line.at.to_string(),
                 Node {
