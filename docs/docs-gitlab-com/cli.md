@@ -214,7 +214,8 @@ glab orbit workspace index .
 
 The CLI parses the files in the working tree, skips the files that `.gitignore` excludes,
 and writes definitions, imports, and cross-file references to the graph.
-The parser and [supported languages](schema.md#supported-languages) are the same as for GitLab Orbit.
+The local graph indexes the same [supported languages](schema.md#supported-languages) as GitLab Orbit,
+though some language limits differ from the server.
 
 - When you pass the path of a directory, the CLI indexes each repository in the directory.
 - Each indexed commit keeps its own graph. When you index the same commit again, the CLI reindexes only the files that changed since the last run.
