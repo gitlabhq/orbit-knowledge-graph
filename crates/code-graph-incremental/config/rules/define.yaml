@@ -115,7 +115,7 @@ define:
     '(__ssa_branch !(__ssa_arm))': '$ROOT or none'
     (__ssa_return): '$ROOT'
   'receiver_calls($ROOT)':
-    '(__member (__dispatch $O:(__object)))': 'read($O) | produced'
+    '(__member $O:(__object) (__dispatch $D:(__object)))': 'if($O | name | is_contract, read($D) | produced)'
   'class($ROOT)': 'is_class($ROOT) or class(parent($ROOT))'
   'type_node($ROOT)':
     _: 'if(instances($ROOT), none)'
