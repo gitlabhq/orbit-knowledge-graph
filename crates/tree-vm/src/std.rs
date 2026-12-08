@@ -135,8 +135,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                     args: std::iter::once(Expr::Lit(g))
                         .chain(args.iter().cloned())
                         .collect(),
-                    named: Vec::new(),
-                    free: Vec::new(),
+                    ..Default::default()
                 };
                 out.extend(cx.eval(&Expr::Call(call.into()), env));
             }

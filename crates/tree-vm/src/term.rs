@@ -18,7 +18,7 @@ pub enum Expr {
     Or(Vec<Expr>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Call {
     pub f: u32,
     pub args: Vec<Expr>,
