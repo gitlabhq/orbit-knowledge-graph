@@ -245,9 +245,9 @@ impl Runner {
                 .abandon_run(message, "ledger_write_failed", error)
                 .await;
         }
-        let released_lease = self.close_task(delivery, hold, &run.stored).await;
-
         let now = self.engine.backend.clock.now().await;
+        let released_lease = self.close_task(delivery, hold, &run.stored, now).await;
+
         let finished = TaskStep::Finished {
             released_lease,
             changed,
@@ -304,7 +304,7 @@ impl Runner {
                         .abandon_run(message, "ledger_write_failed", error)
                         .await;
                 }
-                self.close_task(delivery, hold, stored).await;
+                self.close_task(delivery, hold, stored, now).await;
             }
         }
 
@@ -372,9 +372,9 @@ impl Runner {
         delivery: &Delivery,
         hold: Option<&Hold>,
         stored: &Versioned<TaskProgress>,
+        now: SystemTime,
     ) -> bool {
         let message = &delivery.message;
-        let now = self.engine.backend.clock.now().await;
 
         if stored.value.is_some()
             && let Err(error) = self
