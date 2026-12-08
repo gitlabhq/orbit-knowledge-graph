@@ -63,7 +63,7 @@ define:
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return or none'
     '(__call (__callee $M:(__member)))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type or none'
     (__call): '$ROOT | reach(calls.site, 1) | returned or $ROOT | type or none'
-    '(__binding $R:(__rhs))': '$R | tail | producing or $ROOT | type or none'
+    '(__binding $R:(__rhs))': '$R | tail | producing or none'
     '(__binding $T:(__ssa_typed))': '$T | type or none'
     _: '$ROOT | type'
   'chained($ROOT, $M)': 'lub($ROOT, $ROOT | reach(type_flow.site, 1) | producing) | member(text($M), site_role($M)) or $ROOT | reach(type_flow.site, 1) | producing | member(text($M), site_role($M))'
