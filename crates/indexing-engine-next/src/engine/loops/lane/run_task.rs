@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::bail;
-use tokio::sync::OwnedSemaphorePermit;
+use tracing::Instrument;
 
 use super::Runner;
 use super::leases::Acquisition;
@@ -14,7 +14,7 @@ use crate::api::config::LaneConfig;
 use crate::api::lane::Lane;
 use crate::api::trigger::StreamEvent;
 use crate::api::worker::{
-    Access, Completion, EncodedOutcome, Exclusive, Shared, TaskContext, TaskError,
+    Access, Completion, EncodedOutcome, Exclusive, Permit, Shared, TaskContext, TaskError,
 };
 use crate::engine::submit::clear_if_still_pending;
 use crate::engine::{ErasedWorker, RegisteredWorker};
@@ -39,7 +39,7 @@ impl Runner {
         self: Arc<Self>,
         delivery: Delivery,
         lane: Arc<LaneConfig>,
-        slot: OwnedSemaphorePermit,
+        slot: Permit,
     ) {
         let worker = match self.accept_delivery(&delivery) {
             Ok(worker) => worker,
@@ -93,7 +93,7 @@ impl Runner {
         worker: &dyn ErasedWorker<Exclusive>,
         delivery: Delivery,
         lane: &LaneConfig,
-        slot: OwnedSemaphorePermit,
+        slot: Permit,
     ) {
         let message = &delivery.message;
         let in_flight = delivery.in_flight.as_ref();
@@ -113,10 +113,11 @@ impl Runner {
         let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
         let started_at = run.started_at;
         let clock = self.engine.backend.clock.as_ref();
+        let span = task_span(message, run.progress.attempts_used + 1);
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
-            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout) => attempt,
+            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
 
         self.settle(&delivery, Some(&hold), &run, attempt, lane)
@@ -128,7 +129,7 @@ impl Runner {
         worker: &dyn ErasedWorker<Shared>,
         delivery: Delivery,
         lane: &LaneConfig,
-        slot: OwnedSemaphorePermit,
+        slot: Permit,
     ) {
         let message = &delivery.message;
         let run = match self.start_task(&delivery).await {
@@ -138,10 +139,11 @@ impl Runner {
 
         let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
         let clock = self.engine.backend.clock.as_ref();
+        let span = task_span(message, run.progress.attempts_used + 1);
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
-            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout) => attempt,
+            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
 
         self.settle(&delivery, None, &run, attempt, lane).await;
@@ -240,6 +242,7 @@ impl Runner {
             Completion::NoChange => TaskResult::NoChange,
         };
         let changed = result == TaskResult::Done;
+        let rows: u64 = outcome.rows.values().sum();
         if let Err(error) = self.record_end(message, run, result, outcome.rows).await {
             return self
                 .abandon_run(message, "ledger_write_failed", error)
@@ -247,10 +250,13 @@ impl Runner {
         }
         let now = self.engine.backend.clock.now().await;
         let released_lease = self.close_task(delivery, hold, &run.stored, now).await;
+        let duration = now.duration_since(run.started_at).unwrap_or_default();
 
         let finished = TaskStep::Finished {
             released_lease,
             changed,
+            duration,
+            rows,
         };
         self.engine
             .observer
@@ -308,7 +314,12 @@ impl Runner {
             }
         }
 
-        let failed = TaskStep::Failed { failure, next };
+        let duration = now.duration_since(run.started_at).unwrap_or_default();
+        let failed = TaskStep::Failed {
+            failure,
+            next,
+            duration,
+        };
         self.engine
             .observer
             .observe(&EngineEvent::of_task(message, now, failed));
@@ -489,6 +500,19 @@ impl Runner {
             .observer
             .observe(&EngineEvent::of_task(message, at, failed));
     }
+}
+
+fn task_span(message: &TaskMessage, attempt: u16) -> tracing::Span {
+    let task_id = message.task.as_uuid().to_string();
+    let job_id = message.job.as_uuid().to_string();
+    orbit_log_fields::info_span!(
+        "engine.task",
+        safe(TASK) = message.worker.as_str(),
+        safe(LANE) = message.lane.as_str(),
+        safe(TASK_ID) = task_id.as_str(),
+        safe(JOB_ID) = job_id.as_str(),
+        safe(ATTEMPT) = attempt,
+    )
 }
 
 async fn run_attempt<A: Access>(

@@ -2,6 +2,7 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
 use anyhow::bail;
+use tracing::Instrument;
 
 use super::{Engine, ErasedPlanner};
 use crate::api::lane::Lane;
@@ -11,7 +12,7 @@ use crate::api::trigger::Fired;
 use crate::api::worker::{Worker, encode_input};
 use crate::api::{JobId, TaskId};
 use crate::ports::ledger::LedgerEntry;
-use crate::ports::observer::{EngineEvent, TaskStep};
+use crate::ports::observer::{EngineEvent, TaskStep, TriggerKind};
 use crate::ports::queue::{TaskMessage, WorkerKey};
 use crate::ports::store::{DeleteOutcome, VersionedStore, WriteOutcome};
 
@@ -20,6 +21,11 @@ pub struct SubmitTask<'a, W: Worker> {
     tenant: Tenant,
     input: W::Input,
     lane: Lane,
+}
+
+pub(crate) struct PlanReport {
+    pub(crate) next_page: Option<String>,
+    pub(crate) tasks: usize,
 }
 
 enum PendingTask {
@@ -39,15 +45,30 @@ impl Engine {
 
     pub(crate) async fn fire_planner(
         &self,
+        planner_name: &'static str,
         planner: &dyn ErasedPlanner,
         fired: Fired,
-    ) -> Result<Option<String>, PlanError> {
-        let plan = planner.plan(fired).await?;
-        for task in plan.tasks {
-            self.submit_task(JobId::open(), task.tenant, task.input, task.lane)
-                .await?;
+        kind: TriggerKind,
+    ) -> Result<PlanReport, PlanError> {
+        let span = orbit_log_fields::info_span!(
+            "engine.plan",
+            safe(TASK) = planner_name,
+            safe(TRIGGER) = kind.as_str(),
+        );
+        async move {
+            let plan = planner.plan(fired).await?;
+            let tasks = plan.tasks.len();
+            for task in plan.tasks {
+                self.submit_task(JobId::open(), task.tenant, task.input, task.lane)
+                    .await?;
+            }
+            Ok(PlanReport {
+                next_page: plan.next_page,
+                tasks,
+            })
         }
-        Ok(plan.next_page)
+        .instrument(span)
+        .await
     }
 
     pub(super) async fn submit_task(

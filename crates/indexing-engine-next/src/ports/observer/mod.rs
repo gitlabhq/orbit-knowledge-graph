@@ -1,15 +1,17 @@
 mod log;
+mod metrics;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 pub use crate::api::Failure;
 pub use crate::protocol::retry::NextStep;
+pub use metrics::MetricsObserver;
 
 use super::queue::TaskMessage;
-use crate::api::TaskId;
 use crate::api::lane::{Lane, LaneId};
 use crate::api::payload::{Key, Tenant};
+use crate::api::{JobId, TaskId};
 use crate::protocol::lease::Hold;
 
 pub(crate) use log::LogObserver;
@@ -18,6 +20,8 @@ pub(crate) use log::LogObserver;
 pub enum EngineEvent {
     Task(TaskEvent),
     Lane(LaneEvent),
+    Slot(SlotEvent),
+    Pool(PoolEvent),
     Trigger(TriggerEvent),
     Reconcile(ReconcileEvent),
 }
@@ -31,6 +35,7 @@ pub struct TaskEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskIdentity {
+    pub job: JobId,
     pub id: TaskId,
     pub tenant: Tenant,
     pub worker: String,
@@ -60,10 +65,13 @@ pub enum TaskStep {
     Finished {
         released_lease: bool,
         changed: bool,
+        duration: Duration,
+        rows: u64,
     },
     Failed {
         failure: Failure,
         next: NextStep,
+        duration: Duration,
     },
     Abandoned(Failure),
     PortCallFailed(Failure),
@@ -82,6 +90,51 @@ pub enum LaneStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotEvent {
+    pub lane: LaneId,
+    pub step: SlotStep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotStep {
+    Acquired,
+    Released,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolEvent {
+    pub pool: String,
+    pub step: PoolStep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolStep {
+    Acquired { waited: Duration },
+    Released,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerKind {
+    Timer,
+    Stream,
+    Done,
+    Manual,
+    Sweep,
+}
+
+impl TriggerKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Timer => "timer",
+            Self::Stream => "stream",
+            Self::Done => "done",
+            Self::Manual => "manual",
+            Self::Sweep => "sweep",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerEvent {
     pub at: SystemTime,
     pub planner: &'static str,
@@ -90,8 +143,15 @@ pub struct TriggerEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TriggerStep {
+    Planned {
+        kind: TriggerKind,
+        duration: Duration,
+        tasks: usize,
+        events: usize,
+    },
     PullFailed(Failure),
     PlanFailed {
+        kind: TriggerKind,
         failure: Failure,
         retry_after: Duration,
     },
@@ -112,6 +172,7 @@ pub struct ReconcileEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReconcileStep {
+    Completed { duration: Duration },
     Failed(Failure),
     TimedOut { limit: Duration },
     ClaimFailed(Failure),
@@ -128,6 +189,7 @@ impl EngineEvent {
         Self::Task(TaskEvent {
             at,
             task: TaskIdentity {
+                job: message.job,
                 id: message.task,
                 tenant: message.tenant.clone(),
                 worker: message.worker.clone(),

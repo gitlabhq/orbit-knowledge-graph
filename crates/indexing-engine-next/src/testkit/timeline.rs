@@ -33,9 +33,11 @@ impl Timeline {
 
     fn add_trigger_line(&self, event: &TriggerEvent) {
         let text = match &event.step {
+            TriggerStep::Planned { .. } => return,
             TriggerStep::PlanFailed {
                 failure,
                 retry_after,
+                ..
             } => format!(
                 "plan failed, retry in {}: {}",
                 format_duration(*retry_after),
@@ -61,6 +63,7 @@ impl Timeline {
 impl Timeline {
     fn add_reconcile_line(&self, event: &ReconcileEvent) {
         let text = match &event.step {
+            ReconcileStep::Completed { .. } => return,
             ReconcileStep::Failed(failure) => format!("reconcile failed: {}", failure.message),
             ReconcileStep::TimedOut { limit } => {
                 format!("reconcile timed out after {}", format_duration(*limit))
@@ -82,7 +85,7 @@ impl Observer for Timeline {
             EngineEvent::Task(event) => event,
             EngineEvent::Trigger(event) => return self.add_trigger_line(event),
             EngineEvent::Reconcile(event) => return self.add_reconcile_line(event),
-            EngineEvent::Lane(_) => return,
+            EngineEvent::Lane(_) | EngineEvent::Slot(_) | EngineEvent::Pool(_) => return,
         };
 
         let mut state = self.state.lock();
@@ -121,7 +124,7 @@ fn describe_step(step: &TaskStep) -> Option<String> {
         TaskStep::Started { attempt, .. } => Some(format!("started attempt {attempt}")),
         TaskStep::Finished { changed: true, .. } => Some("done".to_owned()),
         TaskStep::Finished { changed: false, .. } => Some("no change".to_owned()),
-        TaskStep::Failed { failure, next } => Some(format!(
+        TaskStep::Failed { failure, next, .. } => Some(format!(
             "{}, {}",
             failure.kind.replace('_', " "),
             next.describe()

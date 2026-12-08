@@ -13,10 +13,12 @@ use tokio::task::{JoinError, JoinSet};
 use crate::api::Failure;
 use crate::api::config::LaneConfig;
 use crate::api::lane::LaneId;
-use crate::api::worker::PoolAccess;
+use crate::api::worker::{Permit, PoolAccess};
 use crate::engine::Engine;
 use crate::engine::schedule::wait_for_stop;
-use crate::ports::observer::{EngineEvent, LaneEvent, LaneStep, TaskStep};
+use crate::ports::observer::{
+    EngineEvent, LaneEvent, LaneStep, Observer, SlotEvent, SlotStep, TaskStep,
+};
 use crate::ports::queue::TaskMessage;
 
 use leases::Leases;
@@ -36,6 +38,7 @@ pub(super) async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
         engine.registry.list_registered_pools().clone(),
         engine.config.pools.clone(),
         Arc::clone(&engine.backend.clock),
+        Arc::clone(&engine.observer),
     );
     let leases = Leases::new(
         &engine.backend,
@@ -71,6 +74,12 @@ async fn serve_lane(
     mut stop: watch::Receiver<bool>,
 ) {
     let slot_count = usize::try_from(config.slots.get()).unwrap_or(Semaphore::MAX_PERMITS);
+    orbit_log_fields::info!(
+        safe(TASK) = lane.worker(),
+        safe(LANE) = lane.lane().as_str(),
+        safe(CONCURRENCY) = slot_count,
+        "a lane loop started"
+    );
     let slots = Arc::new(Semaphore::new(slot_count));
     let mut runs = JoinSet::new();
 
@@ -130,14 +139,44 @@ async fn serve_lane(
         for (delivery, slot) in deliveries.into_iter().zip(free) {
             let delivered = EngineEvent::of_task(&delivery.message, now, TaskStep::Delivered);
             runner.engine.observer.observe(&delivered);
+            let slot = track_lane_slot(slot, &lane, &runner.engine.observer);
             let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
             runs.spawn(run);
         }
     }
 
+    if !runs.is_empty() {
+        orbit_log_fields::info!(
+            safe(TASK) = lane.worker(),
+            safe(LANE) = lane.lane().as_str(),
+            safe(COUNT) = runs.len(),
+            "a lane loop is draining in-flight tasks"
+        );
+    }
     while let Some(joined) = runs.join_next().await {
         resume_if_panicked(joined);
     }
+}
+
+fn track_lane_slot(
+    slot: OwnedSemaphorePermit,
+    lane: &LaneId,
+    observer: &Arc<dyn Observer>,
+) -> Permit {
+    let acquired = SlotEvent {
+        lane: lane.clone(),
+        step: SlotStep::Acquired,
+    };
+    observer.observe(&EngineEvent::Slot(acquired));
+    let lane = lane.clone();
+    let observer = Arc::clone(observer);
+    Permit::with_release(slot, move || {
+        let released = SlotEvent {
+            lane,
+            step: SlotStep::Released,
+        };
+        observer.observe(&EngineEvent::Slot(released));
+    })
 }
 
 fn take_free_slots(slots: &Arc<Semaphore>) -> Vec<OwnedSemaphorePermit> {

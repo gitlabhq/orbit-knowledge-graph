@@ -231,6 +231,285 @@
       "domain": "server.content"
     },
     {
+      "otel_name": "gkg.engine.lane.pull.errors",
+      "prom_name": "gkg_engine_lane_pull_errors_total",
+      "description": "Failed queue pulls on a lane, labelled by worker, lane, and error kind.",
+      "kind": "counter",
+      "labels": [
+        "worker",
+        "lane",
+        "error_kind"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.pool.permits.active",
+      "prom_name": "gkg_engine_pool_permits_active",
+      "description": "Pool permits currently held by tasks, labelled by pool.",
+      "kind": "up_down_counter",
+      "labels": [
+        "pool"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.pool.wait.duration",
+      "prom_name": "gkg_engine_pool_wait_duration_seconds",
+      "description": "Time spent waiting to acquire a pool permit.",
+      "kind": "histogram_f64",
+      "unit": "s",
+      "labels": [
+        "pool"
+      ],
+      "buckets": [
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.reconcile.duration",
+      "prom_name": "gkg_engine_reconcile_duration_seconds",
+      "description": "Duration of a reconciler tick, labelled by reconciler.",
+      "kind": "histogram_f64",
+      "unit": "s",
+      "labels": [
+        "reconciler"
+      ],
+      "buckets": [
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.reconcile.runs",
+      "prom_name": "gkg_engine_reconcile_runs_total",
+      "description": "Reconciler ticks, labelled by reconciler and outcome.",
+      "kind": "counter",
+      "labels": [
+        "reconciler",
+        "outcome"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.slots.active",
+      "prom_name": "gkg_engine_slots_active",
+      "description": "Lane slots currently held by running tasks, labelled by worker and lane.",
+      "kind": "up_down_counter",
+      "labels": [
+        "worker",
+        "lane"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.task.duration",
+      "prom_name": "gkg_engine_task_duration_seconds",
+      "description": "Execution duration of a task attempt in the indexing engine.",
+      "kind": "histogram_f64",
+      "unit": "s",
+      "labels": [
+        "worker",
+        "lane",
+        "outcome"
+      ],
+      "buckets": [
+        0.1,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0,
+        120.0,
+        300.0,
+        600.0
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.task.errors",
+      "prom_name": "gkg_engine_task_errors_total",
+      "description": "Non-attempt task errors and lease losses, labelled by worker, lane, step, and error kind.",
+      "kind": "counter",
+      "labels": [
+        "worker",
+        "lane",
+        "step",
+        "error_kind"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.task.failures",
+      "prom_name": "gkg_engine_task_failures_total",
+      "description": "Failed task attempts, labelled by worker, lane, error kind, and retry next step.",
+      "kind": "counter",
+      "labels": [
+        "worker",
+        "lane",
+        "error_kind",
+        "next_step"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.task.rows",
+      "prom_name": "gkg_engine_task_rows_total",
+      "description": "Total rows reported by finished tasks in the indexing engine.",
+      "kind": "counter",
+      "labels": [
+        "worker",
+        "lane"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.task.wait.duration",
+      "prom_name": "gkg_engine_task_wait_duration_seconds",
+      "description": "Time a task waited from submit until execution started.",
+      "kind": "histogram_f64",
+      "unit": "s",
+      "labels": [
+        "worker",
+        "lane"
+      ],
+      "buckets": [
+        0.1,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0,
+        120.0,
+        300.0,
+        600.0
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.tasks.finished",
+      "prom_name": "gkg_engine_tasks_finished_total",
+      "description": "Tasks finished by the indexing engine, labelled by worker, lane, and outcome (done|no_change).",
+      "kind": "counter",
+      "labels": [
+        "worker",
+        "lane",
+        "outcome"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.tasks.submitted",
+      "prom_name": "gkg_engine_tasks_submitted_total",
+      "description": "Tasks submitted to the indexing engine, labelled by worker, lane, and dedupe outcome.",
+      "kind": "counter",
+      "labels": [
+        "worker",
+        "lane",
+        "outcome"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.trigger.duration",
+      "prom_name": "gkg_engine_trigger_duration_seconds",
+      "description": "Duration of a planner run, labelled by planner and trigger kind.",
+      "kind": "histogram_f64",
+      "unit": "s",
+      "labels": [
+        "planner",
+        "trigger"
+      ],
+      "buckets": [
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.trigger.events.dropped",
+      "prom_name": "gkg_engine_trigger_events_dropped_total",
+      "description": "Trigger events dropped after exhausting retry attempts, labelled by planner.",
+      "kind": "counter",
+      "labels": [
+        "planner"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.trigger.runs",
+      "prom_name": "gkg_engine_trigger_runs_total",
+      "description": "Planner trigger runs, labelled by planner, trigger kind, and outcome.",
+      "kind": "counter",
+      "labels": [
+        "planner",
+        "trigger",
+        "outcome"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.engine.trigger.tasks.submitted",
+      "prom_name": "gkg_engine_trigger_tasks_submitted_total",
+      "description": "Tasks submitted by a planner run, labelled by planner and trigger kind.",
+      "kind": "counter",
+      "labels": [
+        "planner",
+        "trigger"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
       "otel_name": "gkg.etl.destination.rows.written",
       "prom_name": "gkg_etl_destination_rows_written_total",
       "description": "Total rows written to ClickHouse per table.",

@@ -13,7 +13,7 @@ use crate::api::trigger::{EventBatch, Fired, StreamEvent, Trigger, done_subject}
 use crate::engine::schedule::{Schedule, Tick, wait_for_stop};
 use crate::engine::{Engine, ErasedPlanner, Registry};
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy};
-use crate::ports::observer::{EngineEvent, TriggerEvent, TriggerStep};
+use crate::ports::observer::{EngineEvent, TriggerEvent, TriggerKind, TriggerStep};
 use crate::ports::queue::InFlight;
 use crate::ports::store::TimerKey;
 use crate::protocol::retry::RETRY_BACKOFF;
@@ -24,6 +24,7 @@ const DONE_BATCH: usize = 100;
 pub(crate) struct EventSource {
     planner_name: &'static str,
     planner: Arc<dyn ErasedPlanner>,
+    kind: TriggerKind,
     pub(crate) consumer: EventConsumer,
     batch: usize,
     linger: Duration,
@@ -41,12 +42,14 @@ pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
     let mut sources = Vec::new();
     for entry in registry.list_planners() {
         for trigger in &entry.triggers {
-            let Some((consumer, batch, linger)) = build_event_consumer(trigger, entry.name) else {
+            let Some((kind, consumer, batch, linger)) = build_event_consumer(trigger, entry.name)
+            else {
                 continue;
             };
             sources.push(EventSource {
                 planner_name: entry.name,
                 planner: Arc::clone(&entry.planner),
+                kind,
                 consumer,
                 batch,
                 linger,
@@ -72,13 +75,14 @@ pub(super) async fn serve_triggers(engine: &Engine, stop: watch::Receiver<bool>)
 fn build_event_consumer(
     trigger: &Trigger,
     planner_name: &str,
-) -> Option<(EventConsumer, usize, Duration)> {
+) -> Option<(TriggerKind, EventConsumer, usize, Duration)> {
     match trigger {
         Trigger::Stream {
             subjects,
             batch,
             linger,
         } => Some((
+            TriggerKind::Stream,
             EventConsumer {
                 name: format!("{planner_name}.stream.{}", subjects.join("-")),
                 subjects: subjects.iter().map(ToString::to_string).collect(),
@@ -89,6 +93,7 @@ fn build_event_consumer(
             *linger,
         )),
         Trigger::Done(done) => Some((
+            TriggerKind::Done,
             EventConsumer {
                 name: format!("{planner_name}.done.{}", done.worker()),
                 subjects: vec![done_subject(done.worker())],
@@ -273,16 +278,30 @@ async fn serve_timer(engine: &Engine, source: &TimerSource, mut stop: watch::Rec
 }
 
 async fn fire_timer(engine: &Engine, source: &TimerSource) {
+    let started = engine.backend.clock.now().await;
     let fired = engine
-        .fire_planner(source.planner.as_ref(), Fired::Timer(source.timer))
+        .fire_planner(
+            source.planner_name,
+            source.planner.as_ref(),
+            Fired::Timer(source.timer),
+            TriggerKind::Timer,
+        )
         .await;
-    if let Err(error) = fired {
-        let failed = TriggerStep::PlanFailed {
+    let now = engine.backend.clock.now().await;
+    let step = match fired {
+        Ok(report) => TriggerStep::Planned {
+            kind: TriggerKind::Timer,
+            duration: now.duration_since(started).unwrap_or_default(),
+            tasks: report.tasks,
+            events: 0,
+        },
+        Err(error) => TriggerStep::PlanFailed {
+            kind: TriggerKind::Timer,
             failure: Failure::new("plan_failed", error),
             retry_after: source.every,
-        };
-        observe_trigger(engine, source.planner_name, failed).await;
-    }
+        },
+    };
+    observe_trigger(engine, source.planner_name, step).await;
 }
 
 struct PendingDelivery {
@@ -302,6 +321,8 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
         })
         .unzip();
 
+    let started = engine.backend.clock.now().await;
+    let event_count = events.len();
     let planned = tokio::select! {
         biased;
         never = keep_in_flight(engine, source.planner_name, &pending) => match never {},
@@ -309,8 +330,20 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
     };
 
     let settled = match planned {
-        Ok(()) => ack_all(&pending).await,
-        Err(error) => settle_failed_plan(engine, source.planner_name, &pending, error).await,
+        Ok(tasks) => {
+            let now = engine.backend.clock.now().await;
+            let step = TriggerStep::Planned {
+                kind: source.kind,
+                duration: now.duration_since(started).unwrap_or_default(),
+                tasks,
+                events: event_count,
+            };
+            observe_trigger(engine, source.planner_name, step).await;
+            ack_all(&pending).await
+        }
+        Err(error) => {
+            settle_failed_plan(engine, source.planner_name, source.kind, &pending, error).await
+        }
     };
     if let Err(error) = settled {
         let failed = TriggerStep::SettleFailed(Failure::new("settle_failed", error));
@@ -321,6 +354,7 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
 async fn settle_failed_plan(
     engine: &Engine,
     planner: &'static str,
+    kind: TriggerKind,
     pending: &[PendingDelivery],
     error: PlanError,
 ) -> anyhow::Result<()> {
@@ -334,6 +368,7 @@ async fn settle_failed_plan(
 
     if let Some(retry_after) = shortest_retry {
         let failed = TriggerStep::PlanFailed {
+            kind,
             failure: failure.clone(),
             retry_after,
         };
@@ -368,12 +403,21 @@ async fn plan_by_source_lane(
     engine: &Engine,
     source: &EventSource,
     events: Vec<StreamEvent>,
-) -> Result<(), PlanError> {
+) -> Result<usize, PlanError> {
+    let mut tasks = 0;
     for (lane, events) in group_by_source_lane(events) {
         let fired = Fired::Events(EventBatch::from_lane(events, lane));
-        engine.fire_planner(source.planner.as_ref(), fired).await?;
+        let report = engine
+            .fire_planner(
+                source.planner_name,
+                source.planner.as_ref(),
+                fired,
+                source.kind,
+            )
+            .await?;
+        tasks += report.tasks;
     }
-    Ok(())
+    Ok(tasks)
 }
 
 async fn keep_in_flight(

@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use super::{
-    EngineEvent, LaneEvent, LaneStep, Observer, ReconcileEvent, ReconcileStep, TaskEvent, TaskStep,
-    TriggerEvent, TriggerStep,
+    EngineEvent, Failure, LaneEvent, LaneStep, NextStep, Observer, PoolEvent, PoolStep,
+    ReconcileEvent, ReconcileStep, TaskEvent, TaskStep, TriggerEvent, TriggerStep,
 };
 
 pub(crate) struct LogObserver;
@@ -10,6 +12,8 @@ impl Observer for LogObserver {
         match event {
             EngineEvent::Task(event) => log_task_event(event),
             EngineEvent::Lane(event) => log_lane_event(event),
+            EngineEvent::Slot(_) => {}
+            EngineEvent::Pool(event) => log_pool_event(event),
             EngineEvent::Trigger(event) => log_trigger_event(event),
             EngineEvent::Reconcile(event) => log_reconcile_event(event),
         }
@@ -18,29 +22,132 @@ impl Observer for LogObserver {
 
 fn log_task_event(event: &TaskEvent) {
     let task_id = event.task.id.as_uuid().to_string();
+    let job_id = event.task.job.as_uuid().to_string();
     let worker = event.task.worker.as_str();
+    let lane = event.task.lane.as_str();
     let step = event.step.name();
-    match (&event.step, event.step.failure()) {
-        (_, Some(failure)) => orbit_log_fields::warn!(
+    match &event.step {
+        TaskStep::Failed {
+            failure,
+            next,
+            duration,
+        } => log_task_failure(&task_id, &job_id, worker, lane, failure, next, *duration),
+        TaskStep::RenewalFailed(failure)
+        | TaskStep::Abandoned(failure)
+        | TaskStep::PortCallFailed(failure) => orbit_log_fields::warn!(
             safe(TASK_ID) = task_id.as_str(),
+            safe(JOB_ID) = job_id.as_str(),
             safe(TASK) = worker,
+            safe(LANE) = lane,
             safe(PHASE) = step,
             safe(ERROR_TYPE) = failure.kind,
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "a task step of the engine failed"
         ),
-        (TaskStep::Started { waited, .. }, None) => orbit_log_fields::debug!(
+        TaskStep::RenewalLost => orbit_log_fields::warn!(
             safe(TASK_ID) = task_id.as_str(),
+            safe(JOB_ID) = job_id.as_str(),
             safe(TASK) = worker,
+            safe(LANE) = lane,
             safe(PHASE) = step,
-            safe(DURATION_S) = waited.as_secs_f64(),
+            "a task lost its lease while running"
+        ),
+        TaskStep::Started {
+            waited, attempt, ..
+        } => orbit_log_fields::debug!(
+            safe(TASK_ID) = task_id.as_str(),
+            safe(JOB_ID) = job_id.as_str(),
+            safe(TASK) = worker,
+            safe(LANE) = lane,
+            safe(PHASE) = step,
+            safe(ATTEMPT) = *attempt,
+            safe(WAIT_DURATION_S) = waited.as_secs_f64(),
             "a task started after it waited since its submit"
         ),
-        (_, None) => orbit_log_fields::debug!(
+        TaskStep::Finished {
+            changed,
+            duration,
+            rows,
+            ..
+        } => {
+            let outcome = if *changed { "done" } else { "no_change" };
+            orbit_log_fields::debug!(
+                safe(TASK_ID) = task_id.as_str(),
+                safe(JOB_ID) = job_id.as_str(),
+                safe(TASK) = worker,
+                safe(LANE) = lane,
+                safe(PHASE) = step,
+                safe(OUTCOME) = outcome,
+                safe(DURATION_S) = duration.as_secs_f64(),
+                safe(ROW_COUNT) = *rows,
+                "a task of the engine completed"
+            );
+        }
+        TaskStep::Submitted { .. }
+        | TaskStep::Published
+        | TaskStep::Delivered
+        | TaskStep::LeaseAcquired(_)
+        | TaskStep::GivenBack { .. }
+        | TaskStep::Renewed(_) => orbit_log_fields::debug!(
             safe(TASK_ID) = task_id.as_str(),
+            safe(JOB_ID) = job_id.as_str(),
             safe(TASK) = worker,
+            safe(LANE) = lane,
             safe(PHASE) = step,
             "a task took a step in the engine"
+        ),
+    }
+}
+
+fn log_task_failure(
+    task_id: &str,
+    job_id: &str,
+    worker: &str,
+    lane: &str,
+    failure: &Failure,
+    next: &NextStep,
+    duration: Duration,
+) {
+    match next {
+        NextStep::Retry { after }
+        | NextStep::Redeliver { after }
+        | NextStep::PauseLane { after } => orbit_log_fields::warn!(
+            safe(TASK_ID) = task_id,
+            safe(JOB_ID) = job_id,
+            safe(TASK) = worker,
+            safe(LANE) = lane,
+            safe(PHASE) = "failed",
+            safe(NEXT_STEP) = next.kind(),
+            safe(DURATION_S) = duration.as_secs_f64(),
+            safe(RETRY_DELAY_S) = after.as_secs_f64(),
+            safe(ERROR_TYPE) = failure.kind,
+            expanded(ERROR_MESSAGE) = failure.message.as_str(),
+            "a task attempt failed"
+        ),
+        NextStep::MoveLane { to } => orbit_log_fields::warn!(
+            safe(TASK_ID) = task_id,
+            safe(JOB_ID) = job_id,
+            safe(TASK) = worker,
+            safe(LANE) = lane,
+            safe(TARGET_LANE) = to.as_str(),
+            safe(PHASE) = "failed",
+            safe(NEXT_STEP) = next.kind(),
+            safe(DURATION_S) = duration.as_secs_f64(),
+            safe(ERROR_TYPE) = failure.kind,
+            expanded(ERROR_MESSAGE) = failure.message.as_str(),
+            "a task attempt failed and moved to another lane"
+        ),
+        NextStep::DeadLetter { .. } => orbit_log_fields::warn!(
+            safe(TASK_ID) = task_id,
+            safe(JOB_ID) = job_id,
+            safe(TASK) = worker,
+            safe(LANE) = lane,
+            safe(PHASE) = "failed",
+            safe(NEXT_STEP) = next.kind(),
+            safe(DURATION_S) = duration.as_secs_f64(),
+            safe(ERROR_TYPE) = failure.kind,
+            expanded(ERROR_MESSAGE) = failure.message.as_str(),
+            "a task attempt failed and dead-lettered"
         ),
     }
 }
@@ -49,6 +156,7 @@ fn log_lane_event(event: &LaneEvent) {
     match &event.step {
         LaneStep::PullFailed(failure) => orbit_log_fields::warn!(
             safe(TASK) = event.lane.worker(),
+            safe(LANE) = event.lane.lane().as_str(),
             safe(ERROR_TYPE) = failure.kind,
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "the pull of a lane failed"
@@ -56,16 +164,69 @@ fn log_lane_event(event: &LaneEvent) {
     }
 }
 
+fn log_pool_event(event: &PoolEvent) {
+    if let PoolStep::Acquired { waited } = event.step
+        && !waited.is_zero()
+    {
+        orbit_log_fields::debug!(
+            safe(POOL) = event.pool.as_str(),
+            safe(WAIT_DURATION_S) = waited.as_secs_f64(),
+            "a task waited for a pool permit"
+        );
+    }
+}
+
 fn log_trigger_event(event: &TriggerEvent) {
-    let (phase, failure) = match &event.step {
-        TriggerStep::PullFailed(failure) => ("pull_failed", failure),
-        TriggerStep::PlanFailed { failure, .. } => ("plan_failed", failure),
-        TriggerStep::Dropped { failure, .. } => ("dropped", failure),
-        TriggerStep::SettleFailed(failure) => ("settle_failed", failure),
-        TriggerStep::ClaimFailed(failure) => ("claim_failed", failure),
-    };
+    match &event.step {
+        TriggerStep::Planned {
+            kind,
+            duration,
+            tasks,
+            events,
+        } => orbit_log_fields::debug!(
+            safe(TASK) = event.planner,
+            safe(TRIGGER) = kind.as_str(),
+            safe(DURATION_S) = duration.as_secs_f64(),
+            safe(COUNT) = *tasks,
+            safe(BATCH_SIZE) = *events,
+            "a planner of the engine ran"
+        ),
+        TriggerStep::PlanFailed {
+            kind,
+            failure,
+            retry_after,
+        } => orbit_log_fields::warn!(
+            safe(TASK) = event.planner,
+            safe(TRIGGER) = kind.as_str(),
+            safe(PHASE) = "plan_failed",
+            safe(RETRY_DELAY_S) = retry_after.as_secs_f64(),
+            safe(ERROR_TYPE) = failure.kind,
+            expanded(ERROR_MESSAGE) = failure.message.as_str(),
+            "a trigger of the engine failed"
+        ),
+        TriggerStep::Dropped { events, failure } => orbit_log_fields::warn!(
+            safe(TASK) = event.planner,
+            safe(PHASE) = "dropped",
+            safe(COUNT) = *events,
+            safe(ERROR_TYPE) = failure.kind,
+            expanded(ERROR_MESSAGE) = failure.message.as_str(),
+            "a trigger of the engine dropped events"
+        ),
+        TriggerStep::PullFailed(failure) => {
+            log_trigger_step_failure(event.planner, "pull_failed", failure)
+        }
+        TriggerStep::SettleFailed(failure) => {
+            log_trigger_step_failure(event.planner, "settle_failed", failure)
+        }
+        TriggerStep::ClaimFailed(failure) => {
+            log_trigger_step_failure(event.planner, "claim_failed", failure)
+        }
+    }
+}
+
+fn log_trigger_step_failure(planner: &'static str, phase: &'static str, failure: &Failure) {
     orbit_log_fields::warn!(
-        safe(TASK) = event.planner,
+        safe(TASK) = planner,
         safe(PHASE) = phase,
         safe(ERROR_TYPE) = failure.kind,
         expanded(ERROR_MESSAGE) = failure.message.as_str(),
@@ -75,6 +236,11 @@ fn log_trigger_event(event: &TriggerEvent) {
 
 fn log_reconcile_event(event: &ReconcileEvent) {
     match &event.step {
+        ReconcileStep::Completed { duration } => orbit_log_fields::debug!(
+            safe(TASK) = event.reconciler,
+            safe(DURATION_S) = duration.as_secs_f64(),
+            "a reconcile tick of the engine completed"
+        ),
         ReconcileStep::Failed(failure) | ReconcileStep::ClaimFailed(failure) => {
             orbit_log_fields::warn!(
                 safe(TASK) = event.reconciler,
