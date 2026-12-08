@@ -322,7 +322,10 @@ pub fn walk(
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
                 for id in first..store.cache.rows.len() as u32 {
-                    if let Some(r) = store.cache.rows[id as usize].as_deref().filter(|r| r.local) {
+                    if let Some(r) = store.cache.rows[id as usize]
+                        .as_deref()
+                        .filter(|r| r.local && !r.kept)
+                    {
                         let edges = r.reads.iter().filter(|(b, _)| matches!(b, Block::Edge(..)));
                         edges.for_each(|&(b, v)| _ = reads.reads.entry(b).or_insert(v));
                         reads.rows.remove(&id);

@@ -50,6 +50,7 @@ pub struct Row {
     pub rows: Box<[u32]>,
     pub extra: Option<Box<Extra>>,
     pub local: bool,
+    pub kept: bool,
     epoch: u32,
     prio: u32,
     bytes: u32,
@@ -130,11 +131,13 @@ impl Cache {
         let (epoch, cost, vals) = (self.epoch, cost as u32, vals.into_iter().collect());
         let own = |b: &Block| matches!(*b, Block::Tree(t) | Block::Edge(t, ..) if t == self.file);
         let local = reads.iter().all(|(b, _)| own(b))
-            && (rows.iter()).all(|&d| self.rows[d as usize].as_ref().is_some_and(|r| r.local));
+            && (rows.iter()).all(|&d| {
+                d >= self.floor && self.rows[d as usize].as_ref().is_some_and(|r| r.local)
+            });
         let mut todo: Vec<u32> = if local { Vec::new() } else { rows.to_vec() };
         while let Some(d) = todo.pop() {
-            if let Some(r) = self.rows[d as usize].as_mut().filter(|r| r.local) {
-                r.local = false;
+            if let Some(r) = self.rows[d as usize].as_mut().filter(|r| !r.kept) {
+                r.kept = true;
                 todo.extend(&r.rows);
             }
         }
@@ -145,6 +148,7 @@ impl Cache {
             rows,
             extra,
             local,
+            kept: false,
             epoch,
             prio,
             bytes,
