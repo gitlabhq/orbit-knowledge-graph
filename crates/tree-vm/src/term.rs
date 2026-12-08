@@ -379,7 +379,7 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
             if up == b.at || loose {
                 l.node
             } else {
-                t.copy(l.node)
+                t.copy(None, l.node, NONE, 0)
             }
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
