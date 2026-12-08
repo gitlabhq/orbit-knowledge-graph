@@ -155,19 +155,21 @@ impl Store {
         self.derived.insert_unique(hash, id, rehash);
         (id, self.rows[id as usize].as_mut().expect("new row"))
     }
-    pub fn collect(&self, id: u32, into: &mut Deps) {
-        let mut stack = vec![id];
-        while let Some(id) = stack.pop() {
-            if let Some(row) = self.rows[id as usize]
-                .as_ref()
-                .filter(|_| into.rows.insert(id))
-            {
-                for (b, v) in &row.reads {
-                    into.reads.entry(*b).or_insert(*v);
-                }
-                stack.extend(&row.rows);
-            }
+    pub fn changed(&self, id: u32, memo: &mut FxHashMap<u32, bool>) -> bool {
+        if let Some(&c) = memo.get(&id) {
+            return c;
         }
+        memo.insert(id, false);
+        let c = self.rows[id as usize].as_ref().is_some_and(|r| {
+            r.reads
+                .iter()
+                .any(|(b, v)| matches!(b, Block::Edge(..)) && self.version(*b) != *v)
+                || stacker::maybe_grow(1 << 16, 1 << 22, || {
+                    r.rows.iter().any(|&d| self.changed(d, memo))
+                })
+        });
+        memo.insert(id, c);
+        c
     }
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];

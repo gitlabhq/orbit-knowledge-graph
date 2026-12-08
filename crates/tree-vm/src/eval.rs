@@ -90,10 +90,8 @@ impl Cx<'_> {
         }
     }
     pub fn depend(&mut self, id: u32) {
-        match self.reads.as_mut_slice() {
-            [base] => self.store.collect(id, base),
-            [.., top] => _ = top.rows.insert(id),
-            [] => {}
+        if let Some(top) = self.reads.last_mut() {
+            top.rows.insert(id);
         }
     }
     pub fn merge(&mut self, mut deps: Deps) {

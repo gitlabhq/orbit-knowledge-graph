@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::{Loc, Val};
 use crate::eval::Cx;
 use crate::load::{Pass, Phase, Plan};
-use crate::store::{Block, Reads, Store};
+use crate::store::{Block, Deps, Store};
 use crate::tree::{NONE, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +216,7 @@ pub fn walk(
         let n = store.files.len();
         let ms = (phase.budget.as_ref())
             .and_then(|(_, b)| budgets.iter().find(|x| x.0 == *b).map(|x| x.1));
-        let mut seen: Vec<Option<Reads>> = vec![None; n];
+        let mut seen: Vec<Option<Deps>> = vec![None; n];
         let mut chunks = vec![Vec::new(); n];
         let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
         let started = observer.map(|_| Instant::now());
@@ -235,12 +235,14 @@ pub fn walk(
         };
         let (mut items, mut reruns, mut edges) = (0, 0, 0);
         loop {
+            let mut memo = FxHashMap::default();
             let stale: Vec<usize> = (0..n)
                 .filter(|&f| {
                     phase.walks.contains(&store.files[f].set)
-                        && seen[f]
-                            .as_ref()
-                            .is_none_or(|r| r.iter().any(|(b, v)| store.version(*b) != *v))
+                        && seen[f].as_ref().is_none_or(|d| {
+                            d.reads.iter().any(|(b, v)| store.version(*b) != *v)
+                                || d.rows.iter().any(|&r| store.changed(r, &mut memo))
+                        })
                 })
                 .collect();
             if stale.is_empty() {
@@ -258,7 +260,10 @@ pub fn walk(
                 }
                 items += 1;
                 reruns += seen[f].is_some() as usize;
-                let mut read = observer.and(seen[f].as_ref()).into_iter().flatten();
+                let mut read = observer
+                    .and(seen[f].as_ref())
+                    .into_iter()
+                    .flat_map(|d| &d.reads);
                 if let Some((Block::Edge(t, k, _), _)) =
                     read.find(|(b, v)| store.version(**b) != **v)
                     && let Some(o) = observer
@@ -301,9 +306,9 @@ pub fn walk(
                     }
                     i += 1;
                 }
-                let (cut, mut reads) = (cx.cut, cx.reads.pop().unwrap_or_default().reads);
+                let (cut, mut reads) = (cx.cut, cx.reads.pop().unwrap_or_default());
                 wrote[f] = cx.wrote;
-                reads.retain(|b, _| matches!(b, Block::Edge(..)));
+                reads.reads.retain(|b, _| matches!(b, Block::Edge(..)));
                 if let Some((label, _)) = phase.budget.as_ref().filter(|_| cut) {
                     chunks[f].clear();
                     wrote[f].clear();
