@@ -90,6 +90,7 @@ phases:
     - '(package_clause $P:(package_identifier))': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
     - '(generic_type type: $T:(type_identifier))': '(type_identifier @$T)'
     - '(pointer_type $T:(type_identifier))': '(type_identifier @$T)'
+    - '(_ result: $ROOT:(parameter_list (parameter_declaration type: $T:(type_identifier)) $R*))': '(type_identifier @$T)'
     - '(composite_literal type: $T:(type_identifier) body: $B)': '(__struct_lit @$T $B)'
     - '(unary_expression operand: $O:(__struct_lit))': '$O'
     - '(parameter_declaration name: $A:(identifier) name: $B:(identifier) type: $T:(type_identifier))': '(parameter_declaration (__binding @$A (__ssa_typed @$T)) (__binding @$B (__ssa_typed @$T)))'
