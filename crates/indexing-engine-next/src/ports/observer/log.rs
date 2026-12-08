@@ -180,6 +180,10 @@ fn log_pool_event(event: &PoolEvent) {
             safe(WAIT_DURATION_S) = waited.as_secs_f64(),
             "a task timed out waiting for a pool permit"
         ),
+        PoolStep::Lost => orbit_log_fields::warn!(
+            safe(POOL) = event.pool.as_str(),
+            "a shared pool permit lost its lease"
+        ),
         PoolStep::Acquired { .. } | PoolStep::Released => {}
     }
 }

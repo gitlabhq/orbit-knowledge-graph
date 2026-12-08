@@ -111,6 +111,7 @@ pub struct PoolEvent {
 pub enum PoolStep {
     Acquired { waited: Duration },
     TimedOut { waited: Duration },
+    Lost,
     Released,
 }
 

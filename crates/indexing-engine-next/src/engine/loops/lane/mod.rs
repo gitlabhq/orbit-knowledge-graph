@@ -16,7 +16,7 @@ use crate::api::Failure;
 use crate::api::config::LaneConfig;
 use crate::api::lane::LaneId;
 use crate::api::worker::Permit;
-use crate::engine::schedule::{remaining_until, wait_for_stop};
+use crate::engine::schedule::{elapsed_since, remaining_until, wait_for_stop};
 use crate::engine::{Engine, describe_panic};
 use crate::ports::observer::{
     EngineEvent, LaneEvent, LaneStep, Observer, SlotEvent, SlotStep, TaskStep,
@@ -27,6 +27,7 @@ use leases::Leases;
 use pools::Pools;
 
 const PULL_RETRY: Duration = Duration::from_secs(1);
+const MAX_LANE_RESTART_BACKOFF: Duration = Duration::from_secs(30);
 
 struct Runner {
     engine: Engine,
@@ -68,6 +69,7 @@ pub(super) async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
     while let Some(joined) = lanes.join_next().await {
         log_joined_lane(joined);
     }
+    runner.pools.drain_releases().await;
 }
 
 async fn run_lane_until_stopped(
@@ -76,7 +78,9 @@ async fn run_lane_until_stopped(
     config: Arc<LaneConfig>,
     mut stop: watch::Receiver<bool>,
 ) {
+    let mut restart_delay = PULL_RETRY;
     while !*stop.borrow() {
+        let started = runner.engine.backend.clock.now().await;
         let outcome = AssertUnwindSafe(serve_lane(
             Arc::clone(&runner),
             lane.clone(),
@@ -88,6 +92,10 @@ async fn run_lane_until_stopped(
         let Err(payload) = outcome else {
             return;
         };
+        let now = runner.engine.backend.clock.now().await;
+        if elapsed_since(started, now) >= MAX_LANE_RESTART_BACKOFF {
+            restart_delay = PULL_RETRY;
+        }
         let message = describe_panic(payload);
         orbit_log_fields::error!(
             safe(TASK) = lane.worker(),
@@ -99,8 +107,11 @@ async fn run_lane_until_stopped(
         tokio::select! {
             biased;
             () = wait_for_stop(&mut stop) => return,
-            () = runner.engine.backend.clock.sleep(PULL_RETRY) => {}
+            () = runner.engine.backend.clock.sleep(restart_delay) => {}
         }
+        restart_delay = restart_delay
+            .saturating_mul(2)
+            .min(MAX_LANE_RESTART_BACKOFF);
     }
 }
 
@@ -263,9 +274,9 @@ fn log_joined_lane(joined: Result<(), JoinError>) {
     {
         let message = describe_panic(error.into_panic());
         orbit_log_fields::error!(
-            safe(ERROR_TYPE) = "lane_panicked",
+            safe(ERROR_TYPE) = "lane_supervisor_panicked",
             expanded(ERROR_MESSAGE) = message.as_str(),
-            "a lane loop panicked"
+            "a lane supervisor panicked"
         );
     }
 }

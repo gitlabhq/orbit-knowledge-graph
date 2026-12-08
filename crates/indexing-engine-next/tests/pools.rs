@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use indexing_engine_next::backend::{Backend, PoolPermitKey, Revision};
+use indexing_engine_next::backend::{
+    Backend, DeleteOutcome, PoolPermitKey, Revision, Versioned, VersionedStore, WriteOutcome,
+};
+use indexing_engine_next::event::{EngineEvent, Observer, PoolStep};
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
@@ -241,7 +244,7 @@ async fn run_pair(
     hold_b: Duration,
     max_wait: Duration,
     delay_b: Duration,
-) -> (usize, usize) {
+) -> (usize, usize, Duration, MemoryBackend) {
     let memory = MemoryBackend::default();
     let probe = Arc::new(ConcurrencyProbe::default());
     let pool = cluster_pool(max_wait);
@@ -267,6 +270,7 @@ async fn run_pair(
             .expect("submit b");
     }
 
+    let started = memory.backend().clock.now().await;
     let stop = Arc::new(Notify::new());
     let serve_a = tokio::spawn({
         let engine = engine_a.clone();
@@ -288,17 +292,26 @@ async fn run_pair(
     }
 
     wait_for_completions(&memory, &probe, 2).await;
+    let elapsed = memory
+        .backend()
+        .clock
+        .now()
+        .await
+        .duration_since(started)
+        .unwrap_or_default();
     stop.notify_waiters();
     let _ = tokio::join!(serve_a, serve_b);
     (
         probe.completed.load(Ordering::SeqCst),
         probe.max_active.load(Ordering::SeqCst),
+        elapsed,
+        memory,
     )
 }
 
 #[tokio::test(start_paused = true)]
 async fn two_engines_sharing_a_cluster_pool_serialize_on_the_same_key() {
-    let (completed, max_active) = run_pair(
+    let (completed, max_active, elapsed, memory) = run_pair(
         Some("shard-1"),
         Some("shard-1"),
         2 * SECOND,
@@ -310,11 +323,30 @@ async fn two_engines_sharing_a_cluster_pool_serialize_on_the_same_key() {
 
     assert_eq!(completed, 2);
     assert_eq!(max_active, 1);
+    assert!(
+        elapsed < 10 * SECOND,
+        "second engine must acquire immediately on release, not wait for TTL ({elapsed:?})"
+    );
+    let key = PoolPermitKey {
+        pool: "storage".to_owned(),
+        key: Some("shard-1".to_owned()),
+        seat: 0,
+    };
+    let entry = memory
+        .backend()
+        .pool_permits
+        .read(&key)
+        .await
+        .expect("read released seat");
+    assert_eq!(
+        entry.value, None,
+        "released pool seat must be deleted from the state bucket"
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn two_engines_sharing_a_cluster_pool_do_not_block_different_keys() {
-    let (completed, max_active) = run_pair(
+    let (completed, max_active, ..) = run_pair(
         Some("shard-1"),
         Some("shard-2"),
         2 * SECOND,
@@ -330,7 +362,7 @@ async fn two_engines_sharing_a_cluster_pool_do_not_block_different_keys() {
 
 #[tokio::test(start_paused = true)]
 async fn a_cluster_pool_isolates_unknown_key_from_named_keys() {
-    let (completed, max_active) = run_pair(
+    let (completed, max_active, ..) = run_pair(
         Some("unknown"),
         None,
         2 * SECOND,
@@ -350,7 +382,7 @@ async fn a_long_cluster_pool_hold_renews_its_lease_across_ttl() {
     let hold_past_ttl = rules.ttl + rules.skew_margin + 30 * SECOND;
     let submit_after_ttl = rules.ttl + rules.skew_margin + 5 * SECOND;
 
-    let (completed, max_active) = run_pair(
+    let (completed, max_active, ..) = run_pair(
         Some("shard-1"),
         Some("shard-1"),
         hold_past_ttl,
@@ -449,6 +481,19 @@ impl Worker for LoseLeaseWorker {
     }
 }
 
+#[derive(Default)]
+struct PoolLostObserver(AtomicUsize);
+
+impl Observer for PoolLostObserver {
+    fn observe(&self, event: &EngineEvent) {
+        if let EngineEvent::Pool(pool) = event
+            && matches!(pool.step, PoolStep::Lost)
+        {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_task_is_cancelled_when_its_shared_pool_lease_is_lost() {
     let memory = MemoryBackend::default();
@@ -457,6 +502,7 @@ async fn a_task_is_cancelled_when_its_shared_pool_lease_is_lost() {
     let started = Arc::new(AtomicUsize::new(0));
     let completed_first_hold = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicUsize::new(0));
+    let lost_events = Arc::new(PoolLostObserver::default());
     let config = EngineConfig::default()
         .with_lane(
             LaneId::new(LoseLeaseWorker::NAME, Lane::DEFAULT),
@@ -465,6 +511,7 @@ async fn a_task_is_cancelled_when_its_shared_pool_lease_is_lost() {
         .with_pool("storage", cluster_pool(5 * SECOND));
     let engine = Engine::builder()
         .config(config)
+        .observer(Arc::clone(&lost_events))
         .module(|module| {
             module
                 .worker(LoseLeaseWorker {
@@ -534,4 +581,97 @@ async fn a_task_is_cancelled_when_its_shared_pool_lease_is_lost() {
         "task should retry after its shared pool lease is lost"
     );
     assert_eq!(done.load(Ordering::SeqCst), 1);
+    assert_eq!(lost_events.0.load(Ordering::SeqCst), 1);
+}
+
+struct FailNthWriteStore {
+    inner: Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
+    fail_on_write: usize,
+    writes: AtomicUsize,
+}
+
+#[async_trait]
+impl VersionedStore<PoolPermitKey, Lease> for FailNthWriteStore {
+    async fn read(&self, key: &PoolPermitKey) -> anyhow::Result<Versioned<Lease>> {
+        self.inner.read(key).await
+    }
+
+    async fn write(
+        &self,
+        key: &PoolPermitKey,
+        expected: Revision,
+        value: &Lease,
+    ) -> anyhow::Result<WriteOutcome> {
+        let count = self.writes.fetch_add(1, Ordering::SeqCst) + 1;
+        if count == self.fail_on_write {
+            return Err(anyhow::anyhow!("transient store outage on renewal"));
+        }
+        self.inner.write(key, expected, value).await
+    }
+
+    async fn delete(
+        &self,
+        key: &PoolPermitKey,
+        expected: Revision,
+    ) -> anyhow::Result<DeleteOutcome> {
+        self.inner.delete(key, expected).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shared_pool_permit_survives_a_transient_renewal_error() {
+    let memory = MemoryBackend::default();
+    let base = memory.backend();
+    let rules = base.lease_rules;
+    let flaky_store = Arc::new(FailNthWriteStore {
+        inner: Arc::clone(&base.pool_permits),
+        fail_on_write: 2,
+        writes: AtomicUsize::new(0),
+    });
+    let backend_a = Backend {
+        pool_permits: flaky_store.clone(),
+        ..base.clone()
+    };
+    let probe = Arc::new(ConcurrencyProbe::default());
+    let pool = cluster_pool(5 * SECOND);
+    let hold_past_ttl = rules.ttl + rules.skew_margin + 30 * SECOND;
+    let engine_a = build_shared_engine(
+        backend_a,
+        pool.clone(),
+        SharedPoolWorker::<EngineA>::new(Some("shard-1"), hold_past_ttl, &probe),
+    );
+    let engine_b = build_shared_engine(
+        base,
+        pool,
+        SharedPoolWorker::<EngineB>::new(Some("shard-1"), SECOND, &probe),
+    );
+
+    engine_a
+        .submit::<SharedPoolWorker<EngineA>>(tenant(), 1)
+        .await
+        .expect("submit a");
+    let stop = Arc::new(Notify::new());
+    let serve_a = tokio::spawn({
+        let engine = engine_a.clone();
+        let stop = Arc::clone(&stop);
+        async move { engine.serve(stop.notified()).await }
+    });
+    let serve_b = tokio::spawn({
+        let engine = engine_b.clone();
+        let stop = Arc::clone(&stop);
+        async move { engine.serve(stop.notified()).await }
+    });
+
+    tokio::time::sleep(rules.ttl + rules.skew_margin + 5 * SECOND).await;
+    engine_b
+        .submit::<SharedPoolWorker<EngineB>>(tenant(), 2)
+        .await
+        .expect("submit b");
+    wait_for_completions(&memory, &probe, 2).await;
+    stop.notify_waiters();
+    let _ = tokio::join!(serve_a, serve_b);
+
+    assert!(flaky_store.writes.load(Ordering::SeqCst) >= 3);
+    assert_eq!(probe.completed.load(Ordering::SeqCst), 2);
+    assert_eq!(probe.max_active.load(Ordering::SeqCst), 1);
 }

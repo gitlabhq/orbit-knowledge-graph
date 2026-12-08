@@ -24,7 +24,7 @@ pub enum BuildError {
         format_duration(MAX_LANE_AGE),
         format_duration(MAX_TASK_AGE)
     )]
-    LaneOlderThanMaxTaskAge { lane: LaneId, max_age: Duration },
+    LaneOlderThanMaxLaneAge { lane: LaneId, max_age: Duration },
     #[error("the config sizes the pool {pool}, but no module registered it")]
     UnregisteredPool { pool: String },
     #[error("the planner {planner} waits for the worker {worker}, but no module registered it")]
@@ -89,12 +89,12 @@ pub(super) fn reject_unknown_lanes(builder: &EngineBuilder) -> Result<(), BuildE
     Ok(())
 }
 
-pub(super) fn reject_lanes_older_than_max_task_age(
+pub(super) fn reject_lanes_older_than_max_lane_age(
     builder: &EngineBuilder,
 ) -> Result<(), BuildError> {
     for (lane, config) in &builder.config.lanes {
         if config.max_age > MAX_LANE_AGE {
-            return Err(BuildError::LaneOlderThanMaxTaskAge {
+            return Err(BuildError::LaneOlderThanMaxLaneAge {
                 lane: lane.clone(),
                 max_age: config.max_age,
             });

@@ -5,7 +5,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{anyhow, bail};
+use anyhow::bail;
 use futures::FutureExt;
 use tokio::sync::Notify;
 use tracing::Instrument;
@@ -122,12 +122,14 @@ impl Runner {
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
+        let defer_after = self.engine.backend.lease_rules.renew_every;
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
-            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::from(anyhow!(
-                "shared pool permit lease lost during run"
-            )))),
+            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::defer(
+                defer_after,
+                "pool_lease_lost",
+            ))),
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
         let duration = elapsed_since(attempt_started, clock.now().await);
@@ -154,12 +156,14 @@ impl Runner {
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
+        let defer_after = self.engine.backend.lease_rules.renew_every;
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
-            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::from(anyhow!(
-                "shared pool permit lease lost during run"
-            )))),
+            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::defer(
+                defer_after,
+                "pool_lease_lost",
+            ))),
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
         let duration = elapsed_since(attempt_started, clock.now().await);

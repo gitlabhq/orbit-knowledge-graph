@@ -133,7 +133,7 @@ fn a_lane_max_age_must_not_exceed_the_max_lane_age() {
 
     assert_eq!(
         build_test_flow(config),
-        Some(BuildError::LaneOlderThanMaxTaskAge {
+        Some(BuildError::LaneOlderThanMaxLaneAge {
             lane: LaneId::new("test.worker", Lane::DEFAULT),
             max_age: too_old,
         })

@@ -200,6 +200,7 @@ impl MetricsObserver {
             PoolStep::Released => {
                 self.active_pool_permits.add(-1, &[pool]);
             }
+            PoolStep::Lost => {}
         }
     }
 
