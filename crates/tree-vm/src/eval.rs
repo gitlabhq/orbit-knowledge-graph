@@ -160,11 +160,9 @@ impl Cx<'_> {
     pub fn apply_staged(&mut self) {
         for (at, holder) in std::mem::take(&mut self.staged) {
             let t = self.store.tree_mut(at.tree);
-            let kids = t.nodes[holder as usize].kids.clone();
-            t.adopt(at.node, t.nodes[at.node as usize].kids.len(), &kids);
-            for (k, v) in std::mem::take(&mut t.nodes[holder as usize].tags) {
-                t.set_tag(at.node, k, v);
-            }
+            let kids: Vec<u32> = t.kids(holder).collect();
+            t.append(at.node, &kids);
+            t.move_tags(holder, at.node, false);
         }
     }
     pub fn arg(&mut self, c: &Call, i: usize, env: &Env) -> Vals {

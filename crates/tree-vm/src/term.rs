@@ -428,10 +428,9 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                 let mut kids = Vec::new();
                 build(cx, b, elem, env, &mut kids);
                 if it.quant == Quant::Opt
-                    && kids.iter().all(|k| {
-                        tree(cx, b).nodes[*k as usize].kids.is_empty()
-                            && matches!(elem, Elem::Node(..))
-                    })
+                    && kids
+                        .iter()
+                        .all(|k| tree(cx, b).is_leaf(*k) && matches!(elem, Elem::Node(..)))
                     && !kids.is_empty()
                 {
                     if let Elem::Node(_, inner) = elem
@@ -449,7 +448,7 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                         t.nodes[k as usize].spec.field = f;
                     }
                 }
-                t.adopt(id, t.nodes[id as usize].kids.len(), &kids);
+                t.append(id, &kids);
             }
         }
     }
