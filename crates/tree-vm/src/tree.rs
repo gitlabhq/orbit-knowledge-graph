@@ -260,15 +260,6 @@ impl Tree {
         t.add(NONE, root);
         t
     }
-    pub fn grammar(&mut self, grammar: &str) {
-        self.grammar = grammar.to_owned();
-    }
-    pub fn node_count(&self) -> u32 {
-        self.nodes.len() as u32
-    }
-    pub fn is_empty(&self) -> bool {
-        self.is_leaf(self.root)
-    }
 }
 
 #[derive(Clone, Copy)]

@@ -330,11 +330,9 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
         }
         Elem::Extend(n, items) => {
             for v in get(env, *n).cloned().unwrap_or_default() {
-                if let Some(l) = v.loc()
-                    && l.tree == b.ti
-                {
-                    let spec = base(cx, b);
-                    let holder = tree(cx, b).add(NONE, spec);
+                if let Some(l) = v.loc().filter(|l| l.tree == b.ti) {
+                    let holder = (cx.holders.pop())
+                        .unwrap_or_else(|| tree(cx, b).add(NONE, NodeSpec::default()));
                     fill(cx, b, holder, items, env);
                     cx.staged.push((l, holder));
                     out.push(l.node);
@@ -367,7 +365,12 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
             while up != b.at && up != NONE {
                 up = t.nodes[up as usize].parent;
             }
-            if up == b.at { l.node } else { t.copy(l.node) }
+            let loose = t.nodes[l.node as usize].parent == NONE && l.node != t.root;
+            if up == b.at || loose {
+                l.node
+            } else {
+                t.copy(l.node)
+            }
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = cx.symbol(v);

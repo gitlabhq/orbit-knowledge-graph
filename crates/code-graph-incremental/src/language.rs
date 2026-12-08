@@ -283,7 +283,7 @@ impl tree_vm::Frontend for CodeGraph {
             .or_else(|| Language::from_alias(grammar))
             .ok_or_else(|| Stop::new("unknown_frontend", input.name, Axis::Fail, 0, 0))?;
         let (mut tree, cut) = (language.grammar()).build(*input, config.max_tree_depth, limits)?;
-        tree.grammar(language.name());
+        tree.grammar = language.name().to_owned();
         Ok((tree, cut))
     }
 }

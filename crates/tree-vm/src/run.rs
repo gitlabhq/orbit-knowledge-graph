@@ -170,6 +170,7 @@ fn cx<'a>(
         out,
         mounts: Vec::new(),
         staged: Vec::new(),
+        holders: Vec::new(),
         wrote: Vec::new(),
         steps: 0,
         deadline: None,

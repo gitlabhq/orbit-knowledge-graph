@@ -306,7 +306,7 @@ mod tests {
                     bytes: 0,
                     content: tree_vm::Content::Unread,
                 };
-                ProjectTree::default().tree(&[input]).node_count()
+                ProjectTree::default().tree(&[input]).nodes.len() as u32
             })
             .unwrap()
             .join()

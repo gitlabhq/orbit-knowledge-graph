@@ -74,6 +74,7 @@ pub struct Cx<'a> {
     pub out: &'a mut Vec<u8>,
     pub mounts: Vec<(Loc, String, String)>,
     pub staged: Vec<(Loc, u32)>,
+    pub holders: Vec<u32>,
     pub wrote: Vec<(u16, Loc, Edge)>,
     pub steps: u64,
     pub deadline: Option<std::time::Instant>,
@@ -160,9 +161,11 @@ impl Cx<'_> {
     pub fn apply_staged(&mut self) {
         for (at, holder) in std::mem::take(&mut self.staged) {
             let t = self.store.tree_mut(at.tree);
-            let kids: Vec<u32> = t.kids(holder).collect();
-            kids.iter().for_each(|&k| t.splice(k, at.node, NONE));
+            while t.nodes[holder as usize].first != NONE {
+                t.splice(t.nodes[holder as usize].first, at.node, NONE);
+            }
             t.move_tags(holder, at.node, false);
+            self.holders.push(holder);
         }
     }
     pub fn arg(&mut self, c: &Call, i: usize, env: &Env) -> Vals {
