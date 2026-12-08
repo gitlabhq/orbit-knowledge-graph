@@ -30,6 +30,72 @@ fn sample_heap(dir: PathBuf, started: Instant) -> std::io::Result<()> {
     }
 }
 
+/// Writes `stages.tsv`: wall, allocations and bytes allocated per stage and engine phase, and live bytes at its end.
+struct Stages {
+    tsv: Option<Arc<driver::Tsv>>,
+    out: std::sync::Mutex<(Option<std::io::BufWriter<OutputFile>>, Instant, [i64; 3])>,
+}
+
+impl Stages {
+    fn new(dir: Option<PathBuf>) -> std::io::Result<Arc<Self>> {
+        let file = dir
+            .as_ref()
+            .map(|d| OutputFile::create(d.join("stages.tsv")))
+            .transpose()?;
+        let mut file = file.map(std::io::BufWriter::new);
+        if let Some(f) = &mut file {
+            use std::io::Write as _;
+            writeln!(f, "stage\tns\tallocs\tbytes\tlive_bytes")?;
+        }
+        let tsv = dir.map(|d| driver::Tsv::new(&d)).transpose()?;
+        Ok(Arc::new(Stages {
+            tsv,
+            out: std::sync::Mutex::new((file, Instant::now(), heap())),
+        }))
+    }
+
+    fn mark(&self, stage: &str, ns: Option<u64>) {
+        use std::io::Write as _;
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let (file, at, last) = &mut *out;
+        let now = heap();
+        let ns = ns.unwrap_or(at.elapsed().as_nanos() as u64);
+        if let Some(f) = file {
+            let _ = writeln!(
+                f,
+                "{stage}\t{ns}\t{}\t{}\t{}",
+                now[0] - last[0],
+                now[1] - last[1],
+                now[2]
+            );
+            let _ = f.flush();
+        }
+        (*at, *last) = (Instant::now(), now);
+    }
+}
+
+impl tree_vm::Observer for Stages {
+    fn on(&self, e: tree_vm::Event<'_>) {
+        if let tree_vm::Event::Phase { phase, ns, .. } = &e {
+            self.mark(phase, Some(*ns));
+        }
+        if let Some(t) = &self.tsv {
+            t.on(e);
+        }
+    }
+}
+
+#[cfg(feature = "profile")]
+fn heap() -> [i64; 3] {
+    let t = heap_count::totals();
+    [1, 2, 0].map(|i| t.iter().map(|x| x[i]).sum())
+}
+
+#[cfg(not(feature = "profile"))]
+fn heap() -> [i64; 3] {
+    [0; 3]
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let root = PathBuf::from(args.next().ok_or("usage: index REPOSITORY OUTPUT_DIR")?);
@@ -69,10 +135,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let dir = dir.clone();
                 std::thread::spawn(move || sample_heap(dir, started));
             }
-            Some(driver::Tsv::new(&dir)?)
+            Some(dir)
         }
         None => None,
     };
+    let stages = Stages::new(observer.clone())?;
+    let observer = observer.map(|_| stages.clone());
+    let marks = stages.clone();
     let options = driver::Options {
         limits: Config::UNLIMITED,
         threads: setting("CGI_WORKER_THREADS", 0),
@@ -82,6 +151,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("family finished at {:.1}s", started.elapsed().as_secs_f64())
         }),
         phase_started: Arc::new(move |family, phase, files| {
+            marks.mark(
+                if phase == "export" {
+                    "walk_tail"
+                } else {
+                    "setup"
+                },
+                None,
+            );
             let mut times = started_family.lock().unwrap_or_else(|e| e.into_inner());
             let since = times.insert(family.to_string(), Instant::now());
             eprintln!(
@@ -111,6 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &ontology,
         &ExportConfig::default(),
         |batches: Vec<(String, RecordBatch)>| -> Result<(), Box<dyn std::error::Error>> {
+            stages.mark("tables", None);
             let mut written = written.lock().map_err(|error| error.to_string())?;
             let (counts, batch_number) = &mut *written;
             for (table, batch) in batches {
@@ -125,8 +203,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         },
     )?;
-    if let Some(o) = &observer {
-        o.flush()?;
+    stages.mark("write", None);
+    if let Some(t) = &stages.tsv {
+        t.flush()?;
     }
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(

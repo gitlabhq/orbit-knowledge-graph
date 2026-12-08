@@ -10,10 +10,10 @@ pub const CLASSES: usize = 48;
 const THREADS: usize = 64;
 const CELLS: usize = TAGS * CLASSES;
 
-struct Counts([[AtomicI64; 2]; CELLS]);
+struct Counts([[AtomicI64; 4]; CELLS]);
 
 static COUNTS: [Counts; THREADS] =
-    [const { Counts([const { [const { AtomicI64::new(0) }; 2] }; CELLS]) }; THREADS];
+    [const { Counts([const { [const { AtomicI64::new(0) }; 4] }; CELLS]) }; THREADS];
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 static BIG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static BIG_AT: AtomicUsize = AtomicUsize::new(1 << 30);
@@ -41,6 +41,21 @@ pub fn live() -> Vec<(u16, u8, i64, i64)> {
         });
         if b != 0 || n != 0 {
             out.push(((cell / CLASSES) as u16, (cell % CLASSES) as u8, b, n));
+        }
+    }
+    out
+}
+
+/// Bytes live now, then allocations made so far and their bytes, live or freed, per tag.
+pub fn totals() -> Vec<[i64; 3]> {
+    let mut out = vec![[0; 3]; TAGS];
+    for c in &COUNTS {
+        for (cell, x) in c.0.iter().enumerate() {
+            let t = &mut out[cell / CLASSES];
+            [0, 2, 3]
+                .iter()
+                .zip(t.iter_mut())
+                .for_each(|(&i, o)| *o += x[i].load(Relaxed));
         }
     }
     out
@@ -75,6 +90,10 @@ fn count(tag: u16, size: usize, sign: i64) {
     let cell = &COUNTS[slot].0[tag as usize * CLASSES + class.min(CLASSES - 1)];
     cell[0].fetch_add(sign * size as i64, Relaxed);
     cell[1].fetch_add(sign, Relaxed);
+    if sign > 0 {
+        cell[2].fetch_add(1, Relaxed);
+        cell[3].fetch_add(size as i64, Relaxed);
+    }
 }
 
 fn big(tag: u16, size: usize) {

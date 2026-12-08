@@ -10,6 +10,7 @@ mod tree;
 
 use ::std::path::Path;
 use ::std::sync::Arc;
+use ::std::time::Instant;
 
 pub use crate::base::{Error, Fingerprint, Loc, Span, Val, Vals, intern, resolve};
 pub use crate::core::Core;
@@ -304,6 +305,7 @@ impl Engine {
         meter: &Meter,
     ) -> Result<(Session, Report), Stop> {
         meter.spend()?;
+        let started = Instant::now();
         let mut store = Store {
             kinds: self.plan.program.edges.len(),
             attrs: self.plan.program.attrs.len(),
@@ -458,6 +460,14 @@ impl Engine {
                 .contains(&tree.grammar)
                 .then_some((tree, scope))
         };
+        if let Some(o) = &self.observer {
+            let (phase, ns) = ("intake", started.elapsed().as_nanos() as u64);
+            o.on(Event::Phase {
+                phase,
+                ns,
+                counts: [store.files.len(), 0, 0, 0],
+            });
+        }
         let cuts = run::walk(
             &self.plan,
             &mut store,
