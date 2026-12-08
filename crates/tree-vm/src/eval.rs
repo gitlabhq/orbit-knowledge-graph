@@ -68,7 +68,7 @@ pub struct Cx<'a> {
     pub scope: usize,
     pub reads: Vec<Deps>,
     pub spare: Vec<Deps>,
-    pub busy: Vec<(Key, Vals, bool)>,
+    pub busy: Vec<(Vals, bool)>,
     pub key: Vec<Val>,
     pub cyclic: usize,
     pub merged: usize,
@@ -298,9 +298,19 @@ impl Cx<'_> {
             key.push(Val::Stop);
         }
         let size = key.len();
-        let mut key = Key::Call(f, key);
+        let key = Key::Call(f, key);
         let timer = self.timer();
-        if let Some(id) = self.store.row(&key) {
+        let found = self.store.row(&key);
+        let i = found.map_or(usize::MAX, |id| !id as usize);
+        if i < self.busy.len() {
+            self.busy[i].1 = true;
+            self.cyclic = self.cyclic.min(i);
+            let vals = self.busy[i].0.clone();
+            let sizes = [size, 0, vals.len(), 0, 0];
+            self.observe(timer, &d.name, sizes, (Outcome::Cycle, u32::MAX));
+            return vals;
+        }
+        if let Some(id) = found {
             self.depend(id);
             let row = self.store.rows[id as usize].as_ref().expect("valid row");
             self.wrote.extend(row.wrote.iter().cloned());
@@ -313,21 +323,11 @@ impl Cx<'_> {
             }
             return vals;
         }
-        if let Some(i) = self.busy.iter().rposition(|b| b.0 == key) {
-            self.busy[i].2 = true;
-            self.cyclic = self.cyclic.min(i);
-            let vals = self.busy[i].1.clone();
-            let sizes = [size, 0, vals.len(), 0, 0];
-            self.observe(timer, &d.name, sizes, (Outcome::Cycle, u32::MAX));
-            return vals;
-        }
         let (wrote, out) = (self.wrote.len(), self.out.len());
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
         let depth = self.busy.len();
-        if let Key::Call(_, k) = &mut key {
-            self.key = std::mem::replace(k, k.as_slice().into());
-        }
-        self.busy.push((key, Vals::new(), false));
+        self.store.derived.insert(key.clone(), !(depth as u32));
+        self.busy.push((Vals::new(), false));
         let mut env: Env = d.params.iter().copied().zip(args.iter().cloned()).collect();
         let (mut iterations, merged) = (0, self.merged);
         let (vals, mut deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
@@ -340,14 +340,15 @@ impl Cx<'_> {
                 };
                 let deps = self.reads.pop().unwrap_or_default();
                 let b = &mut self.busy[depth];
-                if !b.2 || b.1 == vals || self.cut {
+                if !b.1 || b.0 == vals || self.cut {
                     break (vals, deps);
                 }
-                b.1 = vals;
-                b.2 = false;
+                b.0 = vals;
+                b.1 = false;
             }
         });
-        let (key, ..) = self.busy.pop().expect("open call");
+        self.busy.pop();
+        self.store.derived.remove(&key);
         let mut sizes = [size, deps.reads.len(), vals.len(), iterations, 0];
         let mut id = u32::MAX;
         if self.cyclic >= depth && !self.cut {

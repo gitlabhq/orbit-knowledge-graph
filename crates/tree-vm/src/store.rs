@@ -98,7 +98,7 @@ impl Store {
     }
     pub fn row(&mut self, key: &Key) -> Option<u32> {
         let id = *self.derived.get(key)?;
-        self.valid(id).then_some(id)
+        (id as usize >= self.rows.len() || self.valid(id)).then_some(id)
     }
     fn valid(&mut self, id: u32) -> bool {
         let Some(mut row) = self.rows[id as usize].take() else {
@@ -117,9 +117,7 @@ impl Store {
     }
     pub fn insert(&mut self, key: Key, vals: Vals, deps: &mut Deps) -> (u32, &mut Row) {
         let id = self.rows.len() as u32;
-        if let Some(old) = self.derived.insert(key, id) {
-            self.rows[old as usize] = None;
-        }
+        self.derived.insert(key, id);
         let row = Row {
             vals,
             reads: deps.reads.drain().collect(),
