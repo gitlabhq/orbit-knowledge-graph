@@ -20,7 +20,6 @@ pub enum Body {
 #[derive(Debug, Clone)]
 pub struct Case {
     pub name: String,
-    pub kinds: Option<Vec<u32>>,
     pub term: Elem,
     pub depth: usize,
     pub body: Expr,
@@ -161,11 +160,9 @@ impl Cx<'_> {
     pub fn apply_staged(&mut self) {
         for (at, holder) in std::mem::take(&mut self.staged) {
             let t = self.store.tree_mut(at.tree);
-            let kids = t.nodes[holder as usize].kids.clone();
-            t.adopt(at.node, t.nodes[at.node as usize].kids.len(), &kids);
-            for (k, v) in std::mem::take(&mut t.nodes[holder as usize].tags) {
-                t.set_tag(at.node, k, v);
-            }
+            let kids: Vec<u32> = t.kids(holder).collect();
+            kids.iter().for_each(|&k| t.splice(k, at.node, NONE));
+            t.move_tags(holder, at.node, false);
         }
     }
     pub fn arg(&mut self, c: &Call, i: usize, env: &Env) -> Vals {
@@ -256,14 +253,8 @@ impl Cx<'_> {
             .map(|n| Val::Node(Loc::new(at.tree as usize, n)))
             .collect()
     }
-    pub fn anchored(
-        &mut self,
-        l: Loc,
-        (k, d, t): (&Option<Vec<u32>>, usize, &Elem),
-        env: &mut Env,
-    ) -> bool {
-        k.as_ref().is_none_or(|k| k.contains(&self.node(l).kind()))
-            && (self.up(l, d)).is_some_and(|a| term::matches(self, t, a, env))
+    pub fn anchored(&mut self, l: Loc, (d, t): (usize, &Elem), env: &mut Env) -> bool {
+        (self.up(l, d)).is_some_and(|a| term::matches(self, t, a, env))
     }
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
         let mut cur = at;
@@ -331,7 +322,7 @@ impl Cx<'_> {
                 self.frame();
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
-                    Body::Cases(cases) => self.cases(cases, &mut env, None),
+                    Body::Cases(cases) => self.cases(cases.iter().enumerate(), &mut env, None),
                 };
                 let deps = self.reads.pop().unwrap_or_default();
                 let b = &mut self.busy[depth];
@@ -362,14 +353,19 @@ impl Cx<'_> {
         self.observe(timer, &d.name, sizes, (Outcome::Miss, id));
         vals
     }
-    pub fn cases(&mut self, cases: &[Case], env: &mut Env, mut n: Option<&mut [[u64; 5]]>) -> Vals {
+    pub fn cases<'c>(
+        &mut self,
+        cases: impl IntoIterator<Item = (usize, &'c Case)>,
+        env: &mut Env,
+        mut n: Option<&mut [[u64; 5]]>,
+    ) -> Vals {
         let at = env.first().and_then(|v| v.1.first().copied());
         let mark = env.len();
-        for (i, c) in cases.iter().enumerate() {
+        for (i, c) in cases {
             env.truncate(mark);
             let timer = self.timer();
             let ok = match at.and_then(Val::loc) {
-                Some(l) => self.anchored(l, (&c.kinds, c.depth, &c.term), env),
+                Some(l) => self.anchored(l, (c.depth, &c.term), env),
                 _ => matches!(c.term, Elem::Any),
             };
             let matched = self.spent(timer);

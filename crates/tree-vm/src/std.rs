@@ -388,7 +388,7 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
     let by = cx.named(c, "by");
     let (_, depth, stop) = options(c, usize::MAX);
     let root = cx.program.root;
-    let (d, kinds) = crate::term::root_path(t, root);
+    let (d, kinds) = crate::term::root_path(t, root, &cx.program.scopes[cx.scope].data);
     let mut all = Vec::new();
     let mut by_key: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
     for l in within(cx, r, stop, env, depth == 1) {
@@ -398,7 +398,11 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
         if d > 0 {
             e.push((root, Val::Node(l).one()));
         }
-        if !cx.anchored(l, (&kinds, d, t), &mut e) {
+        if kinds
+            .as_ref()
+            .is_some_and(|k| !k.contains(&cx.node(l).kind()))
+            || !cx.anchored(l, (d, t), &mut e)
+        {
             continue;
         }
         all.push(l);

@@ -26,7 +26,7 @@ const STREAMS: [(&str, &str); 6] = [
 
 type Totals = FxHashMap<(u32, u32, &'static str), [u64; 5]>;
 
-/// Writes one line per memo miss to `rows.tsv` (the row graph: `kids` are child row ids, `id` is empty for rows not stored), and per rule, rerun, phase and kill. Every call is summed per (phase, name, outcome) in memory and written to `names.tsv` on flush.
+/// Writes one line per memo miss to `rows.tsv` (the row graph: `kids` are child row ids, `id` is empty for rows not stored), and per rule, rerun, phase and kill. Every call is summed per (phase, name, outcome) in memory and drained to `names.tsv` on every phase event, so a killed run keeps its data up to the last second.
 pub struct Tsv(Mutex<([BufWriter<File>; 6], Totals)>);
 
 impl Tsv {
@@ -45,15 +45,19 @@ impl Tsv {
     pub fn flush(&self) -> std::io::Result<()> {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (files, totals) = &mut *guard;
-        for ((phase, name, outcome), [calls, ns, key, reads, size]) in totals.drain() {
-            let (phase, name) = (resolve(phase), resolve(name));
-            writeln!(
-                files[5],
-                "{phase}\t{name}\t{outcome}\t{calls}\t{ns}\t{key}\t{reads}\t{size}"
-            )?;
-        }
-        files.iter_mut().try_for_each(|f| f.flush())
+        drain(files, totals)
     }
+}
+
+fn drain(files: &mut [BufWriter<File>; 6], totals: &mut Totals) -> std::io::Result<()> {
+    for ((phase, name, outcome), [calls, ns, key, reads, size]) in totals.drain() {
+        let (phase, name) = (resolve(phase), resolve(name));
+        writeln!(
+            files[5],
+            "{phase}\t{name}\t{outcome}\t{calls}\t{ns}\t{key}\t{reads}\t{size}"
+        )?;
+    }
+    files.iter_mut().try_for_each(|f| f.flush())
 }
 
 impl Observer for Tsv {
@@ -98,10 +102,11 @@ impl Observer for Tsv {
             }
             Event::Phase { phase, ns, counts } => {
                 let [items, reruns, rows, edges] = counts;
-                writeln!(
+                let _ = writeln!(
                     files[1],
                     "{phase}\t{ns}\t{items}\t{reruns}\t{rows}\t{edges}"
-                )
+                );
+                drain(files, totals)
             }
             Event::Rule {
                 phase,

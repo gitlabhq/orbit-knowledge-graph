@@ -21,11 +21,8 @@ impl<'t> Build<'t> {
     pub(super) fn walk(&mut self) {
         let k = self.k;
         let root = self.root.host_root();
-        let mut stack: Vec<Step> = root
-            .children()
-            .rev()
-            .map(|c| Step::Visit(self.id(c)))
-            .collect();
+        let mut stack: Vec<Step> = root.children().map(|c| Step::Visit(self.id(c))).collect();
+        stack.reverse();
         while let Some(step) = stack.pop() {
             let chain = matches!(step, Step::Visit(n) if {
                 let c = self.at(n);
@@ -223,7 +220,11 @@ impl<'t> Build<'t> {
         }
         stack.extend(exits.into_iter().rev().map(Step::Do));
         match children {
-            None => stack.extend(c.children().rev().map(|n| Step::Visit(n.id))),
+            None => {
+                let at = stack.len();
+                stack.extend(c.children().map(|n| Step::Visit(n.id)));
+                stack[at..].reverse();
+            }
             Some(groups) => {
                 for (at, group) in groups.iter().enumerate().rev() {
                     stack.extend(group.iter().rev().map(|&n| Step::Visit(n)));

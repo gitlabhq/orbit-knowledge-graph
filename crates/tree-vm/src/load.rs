@@ -4,9 +4,9 @@ use pest::Parser;
 use pest::iterators::Pair;
 use regex::Regex;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::{Error, Val, intern};
+use crate::base::{Error, Val, Vals, intern};
 use crate::eval::{Body, Case, Define, Function, Native, Program, Scope};
 use crate::term::{Call, Elem, Expr, Head, Item, Quant, Text, root_path};
 
@@ -377,10 +377,9 @@ pub fn cases(m: &[(String, Y)], root: u32) -> Result<Vec<Case>, Error> {
     m.iter()
         .map(|(k, v)| {
             let term = pattern(k)?;
-            let (depth, kinds) = root_path(&term, root);
+            let (depth, _) = root_path(&term, root, &FxHashMap::default());
             Ok(Case {
                 name: k.clone(),
-                kinds,
                 term,
                 depth,
                 body: value(v.str())?,
@@ -396,6 +395,8 @@ pub struct Pass {
     pub repeat: bool,
     pub mounted: bool,
     pub groups: Vec<Arc<Vec<Case>>>,
+    pub by_kind: FxHashMap<u32, Vec<(usize, usize)>>,
+    pub any_kind: Vec<(usize, usize)>,
 }
 
 pub struct Phase {
@@ -640,6 +641,7 @@ pub fn plan(
                             )?;
                         }
                         let field = |k: &str| pass.get(k).map(|v| v.str().to_owned());
+                        let (by_kind, any_kind) = by_kind(&groups, root, &sc.data);
                         list.push(Pass {
                             name: field("name").unwrap_or_default(),
                             before: field("before"),
@@ -647,6 +649,8 @@ pub fn plan(
                             repeat: field("repeat").is_some_and(|v| v == "true"),
                             mounted: field("mounted").is_some_and(|v| v == "true"),
                             groups,
+                            by_kind,
+                            any_kind,
                         });
                     }
                 }
@@ -697,6 +701,32 @@ pub fn plan(
 }
 
 #[allow(clippy::too_many_arguments)]
+type ByKind = (FxHashMap<u32, Vec<(usize, usize)>>, Vec<(usize, usize)>);
+
+fn by_kind(groups: &[Arc<Vec<Case>>], root: u32, data: &FxHashMap<u32, Vals>) -> ByKind {
+    let cases: Vec<_> = (groups.iter().enumerate())
+        .flat_map(|(g, cs)| cs.iter().enumerate().map(move |(c, x)| ((g, c), x)))
+        .map(|(at, c)| (at, root_path(&c.term, root, data).1))
+        .collect();
+    let pick = |k: Option<u32>| {
+        (cases.iter())
+            .filter(|(_, ks)| {
+                ks.as_ref()
+                    .is_none_or(|ks| k.is_some_and(|k| ks.contains(&k)))
+            })
+            .map(|x| x.0)
+            .collect()
+    };
+    let kinds: FxHashSet<u32> = cases
+        .iter()
+        .flat_map(|x| x.1.iter().flatten().copied())
+        .collect();
+    (
+        kinds.into_iter().map(|k| (k, pick(Some(k)))).collect(),
+        pick(None),
+    )
+}
+
 fn rules(
     r: &Y,
     lists: &FxHashMap<String, &Y>,

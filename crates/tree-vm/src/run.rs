@@ -195,9 +195,7 @@ pub fn walk(
         let mut c = cx(plan, store, &mut sink, (base as usize, "", None));
         for (b, terms) in conds.iter().enumerate() {
             let hit = files.iter().any(|&f| {
-                let order = c.store.files[f]
-                    .tree
-                    .order(c.store.files[f].tree.root, false);
+                let order = c.store.files[f].tree.order(c.store.files[f].tree.root);
                 order.into_iter().any(|n| {
                     terms.iter().any(|t| {
                         crate::term::matches(&mut c, t, Loc::new(f, n), &mut Default::default())
@@ -218,6 +216,14 @@ pub fn walk(
         let mut chunks = vec![Vec::new(); n];
         let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
         let started = observer.map(|_| Instant::now());
+        let mut tick = started;
+        let report = |store: &Store, counts: [usize; 3]| {
+            if let (Some(o), Some(t)) = (observer, started) {
+                let counts = [counts[0], counts[1], store.derived.len(), counts[2]];
+                let (phase, ns) = (&phase.name, t.elapsed().as_nanos() as u64);
+                o.on(Event::Phase { phase, ns, counts });
+            }
+        };
         let (mut items, mut reruns, mut edges) = (0, 0, 0);
         loop {
             let stale: Vec<usize> = (0..n)
@@ -311,6 +317,13 @@ pub fn walk(
                         .map(|w| (w, false)),
                 );
                 seen[f] = Some(reads);
+                if let Some(t) = tick
+                    .as_mut()
+                    .filter(|t| t.elapsed() >= Duration::from_secs(1))
+                {
+                    *t = Instant::now();
+                    report(store, [items, reruns, edges]);
+                }
             }
             edges += changes.iter().filter(|c| c.1).count();
             for ((k, from, e), add) in changes {
@@ -322,11 +335,7 @@ pub fn walk(
             }
         }
         out.extend(chunks.concat());
-        if let (Some(o), Some(t)) = (observer, started) {
-            let counts = [items, reruns, store.derived.len(), edges];
-            let (phase, ns) = (&phase.name, t.elapsed().as_nanos() as u64);
-            o.on(Event::Phase { phase, ns, counts });
-        }
+        report(store, [items, reruns, edges]);
         (store.rows, store.derived) = Default::default();
     }
     Ok(cuts)
@@ -347,7 +356,8 @@ fn run_pass(
         return false;
     }
     let tree = &store.files[f as usize].tree;
-    let order = tree.order(if start == NONE { tree.root } else { start }, bottom_up);
+    let start = if start == NONE { tree.root } else { start };
+    let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !bottom_up));
     let mut changed = false;
     let mut cx = cx(plan, store, out, (scope, phase, observer));
     cx.deadline = deadline;
@@ -355,24 +365,20 @@ fn run_pass(
     let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())
         .flat_map(|_| pass.groups.iter().map(|g| vec![[0; 5]; g.len()]))
         .collect();
-    for n in order {
-        for (gi, g) in pass.groups.iter().enumerate() {
-            let tree = &cx.store.files[f as usize].tree;
-            let node = &tree.nodes[n as usize];
-            if node.parent == NONE && tree.root != n {
-                break;
-            }
-            let kind = node.spec.kind;
-            if g.iter()
-                .all(|c| c.kinds.as_ref().is_some_and(|k| !k.contains(&kind)))
-            {
-                continue;
-            }
+    while n != NONE {
+        let tree = &cx.store.files[f as usize].tree;
+        let kind = tree.nodes[n as usize].spec.kind;
+        let skip = n >= base || tree.mounted(n);
+        let cases = pass.by_kind.get(&kind).unwrap_or(&pass.any_kind);
+        let mut next = None;
+        for run in cases.chunk_by(|a, b| a.0 == b.0).filter(|_| !skip) {
+            let (gi, g) = (run[0].0, &pass.groups[run[0].0]);
             let at = Loc { tree: f, node: n };
             cx.anchor = at;
             env.clear();
             env.push((root, Val::Node(at).one()));
-            let v = cx.cases(g, &mut env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
+            let run = run.iter().map(|&(_, c)| (c, &g[c]));
+            let v = cx.cases(run, &mut env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
             let new: Vec<u32> = v
                 .iter()
                 .filter_map(|x| x.loc())
@@ -384,6 +390,7 @@ fn run_pass(
             }
             cx.apply_staged();
             cx.store.tree_mut(f).replace(n, &new);
+            next = Some(new[0]);
             changed = true;
             break;
         }
@@ -395,6 +402,12 @@ fn run_pass(
                 tree.graft(seat.node, plan.mount_kind, &t, s);
             }
         }
+        let tree = &cx.store.files[f as usize].tree;
+        n = match next {
+            Some(r) if bottom_up => tree.step(r, start, false),
+            Some(r) => r,
+            None => tree.step(n, start, !bottom_up),
+        };
     }
     let cases = pass
         .groups
