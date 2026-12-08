@@ -192,12 +192,6 @@ pub struct Session {
     files: u32,
 }
 
-pub struct Link<'a> {
-    pub kind: EdgeKind,
-    pub from: Node<'a>,
-    pub to: Node<'a>,
-}
-
 impl Session {
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
@@ -210,31 +204,6 @@ impl Session {
     }
     pub fn failures(&self) -> &[Failure] {
         &self.failures
-    }
-    pub fn resolve(&self, at: Loc) -> Node<'_> {
-        self.store.node(at)
-    }
-    pub fn nodes(&self) -> impl Iterator<Item = Node<'_>> {
-        (0..self.store.files.len())
-            .map(|i| self.store.node(Loc::new(i, self.store.files[i].tree.root)))
-    }
-    pub fn links(&self) -> impl Iterator<Item = Link<'_>> {
-        self.store.files.iter().enumerate().flat_map(move |(i, f)| {
-            f.edges
-                .iter()
-                .filter(|e| e.0.1 == 0)
-                .flat_map(move |(&(k, _), a)| {
-                    let mut from: Vec<&u32> = a.out.keys().collect();
-                    from.sort();
-                    from.into_iter().flat_map(move |n| {
-                        a.out[n].iter().map(move |e| Link {
-                            kind: EdgeKind(k),
-                            from: self.store.node(Loc::new(i, *n)),
-                            to: self.store.node(e.other),
-                        })
-                    })
-                })
-        })
     }
     pub fn save(&self, path: &Path, _: &Engine) -> ::std::io::Result<()> {
         let mut out = Vec::new();

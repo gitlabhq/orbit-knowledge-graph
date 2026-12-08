@@ -14,8 +14,29 @@ fixtures:
           g = Greeter()
           g.greet(os.getcwd())
 
-graph:
-  edges:
-    defines: [[Greeter, greet]]
-    calls: [[run, Greeter], [run, greet]]
-    imports: [[greet, helper], [run, os]]
+tests:
+  - name: "local defines link"
+    query: |
+      MATCH (a:Definition)-[:DEFINES]->(b:Definition)
+      RETURN a.name AS a, b.name AS b
+    assert:
+      - { row_count: 1 }
+      - { row: { a: Greeter, b: greet } }
+
+  - name: "local calls link"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      RETURN a.name AS a, b.name AS b
+    assert:
+      - { row_count: 2 }
+      - { row: { a: run, b: Greeter } }
+      - { row: { a: run, b: greet } }
+
+  - name: "import uses link to the imported symbols"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(i:ImportedSymbol)
+      RETURN a.name AS a, i.identifier_name AS i
+      ORDER BY a, i
+    assert:
+      - { row: { a: greet, i: helper } }
+      - { row: { a: run, i: os } }

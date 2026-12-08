@@ -14,7 +14,18 @@ fixtures:
           g = Greeter()
           g.greet(os.getcwd())
 
-graph:
-  nodes:
-    __import: { names: [helper, os] }
-    __call: { at_least: 3 }
+tests:
+  - name: "imports become imported symbols"
+    query: |
+      MATCH (i:ImportedSymbol)
+      RETURN i.identifier_name AS name
+      ORDER BY name
+    assert:
+      - { column_values: { field: name, values: [helper, os] } }
+
+  - name: "calls become call edges"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      RETURN a.name AS a, b.name AS b
+    assert:
+      - { row_count: 2 }
