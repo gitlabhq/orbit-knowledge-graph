@@ -258,6 +258,8 @@ stages:
         replace: '(__binding @$N $N (__rhs $R))'
       - match: '(assignment_expression left: $N:__member right: $R)'
         replace: '(__binding $N (__rhs @$R $R))'
+      - match: '(assignment_expression left: $N right: (reference_expression value: $R:identifier))'
+        replace: '(__binding @$N $N (__rhs @$R $R))'
       - match: '(assignment_expression left: $N right: $R)'
         replace: '(__binding @$N $N (__rhs @$R $R))'
       - match: '(const_item name: $N)'
