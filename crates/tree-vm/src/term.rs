@@ -320,17 +320,7 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
                 },
                 _ => 0,
             };
-            let base = tree(cx, b).nodes[b.at as usize].spec;
-            let id = tree(cx, b).add(
-                NONE,
-                NodeSpec {
-                    kind,
-                    field: 0,
-                    sym: 0,
-                    flags: NAMED_FLAG | SYNTH,
-                    ..base
-                },
-            );
+            let id = synth(cx, b, kind, 0, NAMED_FLAG | SYNTH);
             fill(cx, b, id, items, env);
             out.push(id);
         }
@@ -360,21 +350,21 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
                 }
             }
         }
-        Elem::Text(Text::Lit(s)) => {
-            let base = tree(cx, b).nodes[b.at as usize].spec;
-            out.push(tree(cx, b).add(
-                NONE,
-                NodeSpec {
-                    kind: *s,
-                    sym: *s,
-                    flags: SYNTH,
-                    field: 0,
-                    ..base
-                },
-            ));
-        }
+        Elem::Text(Text::Lit(s)) => out.push(synth(cx, b, *s, *s, SYNTH)),
         _ => {}
     }
+}
+
+fn synth(cx: &mut Cx<'_>, b: Build, kind: u32, sym: u32, flags: u32) -> u32 {
+    let base = tree(cx, b).nodes[b.at as usize].spec;
+    let spec = NodeSpec {
+        kind,
+        sym,
+        flags,
+        field: 0,
+        ..base
+    };
+    tree(cx, b).add(NONE, spec)
 }
 
 fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
@@ -394,16 +384,8 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = cx.symbol(v);
-            let base = tree(cx, b).nodes[b.at as usize].spec;
-            tree(cx, b).add(
-                NONE,
-                NodeSpec {
-                    kind: s,
-                    sym: s,
-                    flags: base.flags & NAMED_FLAG | SYNTH,
-                    ..base
-                },
-            )
+            let named = tree(cx, b).nodes[b.at as usize].spec.flags & NAMED_FLAG;
+            synth(cx, b, s, s, named | SYNTH)
         }
         Val::Stop => return,
     };
