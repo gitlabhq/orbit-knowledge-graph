@@ -301,10 +301,11 @@ pub fn walk(
                     let reason = plan.failures.get(label).cloned().unwrap_or_default();
                     if let Some(t) = fail(&file.tree.name, &file.tree.grammar, &reason) {
                         file.set = plan.sets.get("failures").copied().unwrap_or(0);
-                        (file.tree, file.memo) = (t, FxHashMap::default());
+                        file.tree = t;
                     }
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
+                store.files[f].memo = FxHashMap::default();
                 let new: FxHashSet<_> = wrote[f].iter().cloned().collect();
                 let had: FxHashSet<_> = old.iter().cloned().collect();
                 changes.extend(
