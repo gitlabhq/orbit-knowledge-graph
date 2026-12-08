@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::{Loc, Val, Vals, dedup, intern, live, preorder, resolve};
 use crate::eval::{Cx, Module, Native};
 use crate::run::Outcome;
-use crate::store::{Block, Deps, Extra, Key};
+use crate::store::{Block, Extra, Key};
 use crate::term::{Call, Elem, Env, Expr};
 use crate::tree::NAMED_FLAG;
 
@@ -301,7 +301,11 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         let size = args.len();
         let id = Key(u32::MAX, args.into());
         let timer = cx.timer();
-        let hit = cx.store.cache.get(&id).filter(|&r| cx.store.valid(r));
+        let hit = cx
+            .store
+            .cache
+            .get(id.0, &id.1)
+            .filter(|&r| cx.store.valid(r));
         let rid = hit.unwrap_or_else(|| {
             cx.frame();
             let steps = cx.steps;
@@ -332,7 +336,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             id
         });
         cx.depend(rid);
-        let row = &cx.store.cache.rows[&rid];
+        let row = &cx.store.cache.rows[rid as usize].as_deref().expect("row");
         let before = out.len();
         match &key {
             None => out.extend(row.vals.iter().copied()),
@@ -423,23 +427,20 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
 fn regex(cx: &mut Cx<'_>, c: &Call, env: &Env) -> std::sync::Arc<Regex> {
     let s = cx.sym(c, 2, env);
     let re = |p: &str| Regex::new(p).map(std::sync::Arc::new);
-    let new = || re(s.trim_matches('"')).unwrap_or_else(|_| re("$^").expect("re"));
     let key = Key(u32::MAX, [Val::Sym(intern(s))].into());
-    if let Some(id) = cx.store.cache.get(&key)
-        && let Some(r) = cx.store.cache.rows[&id]
-            .extra
-            .as_ref()
-            .and_then(|x| x.regex.clone())
-    {
+    let hit = cx.store.cache.get(key.0, &key.1);
+    let row = hit.and_then(|id| cx.store.cache.rows[id as usize].as_deref());
+    if let Some(r) = row.and_then(|r| r.extra.as_ref()?.regex.clone()) {
         return r;
     }
-    let regex = Some(new());
-    let extra = Some(Box::new(Extra {
-        regex: regex.clone(),
+    let regex = re(s.trim_matches('"')).unwrap_or_else(|_| re("$^").expect("re"));
+    let extra = Box::new(Extra {
+        regex: Some(regex.clone()),
         ..Default::default()
-    }));
-    (cx.store.cache).insert(key, Vals::new(), &mut Deps::default(), extra, 1);
-    regex.expect("compiled")
+    });
+    let mut deps = Default::default();
+    (cx.store.cache).insert(key, Vals::new(), &mut deps, Some(extra), 1);
+    regex
 }
 
 fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {

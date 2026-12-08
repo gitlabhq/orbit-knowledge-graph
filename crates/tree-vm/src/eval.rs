@@ -92,7 +92,6 @@ impl Cx<'_> {
     pub fn depend(&mut self, id: u32) {
         if let Some(top) = self.reads.last_mut() {
             top.rows.insert(id);
-            self.store.cache.pin(id);
         }
     }
     pub fn merge(&mut self, mut deps: Deps) {
@@ -128,7 +127,12 @@ impl Cx<'_> {
             self.phase,
             &self.store.files[self.anchor.tree as usize].tree.name,
         );
-        let kids = self.store.cache.rows.get(&id);
+        let kids = self
+            .store
+            .cache
+            .rows
+            .get(id as usize)
+            .and_then(|r| r.as_deref());
         let kids = kids.map_or(&[][..], |r| &r.rows);
         o.on(Event::Evaluated {
             phase,
@@ -287,11 +291,11 @@ impl Cx<'_> {
         if let Some(id) = self
             .store
             .cache
-            .get(&key)
+            .get(key.0, &key.1)
             .filter(|&id| self.store.valid(id))
         {
             self.depend(id);
-            let row = &self.store.cache.rows[&id];
+            let row = &self.store.cache.rows[id as usize].as_deref().expect("row");
             if let Some(x) = &row.extra {
                 self.wrote.extend(x.wrote.iter().cloned());
                 self.out.extend_from_slice(&x.out);

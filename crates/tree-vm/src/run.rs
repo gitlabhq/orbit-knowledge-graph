@@ -280,9 +280,10 @@ pub fn walk(
                         &plan.program.edges[*k as usize],
                     ]));
                 }
-                let (host, first) = (store.files[f].scope as usize, store.cache.next);
+                let (host, first) = (store.files[f].scope as usize, store.cache.rows.len() as u32);
                 chunks[f].clear();
                 let old = std::mem::take(&mut wrote[f]);
+                store.cache.floor = first;
                 let mut cx = cx(plan, store, &mut chunks[f], host, &phase.name, observer);
                 cx.deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
                 let mut regions = vec![(NONE, host, None)];
@@ -323,9 +324,10 @@ pub fn walk(
                 let own =
                     |b: &Block| matches!(*b, Block::Tree(t) | Block::Edge(t, ..) if t == f as u32);
                 let mut local = FxHashSet::default();
-                for id in first..store.cache.next {
+                for id in first..store.cache.rows.len() as u32 {
                     if store.valid(id)
-                        && let Some(r) = store.cache.rows.get(&id)
+                        && let Some(r) =
+                            store.cache.rows.get(id as usize).and_then(|r| r.as_deref())
                         && r.reads.iter().all(|(b, _)| own(b))
                         && r.rows.iter().all(|d| local.contains(d))
                     {
@@ -333,21 +335,20 @@ pub fn walk(
                     }
                 }
                 let mut keep = FxHashSet::default();
-                for id in (first..store.cache.next).rev() {
-                    if let Some(r) = store.cache.rows.get(&id)
+                for id in (first..store.cache.rows.len() as u32).rev() {
+                    if let Some(r) = store.cache.rows.get(id as usize).and_then(|r| r.as_deref())
                         && (keep.contains(&id) || !local.contains(&id))
                     {
                         keep.extend(r.rows.iter().copied());
                     }
                 }
                 for id in local.into_iter().filter(|id| !keep.contains(id)) {
-                    let r = &store.cache.rows[&id];
+                    let r = &store.cache.rows[id as usize].as_deref().expect("row");
                     let edges = r.reads.iter().filter(|(b, _)| matches!(b, Block::Edge(..)));
                     edges.for_each(|&(b, v)| _ = reads.reads.entry(b).or_insert(v));
                     reads.rows.remove(&id);
                     store.cache.remove(id);
                 }
-                store.cache.unpin();
                 for (a, b, add) in [(&wrote[f], &old, true), (&old, &wrote[f], false)] {
                     let b: FxHashSet<_> = b.iter().collect();
                     changes.extend(

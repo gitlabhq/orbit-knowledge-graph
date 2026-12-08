@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::hash::BuildHasher;
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -50,10 +49,10 @@ pub struct Row {
     pub reads: Box<[(Block, u32)]>,
     pub rows: Box<[u32]>,
     pub extra: Option<Box<Extra>>,
-    epoch: u64,
-    prio: u64,
-    bytes: u64,
-    cost: u64,
+    epoch: u32,
+    prio: u32,
+    bytes: u32,
+    cost: u32,
 }
 
 #[derive(Clone, Default)]
@@ -66,28 +65,26 @@ pub struct Extra {
 
 #[derive(Clone, Default)]
 pub struct Cache {
-    pub rows: FxHashMap<u32, Box<Row>>,
+    pub rows: Vec<Option<Box<Row>>>,
     index: hashbrown::HashTable<u32>,
-    order: BTreeSet<(u64, u32)>,
-    pins: Vec<u32>,
-    pub next: u32,
-    clock: u64,
+    pub floor: u32,
+    clock: u32,
     bytes: u64,
     pub budget: u64,
-    pub epoch: u64,
+    pub epoch: u32,
 }
 
 impl Cache {
-    pub fn get(&mut self, key: &Key) -> Option<u32> {
-        let rows = &self.rows;
-        let id = *self
-            .index
-            .find(FxBuildHasher.hash_one(key), |i| rows[i].key == *key)?;
-        let r = self.rows.get_mut(&id).expect("indexed row");
-        if self.order.remove(&(r.prio, id)) {
-            r.prio = self.clock + r.cost;
-            self.order.insert((r.prio, id));
-        }
+    pub fn get(&mut self, f: u32, args: &[Val]) -> Option<u32> {
+        let (rows, hash) = (&self.rows, FxBuildHasher.hash_one((f, args)));
+        let same = |&i: &u32| {
+            rows[i as usize]
+                .as_ref()
+                .is_some_and(|r| r.key.0 == f && *r.key.1 == *args)
+        };
+        let id = *self.index.find(hash, same)?;
+        let r = self.rows[id as usize].as_mut().expect("indexed row");
+        r.prio = self.clock.saturating_add(r.cost);
         Some(id)
     }
     pub fn insert(
@@ -98,80 +95,67 @@ impl Cache {
         extra: Option<Box<Extra>>,
         cost: u64,
     ) -> u32 {
-        if let Some(old) = self.get(&key) {
+        if let Some(old) = self.get(key.0, &key.1) {
             self.remove(old);
         }
         let more = extra.as_ref().map_or(0, |x| {
-            size_of::<Extra>()
-                + x.wrote.len() * 48
-                + x.out.len()
-                + x.map.len() * 48
-                + x.regex.as_ref().map_or(0, |r| r.as_str().len() * 256)
+            size_of::<Extra>() + x.wrote.len() * 48 + x.out.len() + x.map.len() * 48
         });
         let n = key.1.len() + vals.len();
-        let bytes =
-            (size_of::<Row>() + 96 + n * 16 + deps.reads.len() * 16 + deps.rows.len() * 4 + more)
-                as u64;
-        while self.bytes + bytes > self.budget
-            && let Some(&(prio, id)) = self.order.first()
-        {
-            self.clock = prio;
-            self.remove(id);
+        let bytes = size_of::<Row>() + 24 + n * 16 + deps.reads.len() * 16 + deps.rows.len() * 4;
+        let bytes = (bytes + more) as u32;
+        if self.bytes + bytes as u64 > self.budget {
+            let old = self.rows[..self.floor as usize].iter().enumerate();
+            let mut victims: Vec<_> =
+                (old.filter_map(|(id, r)| Some((r.as_ref()?.prio, id as u32)))).collect();
+            victims.sort_unstable();
+            for (prio, id) in victims {
+                if self.bytes + bytes as u64 <= self.budget / 8 * 7 {
+                    break;
+                }
+                self.clock = prio;
+                self.remove(id);
+            }
         }
-        let (id, hash, prio) = (self.next, FxBuildHasher.hash_one(&key), self.clock + cost);
-        self.next += 1;
-        self.bytes += bytes;
-        self.order.insert((prio, id));
-        self.rows.insert(
-            id,
-            Box::new(Row {
-                key,
-                vals: vals.into_iter().collect(),
-                reads: deps.reads.drain().collect(),
-                rows: deps.rows.drain().collect(),
-                extra,
-                epoch: self.epoch,
-                prio,
-                bytes,
-                cost,
-            }),
+        let (id, hash, prio) = (
+            self.rows.len() as u32,
+            FxBuildHasher.hash_one(&key),
+            self.clock.saturating_add(cost as u32),
         );
+        self.bytes += bytes as u64;
+        let (reads, rows) = (deps.reads.drain().collect(), deps.rows.drain().collect());
+        let (epoch, cost, vals) = (self.epoch, cost as u32, vals.into_iter().collect());
+        let row = Row {
+            key,
+            vals,
+            reads,
+            rows,
+            extra,
+            epoch,
+            prio,
+            bytes,
+            cost,
+        };
+        self.rows.push(Some(Box::new(row)));
         let rows = &self.rows;
-        self.index
-            .insert_unique(hash, id, |i| FxBuildHasher.hash_one(&rows[i].key));
+        (self.index).insert_unique(hash, id, |&i| {
+            FxBuildHasher.hash_one(&rows[i as usize].as_ref().expect("row").key)
+        });
         id
     }
     pub fn remove(&mut self, id: u32) {
-        if let Some(r) = self.rows.remove(&id) {
-            self.order.remove(&(r.prio, id));
-            if let Ok(e) = self
-                .index
-                .find_entry(FxBuildHasher.hash_one(&r.key), |&x| x == id)
-            {
+        if let Some(r) = self.rows.get_mut(id as usize).and_then(Option::take) {
+            let hash = FxBuildHasher.hash_one(&r.key);
+            if let Ok(e) = self.index.find_entry(hash, |&x| x == id) {
                 e.remove();
             }
-            self.bytes -= r.bytes;
-        }
-    }
-    pub fn pin(&mut self, id: u32) {
-        if let Some(r) = self.rows.get(&id)
-            && self.order.remove(&(r.prio, id))
-        {
-            self.pins.push(id);
-        }
-    }
-    pub fn unpin(&mut self) {
-        for id in std::mem::take(&mut self.pins) {
-            if let Some(r) = self.rows.get(&id) {
-                self.order.insert((r.prio, id));
-            }
+            self.bytes -= r.bytes as u64;
         }
     }
     pub fn clear(&mut self) {
-        let (budget, epoch) = (self.budget, self.epoch);
+        let budget = self.budget;
         *self = Cache {
             budget,
-            epoch,
             ..Default::default()
         };
     }
@@ -217,17 +201,17 @@ impl Store {
         }
     }
     pub fn valid(&mut self, id: u32) -> bool {
-        let Some(r) = self.cache.rows.get(&id) else {
+        let Some(r) = self.cache.rows.get(id as usize).and_then(|r| r.as_deref()) else {
             return false;
         };
         let ok = r.epoch == self.cache.epoch
             || r.reads.iter().all(|(b, v)| self.version(*b) == *v)
                 && (0..r.rows.len()).all(|i| {
-                    let d = self.cache.rows[&id].rows[i];
+                    let d = self.cache.rows[id as usize].as_deref().expect("row").rows[i];
                     stacker::maybe_grow(1 << 16, 1 << 22, || self.valid(d))
                 });
         if ok {
-            self.cache.rows.get_mut(&id).expect("row").epoch = self.cache.epoch;
+            self.cache.rows[id as usize].as_mut().expect("row").epoch = self.cache.epoch;
         }
         ok
     }
