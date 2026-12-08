@@ -74,8 +74,10 @@ fn instance(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 fn nodes(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     cx.arg(c, 0, env)
         .into_iter()
-        .filter_map(|v| v.loc())
-        .map(Val::Node)
+        .filter_map(|v| match v {
+            Val::Node(at) | Val::Type(at) => Some(Val::Node(at)),
+            _ => None,
+        })
         .collect()
 }
 

@@ -194,8 +194,7 @@ define:
   'class_owned($ROOT)':
     _: 'if(belongs($ROOT, class($ROOT)), $ROOT or none)'
   'read_target($ROOT, $implicit)':
-    _: 'if($implicit, named_value($ROOT) or none)'
-    (_): '$ROOT'
+    _: 'if($implicit, named_value($ROOT)) or $ROOT'
   'impl_member($ROOT)':
     _: 'if(boundary($ROOT) | is_impl, $ROOT or none)'
   'impl_targets($ROOT)':
