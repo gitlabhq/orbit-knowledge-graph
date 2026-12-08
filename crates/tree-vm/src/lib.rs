@@ -238,9 +238,8 @@ impl Session {
     pub fn save(&self, path: &Path, _: &Engine) -> ::std::io::Result<()> {
         let mut out = Vec::new();
         for (name, print, text, skipped) in &self.held {
-            let text = text
-                .clone()
-                .unwrap_or(format!("\u{0}{}", skipped.as_deref().unwrap_or("")));
+            let gone = format!("\u{0}{}", skipped.as_deref().unwrap_or(""));
+            let text = text.as_ref().unwrap_or(&gone);
             for part in [name.as_bytes(), &print.0[..], text.as_bytes()] {
                 out.extend_from_slice(&(part.len() as u64).to_le_bytes());
                 out.extend_from_slice(part);
@@ -264,11 +263,10 @@ impl Session {
             p.copy_from_slice(print);
             let text = String::from_utf8_lossy(text).into_owned();
             let skipped = text.strip_prefix('\u{0}').map(str::to_owned);
-            let text = skipped.is_none().then_some(text);
             held.push((
                 String::from_utf8_lossy(name).into_owned(),
                 Fingerprint(p),
-                text,
+                skipped.is_none().then_some(text),
                 skipped,
             ));
         }
