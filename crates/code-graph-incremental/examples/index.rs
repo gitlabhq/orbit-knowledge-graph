@@ -143,7 +143,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let observer = observer.map(|_| stages.clone());
     let marks = stages.clone();
     let options = driver::Options {
-        limits: Config::UNLIMITED,
+        limits: Config {
+            cache_bytes: setting("CGI_CACHE_BYTES", 320 << 20) as u64,
+            ..Config::UNLIMITED
+        },
         threads: setting("CGI_WORKER_THREADS", 0),
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),

@@ -171,13 +171,6 @@ fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: boo
         }
         _ => (from, NONE, false),
     };
-    let memo =
-        (!anchored && closed(&it.elem, env)).then_some((it as *const Item as usize, at.node, from));
-    let misses = &cx.store.files[at.tree as usize].memo;
-    if memo.is_some_and(|m| misses.contains_key(&m)) {
-        cx.read(crate::store::Block::Tree(at.tree));
-        return NONE;
-    }
     let mark = env.len();
     while k != end {
         let ok = fits(cx, it, Loc::new(at.tree as usize, k), env)
@@ -197,25 +190,7 @@ fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: boo
         }
         k = cx.store.node(at).tree.nodes[k as usize].next;
     }
-    if let Some(m) = memo {
-        cx.store.files[at.tree as usize].memo.insert(m, NONE);
-    }
     NONE
-}
-
-fn closed(e: &Elem, env: &Env) -> bool {
-    let head = |h: &Head| !matches!(h, Head::Hole(_) | Head::Not(_));
-    match e {
-        Elem::Node(hs, items) => hs.iter().all(head) && items.iter().all(|i| closed(&i.elem, env)),
-        Elem::Alt(a) => a.iter().all(|x| closed(x, env)),
-        Elem::Capture(n, t, _) => {
-            get(env, *n).is_none() && t.as_ref().is_none_or(|t| closed(&t.1, env))
-        }
-        Elem::Tag(_, t) => !matches!(t, Some(Text::Hole(_))),
-        Elem::Text(t) => !matches!(t, Text::Hole(_)),
-        Elem::Any => true,
-        Elem::Hole(..) | Elem::Extend(..) => false,
-    }
 }
 
 fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {

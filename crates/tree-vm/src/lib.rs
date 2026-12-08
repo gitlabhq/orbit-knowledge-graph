@@ -254,6 +254,7 @@ impl Engine {
         let started = Instant::now();
         let mut store = Store::default();
         store.bits = self.plan.bits.clone();
+        store.cache.budget = self.config.cache_bytes;
         let mut failures = Vec::new();
         let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
         let (files, failed) = (set("per_input"), set("failures"));

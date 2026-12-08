@@ -92,6 +92,7 @@ impl Cx<'_> {
     pub fn depend(&mut self, id: u32) {
         if let Some(top) = self.reads.last_mut() {
             top.rows.insert(id);
+            self.store.cache.pin(id);
         }
     }
     pub fn merge(&mut self, mut deps: Deps) {
@@ -127,7 +128,7 @@ impl Cx<'_> {
             self.phase,
             &self.store.files[self.anchor.tree as usize].tree.name,
         );
-        let kids = self.store.rows.get(id as usize).and_then(|r| r.as_deref());
+        let kids = self.store.cache.rows.get(&id);
         let kids = kids.map_or(&[][..], |r| &r.rows);
         o.on(Event::Evaluated {
             phase,
@@ -283,9 +284,14 @@ impl Cx<'_> {
             self.observe(timer, &d.name, sizes, Outcome::Cycle, u32::MAX);
             return vals;
         }
-        if let Some(id) = self.store.row(&key) {
+        if let Some(id) = self
+            .store
+            .cache
+            .get(&key)
+            .filter(|&id| self.store.valid(id))
+        {
             self.depend(id);
-            let row = self.store.rows[id as usize].as_ref().expect("valid row");
+            let row = &self.store.cache.rows[&id];
             if let Some(x) = &row.extra {
                 self.wrote.extend(x.wrote.iter().cloned());
                 self.out.extend_from_slice(&x.out);
@@ -296,7 +302,7 @@ impl Cx<'_> {
             return vals;
         }
         let (wrote, out) = (self.wrote.len(), self.out.len());
-        let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
+        let (saved, steps) = (std::mem::replace(&mut self.cyclic, usize::MAX), self.steps);
         let depth = self.busy.len();
         self.calls.insert(key.clone(), depth);
         self.busy.push((Vals::new(), false));
@@ -326,15 +332,19 @@ impl Cx<'_> {
         let id = if self.cyclic >= depth && !self.cut && current {
             self.cyclic = usize::MAX;
             sizes[4] = self.merged - merged;
-            let (id, row) = self.store.insert(key, vals.clone(), &mut deps);
-            if wrote < self.wrote.len() || out < self.out.len() {
+            let extra = (wrote < self.wrote.len() || out < self.out.len()).then(|| {
                 let (wrote, out) = (self.wrote[wrote..].into(), self.out[out..].into());
-                row.extra = Some(Box::new(Extra {
+                Box::new(Extra {
                     wrote,
                     out,
                     ..Default::default()
-                }));
-            }
+                })
+            });
+            let cost = self.steps - steps + 1;
+            let id = self
+                .store
+                .cache
+                .insert(key, vals.clone(), &mut deps, extra, cost);
             self.spare.push(deps);
             self.depend(id);
             id
@@ -405,20 +415,10 @@ impl Cx<'_> {
     }
     pub fn owner(&mut self, at: Loc) -> Loc {
         self.read(Block::Tree(at.tree));
-        let file = &mut self.store.files[at.tree as usize];
-        let (nodes, owners) = (&file.tree.nodes, &mut file.memo);
-        let (mut cur, scopes) = (at.node, &self.program.scope_kinds);
-        let node = loop {
-            let n = &nodes[cur as usize];
-            match owners.get(&(0, cur, 0)) {
-                Some(&o) => break o,
-                None if scopes.contains(&n.spec.kind) || n.parent == NONE => break cur,
-                None => cur = n.parent,
-            }
-        };
-        cur = at.node;
-        while cur != node && owners.insert((0, cur, 0), node).is_none() {
-            cur = nodes[cur as usize].parent;
+        let (nodes, mut node) = (&self.store.files[at.tree as usize].tree.nodes, at.node);
+        let n = |i: u32| &nodes[i as usize];
+        while !self.program.scope_kinds.contains(&n(node).spec.kind) && n(node).parent != NONE {
+            node = n(node).parent;
         }
         Loc { node, ..at }
     }

@@ -62,6 +62,7 @@ impl ::std::fmt::Display for Stop {
 pub struct Config {
     pub max_tree_depth: usize,
     pub max_inputs: usize,
+    pub cache_bytes: u64,
     pub budgets: Vec<(String, u64)>,
 }
 
@@ -69,6 +70,7 @@ impl Config {
     pub const UNLIMITED: Config = Config {
         max_tree_depth: 0,
         max_inputs: 0,
+        cache_bytes: 320 << 20,
         budgets: Vec::new(),
     };
     pub fn budget(mut self, name: &str, ms: u64) -> Self {
@@ -223,7 +225,7 @@ pub fn walk(
         let mut tick = started;
         let report = |store: &Store, file: &str, counts: [usize; 3]| {
             if let (Some(o), Some(t)) = (observer, started) {
-                let counts = [counts[0], counts[1], store.derived.len(), counts[2]];
+                let counts = [counts[0], counts[1], store.cache.rows.len(), counts[2]];
                 let (phase, ns) = (&phase.name, t.elapsed().as_nanos() as u64);
                 o.on(Event::Phase {
                     phase,
@@ -235,13 +237,12 @@ pub fn walk(
         };
         let (mut items, mut reruns, mut edges) = (0, 0, 0);
         loop {
-            let mut memo = FxHashMap::default();
             let stale: Vec<usize> = (0..n)
                 .filter(|&f| {
                     phase.walks.contains(&store.files[f].set)
                         && seen[f].as_ref().is_none_or(|d| {
                             d.reads.iter().any(|(b, v)| store.version(*b) != *v)
-                                || d.rows.iter().any(|&r| store.changed(r, &mut memo))
+                                || d.rows.iter().any(|&r| !store.valid(r))
                         })
                 })
                 .collect();
@@ -279,8 +280,7 @@ pub fn walk(
                         &plan.program.edges[*k as usize],
                     ]));
                 }
-                let rows = store.rows.len();
-                let host = store.files[f].scope as usize;
+                let (host, first) = (store.files[f].scope as usize, store.cache.next);
                 chunks[f].clear();
                 let old = std::mem::take(&mut wrote[f]);
                 let mut cx = cx(plan, store, &mut chunks[f], host, &phase.name, observer);
@@ -320,8 +320,34 @@ pub fn walk(
                     }
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
-                store.files[f].memo = FxHashMap::default();
-                store.release(rows, f as u32, &mut reads);
+                let own =
+                    |b: &Block| matches!(*b, Block::Tree(t) | Block::Edge(t, ..) if t == f as u32);
+                let mut local = FxHashSet::default();
+                for id in first..store.cache.next {
+                    if store.valid(id)
+                        && let Some(r) = store.cache.rows.get(&id)
+                        && r.reads.iter().all(|(b, _)| own(b))
+                        && r.rows.iter().all(|d| local.contains(d))
+                    {
+                        local.insert(id);
+                    }
+                }
+                let mut keep = FxHashSet::default();
+                for id in (first..store.cache.next).rev() {
+                    if let Some(r) = store.cache.rows.get(&id)
+                        && (keep.contains(&id) || !local.contains(&id))
+                    {
+                        keep.extend(r.rows.iter().copied());
+                    }
+                }
+                for id in local.into_iter().filter(|id| !keep.contains(id)) {
+                    let r = &store.cache.rows[&id];
+                    let edges = r.reads.iter().filter(|(b, _)| matches!(b, Block::Edge(..)));
+                    edges.for_each(|&(b, v)| _ = reads.reads.entry(b).or_insert(v));
+                    reads.rows.remove(&id);
+                    store.cache.remove(id);
+                }
+                store.cache.unpin();
                 for (a, b, add) in [(&wrote[f], &old, true), (&old, &wrote[f], false)] {
                     let b: FxHashSet<_> = b.iter().collect();
                     changes.extend(
@@ -331,6 +357,9 @@ pub fn walk(
                     );
                 }
                 seen[f] = Some(reads);
+            }
+            if changes.is_empty() {
+                break;
             }
             edges += changes.iter().filter(|c| c.1).count();
             for ((k, from, e), add) in changes {
