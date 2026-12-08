@@ -16,7 +16,7 @@ phases:
     - '(__def (__defname /./) $S:(__supertype)*)': 'union(edge(defines, difference(reach($ROOT, scope, 1) or $ROOT, file($ROOT)), $ROOT), edge(extends, $ROOT, $ROOT | supers))'
   - name: decorator
     rules:
-    - '$D:(__def $ROOT:(__decorator))': 'union(edge(calls, $D, $ROOT | type | is_def), edge(imports, reach($D, scope, 1), $ROOT | type | imported, site: $ROOT, resolution: $TARGET => resolution($TARGET)))'
+    - '$D:(__def $ROOT:(__decorator))': 'union(edge(calls, $D, $ROOT | type | is_def), edge(imports, $D, $ROOT | type | imported, site: $ROOT, resolution: $TARGET => resolution($TARGET)))'
   - name: call
     rules:
     - '(__def $K:(__class|__struct|__impl|__interface|__trait|__enum) (__binding /^$/ (__rhs $ROOT:(__call))))': 'none'
