@@ -245,9 +245,6 @@ impl Cx<'_> {
             .map(|n| Val::Node(Loc::new(at.tree as usize, n)))
             .collect()
     }
-    pub fn anchored(&mut self, l: Loc, d: usize, t: &Elem, env: &mut Env) -> bool {
-        (self.up(l, d)).is_some_and(|a| term::matches(self, t, a, env))
-    }
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
         let mut cur = at;
         for _ in 0..depth {
@@ -357,7 +354,9 @@ impl Cx<'_> {
             env.truncate(mark);
             let timer = self.timer();
             let ok = match at.and_then(Val::loc) {
-                Some(l) => self.anchored(l, c.depth, &c.term, env),
+                Some(l) => {
+                    (self.up(l, c.depth)).is_some_and(|a| term::matches(self, &c.term, a, env))
+                }
                 _ => matches!(c.term, Elem::Any),
             };
             let matched = self.spent(timer);

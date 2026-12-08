@@ -381,7 +381,7 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
         if kinds
             .as_ref()
             .is_some_and(|k| !k.contains(&cx.node(l).kind()))
-            || !cx.anchored(l, d, t, &mut e)
+            || !(cx.up(l, d)).is_some_and(|a| crate::term::matches(cx, t, a, &mut e))
         {
             continue;
         }
@@ -450,10 +450,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 
 fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
-    let tag = cx.named(c, "tag").map(|e| match e {
-        Expr::Lit(v) if let Some(Val::Sym(s)) = v.first() => *s,
-        _ => 0,
-    });
+    let tag = cx.named(c, "tag").map(|e| lit(cx, Some(e)).unwrap_or(0));
     let name = if tag.is_none() { cx.sym(c, 1, env) } else { "" };
     let mut out = Vals::new();
     for v in input {
