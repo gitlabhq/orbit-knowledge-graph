@@ -182,7 +182,7 @@ phases:
     - '(for_expression pattern: (mut_pattern $N:(identifier)) value: $V body: $B)': '(__scope (__ssa_loop $V (__binding @$N (__declaration)) $B))'
     - '(for_expression value: $V body: $B)': '(__ssa_loop $V $B)'
     - '(while_expression condition: $C body: $B)': '(__ssa_loop $C $B)'
-    - '(loop_expression body: $B)': '{loop($B)}'
+    - '(loop_expression body: $B)': '(__ssa_loop $B)'
     - '(parameter pattern: (mut_pattern $N) type: $T)': '(parameter (identifier @$N) $T)'
     - '(parameter pattern: $N type: (reference_type type: (generic_type type: $T)))': '(__binding @$N $N (__ssa_typed @$T $T))'
     - '(parameter pattern: $N type: (reference_type|generic_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
