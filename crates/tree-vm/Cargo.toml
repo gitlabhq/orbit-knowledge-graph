@@ -21,6 +21,7 @@ lasso = { workspace = true, features = ["multi-threaded", "ahasher"] }
 pest = { workspace = true }
 pest_derive = { workspace = true }
 regex = { workspace = true }
+rayon = { workspace = true }
 rustc-hash = { workspace = true }
 serde-saphyr = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }

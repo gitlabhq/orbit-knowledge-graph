@@ -9741,6 +9741,7 @@ dependencies = [
  "lasso",
  "pest",
  "pest_derive",
+ "rayon",
  "regex",
  "rustc-hash 2.1.3",
  "serde-saphyr 1.1.0",

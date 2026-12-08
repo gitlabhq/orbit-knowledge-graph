@@ -12,6 +12,8 @@ use ::std::path::Path;
 use ::std::sync::Arc;
 use ::std::time::Instant;
 
+use rayon::prelude::*;
+
 pub use crate::base::{Error, Fingerprint, Loc, Span, Val, Vals, intern, resolve};
 pub use crate::core::Core;
 pub use crate::eval::{Cx, Module, Native};
@@ -46,7 +48,7 @@ pub struct Input<'a> {
     pub content: Content<'a>,
 }
 
-pub type Source<'a> = dyn Fn(&str) -> Option<Arc<[u8]>> + 'a;
+pub type Source<'a> = dyn Fn(&str) -> Option<Arc<[u8]>> + Sync + 'a;
 
 pub trait Frontend: Send + Sync {
     fn load(&mut self, set: &str, settings: &dyn Fn(&str) -> Vec<Vec<String>>)
@@ -340,7 +342,23 @@ impl Engine {
             Some(built.ok()?.0)
         };
         let mut routed: Vec<Option<&str>> = vec![None; held.len()];
-        for (idx, (name, print, skipped, input)) in held.iter().enumerate() {
+        let built: Vec<_> = (held.par_iter())
+            .map(|h| {
+                let route = (self.routing.route)(&h.0)?;
+                let bytes = h.2.is_none().then(|| read(&h.3)).flatten()?;
+                let t = ::std::str::from_utf8(&bytes).ok()?;
+                let input = Input {
+                    name: &h.0,
+                    grammar: Some(route),
+                    print: h.1,
+                    bytes: t.len() as u64,
+                    content: Content::Text(t),
+                };
+                let built = self.frontend.build(route, &[input], &self.config, meter);
+                Some((built, bytes))
+            })
+            .collect();
+        for (idx, ((name, _, skipped, _), built)) in held.iter().zip(built).enumerate() {
             let Some(route) = (self.routing.route)(name) else {
                 continue;
             };
@@ -357,8 +375,7 @@ impl Engine {
                     reason,
                 });
             };
-            let bytes = skipped.is_none().then(|| read(input)).flatten();
-            let Some(t) = bytes.as_deref().and_then(|b| ::std::str::from_utf8(b).ok()) else {
+            let Some((built, bytes)) = built else {
                 let r = skipped.clone().unwrap_or_else(|| label("unread"));
                 if r == label("unread") {
                     self.kill(&Stop {
@@ -369,16 +386,9 @@ impl Engine {
                 fail(r, &mut store);
                 continue;
             };
-            let input = Input {
-                name,
-                grammar: Some(route),
-                print: *print,
-                bytes: t.len() as u64,
-                content: Content::Text(t),
-            };
-            match self.frontend.build(route, &[input], &self.config, meter) {
+            match built {
                 Ok((mut tree, cut)) => {
-                    tree.source = bytes.clone().unwrap_or_default();
+                    tree.source = bytes;
                     if let Some(c) = cut {
                         self.kill(&c);
                     }
