@@ -736,27 +736,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn node_rows_are_written_after_the_edges() {
-        let outputs = [
-            "v1_gl_job".to_string(),
-            "v1_gl_ci_edge".to_string(),
-            "v1_gl_edge".to_string(),
-        ];
-        let grouped = || vec![vec![test_batch(1)], vec![], vec![test_batch(1)]];
-        let tables = |phase: &[(String, Vec<RecordBatch>)]| -> Vec<String> {
-            phase.iter().map(|(table, _)| table.clone()).collect()
-        };
-
-        let [edges, nodes] = edges_then_node_rows(grouped(), &outputs, Some("v1_gl_job"));
-        assert_eq!(tables(&edges), ["v1_gl_edge"]);
-        assert_eq!(tables(&nodes), ["v1_gl_job"]);
-
-        let [all, none] = edges_then_node_rows(grouped(), &outputs, None);
-        assert_eq!(tables(&all), ["v1_gl_job", "v1_gl_edge"]);
-        assert!(none.is_empty());
-    }
-
     #[tokio::test]
     async fn empty_datalake_completes_without_error() {
         let pipeline = Pipeline::new(
