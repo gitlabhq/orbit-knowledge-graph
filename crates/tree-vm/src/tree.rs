@@ -109,9 +109,8 @@ impl Tree {
     }
     pub fn order(&self, start: u32, children_first: bool) -> Vec<u32> {
         let mounted = |n: u32| self.mounts.iter().any(|m| m.0 == n);
-        let mut out = preorder(start, |n| {
-            let kids = &self.nodes[n as usize].kids;
-            kids.iter().copied().filter(|k| !mounted(*k)).collect()
+        let mut out = preorder(start, |n, s| {
+            s.extend(self.nodes[n as usize].kids.iter().filter(|k| !mounted(**k)));
         });
         if mounted(start) {
             out.remove(0);
@@ -288,11 +287,9 @@ impl<'a> Node<'a> {
         self.children().filter(move |c| c.kind() == kind)
     }
     pub fn preorder(self, open: impl Fn(Node<'a>) -> bool) -> Vec<Node<'a>> {
-        preorder(self, |n| {
+        preorder(self, |n, s| {
             if n.id == self.id || open(n) {
-                n.children().collect()
-            } else {
-                Vec::new()
+                s.extend(n.children());
             }
         })
     }

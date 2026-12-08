@@ -109,12 +109,14 @@ pub fn dedup(v: Vals) -> Vals {
     out
 }
 
-pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T) -> Vec<T>) -> Vec<T> {
+pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T, &mut Vec<T>)) -> Vec<T> {
     let mut out = Vec::new();
     let mut stack = vec![start];
     while let Some(n) = stack.pop() {
         out.push(n);
-        stack.extend(next(n).into_iter().rev());
+        let at = stack.len();
+        next(n, &mut stack);
+        stack[at..].reverse();
     }
     out
 }

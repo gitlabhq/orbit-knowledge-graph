@@ -67,7 +67,9 @@ pub struct Cx<'a> {
     pub anchor: Loc,
     pub scope: usize,
     pub reads: Vec<Deps>,
+    pub spare: Vec<Deps>,
     pub busy: Vec<(Key, Vals, bool)>,
+    pub key: Vec<Val>,
     pub cyclic: usize,
     pub merged: usize,
     pub out: &'a mut Vec<u8>,
@@ -93,13 +95,18 @@ impl Cx<'_> {
             [] => {}
         }
     }
-    pub fn merge(&mut self, deps: Deps) {
+    pub fn merge(&mut self, mut deps: Deps) {
         if let Some(top) = self.reads.last_mut() {
-            for (b, v) in deps.reads {
+            for (b, v) in deps.reads.drain() {
                 top.reads.entry(b).or_insert(v);
             }
         }
-        deps.rows.into_iter().for_each(|id| self.depend(id));
+        deps.rows.drain().for_each(|id| self.depend(id));
+        self.spare.push(deps);
+    }
+    pub fn frame(&mut self) {
+        let d = self.spare.pop().unwrap_or_default();
+        self.reads.push(d);
     }
     pub fn timer(&mut self) -> Option<(Instant, u64)> {
         self.observer?;
@@ -262,7 +269,7 @@ impl Cx<'_> {
         }
         Some(cur)
     }
-    pub fn define(&mut self, d: &Define, f: u32, mut args: Vec<Vals>) -> Vals {
+    pub fn define(&mut self, d: &Define, f: u32, mut args: smallvec::SmallVec<[Vals; 4]>) -> Vals {
         let Some(first) = args.first().cloned() else {
             return self.run_define(d, f, &args);
         };
@@ -274,14 +281,15 @@ impl Cx<'_> {
         dedup(out)
     }
     fn run_define(&mut self, d: &Define, f: u32, args: &[Vals]) -> Vals {
-        let mut key = Vec::with_capacity(1 + args.iter().map(|a| a.len() + 1).sum::<usize>());
+        let mut key = std::mem::take(&mut self.key);
+        key.clear();
         key.push(Val::Int(self.scope as i64));
         for a in args {
             key.extend(a.iter().copied());
             key.push(Val::Stop);
         }
         let size = key.len();
-        let key = Key::Call(f, key);
+        let mut key = Key::Call(f, key);
         let timer = self.timer();
         if let Some(id) = self.store.row(&key) {
             self.depend(id);
@@ -291,6 +299,9 @@ impl Cx<'_> {
             let sizes = [size, row.reads.len(), row.vals.len(), 0, 0];
             let vals = row.vals.clone();
             self.observe(timer, &d.name, sizes, (Outcome::Hit, id));
+            if let Key::Call(_, k) = key {
+                self.key = k;
+            }
             return vals;
         }
         if let Some(i) = self.busy.iter().rposition(|b| b.0 == key) {
@@ -304,13 +315,16 @@ impl Cx<'_> {
         let (wrote, out) = (self.wrote.len(), self.out.len());
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
         let depth = self.busy.len();
+        if let Key::Call(_, k) = &mut key {
+            self.key = std::mem::replace(k, k.as_slice().into());
+        }
         self.busy.push((key, Vals::new(), false));
         let mut env: Env = d.params.iter().copied().zip(args.iter().cloned()).collect();
         let (mut iterations, merged) = (0, self.merged);
-        let (vals, deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
+        let (vals, mut deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
                 iterations += 1;
-                self.reads.push(Deps::default());
+                self.frame();
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
                     Body::Cases(cases) => self.cases(cases, &mut env, None),
@@ -331,9 +345,10 @@ impl Cx<'_> {
             self.cyclic = usize::MAX;
             sizes[4] = self.merged - merged;
             let row;
-            (id, row) = self.store.insert(key, vals.clone(), deps);
+            (id, row) = self.store.insert(key, vals.clone(), &mut deps);
             (row.wrote, row.out) = (self.wrote[wrote..].into(), self.out[out..].into());
             self.depend(id);
+            self.spare.push(deps);
         } else {
             self.merged += 1;
             self.merge(deps);

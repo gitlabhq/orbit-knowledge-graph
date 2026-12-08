@@ -162,7 +162,9 @@ fn cx<'a>(
         anchor: Loc::default(),
         scope,
         reads: vec![Default::default()],
+        spare: Vec::new(),
         busy: Vec::new(),
+        key: Vec::new(),
         cyclic: usize::MAX,
         merged: 0,
         out,
@@ -205,7 +207,7 @@ pub fn walk(
                                 tree: f as u32,
                                 node: n,
                             },
-                            &mut Vec::new(),
+                            &mut Default::default(),
                         )
                     })
                 })
@@ -362,7 +364,7 @@ fn run_pass(
     let mut changed = false;
     let mut cx = cx(plan, store, out, (scope, phase, observer));
     cx.deadline = deadline;
-    let root = plan.program.root;
+    let (root, mut env) = (plan.program.root, crate::Env::new());
     let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())
         .flat_map(|_| pass.groups.iter().map(|g| vec![[0; 5]; g.len()]))
         .collect();
@@ -381,7 +383,8 @@ fn run_pass(
             }
             let at = Loc { tree: f, node: n };
             cx.anchor = at;
-            let mut env = vec![(root, Val::Node(at).one())];
+            env.clear();
+            env.push((root, Val::Node(at).one()));
             let v = cx.cases(g, &mut env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
             let new: Vec<u32> = v
                 .iter()

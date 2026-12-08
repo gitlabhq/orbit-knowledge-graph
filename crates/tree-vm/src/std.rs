@@ -214,14 +214,15 @@ fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
 }
 
 fn within(cx: &mut Cx<'_>, at: Loc, stop: Option<&Elem>, env: &Env, scoped: bool) -> Vec<Loc> {
-    preorder(at, |p| {
+    let mut e = env.clone();
+    preorder(at, |p, s| {
+        e.truncate(env.len());
         let shut = p != at
             && (scoped && cx.program.scope_kinds.contains(&cx.node(p).kind())
-                || stop.is_some_and(|t| crate::term::matches(cx, t, p, &mut env.clone())));
-        if shut {
-            return Vec::new();
+                || stop.is_some_and(|t| crate::term::matches(cx, t, p, &mut e)));
+        if !shut {
+            s.extend(cx.node(p).children().map(|k| k.loc()));
         }
-        cx.node(p).children().map(|k| k.loc()).collect()
     })
 }
 
@@ -337,7 +338,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         let timer = cx.timer();
         let hit = cx.store.row(&id);
         let rid = hit.unwrap_or_else(|| {
-            cx.reads.push(Default::default());
+            cx.frame();
             let (mut vals, mut map) = (Vals::new(), FxHashMap::<u32, Vec<Loc>>::default());
             for r in roots(cx, &v.one()) {
                 let (all, m) = build_index(cx, c, env, r, t, key.is_some());
@@ -353,7 +354,8 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                 r.retain(|b, _| !matches!(b, Block::Tree(t) if files[*t as usize].set == s));
                 r.insert(Block::Set(s), cx.store.version(Block::Set(s)));
             }
-            let (id, row) = cx.store.insert(id, vals, deps);
+            let (id, row) = cx.store.insert(id, vals, &mut deps);
+            cx.spare.push(deps);
             row.map = Some(Box::new(map));
             id
         });
@@ -446,64 +448,32 @@ fn regex(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Regex {
 
 fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
-    let op = cx.sym(c, 1, env);
-    let strs: Vec<String> = input.iter().map(|v| cx.text(*v).into_owned()).collect();
-    let syms = |v: Vec<String>| {
-        dedup(
-            v.into_iter()
-                .filter(|s| !s.is_empty())
-                .map(|s| Val::Sym(intern(&s)))
-                .collect(),
-        )
-    };
-    match op {
-        "" => syms(strs),
-        "join" => {
-            let sep = cx.sym(c, 2, env);
-            let parts: Vec<&str> = strs
-                .iter()
-                .map(String::as_str)
-                .filter(|s| !s.is_empty())
-                .collect();
-            syms(vec![parts.join(sep)])
+    let (op, a, b) = (cx.sym(c, 1, env), cx.sym(c, 2, env), cx.sym(c, 3, env));
+    let re = matches!(op, "regex" | "match").then(|| regex(cx, c, env));
+    let sym = |t: &str| (!t.is_empty()).then(|| Val::Sym(intern(t)));
+    let (mut out, mut parts) = (Vals::new(), String::new());
+    for v in input {
+        let s = cx.text(v);
+        match (op, &re) {
+            ("", _) => out.extend(sym(&s)),
+            ("join", _) if !s.is_empty() => {
+                parts += if parts.is_empty() { "" } else { a };
+                parts += &s;
+            }
+            ("regex", Some(re)) => out.extend(sym(&re.replace_all(&s, b))),
+            ("match", Some(re)) if re.is_match(&s) => out.push(v),
+            ("lower", _) => out.extend(sym(&s.to_lowercase())),
+            ("length", _) => out.push(Val::Int(s.len() as i64)),
+            ("strip", _) => out.extend(sym(s.strip_prefix(a).unwrap_or(&s))),
+            ("split", _) => out.extend(s.split(a).filter_map(sym)),
+            _ => {}
         }
-        "regex" => {
-            let re = regex(cx, c, env);
-            let rep = cx.sym(c, 3, env);
-            syms(
-                strs.iter()
-                    .map(|s| re.replace_all(s, rep).into_owned())
-                    .collect(),
-            )
-        }
-        "match" => {
-            let re = regex(cx, c, env);
-            input
-                .into_iter()
-                .zip(strs)
-                .filter(|(_, s)| re.is_match(s))
-                .map(|(v, _)| v)
-                .collect()
-        }
-        "lower" => syms(strs.iter().map(|s| s.to_lowercase()).collect()),
-        "length" => strs.iter().map(|s| Val::Int(s.len() as i64)).collect(),
-        "strip" => {
-            let p = cx.sym(c, 2, env);
-            syms(
-                strs.iter()
-                    .map(|s| s.strip_prefix(p).unwrap_or(s).to_owned())
-                    .collect(),
-            )
-        }
-        "split" => {
-            let sep = cx.sym(c, 2, env);
-            syms(
-                strs.iter()
-                    .flat_map(|s| s.split(sep).map(str::to_owned).collect::<Vec<_>>())
-                    .collect(),
-            )
-        }
-        _ => Vals::new(),
+    }
+    out.extend(sym(&parts));
+    if matches!(op, "match" | "length") {
+        out
+    } else {
+        dedup(out)
     }
 }
 

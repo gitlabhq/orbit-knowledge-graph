@@ -1,6 +1,7 @@
 use regex::Regex;
 
 use crate::base::{Loc, Val, Vals, intern, resolve};
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 use crate::eval::Cx;
@@ -66,7 +67,7 @@ pub struct Item {
     pub quant: Quant,
 }
 
-pub type Env = Vec<(u32, Vals)>;
+pub type Env = SmallVec<[(u32, Vals); 4]>;
 
 pub fn get(env: &Env, name: u32) -> Option<&Vals> {
     env.iter().rev().find(|e| e.0 == name).map(|e| &e.1)
@@ -126,7 +127,7 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                 return false;
             }
             let mark = env.len();
-            let mut seq = Vec::new();
+            let mut seq = SmallVec::<[&Item; 4]>::new();
             for it in items {
                 if !matches!(it.elem, Elem::Tag(..) | Elem::Text(_)) {
                     seq.push(it);
@@ -135,7 +136,7 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                     return false;
                 }
             }
-            let kids: Vec<(Loc, u32)> = cx
+            let kids: SmallVec<[(Loc, u32); 8]> = cx
                 .node(at)
                 .children()
                 .map(|k| (k.loc(), k.field()))

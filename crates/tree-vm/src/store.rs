@@ -115,15 +115,15 @@ impl Store {
         }
         ok
     }
-    pub fn insert(&mut self, key: Key, vals: Vals, deps: Deps) -> (u32, &mut Row) {
+    pub fn insert(&mut self, key: Key, vals: Vals, deps: &mut Deps) -> (u32, &mut Row) {
         let id = self.rows.len() as u32;
         if let Some(old) = self.derived.insert(key, id) {
             self.rows[old as usize] = None;
         }
         let row = Row {
             vals,
-            reads: deps.reads.into_iter().collect(),
-            rows: deps.rows.into_iter().collect(),
+            reads: deps.reads.drain().collect(),
+            rows: deps.rows.drain().collect(),
             ..Row::default()
         };
         let row = self.rows.push_mut(Some(Box::new(row)));
