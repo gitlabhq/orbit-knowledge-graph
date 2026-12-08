@@ -14,14 +14,14 @@ use ::std::time::Instant;
 
 use rayon::prelude::*;
 
-pub use crate::base::{Error, Fingerprint, Loc, Span, Val, Vals, intern, resolve};
+pub use crate::base::{Error, Fingerprint, Loc, Val, Vals, intern, resolve};
 pub use crate::core::Core;
 pub use crate::eval::{Cx, Module, Native};
 pub use crate::run::{Axis, Config, Event, Meter, Observer, Outcome, Stop};
 pub use crate::std::Std;
 pub use crate::store::{Edge, Store};
 pub use crate::term::{Call, Env};
-pub use crate::tree::{EdgeKind, NAMED_FLAG, Node, NodeSpec, Tree};
+pub use crate::tree::{NAMED_FLAG, Node, NodeSpec, Tree};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Content<'a> {
@@ -235,10 +235,6 @@ impl Engine {
     }
     pub fn config(&self) -> &Config {
         &self.config
-    }
-    pub fn edge_kind(&self, s: &str) -> Option<EdgeKind> {
-        let i = self.plan.program.edges.iter().position(|e| e == s)?;
-        Some(EdgeKind(i as u16))
     }
     fn scope(&self, route: &str) -> u32 {
         (self.plan.scope_names.iter().position(|s| s == route)).unwrap_or(0) as u32

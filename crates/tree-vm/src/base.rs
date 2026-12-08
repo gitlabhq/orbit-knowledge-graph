@@ -29,17 +29,10 @@ pub fn resolve(s: u32) -> &'static str {
     rodeo().resolve(&<Spur as lasso::Key>::try_from_usize(s as usize).expect("symbol"))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Span {
-    pub file: String,
-    pub line: usize,
-}
-
 #[derive(Clone, Debug)]
 pub struct Error {
     pub code: Cow<'static, str>,
     pub why: String,
-    pub span: Option<Span>,
 }
 
 impl Error {
@@ -47,7 +40,6 @@ impl Error {
         Error {
             code: code.into(),
             why: why.into(),
-            span: None,
         }
     }
 }

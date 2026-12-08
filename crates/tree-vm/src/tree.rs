@@ -2,9 +2,6 @@ use rustc_hash::FxHashMap;
 
 use crate::base::{LABELLED, Loc, NAMED, TRUE, Val, intern, preorder, resolve};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EdgeKind(pub u16);
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeSpec {
     pub kind: u32,
