@@ -299,7 +299,7 @@ pub fn walk(
                     let reason = plan.failures.get(label).cloned().unwrap_or_default();
                     if let Some(t) = fail(&file.tree.name, &file.tree.grammar, &reason) {
                         file.set = plan.sets.get("failures").copied().unwrap_or(0);
-                        (file.tree, file.owners) = (t, FxHashMap::default());
+                        (file.tree, file.memo) = (t, FxHashMap::default());
                     }
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }

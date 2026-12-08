@@ -410,18 +410,18 @@ impl Cx<'_> {
     pub fn owner(&mut self, at: Loc) -> Loc {
         self.read(Block::Tree(at.tree));
         let file = &mut self.store.files[at.tree as usize];
-        let (nodes, owners) = (&file.tree.nodes, &mut file.owners);
+        let (nodes, owners) = (&file.tree.nodes, &mut file.memo);
         let (mut cur, scopes) = (at.node, &self.program.scope_kinds);
         let node = loop {
             let n = &nodes[cur as usize];
-            match owners.get(&cur) {
+            match owners.get(&(0, cur, 0)) {
                 Some(&o) => break o,
                 None if scopes.contains(&n.spec.kind) || n.parent == NONE => break cur,
                 None => cur = n.parent,
             }
         };
         cur = at.node;
-        while cur != node && owners.insert(cur, node).is_none() {
+        while cur != node && owners.insert((0, cur, 0), node).is_none() {
             cur = nodes[cur as usize].parent;
         }
         Loc { node, ..at }
