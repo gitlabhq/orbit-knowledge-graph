@@ -17,9 +17,6 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     };
     let from = live(&cx.arg(c, 1, env));
     let to = live(&cx.arg(c, 2, env));
-    if to.is_empty() {
-        return Vals::new();
-    }
     for t in &to {
         let Some(tl) = t.loc() else { continue };
         let mut rows = vec![Vec::new()];
