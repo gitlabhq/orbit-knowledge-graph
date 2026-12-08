@@ -251,9 +251,6 @@ impl Engine {
         let i = self.plan.program.edges.iter().position(|e| e == s)?;
         Some(EdgeKind(i as u16))
     }
-    pub fn routing(&self) -> &Routing {
-        &self.routing
-    }
     fn scope(&self, route: &str) -> u32 {
         (self.plan.scope_names.iter().position(|s| s == route)).unwrap_or(0) as u32
     }

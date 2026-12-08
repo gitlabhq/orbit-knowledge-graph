@@ -261,9 +261,6 @@ impl Tree {
         self.set_tag(map[sub.root as usize], intern("root"), TRUE);
         self.mounts.push((m, scope));
     }
-}
-
-impl Tree {
     pub fn new(capacity: usize, root: NodeSpec, name: &str) -> Self {
         let mut t = Tree {
             name: name.to_owned(),
