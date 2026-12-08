@@ -1,5 +1,4 @@
 mod datalake;
-mod edge_diff;
 mod error;
 mod handler;
 mod metrics;
@@ -7,6 +6,7 @@ pub(crate) mod observer;
 mod paging;
 mod partitioning;
 mod pipeline;
+mod previous_rows;
 
 pub use partitioning::PARTITION_MIN_ROWS;
 mod plan;
@@ -123,8 +123,11 @@ pub async fn register_handlers(
         metrics.clone(),
         config.engine.datalake_retry.clone(),
         Arc::clone(&transform_registry),
-        edge_diff::EdgeDiffClient::new(
-            clients.graph.clone(),
+        previous_rows::PreviousRowsClient::new(
+            Arc::new(Datalake::new(
+                Arc::new(clients.graph.clone()),
+                entity_handler_config.datalake_max_threads,
+            )),
             entity_handler_config.edge_diff_max_concurrent_reads,
         ),
     ));

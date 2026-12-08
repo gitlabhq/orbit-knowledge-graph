@@ -5,9 +5,7 @@ mod transform;
 pub(in crate::modules::sdlc) use build::{Sizing, build_plans};
 pub(in crate::modules::sdlc) use extract::ExtractTemplate;
 pub use transform::Transformation;
-pub(in crate::modules::sdlc) use transform::{
-    TransformDeclaration, TransformSpec, fk_edge_key_transform,
-};
+pub(in crate::modules::sdlc) use transform::{TransformDeclaration, TransformSpec};
 
 pub const SOURCE_DATA_TABLE: &str = "source_data";
 
@@ -23,8 +21,8 @@ use ontology::sql_template;
 use orbit_arrow::ArrowUtils;
 use serde_json::Value;
 
-use super::edge_diff::EdgeDiff;
 use super::partitioning::PartitionAssignment;
+use super::previous_rows::PreviousRows;
 use crate::checkpoint::Checkpoint;
 use crate::clickhouse::TIMESTAMP_FORMAT;
 use crate::handler::HandlerError;
@@ -254,7 +252,7 @@ pub(in crate::modules::sdlc) struct Plan {
     pub sort_key: Vec<String>,
     pub batch_size: u64,
     pub transform: TransformSpec,
-    pub edge_diff: Option<EdgeDiff>,
+    pub previous_rows: Option<PreviousRows>,
 }
 
 #[derive(Clone)]
@@ -432,7 +430,7 @@ mod tests {
             watermark_column: "_siphon_watermark".to_string(),
             sort_key,
             batch_size,
-            edge_diff: None,
+            previous_rows: None,
             transform: TransformSpec::DataFusion(vec![]),
         }
     }

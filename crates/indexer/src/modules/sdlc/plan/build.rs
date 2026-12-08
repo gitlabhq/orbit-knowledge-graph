@@ -5,7 +5,7 @@ use ontology::{EtlScope, Extract, ExtractQuery, NodeEntity, Ontology, Pipeline, 
 use super::extract::{ClickHouseExtractDeclaration, ExtractSpec, compile_extract_spec};
 use super::transform;
 use super::{Plan, Plans, TransformDeclaration, TransformSpec};
-use crate::modules::sdlc::edge_diff::EdgeDiff;
+use crate::modules::sdlc::previous_rows::PreviousRows;
 
 pub(in crate::modules::sdlc) struct Sizing<'a> {
     pub global_batch_size: u64,
@@ -92,7 +92,7 @@ fn build_node_plan(
 
     let mut plan = assemble(pipeline, pipeline.name.clone(), spec, transform, sizing);
     if pipeline.scope == EtlScope::Namespaced {
-        plan.edge_diff = EdgeDiff::for_node(node, pipeline.transform.edges(), ontology)?;
+        plan.previous_rows = PreviousRows::for_node(node, pipeline.transform.edges())?;
     }
     Ok(plan)
 }
@@ -181,7 +181,7 @@ fn assemble(
         sort_key: extract.order_by.clone(),
         batch_size: sizing.resolve(&pipeline.name, pipeline.scope),
         transform,
-        edge_diff: None,
+        previous_rows: None,
     }
 }
 
@@ -255,6 +255,41 @@ mod tests {
             },
         )
         .expect("plans should build")
+    }
+
+    #[test]
+    fn every_node_plan_with_edges_replays_its_previous_rows() {
+        let ontology = test_ontology();
+        let plans = plans(&ontology, 100);
+        let mut mappings = 0;
+        for node in ontology.nodes() {
+            for pipeline in &node.pipelines {
+                let edges = pipeline.transform.edges().len();
+                if edges == 0 {
+                    continue;
+                }
+                mappings += edges;
+                let plan = plans
+                    .namespaced
+                    .iter()
+                    .find(|plan| plan.name == pipeline.name)
+                    .unwrap_or_else(|| panic!("{} is a namespaced plan", pipeline.name));
+                assert!(plan.previous_rows.is_some(), "{} replays", plan.name);
+            }
+        }
+        assert_eq!(mappings, 73);
+    }
+
+    #[test]
+    fn a_node_whose_edges_read_an_unstored_column_fails_to_plan() {
+        let mut node = test_ontology().get_node("Job").expect("Job").clone();
+        node.fields
+            .retain(|field| field.column_name() != Some("runner_id"));
+        let pipeline = node.pipelines[0].clone();
+
+        let err = PreviousRows::for_node(&node, pipeline.transform.edges())
+            .expect_err("runner_id is not stored");
+        assert!(err.to_string().contains("'runner_id'"), "got: {err}");
     }
 
     fn normalize(sql: &str) -> String {
@@ -407,7 +442,7 @@ mod tests {
             watermark_column: String::new(),
             sort_key: vec![],
             batch_size: 1,
-            edge_diff: None,
+            previous_rows: None,
             transform: TransformSpec::DataFusion(vec![]),
         }
         };

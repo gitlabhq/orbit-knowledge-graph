@@ -3,16 +3,15 @@ use std::time::{Duration, Instant};
 
 use arrow::record_batch::RecordBatch;
 use futures::StreamExt;
-use futures::future::OptionFuture;
 use futures::stream::FuturesUnordered;
 use orbit_log_fields::{debug, info, warn};
 use serde_json::Value;
 use thiserror::Error;
 
-use super::edge_diff::EdgeDiffClient;
+use super::previous_rows::PreviousRowsClient;
 use crate::handler::HandlerError;
 use crate::nats::ProgressNotifier;
-use crate::observer::IndexingObserver;
+use crate::observer::{IndexingMode, IndexingObserver};
 use crate::retry::{Backoff, LocalRetry, RetryExhausted, Step, drive_with};
 
 use super::datalake::{
@@ -122,41 +121,19 @@ impl Page {
     }
 }
 
-#[derive(Debug)]
-struct PageWrite {
-    table: String,
-    batches: Vec<RecordBatch>,
-    durability: Option<WriteDurability>,
-}
-
-fn write_phases(
-    tombstones: Vec<(String, RecordBatch)>,
+fn edges_then_node_rows(
     grouped: Vec<Vec<RecordBatch>>,
     outputs: &[String],
-    data_durability: Option<WriteDurability>,
-) -> Vec<Vec<PageWrite>> {
-    let tombstones: Vec<PageWrite> = tombstones
-        .into_iter()
-        .map(|(table, batch)| PageWrite {
-            table,
-            batches: vec![batch],
-            durability: Some(WriteDurability::Durable),
-        })
-        .collect();
-    let data: Vec<PageWrite> = grouped
-        .into_iter()
-        .enumerate()
-        .filter(|(_, batches)| !batches.is_empty())
-        .map(|(index, batches)| PageWrite {
-            table: outputs[index].clone(),
-            batches,
-            durability: data_durability,
-        })
-        .collect();
-    [tombstones, data]
-        .into_iter()
-        .filter(|phase| !phase.is_empty())
-        .collect()
+    node_table: Option<&str>,
+) -> [Vec<(String, Vec<RecordBatch>)>; 2] {
+    let mut phases = [Vec::new(), Vec::new()];
+    for (table, batches) in outputs.iter().zip(grouped) {
+        if !batches.is_empty() {
+            let phase = usize::from(node_table == Some(table.as_str()));
+            phases[phase].push((table.clone(), batches));
+        }
+    }
+    phases
 }
 
 pub(in crate::modules::sdlc) struct PipelineContext {
@@ -171,7 +148,7 @@ pub(in crate::modules::sdlc) struct Pipeline {
     metrics: SdlcMetrics,
     retry_config: DatalakeRetryConfig,
     registry: Arc<TransformRegistry>,
-    edge_diff: EdgeDiffClient,
+    previous_rows: PreviousRowsClient,
 }
 
 impl Pipeline {
@@ -181,7 +158,7 @@ impl Pipeline {
         metrics: SdlcMetrics,
         retry_config: DatalakeRetryConfig,
         registry: Arc<TransformRegistry>,
-        edge_diff: EdgeDiffClient,
+        previous_rows: PreviousRowsClient,
     ) -> Self {
         Self {
             datalake,
@@ -189,7 +166,7 @@ impl Pipeline {
             metrics,
             retry_config,
             registry,
-            edge_diff,
+            previous_rows,
         }
     }
 
@@ -219,23 +196,10 @@ impl Pipeline {
 
         let transform = self.registry.build(plan)?;
         let outputs = transform.outputs().to_vec();
-        let node_diff = plan
-            .edge_diff
-            .as_ref()
-            .map(|diff| {
-                if !diff.probes_match(&outputs) {
-                    return Err(HandlerError::Processing(format!(
-                        "plan {} edge diff probes do not match its outputs",
-                        plan.name
-                    )));
-                }
-                let previous_edges = self.registry.sql(
-                    format!("{} edge diff", plan.name),
-                    diff.key_transforms().to_vec(),
-                );
-                Ok((diff, previous_edges))
-            })
-            .transpose()?;
+        let previous_rows = match window.indexing_mode() {
+            IndexingMode::Incremental => plan.previous_rows.as_ref(),
+            IndexingMode::Full => None,
+        };
         let params = base_query.params();
         let plan_limit = base_query.batch_size();
         base_query.set_batch_size(first_page_limit(plan_limit));
@@ -288,34 +252,34 @@ impl Pipeline {
                 self.retry_config.halving_min_block_size,
             );
 
-            let read_previous: OptionFuture<_> = node_diff
-                .as_ref()
-                .map(|(diff, previous_edges)| {
-                    diff.page_rows(&page.batches).map(|rows| {
-                        diff.previous_edges(&self.edge_diff, previous_edges.as_ref(), rows)
-                    })
-                })
-                .transpose()?
-                .into();
-
             let transform_start = Instant::now();
-            let (grouped, previous) = tokio::join!(
-                self.transform_page(transform.as_ref(), std::mem::take(&mut page.batches)),
-                read_previous,
-            );
-            let (grouped, previous) = (grouped?, previous.transpose()?);
+            let batches = std::mem::take(&mut page.batches);
+            let grouped = match previous_rows {
+                Some(previous) => {
+                    let compared = previous
+                        .compare_page(&self.previous_rows, transform.as_ref(), batches)
+                        .await?;
+                    if compared.stale_edges > 0 {
+                        debug!(
+                            safe(ROW_COUNT) = compared.previous_rows,
+                            safe(COUNT) = compared.stale_edges,
+                            "stale edges of the previous rows tombstoned"
+                        );
+                    }
+                    compared.outputs
+                }
+                None => self.transform_page(transform.as_ref(), batches).await?,
+            };
             let transform_elapsed = transform_start.elapsed();
             self.metrics
                 .record_transform_duration(transform_elapsed.as_secs_f64());
             stats.transform_ms += transform_elapsed.as_millis() as u64;
 
-            let tombstones = match (&node_diff, previous) {
-                (Some((diff, _)), Some(previous)) => {
-                    diff.tombstones(&previous, &outputs, &grouped)?
-                }
-                _ => Vec::new(),
-            };
-            let phases = write_phases(tombstones, grouped, &outputs, durability.data_writes);
+            let phases = edges_then_node_rows(
+                grouped,
+                &outputs,
+                previous_rows.map(|previous| previous.node_table.as_str()),
+            );
 
             {
                 #[expect(
@@ -331,10 +295,11 @@ impl Pipeline {
                 for phase in phases {
                     let mut write_futures: FuturesUnordered<_> = phase
                         .into_iter()
-                        .map(|write| {
+                        .map(|(table, batches)| {
                             let w = Arc::clone(&context.writer);
+                            let d = durability.data_writes;
                             async move {
-                                w.write(&write.table, write.batches, write.durability)
+                                w.write(&table, batches, d)
                                     .await
                                     .map_err(HandlerError::from)
                             }
@@ -577,7 +542,7 @@ mod tests {
     use crate::modules::sdlc::datalake::{DatalakeError, RecordBatchStream, ScanStats};
     use crate::modules::sdlc::partitioning::PartitionAssignment;
     use crate::modules::sdlc::test_helpers::{
-        passthrough_registry, test_edge_diff_client, test_metrics,
+        passthrough_registry, test_metrics, test_previous_rows_client,
     };
     use crate::observer::NoOpObserver;
     use crate::testkit::test_writer;
@@ -610,7 +575,7 @@ mod tests {
             watermark_column: "_siphon_watermark".to_string(),
             sort_key: vec!["id".to_string()],
             batch_size,
-            edge_diff: None,
+            previous_rows: None,
             transform: TransformSpec::DataFusion(vec![Transformation {
                 sql: format!(
                     "SELECT id, name FROM {}",
@@ -789,39 +754,24 @@ mod tests {
     }
 
     #[test]
-    fn edge_tombstones_are_written_durably_before_the_page_rows() {
-        let batch = test_batch(1);
-        let phases = write_phases(
-            vec![("v1_gl_edge".to_string(), batch.clone())],
-            vec![vec![batch.clone()], vec![], vec![batch]],
-            &[
-                "v1_gl_job".to_string(),
-                "v1_gl_ci_edge".to_string(),
-                "v1_gl_edge".to_string(),
-            ],
-            Some(WriteDurability::FireAndForget),
-        );
-        let tables = |phase: &[PageWrite]| -> Vec<String> {
-            phase.iter().map(|write| write.table.clone()).collect()
+    fn node_rows_are_written_after_the_edges() {
+        let outputs = [
+            "v1_gl_job".to_string(),
+            "v1_gl_ci_edge".to_string(),
+            "v1_gl_edge".to_string(),
+        ];
+        let grouped = || vec![vec![test_batch(1)], vec![], vec![test_batch(1)]];
+        let tables = |phase: &[(String, Vec<RecordBatch>)]| -> Vec<String> {
+            phase.iter().map(|(table, _)| table.clone()).collect()
         };
-        assert_eq!(phases.len(), 2);
-        assert_eq!(tables(&phases[0]), vec!["v1_gl_edge"]);
-        assert!(
-            phases[0]
-                .iter()
-                .all(|write| write.durability == Some(WriteDurability::Durable))
-        );
-        assert_eq!(tables(&phases[1]), vec!["v1_gl_job", "v1_gl_edge"]);
-        assert!(
-            write_phases(
-                Vec::new(),
-                vec![vec![test_batch(1)]],
-                &["v1_gl_job".to_string()],
-                None
-            )
-            .len()
-                == 1
-        );
+
+        let [edges, nodes] = edges_then_node_rows(grouped(), &outputs, Some("v1_gl_job"));
+        assert_eq!(tables(&edges), ["v1_gl_edge"]);
+        assert_eq!(tables(&nodes), ["v1_gl_job"]);
+
+        let [all, none] = edges_then_node_rows(grouped(), &outputs, None);
+        assert_eq!(tables(&all), ["v1_gl_job", "v1_gl_edge"]);
+        assert!(none.is_empty());
     }
 
     #[tokio::test]
@@ -832,7 +782,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
         let plan = simple_plan("Test");
 
@@ -863,7 +813,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
         let result = pipeline
             .run_plan(
@@ -912,7 +862,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
 
         pipeline
@@ -971,7 +921,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
         pipeline
             .run_plan(
@@ -1000,7 +950,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
         let plan = simple_plan("Failing");
 
@@ -1077,7 +1027,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
 
         let plan = simple_plan("Missing");
@@ -1107,7 +1057,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
 
         let plan = simple_plan("Unavailable");
@@ -1143,7 +1093,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
 
         let plan = simple_plan("Test");
@@ -1183,7 +1133,7 @@ mod tests {
                 halving_min_block_size: 1024,
             },
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
 
         let plan = simple_plan("Test");
@@ -1224,7 +1174,7 @@ mod tests {
                 halving_min_block_size: 2_048,
             },
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
 
         let plan = simple_plan("Test");
@@ -1306,7 +1256,7 @@ mod tests {
                 halving_min_block_size: 1_024,
             },
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
 
         let plan = simple_plan("Test");
@@ -1343,7 +1293,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
         let plan = simple_plan("Test");
 
@@ -1423,7 +1373,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
-            test_edge_diff_client(),
+            test_previous_rows_client(),
         );
         let plan = simple_plan("Test");
 

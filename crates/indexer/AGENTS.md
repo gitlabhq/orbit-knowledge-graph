@@ -87,14 +87,14 @@ applies: an object survives if its base name (after stripping the `v<N>_` prefix
 A node row emits one FK edge per mapping. `target_id` is part of the `ReplacingMergeTree` identity,
 so a new key writes a new edge row and the old one stays live. A delete arrives from siphon as the
 lake key plus defaults, so its FK columns are empty and the transform writes no edge tombstone.
-`modules::sdlc::edge_diff::EdgeDiff` closes both gaps at write time. While a page is transformed,
-it reads the two latest stored versions of each page key from the node table. The read is bounded
-by the page's `traversal_path` range and binds the page ids in chunks. The previous row is the
-latest stored version older than the page row. A replayed page therefore still finds the row
-before its own. The read selects the stored FK columns under their source names. The node's own
-FK edge transforms then run without tags and rebuild the edges the previous row emitted. An edge the latest page
-row no longer emits gets a tombstone stamped with that page row's version. Tombstones are written
-durably before the page rows. So each node stores the FK columns and arrays its edges are built from.
+`modules::sdlc::previous_rows::PreviousRows` closes both gaps on incremental pages. Full loads
+skip it. It keeps the newest page row per key. Then it reads the latest live graph row of each key
+by primary key. Each read binds 10,000 keys, and `edge_diff_max_concurrent_reads` caps the reads in
+flight. A graph row is replayed when its edge columns changed or its page row is a delete. The
+replayed row takes the page row's version and `_deleted = true`. The pipeline's own transform then
+runs on it. Every edge it emits that the page does not write becomes a tombstone. Edges are written
+before node rows, so a retried page still reads the replaced row. Plan building fails for a node
+whose edges read a column it does not store.
 
 ### Entry point
 

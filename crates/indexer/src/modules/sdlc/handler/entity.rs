@@ -534,7 +534,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             crate::modules::sdlc::test_helpers::passthrough_registry(),
-            crate::modules::sdlc::test_helpers::test_edge_diff_client(),
+            crate::modules::sdlc::test_helpers::test_previous_rows_client(),
         ));
         let subscription = match scope {
             EtlScope::Global => GlobalIndexingRequest::subscription(),
