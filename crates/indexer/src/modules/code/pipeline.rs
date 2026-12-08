@@ -643,7 +643,7 @@ impl CodeIndexer {
         };
         let options = super::incremental::Options {
             limits,
-            observer: Arc::new(()),
+            observer: None,
             threads: legacy_config.worker_threads,
             batch_bytes: orbit_arrow::BATCH_BYTES,
             cancelled: Arc::new(move || cancel.is_cancelled()),

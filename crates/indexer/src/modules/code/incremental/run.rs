@@ -79,7 +79,7 @@ pub(in crate::modules::code) fn run(
         inner: options.observer.clone(),
         stops: Mutex::default(),
     });
-    options.observer = observed.clone();
+    options.observer = Some(observed.clone());
     let indexed = std::sync::Mutex::new(stats);
     let sink_failed = std::sync::atomic::AtomicBool::new(false);
     let report = driver::repository(
@@ -225,7 +225,7 @@ pub(in crate::modules::code) fn run(
 
 /// Collects stops, forwarding every event to `inner`.
 struct Observed {
-    inner: Arc<dyn tree_vm::Observer>,
+    inner: Option<Arc<dyn tree_vm::Observer>>,
     stops: Mutex<Vec<(String, tree_vm::ext::Stop)>>,
 }
 
@@ -234,11 +234,13 @@ impl tree_vm::Observer for Observed {
         clippy::expect_used,
         reason = "mutex poisoning means another thread already panicked; propagating is intended"
     )]
-    fn on(&self, group: &str, event: tree_vm::Event<'_>) {
+    fn on(&self, event: tree_vm::Event<'_>) {
         if let tree_vm::Event::Killed(stop) = event {
-            (self.stops.lock().expect("stops lock")).push((group.to_owned(), stop.clone()));
+            (self.stops.lock().expect("stops lock")).push((String::new(), stop.clone()));
         }
-        self.inner.on(group, event);
+        if let Some(inner) = &self.inner {
+            inner.on(event);
+        }
     }
 }
 

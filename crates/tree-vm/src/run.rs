@@ -104,24 +104,48 @@ impl Meter {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Hit,
+    Miss,
+    Cycle,
+}
+
 pub enum Event<'a> {
     Killed(&'a Stop),
+    Evaluated {
+        phase: &'a str,
+        file: &'a str,
+        name: &'a str,
+        sizes: [usize; 3],
+        ns: u64,
+        outcome: Outcome,
+    },
+    Phase {
+        phase: &'a str,
+        ns: u64,
+        counts: [usize; 4],
+    },
 }
 
 pub trait Observer: Send + Sync {
-    fn on(&self, group: &str, e: Event<'_>);
-}
-
-impl Observer for () {
-    fn on(&self, _: &str, _: Event<'_>) {}
+    fn on(&self, e: Event<'_>);
 }
 
 pub type Fail<'a> = dyn Fn(&str, &str, &str) -> Option<Tree> + 'a;
 
 pub type Mount<'a> = dyn Fn(u32, &str, &str, &str) -> Option<(Tree, u32)> + 'a;
 
-fn cx<'a>(plan: &'a Plan, store: &'a mut Store, out: &'a mut Vec<u8>, scope: usize) -> Cx<'a> {
+fn cx<'a>(
+    plan: &'a Plan,
+    store: &'a mut Store,
+    out: &'a mut Vec<u8>,
+    (scope, phase, observer): (usize, &'a str, Option<&'a dyn Observer>),
+) -> Cx<'a> {
     Cx {
+        observer,
+        phase,
+        nested_ns: 0,
         program: &plan.program,
         store,
         anchor: Loc::default(),
@@ -145,6 +169,7 @@ pub fn walk(
     out: &mut Vec<u8>,
     (mount, fail): (&Mount<'_>, &Fail<'_>),
     (meter, budgets): (&Meter, &[(String, u64)]),
+    observer: Option<&dyn Observer>,
 ) -> Result<Vec<(String, String, String)>, Stop> {
     let mut cuts = Vec::new();
     for (&base, conds) in &plan.variants {
@@ -153,7 +178,7 @@ pub fn walk(
             .collect();
         let mut mask = 0;
         let mut sink = Vec::new();
-        let mut c = cx(plan, store, &mut sink, base as usize);
+        let mut c = cx(plan, store, &mut sink, (base as usize, "", None));
         for (b, terms) in conds.iter().enumerate() {
             let hit = files.iter().any(|&f| {
                 let order = c.store.files[f]
@@ -186,6 +211,8 @@ pub fn walk(
         let mut seen: Vec<Option<Reads>> = vec![None; n];
         let mut chunks = vec![Vec::new(); n];
         let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
+        let started = observer.map(|_| (Instant::now(), store.derived.len()));
+        let (mut items, mut reruns, mut edges) = (0, 0, 0);
         loop {
             let stale: Vec<usize> = (0..n)
                 .filter(|&f| {
@@ -201,6 +228,8 @@ pub fn walk(
             let mut changes = Vec::new();
             for f in stale {
                 meter.spend()?;
+                items += 1;
+                reruns += seen[f].is_some() as usize;
                 let host = store.files[f].scope as usize;
                 let mut reads = Reads::default();
                 let deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
@@ -224,7 +253,7 @@ pub fn walk(
                                 (&mut chunks[f], &mut wrote[f]),
                                 mount,
                                 (f as u32, start, scope),
-                                pass,
+                                (pass, &phase.name, observer),
                                 phase.children_first,
                                 (&mut reads, deadline, &mut cut),
                             )
@@ -263,6 +292,7 @@ pub fn walk(
                 );
                 seen[f] = Some(reads);
             }
+            edges += changes.iter().filter(|c| c.1).count();
             for ((k, from, e), add) in changes {
                 let n = store.owners.entry((k, from, e.clone())).or_default();
                 *n = if add { *n + 1 } else { n.saturating_sub(1) };
@@ -272,6 +302,11 @@ pub fn walk(
             }
         }
         out.extend(chunks.concat());
+        if let (Some(o), Some((t, rows))) = (observer, started) {
+            let counts = [items, reruns, store.derived.len() - rows, edges];
+            let (phase, ns) = (&phase.name, t.elapsed().as_nanos() as u64);
+            o.on(Event::Phase { phase, ns, counts });
+        }
     }
     Ok(cuts)
 }
@@ -283,7 +318,7 @@ fn run_pass(
     (out, wrote): (&mut Vec<u8>, &mut Vec<(u16, Loc, Edge)>),
     mount: &Mount<'_>,
     (f, start, scope): (u32, u32, usize),
-    pass: &Pass,
+    (pass, phase, observer): (&Pass, &str, Option<&dyn Observer>),
     children_first: bool,
     (reads, deadline, cut): (&mut Reads, Option<Instant>, &mut bool),
 ) -> bool {
@@ -296,7 +331,7 @@ fn run_pass(
         children_first,
     );
     let mut changed = false;
-    let mut cx = cx(plan, store, out, scope);
+    let mut cx = cx(plan, store, out, (scope, phase, observer));
     cx.deadline = deadline;
     let root = plan.program.root;
     for n in order {

@@ -684,7 +684,7 @@ fn options() -> Options {
         cancelled: Arc::new(|| false),
         family_finished: Arc::new(|| {}),
         phase_started: Arc::new(|_, _, _| {}),
-        observer: Arc::new(()),
+        observer: None,
     }
 }
 

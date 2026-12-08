@@ -14,7 +14,7 @@ use ::std::sync::Arc;
 pub use crate::base::{Error, Fingerprint, Loc, Span, Val, Vals, intern, resolve};
 pub use crate::core::Core;
 pub use crate::eval::{Cx, Module, Native};
-pub use crate::run::{Axis, Config, Event, Meter, Observer, Stop};
+pub use crate::run::{Axis, Config, Event, Meter, Observer, Outcome, Stop};
 pub use crate::std::Std;
 pub use crate::store::{Edge, Store};
 pub use crate::term::{Call, Env};
@@ -144,7 +144,7 @@ impl EngineBuilder {
             frontend,
             routing: rules.routing,
             config: self.config,
-            observer: self.observer.unwrap_or_else(|| Arc::new(())),
+            observer: self.observer,
         })
     }
 }
@@ -154,7 +154,7 @@ pub struct Engine {
     frontend: Box<dyn Frontend>,
     routing: Routing,
     config: Config,
-    observer: Arc<dyn Observer>,
+    observer: Option<Arc<dyn Observer>>,
 }
 
 #[derive(Clone, Debug)]
@@ -292,7 +292,9 @@ impl Engine {
         (self.plan.scope_names.iter().position(|s| s == route)).unwrap_or(0) as u32
     }
     fn kill(&self, stop: &Stop) {
-        self.observer.on("", Event::Killed(stop));
+        if let Some(o) = &self.observer {
+            o.on(Event::Killed(stop));
+        }
     }
     pub fn run(
         &self,
@@ -462,6 +464,7 @@ impl Engine {
             &mut out,
             (&mount, &failed_tree),
             (meter, &self.config.budgets),
+            self.observer.as_deref(),
         )?;
         for (name, label, reason) in cuts {
             self.kill(&Stop {

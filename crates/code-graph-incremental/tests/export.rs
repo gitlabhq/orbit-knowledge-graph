@@ -194,7 +194,7 @@ fn options() -> driver::Options {
         cancelled: std::sync::Arc::new(|| false),
         family_finished: std::sync::Arc::new(|| {}),
         phase_started: std::sync::Arc::new(|_, _, _| {}),
-        observer: std::sync::Arc::new(()),
+        observer: None,
     }
 }
 
@@ -305,7 +305,7 @@ fn cross_file_timeout_still_exports_every_family() {
         common::walk(repo.path()),
         driver::Options {
             limits: Config::UNLIMITED.budget("cross_file_resolve_ms", 0),
-            observer: stops.clone(),
+            observer: Some(stops.clone()),
             ..options()
         },
         &envelope(),
@@ -333,7 +333,7 @@ fn cross_file_timeout_still_exports_every_family() {
 struct Stops(std::sync::Mutex<Vec<tree_vm::ext::Stop>>);
 
 impl tree_vm::Observer for Stops {
-    fn on(&self, _: &str, e: tree_vm::Event<'_>) {
+    fn on(&self, e: tree_vm::Event<'_>) {
         if let tree_vm::Event::Killed(stop) = e {
             self.0.lock().unwrap().push(stop.clone());
         }
