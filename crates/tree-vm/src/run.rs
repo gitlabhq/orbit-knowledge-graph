@@ -349,10 +349,11 @@ fn run_pass(
     (pass, phase, observer): (&Pass, &crate::load::Phase, Option<&dyn Observer>),
     (reads, deadline, cut): (&mut Reads, Option<Instant>, &mut bool),
 ) -> bool {
-    if pass.groups.is_empty() {
+    let tree = &store.files[f as usize].tree;
+    let kinds = |n: &crate::tree::N| pass.by_kind.contains_key(&n.spec.kind);
+    if pass.any_kind.is_empty() && !tree.nodes.iter().any(kinds) {
         return false;
     }
-    let tree = &store.files[f as usize].tree;
     let start = if start == NONE { tree.root } else { start };
     let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !phase.bottom_up));
     let mut changed = false;
