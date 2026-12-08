@@ -155,9 +155,8 @@ cases:
       - id: started
         run: [workspace, index, --async, .]
         cwd: $REPO
-        assert: [{ took_under: 2s }]
 
-      - sh: "kill -9 {{started:pid}} || true"
+      - sh: "kill -0 {{started:pid}} && kill -9 {{started:pid}}"
 
   - name: a failed background index leaves its error in the log
     fixtures: []

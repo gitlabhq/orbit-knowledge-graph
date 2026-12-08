@@ -735,8 +735,6 @@ struct Assert {
     files_absent: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     took_at_least: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    took_under: Option<Value>,
 }
 
 impl Assert {
@@ -827,10 +825,6 @@ impl Assert {
                 outcome.elapsed >= min,
                 format!("took {:?}", outcome.elapsed),
             )?;
-        }
-        if let Some(max) = &self.took_under {
-            let max = duration(max)?;
-            expect(outcome.elapsed < max, format!("took {:?}", outcome.elapsed))?;
         }
         Ok(())
     }
