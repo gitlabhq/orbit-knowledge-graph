@@ -42,8 +42,9 @@ pub mod backend {
 
 pub mod event {
     pub use crate::ports::observer::{
-        EngineEvent, Failure, LaneEvent, LaneStep, NextStep, Observer, ReconcileEvent,
-        ReconcileStep, TaskEvent, TaskIdentity, TaskStep, TriggerEvent, TriggerStep,
+        EngineEvent, Failure, LaneEvent, LaneStep, MetricsObserver, NextStep, Observer, PoolEvent,
+        PoolStep, ReconcileEvent, ReconcileStep, SlotEvent, SlotStep, TaskEvent, TaskIdentity,
+        TaskStep, TriggerEvent, TriggerKind, TriggerStep,
     };
 }
 

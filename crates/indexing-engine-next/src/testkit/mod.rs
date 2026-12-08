@@ -25,6 +25,7 @@ use crate::engine::{Engine, EngineBuilder, ErasedPlanner, list_event_sources};
 use crate::ports::Backend;
 use crate::ports::events::{EventConsumer, EventStream};
 use crate::ports::ledger::Ledger;
+use crate::ports::observer::TriggerKind;
 use crate::protocol::lease::HolderId;
 
 pub use ledger::{MemoryLedger, TaskSummary};
@@ -180,9 +181,20 @@ impl KitPod {
         }
     }
 
-    async fn fire(&self, planner: &str, fired: Fired) -> Result<Option<String>, PlanError> {
-        let planner = self.find_planner(planner);
-        self.engine.fire_planner(planner.as_ref(), fired).await
+    async fn fire(&self, name: &'static str, fired: Fired) -> Result<Option<String>, PlanError> {
+        let planner = self.find_planner(name);
+        let kind = match &fired {
+            Fired::Timer(_) => TriggerKind::Timer,
+            Fired::Events(batch) if batch.is_done() => TriggerKind::Done,
+            Fired::Events(_) => TriggerKind::Stream,
+            Fired::Manual { .. } => TriggerKind::Manual,
+            Fired::Sweep { .. } => TriggerKind::Sweep,
+        };
+        let report = self
+            .engine
+            .fire_planner(name, planner.as_ref(), fired, kind)
+            .await?;
+        Ok(report.next_page)
     }
 
     async fn run_until_idle(&self) {
