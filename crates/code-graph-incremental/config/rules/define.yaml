@@ -90,7 +90,7 @@ define:
     '(_ $K*)': 'find($K | stands_under($ROOT) | return_value, $k => return_ref($k, $def))'
   'return_value($ROOT)':
     (__call): '$ROOT or none'
-    (_ /./): '$ROOT'
+    '(_ #named /./)': '$ROOT'
   'return_ref($ROOT, $def)':
     '(__call $C:(__callee /./))': '$C or none'
     (__call): 'none'
