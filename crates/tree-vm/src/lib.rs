@@ -181,7 +181,7 @@ pub struct Report {
 
 #[derive(Clone, Default)]
 pub struct Session {
-    held: Vec<(String, Fingerprint, Option<String>)>,
+    held: Vec<(String, Fingerprint, Option<String>, Option<String>)>,
     store: Store,
     failures: Vec<Failure>,
     files: u32,
@@ -237,8 +237,10 @@ impl Session {
     }
     pub fn save(&self, path: &Path, _: &Engine) -> ::std::io::Result<()> {
         let mut out = Vec::new();
-        for (name, print, text) in &self.held {
-            let text = text.as_deref().unwrap_or("\u{0}");
+        for (name, print, text, skipped) in &self.held {
+            let text = text
+                .clone()
+                .unwrap_or(format!("\u{0}{}", skipped.as_deref().unwrap_or("")));
             for part in [name.as_bytes(), &print.0[..], text.as_bytes()] {
                 out.extend_from_slice(&(part.len() as u64).to_le_bytes());
                 out.extend_from_slice(part);
@@ -261,10 +263,13 @@ impl Session {
             let mut p = [0u8; 20];
             p.copy_from_slice(print);
             let text = String::from_utf8_lossy(text).into_owned();
+            let skipped = text.strip_prefix('\u{0}').map(str::to_owned);
+            let text = skipped.is_none().then_some(text);
             held.push((
                 String::from_utf8_lossy(name).into_owned(),
                 Fingerprint(p),
-                (text != "\u{0}").then_some(text),
+                text,
+                skipped,
             ));
         }
         Ok(Session {
@@ -313,7 +318,7 @@ impl Engine {
         let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
         let (files, failed) = (set("per_input"), set("failures"));
         let label = |r: &str| (self.plan.failures.get(r).cloned()).unwrap_or_else(|| r.into());
-        let mut held: Vec<(String, Fingerprint, Option<String>, Option<String>)> = Vec::new();
+        let mut held = Vec::new();
         for i in inputs {
             let kept = session
                 .held
@@ -322,10 +327,10 @@ impl Engine {
             let (text, skipped) = match (i.content, kept) {
                 (Content::Skipped(r), _) => (None, Some(r.to_owned())),
                 (Content::Text(t), _) => (Some(t.to_owned()), None),
-                (Content::Unread, Some(k)) => (k.2.clone(), None),
-                (Content::Unread, None) => match source(i.name) {
-                    Some(b) => (Some(String::from_utf8_lossy(&b).into_owned()), None),
-                    None => (None, Some(label("unread"))),
+                (Content::Unread, Some(k)) => (k.2.clone(), k.3.clone()),
+                (Content::Unread, None) => match source(i.name).map(String::from_utf8) {
+                    Some(Ok(t)) => (Some(t), None),
+                    _ => (None, Some(label("unread"))),
                 },
             };
             if (self.routing.route)(i.name).is_none()
@@ -473,7 +478,6 @@ impl Engine {
             });
             failures.push(Failure { name, reason });
         }
-        let held = held.into_iter().map(|h| (h.0, h.1, h.2)).collect();
         Ok((
             Session {
                 held,

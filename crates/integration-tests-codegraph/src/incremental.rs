@@ -264,7 +264,7 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
                 tests: &step.tests,
                 rows: &step.rows,
                 graph: &step.graph,
-                skipped: &[],
+                skipped: &step.skipped,
                 limited: &[],
             },
         );

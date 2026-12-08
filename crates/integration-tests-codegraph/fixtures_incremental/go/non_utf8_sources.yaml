@@ -1,5 +1,8 @@
 name: "Go: a source with invalid UTF-8 bytes"
 
+skipped:
+  - { path: bad.go, label: fault_file_read }
+
 fixtures:
   - path: ok.go
     content: |
