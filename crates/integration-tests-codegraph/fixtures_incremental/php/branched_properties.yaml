@@ -1,0 +1,105 @@
+name: "PHP: a property assigned from a branch takes the class it creates"
+
+fixtures:
+  - path: src/Probe.php
+    content: |
+      <?php
+      namespace App;
+
+      class Client
+      {
+          public function get() {}
+      }
+
+      class Other
+      {
+          public function get() {}
+      }
+
+      function make() { return null; }
+
+      class Holder
+      {
+          private $a;
+          private $b;
+          private $c;
+          private $d;
+          private $e;
+          private $f;
+          private $g;
+          private $h;
+          private Other $declared;
+
+          public function __construct($x, $y, $flag)
+          {
+              $this->a = $x ?? new Client();
+              $this->b = $x ?: new Client();
+              $this->c = $flag ? new Client() : null;
+              $this->d = $flag ? null : new Client();
+              $this->e = $x ?? $y ?? new Client();
+              $this->f = match ($flag) { true => new Client(), default => null };
+              $this->g = $x ?? $y;
+              $this->h = $x ?? make();
+              $this->declared = $x ?? new Client();
+          }
+
+          public function build()
+          {
+              $this->built = make() ?? new Client();
+          }
+
+          public function buildChain($x)
+          {
+              $this->chained = $x ?? make() ?? new Client();
+          }
+
+          public function fromCoalesce() { $this->a->get(); }
+          public function fromElvis() { $this->b->get(); }
+          public function fromThen() { $this->c->get(); }
+          public function fromElse() { $this->d->get(); }
+          public function fromChain() { $this->e->get(); }
+          public function fromMatch() { $this->f->get(); }
+          public function fromDeclared() { $this->declared->get(); }
+          public function noClass() { $this->g->get(); }
+          public function untypedCall() { $this->h->get(); }
+      }
+
+tests:
+  - name: "a property assigned from a branch is typed from the class it creates"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromCoalesce", "fromElvis", "fromThen", "fromElse", "fromChain", "fromMatch"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: fromCoalesce, owner: Client } }
+      - { row: { caller: fromElvis, owner: Client } }
+      - { row: { caller: fromThen, owner: Client } }
+      - { row: { caller: fromElse, owner: Client } }
+      - { row: { caller: fromChain, owner: Client } }
+      - { row: { caller: fromMatch, owner: Client } }
+
+  - name: "a declared property type still wins"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromDeclared"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: fromDeclared, owner: Other } }
+
+  - name: "a call inside the branch is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["build", "buildChain"] AND callee.name = "make"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+
+  - name: "Control: a branch that creates nothing is not linked"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["noClass", "untypedCall"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { empty: true }

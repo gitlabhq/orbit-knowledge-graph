@@ -1,0 +1,67 @@
+name: "Python: an annotated local takes the annotation's type"
+
+fixtures:
+  - path: app/models.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
+
+      def make():
+          return None
+
+  - path: app/probe.py
+    content: |
+      from app.models import Client, make
+
+
+      class Local:
+          def in_method(self):
+              thing: Client = make()
+              thing.get()
+
+          def leaked(self):
+              self.thing.get()
+
+
+      def in_function():
+          c: Client = make()
+          c.get()
+
+
+      def generic():
+          c: list[Client] = make()
+          c.get()
+
+
+      def unknown():
+          c: Missing = make()
+          c.get()
+
+tests:
+  - name: "an annotated local is typed from its annotation"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["in_method", "in_function"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: in_method, owner: Client } }
+      - { row: { caller: in_function, owner: Client } }
+
+  - name: "Control: an annotated local does not type an attribute of the same name"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["leaked"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { empty: true }
+
+  - name: "Control: a generic or unknown annotation is not linked"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["generic", "unknown"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { empty: true }

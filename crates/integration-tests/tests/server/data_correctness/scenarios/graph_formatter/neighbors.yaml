@@ -128,7 +128,7 @@ cases:
           - { from: User, from_id: 1, to: Group, to_id: 101 }
         AUTHORED:
           - { from: User, from_id: 1, to: MergeRequest, to_id: 2000 }
-      edge_prop_absent: [path_id, step, depth]
+      edge_prop_absent: [path_id, step]
 
   - name: neighbors_incoming_exact
     description: Incoming neighbors of group 101 are exactly its two members, with no path metadata on edges
@@ -152,7 +152,7 @@ cases:
         MEMBER_OF:
           - { from: User, from_id: 1, to: Group, to_id: 101 }
           - { from: User, from_id: 2, to: Group, to_id: 101 }
-      edge_prop_absent: [path_id, step, depth]
+      edge_prop_absent: [path_id, step]
 
   - name: neighbors_both_exact
     description: Both-direction neighbors of group 100 are its members and project; the parent group is not returned because its edge is stored outside the center's subtree
@@ -180,7 +180,7 @@ cases:
           - { from: User, from_id: 5, to: Group, to_id: 100 }
         CONTAINS:
           - { from: Group, from_id: 100, to: Project, to_id: 1000 }
-      edge_prop_absent: [path_id, step, depth]
+      edge_prop_absent: [path_id, step]
 
   - name: neighbors_with_rel_types_filter
     description: rel_types AUTHORED keeps only the authored MR and drops group neighbors
@@ -203,4 +203,4 @@ cases:
       edge_exists:
         AUTHORED:
           - { from: User, from_id: 1, to: MergeRequest, to_id: 2000 }
-      edge_prop_absent: [path_id, step, depth]
+      edge_prop_absent: [path_id, step]

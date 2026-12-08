@@ -48,7 +48,7 @@ pub(super) fn build_backend(world: &SharedWorld, actor: Actor) -> Backend {
         pending: ports.clone(),
         progress: ports,
         timers: build_timer_store(),
-        events: Some(world.events.clone()),
+        events: world.events.clone(),
         lease_rules: LEASE_RULES,
     }
 }
@@ -237,7 +237,11 @@ impl Observer for SimulatedPorts {
                     world.apply_task_event(self.actor, event);
                 }
             }
-            EngineEvent::Lane(_) | EngineEvent::Trigger(_) | EngineEvent::Reconcile(_) => {}
+            EngineEvent::Lane(_)
+            | EngineEvent::Slot(_)
+            | EngineEvent::Pool(_)
+            | EngineEvent::Trigger(_)
+            | EngineEvent::Reconcile(_) => {}
         }
     }
 }

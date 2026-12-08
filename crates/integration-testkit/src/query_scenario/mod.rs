@@ -447,12 +447,11 @@ fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
     }
     for field in &expect.edge_prop_absent {
         assert!(
-            ["depth", "path_id", "step"].contains(&field.as_str()),
-            "{label}: edge_prop_absent takes depth, path_id, or step, got {field}"
+            ["path_id", "step"].contains(&field.as_str()),
+            "{label}: edge_prop_absent takes path_id or step, got {field}"
         );
         for edge in view.edges() {
             let present = match field.as_str() {
-                "depth" => edge.depth.is_some(),
                 "path_id" => edge.path_id.is_some(),
                 _ => edge.step.is_some(),
             };

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::server::{connect_to_empty_nats, delete_every_stream};
+use crate::spec_trace::{ActorObserver, Journal};
 use indexing_engine_next::backend::Backend;
 use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
@@ -26,7 +28,7 @@ const RULES: LeaseRules = LeaseRules {
 };
 const SETTINGS: NatsSettings = NatsSettings {
     replicas: 1,
-    ack_wait: NonZeroDuration::from_millis(1500),
+    ack_wait: NonZeroDuration::from_secs(1),
     idle_poll: NonZeroDuration::from_millis(50),
     fetch_expires: NonZeroDuration::from_millis(200),
     stream_check: NonZeroDuration::from_millis(200),
@@ -47,12 +49,13 @@ struct Cluster {
     client: async_nats::Client,
     worker: SlowWrite,
     ledger: Arc<MemoryLedger>,
+    journal: Journal,
     faults: fn(Backend) -> Backend,
 }
 
 struct Pod {
     serving: JoinHandle<anyhow::Result<()>>,
-    engine: Engine,
+    backend: Backend,
 }
 
 #[async_trait]
@@ -85,11 +88,12 @@ impl Cluster {
             client,
             worker,
             ledger: Arc::new(MemoryLedger::default()),
+            journal: Journal::default(),
             faults,
         }
     }
 
-    async fn start_pod(&self, name: &str) -> Pod {
+    async fn start_pod(&self, name: &'static str) -> Pod {
         let backend = open_backend(self.client.clone(), SETTINGS)
             .await
             .expect("the pod creates or joins the NATS resources");
@@ -97,18 +101,28 @@ impl Cluster {
             lease_rules: RULES,
             ..backend
         });
-        let engine = build_engine(&self.worker, &self.ledger, HolderId::new(name), backend);
-        let serving = tokio::spawn({
-            let engine = engine.clone();
-            async move { engine.serve(std::future::pending()).await }
-        });
-        Pod { serving, engine }
+        let engine = build_engine(
+            &self.worker,
+            &self.ledger,
+            HolderId::new(name),
+            self.journal.observer_for(name),
+            backend.clone(),
+        );
+        let serving = tokio::spawn(async move { engine.serve(std::future::pending()).await });
+        Pod { serving, backend }
     }
 
     async fn submit_every_key(&self, pod: &Pod) {
+        let planner = build_engine(
+            &self.worker,
+            &self.ledger,
+            HolderId::new("planner"),
+            self.journal.observer_for("planner"),
+            pod.backend.clone(),
+        );
         for key in 0..KEYS {
             let input = WriteInput { key };
-            let submitted = pod.engine.submit::<SlowWrite>(tenant(), input);
+            let submitted = planner.submit::<SlowWrite>(tenant(), input);
             submitted.await.expect("the submit reaches NATS");
         }
     }
@@ -149,23 +163,40 @@ async fn every_job_ends_done_after_a_pod_crash_and_after_a_nats_wipe() {
     let (client, _container) = connect_to_empty_nats().await;
     let cluster = Cluster::new(client.clone(), SlowWrite::default(), |backend| backend);
 
+    let keys = usize::try_from(KEYS).unwrap_or(usize::MAX);
     let first = cluster.start_pod("p1").await;
     let second = cluster.start_pod("p2").await;
     cluster.submit_every_key(&first).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     first.crash();
+    cluster.journal.record_crash("p1");
     cluster.wait_until_every_job_is_done().await;
+    cluster.journal.wait_until_keys_finish(keys, 0).await;
 
+    cluster.journal.record_wipe();
     delete_every_stream(&client).await;
+    let after_wipe = cluster.journal.mark();
     let third = cluster.start_pod("p3").await;
     let stopped = second.wait_until_it_stops().await;
     assert!(
         stopped.is_err(),
         "a pod stops once NATS lost its streams, even when another pod opened them again first"
     );
+    cluster.journal.record_crash("p2");
 
     cluster.submit_every_key(&third).await;
     cluster.wait_until_every_job_is_done().await;
+    cluster
+        .journal
+        .wait_until_keys_finish(keys, after_wipe)
+        .await;
+
+    if let Ok(folder) = std::env::var("ENGINE_SPEC_NATS_TRACES") {
+        cluster
+            .journal
+            .write_tla_traces(&PathBuf::from(folder))
+            .expect("the traces of each key are written");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -198,6 +229,7 @@ fn build_engine(
     worker: &SlowWrite,
     ledger: &Arc<MemoryLedger>,
     holder: HolderId,
+    observer: ActorObserver,
     backend: Backend,
 ) -> Engine {
     let lane = LaneId::new(SlowWrite::NAME, Lane::DEFAULT);
@@ -209,6 +241,7 @@ fn build_engine(
         .config(config)
         .ledger(ledger.clone())
         .holder(holder)
+        .observer(observer)
         .module(|module| {
             module.worker(worker);
         })

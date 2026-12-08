@@ -108,7 +108,7 @@ impl Default for MemoryBackend {
             leases: leases.clone(),
             pending: pending.clone(),
             progress: progress.clone(),
-            events: Some(Arc::new(events.clone())),
+            events: Arc::new(events.clone()),
             timers: timers.clone(),
             lease_rules: LEASE_RULES,
         };

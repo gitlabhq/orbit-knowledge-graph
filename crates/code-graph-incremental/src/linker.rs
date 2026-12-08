@@ -1512,13 +1512,16 @@ impl<'t> Fold<'t> {
         let mut ivars = self.ivars.borrow_mut();
         let index = ivars.entry(class).or_insert_with(|| {
             let mut m = FxHashMap::default();
-            for n in self.tree.cursor(class).descendants() {
-                if n.is(C::Binding)
-                    && let Some(iv) = n.child_sym(C::Ivar)
-                    && n.typed().is_some()
-                {
-                    m.entry(iv).or_insert(n.index());
-                }
+            let bindings = || {
+                let nodes = self.tree.cursor(class).descendants();
+                nodes
+                    .filter(|n| n.is(C::Binding))
+                    .filter_map(|n| Some((n.child_sym(C::Ivar)?, n)))
+            };
+            let typed = bindings().filter(|(_, n)| n.typed().is_some());
+            let stored = bindings().filter_map(|(iv, n)| Some((iv, n.stored_param()?)));
+            for (iv, n) in typed.chain(stored) {
+                m.entry(iv).or_insert(n.index());
             }
             m
         });
