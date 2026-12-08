@@ -5,8 +5,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::{Loc, Val};
 use crate::eval::Cx;
-use crate::load::{Pass, Plan};
-use crate::store::{Block, Edge, Reads, Store};
+use crate::load::{Pass, Phase, Plan};
+use crate::store::{Block, Reads, Store};
 use crate::tree::{NONE, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,38 +264,37 @@ pub fn walk(
                 }
                 let rows = store.rows.len();
                 let host = store.files[f].scope as usize;
-                let mut reads = Reads::default();
-                let deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
-                let mut cut = false;
                 chunks[f].clear();
                 let old = std::mem::take(&mut wrote[f]);
+                let mut cx = cx(plan, store, &mut chunks[f], host, &phase.name, observer);
+                cx.deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
                 let mut regions = vec![(NONE, host, None)];
                 let mut ran = FxHashSet::default();
                 let mut i = 0;
                 while let Some(&(start, scope, outer)) = regions.get(i) {
+                    let at = Loc {
+                        tree: f as u32,
+                        node: start,
+                    };
                     for (scope, m) in outer.map(|o| (o, true)).into_iter().chain([(scope, false)]) {
                         let passes = plan.passes[scope][pi].iter().filter(|p| p.mounted == m);
                         for pass in passes.filter(|p| ran.insert((start, &p.name))) {
-                            while !cut
-                                && run_pass(
-                                    plan,
-                                    store,
-                                    (&mut chunks[f], &mut wrote[f]),
-                                    mount,
-                                    (f as u32, start, scope),
-                                    (pass, phase, observer),
-                                    (&mut reads, deadline, &mut cut),
-                                )
+                            cx.scope = scope;
+                            while !cx.cut
+                                && run_pass(&mut cx, plan, mount, at, pass, phase)
                                 && pass.repeat
                             {}
                         }
                     }
                     if i == 0 {
-                        let mounts = &store.files[f].tree.mounts;
+                        let mounts = &cx.store.files[f].tree.mounts;
                         regions.extend(mounts.iter().map(|&(m, s)| (m, s as usize, Some(host))));
                     }
                     i += 1;
                 }
+                let (cut, mut reads) = (cx.cut, cx.reads.pop().unwrap_or_default().reads);
+                wrote[f] = cx.wrote;
+                reads.retain(|b, _| matches!(b, Block::Edge(..)));
                 if let Some((label, _)) = phase.budget.as_ref().filter(|_| cut) {
                     chunks[f].clear();
                     wrote[f].clear();
@@ -343,15 +342,15 @@ pub fn walk(
 }
 
 fn run_pass(
+    cx: &mut Cx<'_>,
     plan: &Plan,
-    store: &mut Store,
-    (out, wrote): (&mut Vec<u8>, &mut Vec<(u16, Loc, Edge)>),
     mount: &Mount<'_>,
-    (f, start, scope): (u32, u32, usize),
-    (pass, phase, observer): (&Pass, &crate::load::Phase, Option<&dyn Observer>),
-    (reads, deadline, cut): (&mut Reads, Option<Instant>, &mut bool),
+    at: Loc,
+    pass: &Pass,
+    phase: &Phase,
 ) -> bool {
-    let tree = &store.files[f as usize].tree;
+    let (f, start, observer, scope) = (at.tree, at.node, cx.observer, cx.scope);
+    let tree = &cx.store.files[f as usize].tree;
     let kinds = |n: &crate::tree::N| pass.by_kind.contains_key(&n.spec.kind);
     if pass.any_kind.is_empty() && !tree.nodes.iter().any(kinds) {
         return false;
@@ -359,10 +358,8 @@ fn run_pass(
     let start = if start == NONE { tree.root } else { start };
     let mut n = tree.begin(start, !phase.bottom_up);
     let mut changed = false;
-    let t = &mut store.files[f as usize].tree;
+    let t = &mut cx.store.files[f as usize].tree;
     t.born = vec![0; t.nodes.len() / 64 + 1];
-    let mut cx = cx(plan, store, out, scope, &phase.name, observer);
-    cx.deadline = deadline;
     let (root, mut env) = (plan.program.root, crate::Env::new());
     let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())
         .flat_map(|_| pass.groups.iter().map(|g| vec![[0; 5]; g.len()]))
@@ -430,14 +427,5 @@ fn run_pass(
             });
         }
     }
-    *cut = cx.cut;
-    wrote.append(&mut cx.wrote);
-    reads.extend(
-        cx.reads
-            .pop()
-            .into_iter()
-            .flat_map(|d| d.reads)
-            .filter(|r| matches!(r.0, Block::Edge(..))),
-    );
     changed
 }
