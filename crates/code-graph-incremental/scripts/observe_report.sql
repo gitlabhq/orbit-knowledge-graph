@@ -1,6 +1,6 @@
 -- Reports over the TSV streams the index example writes when CGI_OBSERVE_DIR is set.
 --   cd $CGI_OBSERVE_DIR && duckdb -c ".read crates/code-graph-incremental/scripts/observe_report.sql" -c "FROM by_name"
--- Views: phases, by_phase, by_name, stored_reads, by_file, kills, by_rule, phase_split, graph, sccs, rerun_causes, stages.
+-- Views: progress, phases, by_phase, by_name, stored_reads, by_file, kills, by_rule, phase_split, graph, sccs, rerun_causes, stages.
 
 CREATE OR REPLACE VIEW rows AS FROM read_csv('rows.tsv', delim = '\t', header = true, quote = '', types = {'id': 'BIGINT', 'kids': 'VARCHAR'});
 CREATE OR REPLACE VIEW names AS FROM read_csv('names.tsv', delim = '\t', header = true, quote = '');
@@ -8,9 +8,12 @@ CREATE OR REPLACE VIEW rules AS FROM read_csv('rules.tsv', delim = '\t', header 
 CREATE OR REPLACE VIEW reruns AS FROM read_csv('reruns.tsv', delim = '\t', header = true, quote = '');
 CREATE OR REPLACE VIEW kills AS FROM read_csv('kills.tsv', delim = '\t', header = true, quote = '');
 CREATE OR REPLACE VIEW stages AS FROM read_csv('stages.tsv', delim = '\t', header = true, quote = '');
+-- phases.tsv has a progress row about every second per phase; counts are cumulative, so the last row is the phase total.
+CREATE OR REPLACE VIEW progress AS FROM read_csv('phases.tsv', delim = '\t', header = true, quote = '');
+CREATE OR REPLACE VIEW phase_totals AS SELECT phase, max(ns) AS ns, max(items) AS items, max(reruns) AS reruns, max(rows) AS rows, max(edges) AS edges FROM progress GROUP BY phase;
 CREATE OR REPLACE VIEW phases AS
 SELECT phase, round(ns / 1e9, 2) AS wall_s, items, reruns, rows AS rows_stored, edges
-FROM read_csv('phases.tsv', delim = '\t', header = true, quote = '');
+FROM phase_totals;
 
 CREATE OR REPLACE VIEW by_phase AS
 SELECT phase, outcome,
@@ -86,7 +89,7 @@ SELECT p.phase,
        round(coalesce(m.match_ns, 0) / 1e9, 2) AS match_s,
        round(coalesce(m.build_ns, 0) / 1e9, 2) AS build_s,
        round((p.ns - coalesce(r.ns, 0) - coalesce(m.match_ns, 0) - coalesce(m.build_ns, 0)) / 1e9, 2) AS walk_s
-FROM read_csv('phases.tsv', delim = '\t', header = true, quote = '') p
+FROM phase_totals p
 LEFT JOIN r USING (phase)
 LEFT JOIN m USING (phase);
 
