@@ -355,7 +355,7 @@ impl Engine {
                 .build(resolve(failed), &[input], &self.config, meter);
             Some(built.ok()?.0)
         };
-        let mut routed: Vec<(usize, &str)> = Vec::new();
+        let mut routed: Vec<Option<&str>> = vec![None; held.len()];
         for (idx, (name, print, text, skipped)) in held.iter().enumerate() {
             let Some(route) = (self.routing.route)(name) else {
                 continue;
@@ -397,7 +397,7 @@ impl Engine {
                                 self.kill(&c);
                             }
                             store.add(tree, files, scope);
-                            routed.push((idx, route));
+                            routed[idx] = Some(route);
                         }
                         Err(stop) => {
                             let label = label(&stop.reason);
@@ -417,9 +417,7 @@ impl Engine {
                 .iter()
                 .enumerate()
                 .filter(|(i, h)| {
-                    routed
-                        .iter()
-                        .any(|r| r.0 == *i && set.scopes.iter().any(|s| s == r.1))
+                    routed[*i].is_some_and(|r| set.scopes.iter().any(|s| s == r))
                         || (h.2.is_some() && self.frontend.joins(&set.name, &h.0))
                 })
                 .map(|(_, h)| Input {
@@ -430,7 +428,11 @@ impl Engine {
                     content: h.2.as_deref().map_or(Content::Unread, Content::Text),
                 })
                 .collect();
-            if !routed.iter().any(|r| set.scopes.iter().any(|s| s == r.1)) {
+            if !routed
+                .iter()
+                .flatten()
+                .any(|r| set.scopes.iter().any(|s| s == r))
+            {
                 continue;
             }
             if let Ok((mut t, _)) = self
