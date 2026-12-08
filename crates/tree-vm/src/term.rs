@@ -28,6 +28,7 @@ pub enum Head {
     Any,
     Kind(u32),
     Hole(Expr),
+    Not(Vec<Head>),
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +87,7 @@ fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
         Head::Any => true,
         Head::Kind(k) => kind == *k,
         Head::Hole(e) => text_ok(cx, &Text::Hole(e.clone()), resolve(kind), env),
+        Head::Not(hs) => !head_ok(cx, hs, kind, env),
     })
 }
 

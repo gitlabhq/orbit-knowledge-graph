@@ -18,7 +18,3 @@ phases:
     - '(jsx_self_closing_element name: $N:(identifier) $A*)': '{call($N, $A)}'
     - '(jsx_element open_tag: (jsx_opening_element name: $N:(__member) $A*) $C*)': '(__call (__callee $N) $A $C)'
     - '(jsx_element open_tag: (jsx_opening_element name: $N:(identifier) $A*) $C*)': '(__call (__callee @$N $N) $A $C)'
-  - name: dissolve
-    rules:
-    - '(jsx_intrinsic $C*)': '$C{#lifted}'
-    - '(jsx_intrinsic_open $C*)': '$C{#lifted}'

@@ -63,12 +63,6 @@ phases:
     - '(__def (hcl_kind "Local"))': '$ROOT{#def_type="Local"}'
   - tag_file_dir
   - resolve_paths
-  - name: dissolve
-    rules:
-    - '(hcl_kind $C*)': '$C{#lifted}'
-    - '(hcl_label $C*)': '$C{#lifted}'
-    - '(hcl_local $C*)': '$C{#lifted}'
-    - '(hcl_ref $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

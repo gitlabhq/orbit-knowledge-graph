@@ -246,10 +246,6 @@ phases:
     - class_def_tags
   - tag_file_dir
   - resolve_paths
-  - name: dissolve
-    rules:
-    - '(kt_pkg $C*)': '$C{#lifted}'
-    - '(kt_prop $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

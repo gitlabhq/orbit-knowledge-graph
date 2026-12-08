@@ -127,25 +127,22 @@ fn term(p: Pair<'_, Rule>) -> Elem {
 
 fn node(p: Pair<'_, Rule>) -> Elem {
     let mut it = p.into_inner();
-    let heads = it
-        .next()
-        .expect("head")
-        .into_inner()
-        .map(|h| match h.as_rule() {
-            Rule::any => Head::Any,
-            Rule::var | Rule::data => Head::Hole(sigil(h.as_str())),
-            Rule::string => Head::Kind(intern(unquote(h.as_str()))),
-            _ => match h.as_str() {
-                "_" => Head::Any,
-                k => Head::Kind(intern(k)),
-            },
-        });
-    let heads: Vec<Head> = heads.collect();
-    let heads = if heads.iter().all(|h| matches!(h, Head::Any)) {
-        vec![Head::Any]
-    } else {
-        heads
-    };
+    let mut neg = false;
+    let mut heads = Vec::new();
+    for h in it.next().expect("head").into_inner() {
+        match (h.as_rule(), h.as_str()) {
+            (Rule::neg, _) => neg = true,
+            (Rule::var | Rule::data, s) => heads.push(Head::Hole(sigil(s))),
+            (Rule::string, s) => heads.push(Head::Kind(intern(unquote(s)))),
+            (_, "_") => heads.push(Head::Any),
+            (_, k) => heads.push(Head::Kind(intern(k))),
+        }
+    }
+    if neg {
+        heads = vec![Head::Not(heads)];
+    } else if heads.iter().all(|h| matches!(h, Head::Any)) {
+        heads = vec![Head::Any];
+    }
     Elem::Node(heads, it.map(item).collect())
 }
 

@@ -12,7 +12,7 @@ data    = ${ "%" ~ path }
 
 term    = { node ~ ("|" ~ node)* }
 node    = { "(" ~ head ~ item* ~ ")" }
-head    = { (var | head_kind) ~ ("|" ~ head_kind)* }
+head    = { neg? ~ (var | head_kind) ~ ("|" ~ head_kind)* }
 head_kind = _{ string | data | kind }
 item    = { neg? ~ (field | elem) ~ quant? }
 neg     = { "!" }

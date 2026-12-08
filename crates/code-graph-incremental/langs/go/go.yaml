@@ -150,10 +150,6 @@ phases:
     - class_def_tags
   - tag_file_dir
   - resolve_paths
-  - name: dissolve
-    rules:
-    - '(go_pkg $C*)': '$C{#lifted}'
-    - '(__struct_lit $C*)': '$C{#lifted}'
   project:
   - name: modules
     before: source_roots

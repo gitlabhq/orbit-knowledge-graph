@@ -34,9 +34,6 @@ phases:
     - function_def_tags
   - tag_file_dir
   - resolve_paths
-  - name: dissolve
-    rules:
-    - '(ml_qualified $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

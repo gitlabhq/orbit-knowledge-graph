@@ -221,10 +221,6 @@ phases:
     rules:
     - (__import): '$ROOT{#resolved_source={$ROOT | attr(tag: source_rel)}}'
     - (__import (__source_path /^\./)): '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or "", $ROOT | attr(tag: source_rel))}}'
-  - name: dissolve
-    rules:
-    - '(global_names $C*)': '$C{#lifted}'
-    - '(nonlocal_names $C*)': '$C{#lifted}'
   project:
   - name: packages
     before: source_roots

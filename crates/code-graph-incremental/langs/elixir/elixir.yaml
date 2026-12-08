@@ -119,9 +119,6 @@ phases:
   - name: weak-imports
     rules:
     - (__import): '$ROOT{#weak}'
-  - name: dissolve
-    rules:
-    - '(ex_ref $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

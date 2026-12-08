@@ -264,13 +264,6 @@ phases:
     rules:
     - (__import): '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
     - '(__import (__source_path /^(self|super)(\/|$)/))': '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: mod_self)) or "", $ROOT | attr(tag: source_rel))}}'
-  - name: dissolve
-    rules:
-    - '(foreign_declarations $C*)': '$C{#lifted}'
-    - '(macro_path $C*)': '$C{#lifted}'
-    - '(unpack_pattern $C*)': '$C{#lifted}'
-    - '(unpack_positions $C*)': '$C{#lifted}'
-    - '(unpack $C*)': '$C{#lifted}'
   project:
   - name: crate_roots
     before: source_roots
