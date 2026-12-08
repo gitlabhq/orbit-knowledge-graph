@@ -34,6 +34,7 @@ phases:
   - name: mounts
     rules:
     - '(__mount $ROOT:(__source_file $C*))': '$C'
+  dissolve:
   - name: dissolve
     rules:
     - '(!%kinds $C*)': '$C{#lifted}'

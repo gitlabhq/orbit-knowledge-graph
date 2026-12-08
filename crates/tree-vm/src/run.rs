@@ -281,7 +281,7 @@ pub fn walk(
                                     mount,
                                     (f as u32, start, scope),
                                     (pass, &phase.name, observer),
-                                    phase.children_first,
+                                    phase.bottom_up,
                                     (&mut reads, deadline, &mut cut),
                                 )
                                 && pass.repeat
@@ -348,17 +348,14 @@ fn run_pass(
     mount: &Mount<'_>,
     (f, start, scope): (u32, u32, usize),
     (pass, phase, observer): (&Pass, &str, Option<&dyn Observer>),
-    children_first: bool,
+    bottom_up: bool,
     (reads, deadline, cut): (&mut Reads, Option<Instant>, &mut bool),
 ) -> bool {
     if pass.groups.is_empty() {
         return false;
     }
     let tree = &store.files[f as usize].tree;
-    let order = tree.order(
-        if start == NONE { tree.root } else { start },
-        children_first,
-    );
+    let order = tree.order(if start == NONE { tree.root } else { start }, bottom_up);
     let mut changed = false;
     let mut cx = cx(plan, store, out, (scope, phase, observer));
     cx.deadline = deadline;

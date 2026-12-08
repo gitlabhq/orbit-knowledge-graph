@@ -107,7 +107,7 @@ impl Tree {
         kids.remove(at);
         at
     }
-    pub fn order(&self, start: u32, children_first: bool) -> Vec<u32> {
+    pub fn order(&self, start: u32, bottom_up: bool) -> Vec<u32> {
         let mounted = |n: u32| self.mounts.iter().any(|m| m.0 == n);
         let mut out = preorder(start, |n, s| {
             s.extend(self.nodes[n as usize].kids.iter().filter(|k| !mounted(**k)));
@@ -115,7 +115,7 @@ impl Tree {
         if mounted(start) {
             out.remove(0);
         }
-        if children_first {
+        if bottom_up {
             out.reverse();
         }
         out

@@ -401,7 +401,7 @@ pub struct Pass {
 pub struct Phase {
     pub name: String,
     pub walks: Vec<u32>,
-    pub children_first: bool,
+    pub bottom_up: bool,
     pub budget: Option<(String, String)>,
 }
 
@@ -448,7 +448,7 @@ pub fn plan(
         .map(|ph| Phase {
             name: ph.get("name").map_or("", Y::str).to_owned(),
             walks: ph.get("walks").map(Y::syms).unwrap_or_default(),
-            children_first: ph.get("order").is_some_and(|o| o.str() == "children_first"),
+            bottom_up: ph.get("order").is_some_and(|o| o.str() == "bottom_up"),
             budget: ph.get("budget").and_then(|b| {
                 let label = b.get("label").or(ph.get("name"))?.str().to_owned();
                 Some((label, b.get("tree")?.str().to_owned()))
