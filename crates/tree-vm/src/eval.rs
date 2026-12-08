@@ -68,6 +68,7 @@ pub struct Cx<'a> {
     pub reads: Vec<Deps>,
     pub busy: FxHashMap<Key, (usize, Vals, bool)>,
     pub cyclic: usize,
+    pub merged: usize,
     pub out: &'a mut Vec<u8>,
     pub mounts: Vec<(Loc, String, String)>,
     pub staged: Vec<(Loc, u32)>,
@@ -107,8 +108,8 @@ impl Cx<'_> {
         &mut self,
         timer: Option<(Instant, u64)>,
         name: &str,
-        sizes: [usize; 3],
-        outcome: Outcome,
+        sizes: [usize; 5],
+        (outcome, id): (Outcome, u32),
     ) {
         let Some(o) = self.observer else {
             return;
@@ -118,6 +119,8 @@ impl Cx<'_> {
             self.phase,
             &self.store.files[self.anchor.tree as usize].tree.name,
         );
+        let kids = self.store.rows.get(id as usize).and_then(|r| r.as_deref());
+        let kids = kids.map_or(&[][..], |r| &r.rows);
         o.on(Event::Evaluated {
             phase,
             file,
@@ -125,6 +128,8 @@ impl Cx<'_> {
             sizes,
             ns,
             outcome,
+            id,
+            kids,
         });
     }
     pub fn spent(&mut self, timer: Option<(Instant, u64)>) -> u64 {
@@ -284,16 +289,17 @@ impl Cx<'_> {
             let row = self.store.rows[id as usize].as_ref().expect("valid row");
             self.wrote.extend(row.wrote.iter().cloned());
             self.out.extend_from_slice(&row.out);
-            let sizes = [size, row.reads.len(), row.vals.len()];
+            let sizes = [size, row.reads.len(), row.vals.len(), 0, 0];
             let vals = row.vals.clone();
-            self.observe(timer, &d.name, sizes, Outcome::Hit);
+            self.observe(timer, &d.name, sizes, (Outcome::Hit, id));
             return vals;
         }
         if let Some(b) = self.busy.get_mut(&key) {
             b.2 = true;
             self.cyclic = self.cyclic.min(b.0);
             let vals = b.1.clone();
-            self.observe(timer, &d.name, [size, 0, vals.len()], Outcome::Cycle);
+            let sizes = [size, 0, vals.len(), 0, 0];
+            self.observe(timer, &d.name, sizes, (Outcome::Cycle, u32::MAX));
             return vals;
         }
         let (wrote, out) = (self.wrote.len(), self.out.len());
@@ -301,8 +307,10 @@ impl Cx<'_> {
         let depth = self.busy.len();
         self.busy.insert(key.clone(), (depth, Vals::new(), false));
         let mut env: Env = d.params.iter().copied().zip(args).collect();
+        let (mut iterations, merged) = (0, self.merged);
         let (vals, deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
+                iterations += 1;
                 self.reads.push(Deps::default());
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
@@ -318,17 +326,21 @@ impl Cx<'_> {
             }
         });
         self.busy.remove(&key);
-        let sizes = [size, deps.reads.len(), vals.len()];
+        let mut sizes = [size, deps.reads.len(), vals.len(), iterations, 0];
+        let mut id = u32::MAX;
         if self.cyclic >= depth && !self.cut {
             self.cyclic = usize::MAX;
-            let (id, row) = self.store.insert(key, vals.clone(), deps);
+            sizes[4] = self.merged - merged;
+            let row;
+            (id, row) = self.store.insert(key, vals.clone(), deps);
             (row.wrote, row.out) = (self.wrote[wrote..].into(), self.out[out..].into());
             self.depend(id);
         } else {
+            self.merged += 1;
             self.merge(deps);
         }
         self.cyclic = self.cyclic.min(saved);
-        self.observe(timer, &d.name, sizes, Outcome::Miss);
+        self.observe(timer, &d.name, sizes, (Outcome::Miss, id));
         vals
     }
     pub fn cases(&mut self, cases: &[Case], env: &mut Env, mut n: Option<&mut [[u64; 5]]>) -> Vals {

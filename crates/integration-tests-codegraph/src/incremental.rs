@@ -62,7 +62,7 @@ impl Observer for Stops {
                 c[1 + *outcome as usize] += 1;
             }
             Event::Phase { counts, .. } => seen.requeued += counts[1] as u64,
-            Event::Rule { .. } => {}
+            Event::Rule { .. } | Event::Rerun(_) => {}
         }
         drop(seen);
         if let Some(inner) = &self.inner {

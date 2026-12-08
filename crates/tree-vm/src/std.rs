@@ -375,8 +375,8 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             }
         }
         let outcome = hit.map_or(Outcome::Miss, |_| Outcome::Hit);
-        let sizes = [size, row.reads.len(), out.len() - before];
-        cx.observe(timer, resolve(c.f), sizes, outcome);
+        let sizes = [size, row.reads.len(), out.len() - before, 1, 0];
+        cx.observe(timer, resolve(c.f), sizes, (outcome, rid));
     }
     dedup(out)
 }

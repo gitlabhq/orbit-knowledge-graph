@@ -117,9 +117,11 @@ pub enum Event<'a> {
         phase: &'a str,
         file: &'a str,
         name: &'a str,
-        sizes: [usize; 3],
+        sizes: [usize; 5],
         ns: u64,
         outcome: Outcome,
+        id: u32,
+        kids: &'a [u32],
     },
     Rule {
         phase: &'a str,
@@ -129,6 +131,7 @@ pub enum Event<'a> {
         counts: [u64; 3],
         ns: [u64; 2],
     },
+    Rerun([&'a str; 4]),
     Phase {
         phase: &'a str,
         ns: u64,
@@ -161,6 +164,7 @@ fn cx<'a>(
         reads: vec![Default::default()],
         busy: FxHashMap::default(),
         cyclic: usize::MAX,
+        merged: 0,
         out,
         mounts: Vec::new(),
         staged: Vec::new(),
@@ -238,6 +242,22 @@ pub fn walk(
                 meter.spend()?;
                 items += 1;
                 reruns += seen[f].is_some() as usize;
+                let mut read = observer.and(seen[f].as_ref()).into_iter().flatten();
+                if let Some((Block::Edge(t, k, _), _)) =
+                    read.find(|(b, v)| store.version(**b) != **v)
+                    && let Some(o) = observer
+                {
+                    let (file, cause) = (
+                        &store.files[f].tree.name,
+                        &store.files[*t as usize].tree.name,
+                    );
+                    o.on(Event::Rerun([
+                        &phase.name,
+                        file,
+                        cause,
+                        &plan.program.edges[*k as usize],
+                    ]));
+                }
                 let host = store.files[f].scope as usize;
                 let mut reads = Reads::default();
                 let deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
