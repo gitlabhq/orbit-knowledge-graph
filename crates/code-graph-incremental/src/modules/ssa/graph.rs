@@ -42,23 +42,16 @@ impl SsaEngine {
         self.defs.insert((variable, block), value);
     }
 
-    pub fn read(&mut self, variable: u32, block: BlockId) -> Value {
-        let mut path = SmallVec::<[BlockId; 8]>::new();
-        let mut at = block;
-        let value = loop {
+    pub fn read(&self, variable: u32, mut at: BlockId) -> Value {
+        loop {
             if let Some(&value) = self.defs.get(&(variable, at)) {
-                break value;
+                return value;
             }
-            path.push(at);
             match self.preds[at.0 as usize].first() {
                 Some(&pred) => at = pred,
-                None => break Value::Undefined,
+                None => return Value::Undefined,
             }
-        };
-        for at in path.into_iter().skip(1) {
-            self.defs.insert((variable, at), value);
         }
-        value
     }
 
     pub fn phi(&mut self, operands: impl IntoIterator<Item = Value>) -> Value {
