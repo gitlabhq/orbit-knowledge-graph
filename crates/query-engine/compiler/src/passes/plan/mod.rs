@@ -1,3 +1,4 @@
+pub mod edges;
 pub(crate) mod filters;
 pub mod graph;
 mod pattern;
@@ -13,6 +14,7 @@ pub use query_data_model::{DenormalizedDirection, DenormalizedKey, DenormalizedP
 use crate::error::{QueryError, Result};
 use crate::input::*;
 
+pub use edges::{EdgeSource, FkEdges};
 pub use filters::BoundFilter;
 pub use pattern::{EdgeRelation, NodePlan};
 pub use query_types::{
@@ -44,7 +46,7 @@ impl<T> Plan<T> {
 pub enum QueryPlan {
     Traversal(Plan<Traversal>),
     Aggregation(Plan<Aggregation>),
-    Neighbors(Box<Plan<Neighbors>>),
+    Neighbors(Plan<Neighbors>),
     PathFinding(Plan<PathFinding>),
     Hydration(Plan<Hydration>),
 }
@@ -128,9 +130,7 @@ where
         QueryType::Aggregation => {
             QueryPlan::Aggregation(query_types::aggregation::plan(input, model)?)
         }
-        QueryType::Neighbors => {
-            QueryPlan::Neighbors(Box::new(query_types::neighbors::plan(input, model)?))
-        }
+        QueryType::Neighbors => QueryPlan::Neighbors(query_types::neighbors::plan(input, model)?),
         QueryType::PathFinding => {
             QueryPlan::PathFinding(query_types::pathfinding::plan(input, model)?)
         }

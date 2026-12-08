@@ -177,7 +177,9 @@ fn latest_row_condition(execution: &ExecutionPlan) -> Vec<Predicate> {
             | RelationNode::Filter { input, .. }
             | RelationNode::Project { input, .. }
             | RelationNode::Bind { input, .. } => source = input.id,
-            RelationNode::Read { .. } | RelationNode::UnionAll { .. } => break vec![],
+            RelationNode::Read { .. }
+            | RelationNode::FkEdges { .. }
+            | RelationNode::UnionAll { .. } => break vec![],
         }
     }
 }

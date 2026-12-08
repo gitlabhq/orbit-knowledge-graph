@@ -162,7 +162,7 @@ where
                 })?;
             (
                 Column::new(&relation.alias, &condition.property),
-                FilterOwner::Tables(&relation.edge_tables),
+                FilterOwner::Tables(&relation.edge_sources),
             )
         }
     };

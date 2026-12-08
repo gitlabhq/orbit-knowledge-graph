@@ -4,9 +4,9 @@ use crate::ast::*;
 use crate::constants::union_arm_alias;
 use crate::error::{QueryError, Result};
 use crate::input::*;
-use crate::passes::plan::BoundFilter;
 use crate::passes::plan::filters::{NullAsEpoch, denorm_tag_values};
 use crate::passes::plan::predicates::Column;
+use crate::passes::plan::{BoundFilter, EdgeSource, FkEdges};
 
 pub(crate) fn latest_row_dedup(
     alias: &str,
@@ -290,9 +290,70 @@ pub(crate) fn tag_membership(alias: &str, column: &str, values: &[String]) -> Ex
     }
 }
 
-pub fn final_edge_table_scan(tables: &[String], alias: &str) -> TableRef {
-    if tables.len() == 1 {
-        return TableRef::scan_final(&tables[0], alias);
+pub fn fk_edge_rows(source: &FkEdges, alias: &str) -> TableRef {
+    let holder = union_arm_alias(alias);
+    let id = Expr::col(&holder, DEFAULT_PRIMARY_KEY);
+    let fk = Expr::col(&holder, &source.fk_column);
+    let (source_id, target_id) = match source.holder_is_source {
+        true => (id, fk.clone()),
+        false => (fk.clone(), id),
+    };
+    let traversal_path = match source.holder_has_traversal_path {
+        true => Expr::col(&holder, TRAVERSAL_PATH_COLUMN),
+        false => Expr::string(""),
+    };
+    let discriminator = source.discriminator.as_ref().and_then(|(column, values)| {
+        Expr::col_in(
+            &holder,
+            column,
+            SqlType::String,
+            values
+                .iter()
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect(),
+        )
+    });
+    let query = Query {
+        select: vec![
+            SelectExpr::new(traversal_path, TRAVERSAL_PATH_COLUMN),
+            SelectExpr::new(Expr::string(&source.relationship), RELATIONSHIP_KIND_COLUMN),
+            SelectExpr::new(source_id, SOURCE_ID_COLUMN),
+            SelectExpr::new(Expr::string(&source.source_kind), SOURCE_KIND_COLUMN),
+            SelectExpr::new(target_id, TARGET_ID_COLUMN),
+            SelectExpr::new(Expr::string(&source.target_kind), TARGET_KIND_COLUMN),
+            SelectExpr::col(&holder, DELETED_COLUMN),
+        ],
+        from: TableRef::scan_final(&source.holder_table, &holder),
+        where_clause: Expr::and_all([Some(Expr::unary(Op::IsNotNull, fk)), discriminator]),
+        ..Default::default()
+    };
+    TableRef::Subquery {
+        query: Box::new(query),
+        alias: alias.to_string(),
+    }
+}
+
+pub fn edge_source_scan(source: &EdgeSource, alias: &str, final_: bool) -> TableRef {
+    match source {
+        EdgeSource::Table(table) if final_ => TableRef::scan_final(table, alias),
+        EdgeSource::Table(table) => TableRef::scan(table, alias),
+        EdgeSource::Fk(fk) => fk_edge_rows(fk, alias),
+    }
+}
+
+pub fn final_edge_table_scan(sources: &[EdgeSource], alias: &str) -> TableRef {
+    edge_table_scan_filtered(sources, alias, true, |_| Vec::new()).0
+}
+
+pub fn edge_table_scan_filtered(
+    sources: &[EdgeSource],
+    alias: &str,
+    final_: bool,
+    arm_where: impl Fn(&str) -> Vec<Expr>,
+) -> (TableRef, Vec<Expr>) {
+    if let [source] = sources {
+        return (edge_source_scan(source, alias, final_), arm_where(alias));
     }
     let inner_alias = union_arm_alias(alias);
     let columns: Vec<_> = EDGE_RESERVED_COLUMNS
@@ -300,50 +361,16 @@ pub fn final_edge_table_scan(tables: &[String], alias: &str) -> TableRef {
         .chain([&DELETED_COLUMN])
         .map(|column| SelectExpr::col(&inner_alias, *column))
         .collect();
-    let queries = tables
+    let arms = sources
         .iter()
-        .map(|table| Query {
+        .map(|source| Query {
             select: columns.clone(),
-            from: TableRef::scan_final(table, &inner_alias),
+            from: edge_source_scan(source, &inner_alias, final_),
+            where_clause: Expr::conjoin(arm_where(&inner_alias)),
             ..Default::default()
         })
         .collect();
-    TableRef::union_all(queries, alias)
-}
-
-pub fn edge_table_scan_filtered(
-    tables: &[String],
-    alias: &str,
-    needs_final: impl Fn(&str) -> bool,
-    arm_where: impl Fn(&str) -> Vec<Expr>,
-) -> (TableRef, Vec<Expr>) {
-    let scan_ref = |table: &str, a: &str| {
-        if needs_final(table) {
-            TableRef::scan_final(table, a)
-        } else {
-            TableRef::scan(table, a)
-        }
-    };
-    if tables.len() == 1 {
-        (scan_ref(&tables[0], alias), arm_where(alias))
-    } else {
-        let inner_alias = union_arm_alias(alias);
-        let mut common_cols: Vec<SelectExpr> = ontology::constants::EDGE_RESERVED_COLUMNS
-            .iter()
-            .map(|col| SelectExpr::col(&inner_alias, *col))
-            .collect();
-        common_cols.push(SelectExpr::col(&inner_alias, DELETED_COLUMN));
-        let arms: Vec<Query> = tables
-            .iter()
-            .map(|table| Query {
-                select: common_cols.clone(),
-                from: scan_ref(table, &inner_alias),
-                where_clause: Expr::conjoin(arm_where(&inner_alias)),
-                ..Default::default()
-            })
-            .collect();
-        (TableRef::union_all(arms, alias), Vec::new())
-    }
+    (TableRef::union_all(arms, alias), Vec::new())
 }
 
 pub fn dedup_query(

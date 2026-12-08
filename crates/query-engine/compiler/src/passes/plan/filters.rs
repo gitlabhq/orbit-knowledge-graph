@@ -94,7 +94,7 @@ impl BoundFilter {
 
 pub enum FilterOwner<'a> {
     Entity(query_data_model::EntityId),
-    Tables(&'a [String]),
+    Tables(&'a [super::EdgeSource]),
 }
 
 pub fn ordered_filters(
@@ -146,19 +146,20 @@ pub fn bind_filter(
                 table.is_some_and(|table| model.in_sort_key(table, property)),
             )
         }
-        FilterOwner::Tables(tables) => {
-            let data_type = tables.first().and_then(|first| {
-                let data_type = model.table_column_type(first, property)?;
-                tables[1..]
+        FilterOwner::Tables(sources) => {
+            let column_type = |source: &super::EdgeSource| source.column_type(model, property);
+            let data_type = sources.first().and_then(column_type).filter(|data_type| {
+                sources
                     .iter()
-                    .all(|table| model.table_column_type(table, property) == Some(data_type))
-                    .then_some(data_type)
+                    .all(|source| column_type(source) == Some(*data_type))
             });
             (
                 Some((None, data_type)),
-                tables
-                    .iter()
-                    .all(|table| model.in_sort_key(table, property)),
+                sources.iter().all(|source| {
+                    source
+                        .table()
+                        .is_some_and(|table| model.in_sort_key(table, property))
+                }),
             )
         }
     };
@@ -268,7 +269,17 @@ pub fn denormalized_facts(
                                 .denormalized()
                                 .property(key)
                                 .cloned()
-                                .map(|facts| (key, facts))
+                                .map(|mut facts| {
+                                    facts.variants.retain(|(relationship, source, target)| {
+                                        model
+                                            .graph()
+                                            .variant_id(*relationship, *source, *target)
+                                            .is_none_or(|id| {
+                                                !super::edges::is_fk_variant(model, id)
+                                            })
+                                    });
+                                    (key, facts)
+                                })
                         })
                 })
         })

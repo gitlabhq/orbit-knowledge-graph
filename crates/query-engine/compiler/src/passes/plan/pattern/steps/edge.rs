@@ -2,13 +2,12 @@ use ontology::constants::*;
 use query_data_model::OrbitQueryModel;
 
 use super::super::relations::select_edge_layouts;
-use super::super::{EdgeRelation, FkEdgeRoute, Pattern};
+use super::super::{EdgeRelation, Pattern};
 use super::{IdSet, RelationBuilder};
 use crate::constants::*;
 use crate::error::{QueryError, Result};
-use crate::input::{FilterOp, InputFilter};
-use crate::passes::plan::filters::NullAsEpoch;
-use crate::passes::plan::graph::{ReadOwner, ReadScope, RelationGraph, RelationId, RelationRef};
+use crate::passes::plan::EdgeSource;
+use crate::passes::plan::graph::{ReadOwner, ReadScope, RelationGraph, RelationId};
 use crate::passes::plan::predicates::*;
 use crate::passes::plan::sort_key;
 
@@ -32,7 +31,7 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
                 .iter()
                 .filter_map(|(node, _)| relation.endpoint_column(node))
                 .collect();
-            select_edge_layouts(pattern.model, &mut physical.edge_tables, &narrowed);
+            select_edge_layouts(pattern.model, &mut physical.edge_sources, &narrowed);
         }
         let mut predicates = self.edge_predicates(&physical);
         for (node, ids) in &endpoint_ids {
@@ -115,34 +114,13 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
     ) -> Result<RelationId> {
         let pattern = self.pattern;
         let alias = &relation.alias;
-        if !relation.fk_routes.is_empty() {
-            return current_edge_rows(&mut self.graph, pattern, relation, alias, predicates);
-        }
         if pattern.aggregate() && pattern.relations.len() == 1 {
             let Some(table) = relation.single_edge_table() else {
-                if pattern.model.supports_selective_latest_rows()
-                    && predicates.iter().any(Predicate::is_selective)
-                {
-                    return current_edge_rows(
-                        &mut self.graph,
-                        pattern,
-                        relation,
-                        alias,
-                        predicates,
-                    );
-                }
                 let rows = plain_edge_rows(&mut self.graph, relation, true)?;
                 return Ok(self.graph.filter(rows, predicates));
             };
-            let key = sort_key(pattern.model, table)?;
-            if pattern.model.supports_selective_latest_rows()
-                && predicates
-                    .iter()
-                    .any(|p| p.is_selective() && !p.filters_sort_key(key, true))
-            {
-                return current_edge_rows(&mut self.graph, pattern, relation, alias, predicates);
-            }
             let rows = plain_edge_rows(&mut self.graph, relation, false)?;
+            let key = sort_key(pattern.model, table)?;
             let identity = predicates
                 .iter()
                 .filter(|predicate| predicate.filters_sort_key(key, true))
@@ -234,331 +212,27 @@ pub(super) fn current_edge_rows<M: OrbitQueryModel + ?Sized>(
     alias: &str,
     predicates: Vec<Predicate>,
 ) -> Result<RelationId> {
-    if !relation.fk_routes.is_empty() {
-        return mixed_or_fk_edge_rows(graph, pattern, relation, alias, predicates);
-    }
     let model = pattern.model;
     let owner = ReadOwner::Relationship(relation.input_index);
-    if let Some(table) = relation.single_edge_table() {
-        return Ok(graph.current_rows(
+    let current = |graph: &mut RelationGraph, source: &EdgeSource| match source {
+        EdgeSource::Table(table) => Ok(graph.current_rows(
             table,
             alias,
-            owner,
+            owner.clone(),
             sort_key(model, table)?,
-            predicates,
+            predicates.clone(),
             ReadScope::Edge,
-        ));
-    }
-    edge_union(
-        graph,
-        &relation.edge_tables,
-        alias,
-        alias,
-        |graph, table| {
-            Ok(graph.current_rows(
-                table,
-                alias,
-                owner.clone(),
-                sort_key(model, table)?,
-                predicates.clone(),
-                ReadScope::Edge,
-            ))
-        },
-    )
-}
-
-fn fk_route_matches(route: &FkEdgeRoute, predicates: &[Predicate]) -> bool {
-    for pred in predicates {
-        match pred {
-            Predicate::EntityKind { column, entity } => {
-                if column.name == SOURCE_KIND_COLUMN && route.source_kind != *entity {
-                    return false;
-                }
-                if column.name == TARGET_KIND_COLUMN && route.target_kind != *entity {
-                    return false;
-                }
-            }
-            Predicate::RelationshipKinds { kinds, .. } => {
-                if !kinds.is_empty() && !kinds.iter().any(|k| k == &route.relationship) {
-                    return false;
-                }
-            }
-            Predicate::Property { column, filter, .. }
-                if column.name == RELATIONSHIP_KIND_COLUMN =>
-            {
-                match filter.op {
-                    Some(FilterOp::Eq) => {
-                        if let Some(v) = filter.value.as_ref().and_then(serde_json::Value::as_str)
-                            && v != route.relationship
-                        {
-                            return false;
-                        }
-                    }
-                    Some(FilterOp::Ne) => {
-                        if filter.value.as_ref().and_then(serde_json::Value::as_str)
-                            == Some(route.relationship.as_str())
-                        {
-                            return false;
-                        }
-                    }
-                    Some(FilterOp::In) => {
-                        if let Some(arr) =
-                            filter.value.as_ref().and_then(serde_json::Value::as_array)
-                            && !arr.is_empty()
-                            && !arr
-                                .iter()
-                                .any(|v| v.as_str() == Some(route.relationship.as_str()))
-                        {
-                            return false;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+        )),
+        EdgeSource::Fk(fk) => {
+            let rows = graph.fk_edges(fk, alias);
+            let rows = graph.owned(rows, owner.clone(), alias);
+            Ok(graph.filter(rows, predicates.clone()))
         }
-    }
-    true
-}
-
-fn pushdown_fk_predicates(
-    route: &FkEdgeRoute,
-    arm_alias: &str,
-    predicates: &[Predicate],
-) -> Vec<Predicate> {
-    let (src_col, tgt_col) = if route.holder_is_source {
-        (DEFAULT_PRIMARY_KEY, route.fk_column.as_str())
-    } else {
-        (route.fk_column.as_str(), DEFAULT_PRIMARY_KEY)
     };
-    let mut arm = vec![
-        live(arm_alias),
-        Predicate::Property {
-            column: Column::new(arm_alias, &route.fk_column),
-            filter: InputFilter {
-                op: Some(FilterOp::Ne),
-                value: Some(serde_json::json!(0)),
-                rhs_column: None,
-                from_temporal_literal: false,
-            },
-            data_type: Some(ontology::DataType::Int),
-            selective: false,
-            in_sort_key: false,
-            text_indexed: false,
-            unique: false,
-            immutable: false,
-            foreign_key: true,
-            null_as_epoch: NullAsEpoch {
-                column: None,
-                rhs: None,
-            },
-        },
-    ];
-    if let Some((disc_col, disc_vals)) = &route.type_discriminator
-        && !disc_vals.is_empty()
-    {
-        let filter = if disc_vals.len() == 1 {
-            InputFilter {
-                op: Some(FilterOp::Eq),
-                value: Some(serde_json::Value::String(disc_vals[0].clone())),
-                rhs_column: None,
-                from_temporal_literal: false,
-            }
-        } else {
-            InputFilter {
-                op: Some(FilterOp::In),
-                value: Some(serde_json::Value::Array(
-                    disc_vals
-                        .iter()
-                        .cloned()
-                        .map(serde_json::Value::String)
-                        .collect(),
-                )),
-                rhs_column: None,
-                from_temporal_literal: false,
-            }
-        };
-        arm.push(Predicate::Property {
-            column: Column::new(arm_alias, disc_col),
-            filter,
-            data_type: Some(ontology::DataType::String),
-            selective: false,
-            in_sort_key: false,
-            text_indexed: false,
-            unique: false,
-            immutable: false,
-            foreign_key: false,
-            null_as_epoch: NullAsEpoch {
-                column: None,
-                rhs: None,
-            },
-        });
+    match relation.edge_sources.as_slice() {
+        [source @ EdgeSource::Table(_)] => current(graph, source),
+        sources => edge_union(graph, sources, alias, alias, current),
     }
-    for pred in predicates {
-        match pred {
-            Predicate::Ids { column, values } => {
-                if column.name == SOURCE_ID_COLUMN {
-                    arm.push(Predicate::Ids {
-                        column: Column::new(arm_alias, src_col),
-                        values: values.clone(),
-                    });
-                } else if column.name == TARGET_ID_COLUMN {
-                    arm.push(Predicate::Ids {
-                        column: Column::new(arm_alias, tgt_col),
-                        values: values.clone(),
-                    });
-                }
-            }
-            Predicate::IdRange { column, start, end } => {
-                if column.name == SOURCE_ID_COLUMN {
-                    arm.push(Predicate::IdRange {
-                        column: Column::new(arm_alias, src_col),
-                        start: *start,
-                        end: *end,
-                    });
-                } else if column.name == TARGET_ID_COLUMN {
-                    arm.push(Predicate::IdRange {
-                        column: Column::new(arm_alias, tgt_col),
-                        start: *start,
-                        end: *end,
-                    });
-                }
-            }
-            Predicate::Membership {
-                columns,
-                relation,
-                keys,
-            } if columns.len() == 1 => {
-                if columns[0].name == SOURCE_ID_COLUMN {
-                    arm.push(Predicate::Membership {
-                        columns: vec![Column::new(arm_alias, src_col)],
-                        relation: *relation,
-                        keys: keys.clone(),
-                    });
-                } else if columns[0].name == TARGET_ID_COLUMN {
-                    arm.push(Predicate::Membership {
-                        columns: vec![Column::new(arm_alias, tgt_col)],
-                        relation: *relation,
-                        keys: keys.clone(),
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    arm
-}
-
-fn mixed_or_fk_edge_rows<M: OrbitQueryModel + ?Sized>(
-    graph: &mut RelationGraph,
-    pattern: &Pattern<'_, M>,
-    relation: &EdgeRelation,
-    alias: &str,
-    predicates: Vec<Predicate>,
-) -> Result<RelationId> {
-    let model = pattern.model;
-    let owner = ReadOwner::Relationship(relation.input_index);
-    let mut routes: Vec<RelationRef> = Vec::new();
-
-    for (i, fk_route) in relation.fk_routes.iter().enumerate() {
-        if !fk_route_matches(fk_route, &predicates) {
-            continue;
-        }
-        let arm_alias = format!("{alias}_fk_{i}");
-        let arm_predicates = pushdown_fk_predicates(fk_route, &arm_alias, &predicates);
-        let scope = if fk_route.holder_has_tp {
-            ReadScope::HighFanOut
-        } else {
-            ReadScope::Unscoped
-        };
-        let rows = graph.current_rows(
-            &fk_route.holder_table,
-            &arm_alias,
-            owner.clone(),
-            sort_key(model, &fk_route.holder_table)?,
-            arm_predicates,
-            scope,
-        );
-        let (src_col, tgt_col) = if fk_route.holder_is_source {
-            (DEFAULT_PRIMARY_KEY, fk_route.fk_column.as_str())
-        } else {
-            (fk_route.fk_column.as_str(), DEFAULT_PRIMARY_KEY)
-        };
-        let tp_val = if fk_route.holder_has_tp {
-            OutputValue::Column(Column::new(&arm_alias, TRAVERSAL_PATH_COLUMN))
-        } else {
-            OutputValue::Text(String::new())
-        };
-        let outputs = vec![
-            Projection::new(tp_val, TRAVERSAL_PATH_COLUMN),
-            Projection::new(
-                OutputValue::Text(fk_route.relationship.clone()),
-                RELATIONSHIP_KIND_COLUMN,
-            ),
-            Projection::new(
-                OutputValue::Column(Column::new(&arm_alias, src_col)),
-                SOURCE_ID_COLUMN,
-            ),
-            Projection::new(
-                OutputValue::Text(fk_route.source_kind.clone()),
-                SOURCE_KIND_COLUMN,
-            ),
-            Projection::new(
-                OutputValue::Column(Column::new(&arm_alias, tgt_col)),
-                TARGET_ID_COLUMN,
-            ),
-            Projection::new(
-                OutputValue::Text(fk_route.target_kind.clone()),
-                TARGET_KIND_COLUMN,
-            ),
-            Projection::col(&arm_alias, DELETED_COLUMN),
-        ];
-        routes.push(graph.project(rows, outputs).into());
-    }
-
-    for table in &relation.edge_table_routes {
-        let mut arm_preds: Vec<Predicate> = predicates
-            .iter()
-            .filter(|p| !matches!(p, Predicate::RelationshipKinds { .. }))
-            .cloned()
-            .collect();
-        if !relation.edge_table_kinds.is_empty() {
-            arm_preds.extend(relationship_kinds(alias, &relation.edge_table_kinds));
-        }
-        let rows = graph.current_rows(
-            table,
-            alias,
-            owner.clone(),
-            sort_key(model, table)?,
-            arm_preds,
-            ReadScope::Edge,
-        );
-        let outputs: Vec<Projection> = EDGE_RESERVED_COLUMNS
-            .iter()
-            .chain([&DELETED_COLUMN])
-            .map(|column| Projection::col(alias, column))
-            .collect();
-        routes.push(graph.project(rows, outputs).into());
-    }
-
-    if routes.is_empty() {
-        let fallback = relation
-            .edge_tables
-            .first()
-            .map(String::as_str)
-            .unwrap_or_else(|| model.default_edge_table());
-        return Ok(graph.current_rows(
-            fallback,
-            alias,
-            owner,
-            sort_key(model, fallback)?,
-            predicates,
-            ReadScope::Edge,
-        ));
-    }
-
-    let union = graph.union_all(routes, alias);
-    Ok(graph.filter(union, predicates))
 }
 
 fn plain_edge_rows(
@@ -568,36 +242,42 @@ fn plain_edge_rows(
 ) -> Result<RelationId> {
     let alias = &relation.alias;
     let owner = ReadOwner::Relationship(relation.input_index);
-    if let Some(table) = relation.single_edge_table() {
-        let read = graph.read(table, alias, final_);
-        return Ok(graph.owned(read, owner, alias));
+    let rows = |graph: &mut RelationGraph, source: &EdgeSource, alias: &str| {
+        let read = match source {
+            EdgeSource::Table(table) => graph.read(table, alias, final_),
+            EdgeSource::Fk(fk) => graph.fk_edges(fk, alias),
+        };
+        Ok(graph.owned(read, owner.clone(), alias))
+    };
+    match relation.edge_sources.as_slice() {
+        [source @ EdgeSource::Table(_)] => rows(graph, source, alias),
+        sources => {
+            let route_alias = union_arm_alias(alias);
+            edge_union(graph, sources, alias, &route_alias, |graph, source| {
+                rows(graph, source, &route_alias)
+            })
+        }
     }
-    let route_alias = union_arm_alias(alias);
-    edge_union(
-        graph,
-        &relation.edge_tables,
-        alias,
-        &route_alias,
-        |graph, table| {
-            let read = graph.read(table, &route_alias, final_);
-            Ok(graph.owned(read, owner.clone(), &route_alias))
-        },
-    )
 }
 
 fn edge_union(
     graph: &mut RelationGraph,
-    tables: &[String],
+    sources: &[EdgeSource],
     alias: &str,
     route_alias: &str,
-    mut route: impl FnMut(&mut RelationGraph, &str) -> Result<RelationId>,
+    mut route: impl FnMut(&mut RelationGraph, &EdgeSource) -> Result<RelationId>,
 ) -> Result<RelationId> {
+    let tags: &[&str] = match sources.iter().all(|source| source.table().is_some()) {
+        true => &[SOURCE_TAGS_COLUMN, TARGET_TAGS_COLUMN],
+        false => &[],
+    };
     let mut routes = Vec::new();
-    for table in tables {
-        let rows = route(graph, table)?;
+    for source in sources {
+        let rows = route(graph, source)?;
         let outputs = EDGE_RESERVED_COLUMNS
             .iter()
-            .chain([&SOURCE_TAGS_COLUMN, &TARGET_TAGS_COLUMN, &DELETED_COLUMN])
+            .chain(tags)
+            .chain([&DELETED_COLUMN])
             .map(|column| Projection::col(route_alias, column))
             .collect();
         routes.push(graph.project(rows, outputs).into());

@@ -17,10 +17,7 @@ impl<M: OrbitQueryModel + ?Sized> Pattern<'_, M> {
         node: &str,
         filter: &BoundFilter,
     ) -> Option<&DenormalizedProperty> {
-        if relation.fk.is_some()
-            || !relation.fk_routes.is_empty()
-            || is_wildcard(&relation.rel_types)
-        {
+        if relation.fk.is_some() || is_wildcard(&relation.rel_types) {
             return None;
         }
         let direction = if relation.endpoint_column(node)? == SOURCE_ID_COLUMN {
@@ -86,7 +83,6 @@ impl<M: OrbitQueryModel + ?Sized> Pattern<'_, M> {
     ) -> bool {
         filter.filter.rhs_column.is_none()
             && relation.fk.is_none()
-            && relation.fk_routes.is_empty()
             && relation.max_hops == 1
             && relation.endpoint_column(node).is_some()
             && self
