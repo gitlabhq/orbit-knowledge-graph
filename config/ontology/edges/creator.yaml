@@ -4,4 +4,5 @@ variants:
   - from_node: { type: User, id: id }
     to_node: { type: Project, id: id }
     scope: prune_to_target
+    fk_column: creator_id
     description: "User created project."

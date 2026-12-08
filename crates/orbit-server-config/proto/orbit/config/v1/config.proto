@@ -281,12 +281,6 @@ message MigrationCompletion {
   optional uint64 run_timeout_secs = 2 [(buf.validate.field).required = true];
 }
 
-message StaleEdgeReconciliation {
-  optional string cron = 1 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
-  optional uint64 lookback_secs = 2 [(buf.validate.field).required = true];
-  optional uint64 run_timeout_secs = 3 [(buf.validate.field).required = true];
-}
-
 message NamespaceFreshness {
   optional string cron = 1 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
   optional uint64 run_timeout_secs = 2 [(buf.validate.field).required = true];
@@ -305,7 +299,8 @@ message ScheduledTasks {
   TableCleanup table_cleanup = 5 [json_name = "table-cleanup", (buf.validate.field).required = true];
   NamespaceDeletionScheduler namespace_deletion = 6 [json_name = "namespace-deletion", (buf.validate.field).required = true];
   MigrationCompletion migration_completion = 7 [json_name = "migration-completion", (buf.validate.field).required = true];
-  StaleEdgeReconciliation stale_edge_reconciliation = 8 [json_name = "stale-edge-reconciliation", (buf.validate.field).required = true];
+  reserved 8;
+  reserved "stale_edge_reconciliation";
   NamespaceFreshness namespace_freshness = 9 [json_name = "namespace-freshness", (buf.validate.field).required = true];
   GraphStats graph_stats = 10 [json_name = "graph-stats", (buf.validate.field).required = true];
 }

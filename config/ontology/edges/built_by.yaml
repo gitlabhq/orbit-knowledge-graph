@@ -1,5 +1,4 @@
 description: Package or package file was built by a CI/CD pipeline
-table: gl_ci_edge
 
 variants:
   - from_node: { type: Package, id: id }

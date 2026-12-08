@@ -45,6 +45,16 @@ impl Ontology {
         entity: &str,
     ) -> PipelineDescriptor {
         let mut reindex_targets = self.relationship_kinds_emitted_by(entity);
+        if let Some(node) = self.get_node(entity) {
+            for edge in self.edges() {
+                if let Some(fk) = edge.fk_column.as_deref()
+                    && (edge.source_kind == entity || edge.target_kind == entity)
+                    && node.fields.iter().any(|f| f.name == fk)
+                {
+                    reindex_targets.insert(edge.relationship_kind.clone());
+                }
+            }
+        }
         reindex_targets.insert(entity.to_string());
         PipelineDescriptor {
             name,
@@ -74,7 +84,7 @@ mod tests {
     }
 
     #[test]
-    fn node_pipeline_emits_itself_and_its_fk_edge_kinds() {
+    fn node_pipeline_owns_itself_and_its_fk_relationship_targets() {
         let all = descriptors();
         let note = find(&all, "Note");
         assert_eq!(note.scope, EtlScope::Namespaced);

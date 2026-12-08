@@ -1,5 +1,4 @@
 description: Security scan was executed by a CI job
-table: gl_ci_edge
 
 variants:
   - from_node: { type: SecurityScan, id: id }

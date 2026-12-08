@@ -3,12 +3,21 @@ description: Entity has a note/comment attached
 variants:
   - from_node: { type: MergeRequest, id: id }
     to_node: { type: Note, id: id }
+    fk_column: noteable_id
+    fk_type_column: noteable_type
+    fk_type_values: [MergeRequest]
     description: "Merge request has note."
 
   - from_node: { type: WorkItem, id: id }
     to_node: { type: Note, id: id }
+    fk_column: noteable_id
+    fk_type_column: noteable_type
+    fk_type_values: [Issue, Epic]
     description: "Work item has note."
 
   - from_node: { type: Vulnerability, id: id }
     to_node: { type: Note, id: id }
+    fk_column: noteable_id
+    fk_type_column: noteable_type
+    fk_type_values: [Vulnerability]
     description: "Vulnerability has note."

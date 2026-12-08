@@ -1,5 +1,4 @@
 description: User who triggered a deployment
-table: gl_ci_edge
 
 variants:
   - from_node: { type: User, id: id }

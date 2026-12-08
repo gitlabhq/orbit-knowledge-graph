@@ -1,5 +1,4 @@
 description: Environment was first created by a merge request pipeline
-table: gl_ci_edge
 
 variants:
   - from_node: { type: Environment, id: id }

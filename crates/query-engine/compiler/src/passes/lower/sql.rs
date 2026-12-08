@@ -314,10 +314,18 @@ pub fn final_edge_table_scan(tables: &[String], alias: &str) -> TableRef {
 pub fn edge_table_scan_filtered(
     tables: &[String],
     alias: &str,
+    needs_final: impl Fn(&str) -> bool,
     arm_where: impl Fn(&str) -> Vec<Expr>,
 ) -> (TableRef, Vec<Expr>) {
+    let scan_ref = |table: &str, a: &str| {
+        if needs_final(table) {
+            TableRef::scan_final(table, a)
+        } else {
+            TableRef::scan(table, a)
+        }
+    };
     if tables.len() == 1 {
-        (TableRef::scan(&tables[0], alias), arm_where(alias))
+        (scan_ref(&tables[0], alias), arm_where(alias))
     } else {
         let inner_alias = union_arm_alias(alias);
         let mut common_cols: Vec<SelectExpr> = ontology::constants::EDGE_RESERVED_COLUMNS
@@ -329,7 +337,7 @@ pub fn edge_table_scan_filtered(
             .iter()
             .map(|table| Query {
                 select: common_cols.clone(),
-                from: TableRef::scan(table, &inner_alias),
+                from: scan_ref(table, &inner_alias),
                 where_clause: Expr::conjoin(arm_where(&inner_alias)),
                 ..Default::default()
             })

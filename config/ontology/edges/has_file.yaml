@@ -1,5 +1,4 @@
 description: Files changed in a merge request diff
-table: gl_diff_edge
 
 variants:
   - from_node: { type: MergeRequestDiff, id: id }

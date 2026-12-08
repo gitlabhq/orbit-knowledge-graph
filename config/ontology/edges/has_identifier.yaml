@@ -1,5 +1,4 @@
 description: Entity has associated vulnerability identifier (CVE, CWE, etc.)
-table: gl_sec_edge
 
 variants:
   - from_node: { type: Finding, id: id }
@@ -9,8 +8,7 @@ variants:
   - from_node: { type: VulnerabilityOccurrence, id: id }
     to_node: { type: VulnerabilityIdentifier, id: id }
     scope: same_namespace
-    fk_column: primary_identifier_id
-    description: "Vulnerability occurrence has primary identifier."
+    description: "Vulnerability occurrence has identifier."
 
 indexer:
   reindex: [siphon_vulnerability_occurrence_identifiers]

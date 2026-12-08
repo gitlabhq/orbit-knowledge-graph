@@ -22,6 +22,9 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
         let endpoint = relation.other_end(&key.node);
         let key_column = Column::new(alias, &key.column);
         let mut predicates = pattern.nodes[endpoint].id_predicates(key_column.clone());
+        if let Some(disc) = discriminator_predicate(alias, key) {
+            predicates.push(disc);
+        }
         if self.binding(endpoint).is_none() {
             let selective = pattern.nodes[endpoint].is_pinned()
                 || pattern.far_endpoint_seeds_fk(endpoint, &key.node);
@@ -81,6 +84,9 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
         let mut node = pattern.nodes[&key.node].clone();
         let endpoint = relation.other_end(&key.node);
         let key_column = Column::new(&node.alias, &key.column);
+        if let Some(disc) = discriminator_predicate(&node.alias, key) {
+            node.predicates.push(disc);
+        }
         node.predicates
             .extend(pattern.nodes[endpoint].id_predicates(key_column.clone()));
         if self.binding(endpoint).is_none()
@@ -138,4 +144,43 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
             ],
         );
     }
+}
+
+fn discriminator_predicate(alias: &str, key: &Fk) -> Option<Predicate> {
+    let (column, values) = key.type_discriminator.as_ref()?;
+    let filter = if values.len() == 1 {
+        crate::input::InputFilter {
+            op: Some(crate::input::FilterOp::Eq),
+            value: Some(serde_json::Value::String(values[0].clone())),
+            rhs_column: None,
+            from_temporal_literal: false,
+        }
+    } else {
+        crate::input::InputFilter {
+            op: Some(crate::input::FilterOp::In),
+            value: Some(serde_json::Value::Array(
+                values
+                    .iter()
+                    .map(|value| serde_json::Value::String(value.clone()))
+                    .collect(),
+            )),
+            rhs_column: None,
+            from_temporal_literal: false,
+        }
+    };
+    Some(Predicate::Property {
+        column: Column::new(alias, column),
+        filter,
+        data_type: Some(ontology::DataType::String),
+        selective: false,
+        in_sort_key: false,
+        text_indexed: false,
+        unique: false,
+        immutable: false,
+        foreign_key: false,
+        null_as_epoch: crate::passes::plan::filters::NullAsEpoch {
+            column: None,
+            rhs: None,
+        },
+    })
 }

@@ -234,36 +234,6 @@ pipelines:
       query: pipeline.sql.j2
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: id
-            kind: Pipeline
-          to:
-            field: project_id
-            kind: Project
-          label: IN_PROJECT
-        - from:
-            field: user_id
-            kind: User
-          to:
-            field: id
-            kind: Pipeline
-          label: TRIGGERED
-        - from:
-            field: merge_request_id
-            kind: MergeRequest
-          to:
-            field: id
-            kind: Pipeline
-          label: TRIGGERED
-        - from:
-            field: id
-            kind: Pipeline
-          to:
-            field: auto_canceled_by_id
-            kind: Pipeline
-          label: AUTO_CANCELED_BY
-          mutable: true
 storage:
   primary_key: [traversal_path, id]
   settings:

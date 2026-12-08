@@ -55,12 +55,13 @@ fn multi_hop<M: OrbitQueryModel + ?Sized>(
         .collect();
     let (start_id, end_id) = relation.direction.edge_columns();
     let path_id = if reverse_output { start_id } else { end_id };
-    let tagged = relation.edge_tables.iter().all(|table| {
-        pattern
-            .model
-            .table_columns(table)
-            .is_some_and(|columns| columns.contains(SOURCE_TAGS_COLUMN))
-    });
+    let tagged = relation.fk_routes.is_empty()
+        && relation.edge_tables.iter().all(|table| {
+            pattern
+                .model
+                .table_columns(table)
+                .is_some_and(|columns| columns.contains(SOURCE_TAGS_COLUMN))
+        });
     let from = &pattern.nodes[&relation.from_node];
 
     let first_hop = hop_alias(1);

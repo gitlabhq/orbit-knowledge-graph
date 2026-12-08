@@ -34,13 +34,5 @@ expect:
       count: 1
       rows:
         - { source_id: 7, source_kind: User, target_id: 1000, target_kind: MergeRequest, traversal_path: "1/100/200/" }
-    - kind: MERGED
-      count: 1
-      rows:
-        - { source_id: 9, target_id: 1000, target_kind: MergeRequest }
-    - kind: CLOSED
-      count: 1
-      rows:
-        - { source_id: 9, target_id: 2000, target_kind: WorkItem }
   totals:
-    gl_edge: 3
+    gl_edge: 1

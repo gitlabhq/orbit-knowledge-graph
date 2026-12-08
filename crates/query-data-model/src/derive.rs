@@ -102,16 +102,13 @@ mod tests {
         assert!(!code_writers.contains("Project"));
 
         let default_writers = model.layout().schema().writers("gl_edge").unwrap();
-        assert!(default_writers.contains("Group"));
-        assert!(default_writers.contains("Project"));
-
-        let ci_writers = model.layout().schema().writers("gl_ci_edge").unwrap();
-        assert!(ci_writers.contains("Pipeline"));
-        assert!(!ci_writers.contains("Vulnerability"));
-
-        let security_writers = model.layout().schema().writers("gl_sec_edge").unwrap();
-        assert!(security_writers.contains("Vulnerability"));
-        assert!(!security_writers.contains("Pipeline"));
+        assert!(!default_writers.contains("Group"));
+        assert!(!default_writers.contains("Project"));
+        assert!(default_writers.contains("SystemNote"));
+        assert!(default_writers.contains("REVIEWER"));
+        assert!(model.layout().schema().writers("gl_ci_edge").is_none());
+        assert!(model.layout().schema().writers("gl_sec_edge").is_none());
+        assert!(model.layout().schema().writers("gl_diff_edge").is_none());
     }
 
     #[test]

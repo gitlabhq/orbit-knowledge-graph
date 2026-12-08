@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use crate::OntologyError;
-use crate::entities::{EdgeEntity, EdgeVariantScope};
+use crate::entities::{EdgeEntity, EdgeVariantScope, FkOwner};
 use crate::etl::{EtlScope, Pipeline, ReindexSource};
 
 use super::node::{IndexerYaml, PipelineYaml, convert_reindex_on};
@@ -33,6 +33,12 @@ struct EdgeVariantYaml {
     table: Option<String>,
     #[serde(default)]
     fk_column: Option<String>,
+    #[serde(default)]
+    fk_on: Option<FkOwner>,
+    #[serde(default)]
+    fk_type_column: Option<String>,
+    #[serde(default)]
+    fk_type_values: Vec<String>,
     #[serde(default)]
     scope: Option<EdgeVariantScope>,
 }
@@ -74,6 +80,9 @@ impl EdgeYaml {
                     target_kind: variant.to_node.node_type.clone(),
                     destination_table,
                     fk_column: variant.fk_column.clone(),
+                    fk_on: variant.fk_on,
+                    fk_type_column: variant.fk_type_column.clone(),
+                    fk_type_values: variant.fk_type_values.clone(),
                     scope: variant.scope,
                 }
             })

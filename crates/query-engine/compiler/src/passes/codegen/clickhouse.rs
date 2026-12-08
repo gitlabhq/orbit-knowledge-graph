@@ -154,7 +154,7 @@ impl Context {
 
         for union_q in &q.union_all {
             let arm = self.emit_query(union_q)?;
-            parts.push(if union_q.ctes.is_empty() {
+            parts.push(if union_q.ctes.is_empty() && union_q.limit.is_none() {
                 format!("UNION ALL {arm}")
             } else {
                 format!("UNION ALL ({arm})")

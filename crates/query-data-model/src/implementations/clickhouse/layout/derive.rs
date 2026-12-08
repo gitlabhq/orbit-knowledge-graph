@@ -254,6 +254,9 @@ impl crate::Relational<ClickHouse> {
                 target: edge.target_kind.clone(),
                 table: edge.destination_table.clone(),
                 foreign_key: edge.fk_column.clone(),
+                fk_on: edge.fk_on,
+                fk_type_column: edge.fk_type_column.clone(),
+                fk_type_values: edge.fk_type_values.clone(),
             })
             .collect();
         let relationship_tables = ontology

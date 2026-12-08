@@ -1,4 +1,5 @@
 use arrow::array::StringArray;
+use ontology::FkOwner;
 use orbit_arrow::ArrowUtils;
 use orbit_utils::traversal_path::TraversalPath;
 use std::collections::BTreeSet;
@@ -9,6 +10,143 @@ use crate::t;
 
 static ONTOLOGY: LazyLock<ontology::Ontology> =
     LazyLock::new(|| ontology::Ontology::load_embedded().expect("embedded ontology should load"));
+
+pub(crate) enum EdgeCheckSource {
+    EdgeTable { sql: String },
+    ForeignKey { sql: String, leak_check_sql: String },
+}
+
+pub(crate) fn edge_check_sources(
+    relationship_kind: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Vec<EdgeCheckSource> {
+    let routes: Vec<&ontology::EdgeEntity> = match (from, to) {
+        (Some(f), Some(t_kind)) => ONTOLOGY
+            .edge_route(relationship_kind, f, t_kind)
+            .into_iter()
+            .collect(),
+        (None, None) => ONTOLOGY
+            .get_edge(relationship_kind)
+            .map(|v| v.iter().collect())
+            .unwrap_or_default(),
+        _ => panic!("{relationship_kind} edges require both from: and to:, or neither"),
+    };
+
+    let mut sources = Vec::new();
+    let mut edge_table_queries: BTreeSet<(String, String, String)> = BTreeSet::new();
+
+    for route in &routes {
+        if let Some(fk_col) = route.fk_column.as_deref() {
+            let fk_owner = route.fk_on.unwrap_or_else(|| {
+                let source_has = ONTOLOGY
+                    .get_node(&route.source_kind)
+                    .is_some_and(|n| n.fields.iter().any(|f| f.name == fk_col));
+                if source_has {
+                    FkOwner::Source
+                } else {
+                    FkOwner::Target
+                }
+            });
+            let holder_kind = match fk_owner {
+                FkOwner::Source => route.source_kind.as_str(),
+                FkOwner::Target => route.target_kind.as_str(),
+            };
+            let holder = ONTOLOGY
+                .get_node(holder_kind)
+                .unwrap_or_else(|| panic!("unknown FK holder node '{holder_kind}'"));
+            let holder_table = t(&holder.destination_table);
+            let tp_expr = if holder.has_traversal_path {
+                "traversal_path"
+            } else {
+                "'' AS traversal_path"
+            };
+            let (source_expr, target_expr) = match fk_owner {
+                FkOwner::Source => (
+                    "id AS source_id".to_string(),
+                    format!("{fk_col} AS target_id"),
+                ),
+                FkOwner::Target => (
+                    format!("{fk_col} AS source_id"),
+                    "id AS target_id".to_string(),
+                ),
+            };
+            let mut preds = vec![format!("{fk_col} IS NOT NULL"), format!("{fk_col} != 0")];
+            if let Some(type_col) = route.fk_type_column.as_deref()
+                && !route.fk_type_values.is_empty()
+            {
+                let vals = route
+                    .fk_type_values
+                    .iter()
+                    .map(|v| format!("'{v}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                preds.push(format!("{type_col} IN ({vals})"));
+            }
+            let sql = format!(
+                "SELECT {tp_expr}, '{relationship_kind}' AS relationship_kind, \
+                 '{src}' AS source_kind, {source_expr}, \
+                 '{tgt}' AS target_kind, {target_expr} \
+                 FROM {holder_table} FINAL WHERE {}",
+                preds.join(" AND "),
+                src = route.source_kind,
+                tgt = route.target_kind,
+            );
+            let edge_tbl = t(&route.destination_table);
+            let leak_check_sql = format!(
+                "SELECT count() AS c FROM {edge_tbl} FINAL \
+                 WHERE relationship_kind = '{relationship_kind}' \
+                 AND source_kind = '{src}' AND target_kind = '{tgt}'",
+                src = route.source_kind,
+                tgt = route.target_kind,
+            );
+            sources.push(EdgeCheckSource::ForeignKey {
+                sql,
+                leak_check_sql,
+            });
+        } else {
+            let key = (
+                t(&route.destination_table),
+                route.source_kind.clone(),
+                route.target_kind.clone(),
+            );
+            if edge_table_queries.insert(key.clone()) {
+                let conds = [
+                    format!("relationship_kind = '{relationship_kind}'"),
+                    format!("source_kind = '{}'", key.1),
+                    format!("target_kind = '{}'", key.2),
+                ];
+                sources.push(EdgeCheckSource::EdgeTable {
+                    sql: format!(
+                        "SELECT * FROM {} FINAL WHERE {}",
+                        key.0,
+                        conds.join(" AND ")
+                    ),
+                });
+            }
+        }
+    }
+
+    if sources.is_empty() {
+        let tables = match (from, to) {
+            (Some(f), Some(t_kind)) => vec![edge_table(relationship_kind, f, t_kind)],
+            (None, None) => edge_tables(relationship_kind),
+            _ => unreachable!(),
+        };
+        for table in tables {
+            let mut conds = vec![format!("relationship_kind = '{relationship_kind}'")];
+            if let (Some(f), Some(t_kind)) = (from, to) {
+                conds.push(format!("source_kind = '{f}'"));
+                conds.push(format!("target_kind = '{t_kind}'"));
+            }
+            sources.push(EdgeCheckSource::EdgeTable {
+                sql: format!("SELECT * FROM {table} FINAL WHERE {}", conds.join(" AND ")),
+            });
+        }
+    }
+
+    sources
+}
 
 pub(crate) fn edge_table(relationship_kind: &str, source_kind: &str, target_kind: &str) -> String {
     t(ONTOLOGY

@@ -43,10 +43,32 @@ impl crate::Relational<DuckDb> {
                 .iter()
                 .map(|column| (column.name.clone(), column.data_type))
                 .collect(),
-            sort_key: ontology
-                .sort_key_for_table(&edge_table)
-                .unwrap_or_else(|| ontology.edge_sort_key())
-                .to_vec(),
+            sort_key: {
+                let present: std::collections::HashSet<&str> = ontology
+                    .local_edge_columns()
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect();
+                let candidate = ontology
+                    .sort_key_for_table(&edge_table)
+                    .unwrap_or_else(|| ontology.edge_sort_key());
+                if candidate.iter().all(|c| present.contains(c.as_str())) {
+                    candidate.to_vec()
+                } else {
+                    [
+                        "traversal_path",
+                        "relationship_kind",
+                        "source_id",
+                        "source_kind",
+                        "target_id",
+                        "target_kind",
+                    ]
+                    .into_iter()
+                    .filter(|c| present.contains(c))
+                    .map(str::to_string)
+                    .collect()
+                }
+            },
             primary_key: None,
             options: (),
         };

@@ -404,13 +404,7 @@ mod tests {
     #[test]
     fn unchanged_edge_rows_clone_every_edge_table_and_rebuild_sdlc_node_tables() {
         let map = classify(sdlc_scope_keeping_edge_rows(&[]));
-        for table in [
-            "gl_edge",
-            "gl_ci_edge",
-            "gl_sec_edge",
-            "gl_diff_edge",
-            "gl_code_edge",
-        ] {
+        for table in ["gl_edge", "gl_code_edge"] {
             assert_eq!(
                 action(&map, table),
                 TableMigrationAction::CloneFromActive,

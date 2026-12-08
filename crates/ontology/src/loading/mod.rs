@@ -235,10 +235,17 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
         .map(|c| c.name.as_str())
         .collect();
     let expected: &[&str] = crate::constants::EDGE_RESERVED_COLUMNS;
-    if actual_names != expected {
+    if actual_names.len() < expected.len()
+        || &actual_names[..expected.len()] != expected
+        || actual_names[expected.len()..]
+            .iter()
+            .any(|col| !crate::constants::EDGE_ORIGIN_COLUMNS.contains(col))
+    {
         return Err(OntologyError::Validation(format!(
-            "default edge table columns {:?} do not match EDGE_RESERVED_COLUMNS {:?}",
-            actual_names, expected
+            "default edge table columns {:?} do not match EDGE_RESERVED_COLUMNS {:?} (+ optional {:?})",
+            actual_names,
+            expected,
+            crate::constants::EDGE_ORIGIN_COLUMNS
         )));
     }
 
@@ -1681,11 +1688,9 @@ mod tests {
         use serde_json::json;
         let key = json!([
             "traversal_path",
-            "target_id",
-            "source_id",
-            "relationship_kind",
-            "source_kind",
-            "target_kind"
+            "origin_id",
+            "source_table",
+            "origin_sub_id"
         ]);
         for (name, source, sort_key, expected) in [
             ("wrong_copy", "gl_edge", key.clone(), "table_prefix"),
@@ -1708,20 +1713,18 @@ mod tests {
             (
                 "gl_copy",
                 "gl_edge",
-                json!(["source_id", "source_id"]),
+                json!(["origin_id", "origin_id"]),
                 "duplicate columns",
             ),
-            ("gl_copy", "gl_edge", json!(["source_id"]), "permutation"),
+            ("gl_copy", "gl_edge", json!(["origin_id"]), "permutation"),
             (
                 "gl_copy",
                 "gl_edge",
                 json!([
-                    "target_id",
+                    "origin_id",
                     "traversal_path",
-                    "source_id",
-                    "relationship_kind",
-                    "source_kind",
-                    "target_kind"
+                    "source_table",
+                    "origin_sub_id"
                 ]),
                 "traversal_path first",
             ),
@@ -1797,11 +1800,9 @@ mod tests {
         use serde_json::json;
         let key = json!([
             "traversal_path",
-            "target_id",
-            "source_id",
-            "relationship_kind",
-            "source_kind",
-            "target_kind"
+            "origin_id",
+            "source_table",
+            "origin_sub_id"
         ]);
         let ontology = load_modified_sources("schema.yaml", |schema| {
             schema["settings"]["table_prefix"] = json!("gl");
@@ -2008,8 +2009,6 @@ mod tests {
             label: label.to_string(),
             source,
             target,
-            array_field: None,
-            mutable: false,
         }
     }
 

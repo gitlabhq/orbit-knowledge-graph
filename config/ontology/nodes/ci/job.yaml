@@ -307,63 +307,6 @@ pipelines:
       partition_count: 5
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: id
-            kind: Job
-          to:
-            field: project_id
-            kind: Project
-          label: IN_PROJECT
-        - from:
-            field: stage_id
-            kind: Stage
-          to:
-            field: id
-            kind: Job
-          label: HAS_JOB
-        - from:
-            field: user_id
-            kind: User
-          to:
-            field: id
-            kind: Job
-          label: TRIGGERED
-        - from:
-            field: id
-            kind: Job
-          to:
-            field: commit_id
-            kind: Pipeline
-          label: IN_PIPELINE
-        - from:
-            field: commit_id
-            kind: Pipeline
-          to:
-            field: id
-            kind: Job
-          label: HAS_JOB
-        - from:
-            field: id
-            kind: Job
-          to:
-            field: runner_id
-            kind: Runner
-          label: RUNS_ON
-        - from:
-            field: id
-            kind: Job
-          to:
-            field: upstream_pipeline_id
-            kind: Pipeline
-          label: TRIGGERED_BY_PIPELINE
-        - from:
-            field: id
-            kind: Job
-          to:
-            field: auto_canceled_by_id
-            kind: Pipeline
-          label: AUTO_CANCELED_BY
 storage:
   primary_key: [traversal_path, id]
   settings:

@@ -341,6 +341,10 @@ pub trait OrbitQueryModel {
             .variant_route(self.graph().variant_id(relationship, source, target)?)
     }
 
+    fn variant_route_by_id(&self, id: crate::RelationshipVariantId) -> Option<&VariantRoute> {
+        self.query_backend().variant_route(id)
+    }
+
     fn relationship_routes(&self, relationship: &str) -> Vec<RelationshipRoute<'_>> {
         let Some(relationship) = self.graph().relationship_id(relationship) else {
             return Vec::new();

@@ -34,11 +34,26 @@ pub struct NodePlan {
 }
 
 #[derive(Clone)]
+pub struct FkEdgeRoute {
+    pub relationship: String,
+    pub source_kind: String,
+    pub target_kind: String,
+    pub holder_table: String,
+    pub holder_is_source: bool,
+    pub fk_column: String,
+    pub holder_has_tp: bool,
+    pub type_discriminator: Option<(String, Vec<String>)>,
+}
+
+#[derive(Clone)]
 pub struct EdgeRelation {
     pub input_index: usize,
     pub rel_types: Vec<String>,
     pub relationships: Vec<query_data_model::RelationshipId>,
     pub edge_tables: Vec<String>,
+    pub edge_table_routes: Vec<String>,
+    pub edge_table_kinds: Vec<String>,
+    pub fk_routes: Vec<FkEdgeRoute>,
     pub alias: String,
     pub source_entity: Option<query_data_model::EntityId>,
     pub target_entity: Option<query_data_model::EntityId>,
@@ -55,6 +70,7 @@ pub struct EdgeRelation {
 pub struct Fk {
     pub node: String,
     pub column: String,
+    pub type_discriminator: Option<(String, Vec<String>)>,
 }
 
 pub(super) struct Pattern<'a, M: OrbitQueryModel + ?Sized> {

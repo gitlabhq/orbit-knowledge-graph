@@ -7,7 +7,7 @@ use super::DispatchedMessage;
 use super::format::{DispatchExpect, EdgeExpect, Expect, Matcher, NodeExpect, RowMatcher};
 use super::seed::prefix_graph_table;
 use crate::assertions::{
-    assert_edge_tags_by_source, assert_edge_tags_by_target, edge_table, edge_tables,
+    EdgeCheckSource, assert_edge_tags_by_source, assert_edge_tags_by_target, edge_check_sources,
 };
 use crate::context::TestContext;
 use crate::t;
@@ -55,27 +55,33 @@ async fn check_nodes(ctx: &TestContext, table: &str, expect: &NodeExpect, locati
 
 async fn check_edges(ctx: &TestContext, expect: &EdgeExpect, location: &str) {
     let kind = &expect.kind;
-    let mut conditions = vec![format!("relationship_kind = '{kind}'")];
-    let tables = match (&expect.from, &expect.to) {
-        (Some(from), Some(to)) => {
-            conditions.push(format!("source_kind = '{from}'"));
-            conditions.push(format!("target_kind = '{to}'"));
-            vec![edge_table(kind, from, to)]
-        }
-        (None, None) => edge_tables(kind),
-        _ => panic!("{location}: {kind} edges require both from: and to:, or neither"),
-    };
-    let mut rows = Vec::new();
-    for table in tables {
-        let batches = ctx
-            .query(&format!(
-                "SELECT * FROM {table} FINAL WHERE {}",
-                conditions.join(" AND ")
-            ))
-            .await;
-        rows.extend(extract_rows(&batches));
-    }
+    let sources = edge_check_sources(kind, expect.from.as_deref(), expect.to.as_deref());
     let edge_location = format!("{location}: {kind} edges");
+    let mut rows = Vec::new();
+    for source in sources {
+        match source {
+            EdgeCheckSource::EdgeTable { sql } => {
+                let batches = ctx.query(&sql).await;
+                rows.extend(extract_rows(&batches));
+            }
+            EdgeCheckSource::ForeignKey {
+                sql,
+                leak_check_sql,
+            } => {
+                let batches = ctx.query(&sql).await;
+                rows.extend(extract_rows(&batches));
+                let leak_batches = ctx.query(&leak_check_sql).await;
+                let leaked = extract_rows(&leak_batches)
+                    .first()
+                    .and_then(|row| row["c"].coerce::<i64>())
+                    .unwrap_or(0);
+                assert_eq!(
+                    leaked, 0,
+                    "{edge_location}: FK-backed variant leaked {leaked} duplicate rows into edge table"
+                );
+            }
+        }
+    }
 
     if let Some(expected) = expect.count {
         assert_eq!(

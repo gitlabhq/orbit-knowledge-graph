@@ -134,18 +134,42 @@ impl Mapping<Relational<ClickHouse>> for ClickHouseBindings {
                         ))
                     })?;
                 let foreign_key = edge.foreign_key.as_deref().and_then(|column| {
-                    let (holder, property, referenced) = match graph.property_id(source, column) {
-                        Some(property) => (Endpoint::Source, property, target),
-                        None => (Endpoint::Target, graph.property_id(target, column)?, source),
+                    let (holder, holder_entity, property, referenced) = match edge.fk_on {
+                        Some(ontology::FkOwner::Source) => (
+                            Endpoint::Source,
+                            source,
+                            graph.property_id(source, column)?,
+                            target,
+                        ),
+                        Some(ontology::FkOwner::Target) => (
+                            Endpoint::Target,
+                            target,
+                            graph.property_id(target, column)?,
+                            source,
+                        ),
+                        None => match graph.property_id(source, column) {
+                            Some(property) => (Endpoint::Source, source, property, target),
+                            None => (
+                                Endpoint::Target,
+                                target,
+                                graph.property_id(target, column)?,
+                                source,
+                            ),
+                        },
                     };
+                    let type_discriminator = edge.fk_type_column.as_deref().and_then(|col| {
+                        let disc_prop = graph.property_id(holder_entity, col)?;
+                        Some((disc_prop, edge.fk_type_values.clone()))
+                    });
                     Some(ForeignKey {
                         holder,
                         property,
                         referenced_key: graph
                             .property_id(referenced, ontology::constants::DEFAULT_PRIMARY_KEY)?,
+                        type_discriminator,
                     })
                 });
-                if let Some(foreign_key) = foreign_key {
+                if let Some(foreign_key) = &foreign_key {
                     property_facts[foreign_key.property.index()].foreign_key = true;
                 }
                 variant_routes[variant_id.index()] = Some(VariantRoute {

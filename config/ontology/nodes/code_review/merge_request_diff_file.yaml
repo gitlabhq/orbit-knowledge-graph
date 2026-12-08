@@ -150,14 +150,6 @@ pipelines:
       query: merge_request_diff_file.sql.j2
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: merge_request_diff_id
-            kind: MergeRequestDiff
-          to:
-            field: id
-            kind: MergeRequestDiffFile
-          label: HAS_FILE
 storage:
   primary_key: [traversal_path, id]
   columns:

@@ -163,46 +163,6 @@ pipelines:
       query: generated
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: author_id
-            kind: User
-          to:
-            field: id
-            kind: WorkItem
-          label: AUTHORED
-          mutable: true
-        - from:
-            field: id
-            kind: WorkItem
-          to:
-            field: milestone_id
-            kind: Milestone
-          label: IN_MILESTONE
-          mutable: true
-        - from:
-            field: id
-            kind: WorkItem
-          to:
-            field: namespace_id
-            kind: Group
-          label: IN_GROUP
-          mutable: true
-        - from:
-            field: id
-            kind: WorkItem
-          to:
-            field: project_id
-            kind: Project
-          label: IN_PROJECT
-        - from:
-            field: closed_by_id
-            kind: User
-          to:
-            field: id
-            kind: WorkItem
-          label: CLOSED
-          mutable: true
 storage:
   primary_key: [traversal_path, id]
   settings:

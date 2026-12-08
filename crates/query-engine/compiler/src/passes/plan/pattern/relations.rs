@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use query_data_model::OrbitQueryModel;
 
-use super::{EdgeRelation, Fk, NodePlan};
+use super::{EdgeRelation, Fk, FkEdgeRoute, NodePlan};
 use crate::constants::{EDGE_PATH_NODES_SUFFIX, edge_column_prefix, edge_relation_alias};
 use crate::error::{QueryError, Result};
 use crate::input::*;
@@ -119,14 +119,37 @@ where
                     let foreign_key = model.foreign_key(&relationship.types, source, target)?;
                     let column = model.property_column(foreign_key.property)?.to_string();
                     model.property_column(foreign_key.referenced_key)?;
+                    let type_discriminator =
+                        foreign_key
+                            .type_discriminator
+                            .as_ref()
+                            .and_then(|(prop, values)| {
+                                Some((model.property_column(*prop)?.to_string(), values.clone()))
+                            });
                     let node = match foreign_key.holder {
                         query_data_model::Endpoint::Source => source_node.clone(),
                         query_data_model::Endpoint::Target => target_node.clone(),
                     };
                     model.entity_table(input.entity_of(&node)?)?;
-                    Some(Fk { node, column })
+                    Some(Fk {
+                        node,
+                        column,
+                        type_discriminator,
+                    })
                 })
                 .flatten();
+            let (fk_routes, edge_table_routes, edge_table_kinds) = if fk.is_some() {
+                (Vec::new(), edge_tables.clone(), Vec::new())
+            } else {
+                collect_virtual_and_edge_routes(
+                    model,
+                    &relationship.types,
+                    model.graph().entity_id(source),
+                    model.graph().entity_id(target),
+                    relationship.direction,
+                    relationship.hops.max > 1,
+                )
+            };
             let filters = ordered_filters(
                 &relationship.filters,
                 FilterOwner::Tables(&edge_tables),
@@ -150,6 +173,9 @@ where
                 max_hops: relationship.hops.max,
                 filters,
                 edge_tables,
+                edge_table_routes,
+                edge_table_kinds,
+                fk_routes,
                 fk,
             }
         })
@@ -251,4 +277,143 @@ fn relation_selectivity(relation: &EdgeRelation, nodes: &HashMap<String, NodePla
             .iter()
             .any(|(_, filter)| filter.is_selective()),
     ))
+}
+
+fn collect_virtual_and_edge_routes<M: OrbitQueryModel + ?Sized>(
+    model: &M,
+    rel_types: &[String],
+    source_entity: Option<query_data_model::EntityId>,
+    target_entity: Option<query_data_model::EntityId>,
+    direction: Direction,
+    multi_hop: bool,
+) -> (Vec<FkEdgeRoute>, Vec<String>, Vec<String>) {
+    let graph = model.graph();
+    let allowed_rels: Vec<query_data_model::RelationshipId> = if rel_types.is_empty() {
+        graph.relationships().map(|r| r.id).collect()
+    } else {
+        rel_types
+            .iter()
+            .filter_map(|name| graph.relationship_id(name))
+            .collect()
+    };
+
+    let all_variants: Vec<(
+        query_data_model::RelationshipId,
+        query_data_model::RelationshipVariantId,
+    )> = allowed_rels
+        .iter()
+        .flat_map(|&rel_id| {
+            graph
+                .relationship(rel_id)
+                .variants
+                .iter()
+                .copied()
+                .map(move |vid| (rel_id, vid))
+        })
+        .collect();
+
+    let matching_variants: Vec<(
+        query_data_model::RelationshipId,
+        query_data_model::RelationshipVariantId,
+    )> = if multi_hop {
+        let reach = |start: query_data_model::EntityId, forward: bool, undirected: bool| {
+            let mut visited = HashSet::from([start]);
+            let mut queue = std::collections::VecDeque::from([start]);
+            while let Some(curr) = queue.pop_front() {
+                for &(_, vid) in &all_variants {
+                    let v = graph.variant(vid);
+                    if (forward || undirected) && v.source == curr && visited.insert(v.target) {
+                        queue.push_back(v.target);
+                    }
+                    if (!forward || undirected) && v.target == curr && visited.insert(v.source) {
+                        queue.push_back(v.source);
+                    }
+                }
+            }
+            visited
+        };
+        let undirected = direction == Direction::Both;
+        let fwd = source_entity.map(|s| reach(s, true, undirected));
+        let bwd = target_entity.map(|t| reach(t, false, undirected));
+        all_variants
+            .into_iter()
+            .filter(|&(_, vid)| {
+                let v = graph.variant(vid);
+                if undirected {
+                    let ok_fwd = fwd
+                        .as_ref()
+                        .is_none_or(|set| set.contains(&v.source) && set.contains(&v.target));
+                    let ok_bwd = bwd
+                        .as_ref()
+                        .is_none_or(|set| set.contains(&v.source) && set.contains(&v.target));
+                    ok_fwd && ok_bwd
+                } else {
+                    let ok_fwd = fwd.as_ref().is_none_or(|set| set.contains(&v.source));
+                    let ok_bwd = bwd.as_ref().is_none_or(|set| set.contains(&v.target));
+                    ok_fwd && ok_bwd
+                }
+            })
+            .collect()
+    } else {
+        all_variants
+            .into_iter()
+            .filter(|&(_, vid)| {
+                let v = graph.variant(vid);
+                let fwd = source_entity.is_none_or(|s| v.source == s)
+                    && target_entity.is_none_or(|t| v.target == t);
+                let rev = direction == Direction::Both
+                    && source_entity.is_none_or(|s| v.target == s)
+                    && target_entity.is_none_or(|t| v.source == t);
+                fwd || rev
+            })
+            .collect()
+    };
+
+    let mut fk_routes = Vec::new();
+    let mut edge_tables = std::collections::BTreeSet::new();
+    let mut edge_kinds = std::collections::BTreeSet::new();
+    for (rel_id, vid) in matching_variants {
+        let Some(route) = model.variant_route_by_id(vid) else {
+            continue;
+        };
+        let variant = graph.variant(vid);
+        let rel_name = &graph.relationship(rel_id).name;
+        if let Some(fk) = &route.foreign_key {
+            let holder_is_source = fk.holder == query_data_model::Endpoint::Source;
+            let holder_entity = if holder_is_source {
+                variant.source
+            } else {
+                variant.target
+            };
+            let holder_name = &graph.entity(holder_entity).name;
+            let Some(holder_table) = model.entity_table(holder_name) else {
+                continue;
+            };
+            let Some(fk_column) = model.property_column(fk.property) else {
+                continue;
+            };
+            let type_discriminator = fk.type_discriminator.as_ref().and_then(|(prop, values)| {
+                Some((model.property_column(*prop)?.to_string(), values.clone()))
+            });
+            fk_routes.push(FkEdgeRoute {
+                relationship: rel_name.clone(),
+                source_kind: graph.entity(variant.source).name.clone(),
+                target_kind: graph.entity(variant.target).name.clone(),
+                holder_table: holder_table.to_string(),
+                holder_is_source,
+                fk_column: fk_column.to_string(),
+                holder_has_tp: model.entity_has_traversal_path(holder_name),
+                type_discriminator,
+            });
+        } else {
+            edge_tables.insert(route.table.clone());
+            edge_kinds.insert(rel_name.clone());
+        }
+    }
+
+    (
+        fk_routes,
+        edge_tables.into_iter().collect(),
+        edge_kinds.into_iter().collect(),
+    )
 }

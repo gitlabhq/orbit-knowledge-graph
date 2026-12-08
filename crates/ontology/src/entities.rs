@@ -383,6 +383,13 @@ impl EdgeVariantScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FkOwner {
+    Source,
+    Target,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EdgeEntity {
     pub relationship_kind: String,
@@ -392,6 +399,9 @@ pub struct EdgeEntity {
     pub target_kind: String,
     pub destination_table: String,
     pub fk_column: Option<String>,
+    pub fk_on: Option<FkOwner>,
+    pub fk_type_column: Option<String>,
+    pub fk_type_values: Vec<String>,
     pub scope: Option<EdgeVariantScope>,
 }
 

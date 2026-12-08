@@ -194,6 +194,9 @@ pub struct EdgeRoute {
     pub target: String,
     pub table: String,
     pub foreign_key: Option<String>,
+    pub fk_on: Option<ontology::FkOwner>,
+    pub fk_type_column: Option<String>,
+    pub fk_type_values: Vec<String>,
 }
 
 #[derive(Debug)]

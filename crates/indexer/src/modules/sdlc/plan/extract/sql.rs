@@ -82,6 +82,7 @@ mod tests {
             order_by: vec!["traversal_path".to_string(), "id".to_string()],
             query: ontology::ExtractQuery::Sql(String::new()),
             lookup_joins: vec![],
+            is_edge: false,
         }
     }
 

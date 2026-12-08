@@ -142,20 +142,20 @@ INSERT INTO gl_user (id, username, name, state, user_type, email) VALUES
     (6, '用户_émoji_🎉', 'Ünïcödé Üser', 'active', 'human', 'unicode@example.com'),
     (7, 'frank', 'Frank Deep', 'active', 'human', 'frank@example.com');
 
-INSERT INTO gl_group (id, name, full_path, visibility_level, traversal_path) VALUES
-    (100, 'Public Group', 'public-group', 'public', '1/100/'),
-    (101, 'Private Group', 'private-group', 'private', '1/101/'),
-    (102, 'Internal Group', 'internal-group', 'internal', '1/102/'),
-    (200, 'Deep Group A', 'public-group/deep-a', 'public', '1/100/200/'),
-    (300, 'Deep Group B', 'public-group/deep-a/deep-b', 'public', '1/100/200/300/');
+INSERT INTO gl_group (id, name, full_path, visibility_level, parent_id, traversal_path) VALUES
+    (100, 'Public Group', 'public-group', 'public', NULL, '1/100/'),
+    (101, 'Private Group', 'private-group', 'private', NULL, '1/101/'),
+    (102, 'Internal Group', 'internal-group', 'internal', NULL, '1/102/'),
+    (200, 'Deep Group A', 'public-group/deep-a', 'public', 100, '1/100/200/'),
+    (300, 'Deep Group B', 'public-group/deep-a/deep-b', 'public', 200, '1/100/200/300/');
 
-INSERT INTO gl_project (id, name, full_path, visibility_level, traversal_path) VALUES
-    (1000, 'Public Project', 'public-group/public-project', 'public', '1/100/1000/'),
-    (1001, 'Private Project', 'private-group/private-project', 'private', '1/101/1001/'),
-    (1002, 'Internal Project', 'public-group/internal-project', 'internal', '1/100/1002/'),
-    (1003, 'Secret Project', 'private-group/secret-project', 'private', '1/101/1003/'),
-    (1004, 'Shared Project', 'internal-group/shared-project', 'public', '1/102/1004/'),
-    (1010, 'Deep Project', 'public-group/deep-a/deep-project', 'public', '1/100/200/1010/');
+INSERT INTO gl_project (id, name, full_path, visibility_level, namespace_id, traversal_path) VALUES
+    (1000, 'Public Project', 'public-group/public-project', 'public', 100, '1/100/1000/'),
+    (1001, 'Private Project', 'private-group/private-project', 'private', 101, '1/101/1001/'),
+    (1002, 'Internal Project', 'public-group/internal-project', 'internal', 100, '1/100/1002/'),
+    (1003, 'Secret Project', 'private-group/secret-project', 'private', 101, '1/101/1003/'),
+    (1004, 'Shared Project', 'internal-group/shared-project', 'public', 102, '1/102/1004/'),
+    (1010, 'Deep Project', 'public-group/deep-a/deep-project', 'public', 200, '1/100/200/1010/');
 
 INSERT INTO gl_merge_request (id, iid, title, state, source_branch, target_branch, merged_at, project_id, author_id, traversal_path) VALUES
     (2000, 1, 'Add feature A', 'opened',  'feature-a',  'main', NULL,                          1000, 1, '1/100/1000/'),
@@ -197,11 +197,6 @@ INSERT INTO gl_vulnerability (id, title, state, severity, report_type, resolved_
     (8001, 'XSS in comments', 'detected', 'high', 'sast', false, true, 1001, '1/101/1001/'),
     (8002, 'Exposed secret in CI', 'detected', 'critical', 'secret_detection', false, true, 1004, '1/102/1004/');
 
-INSERT INTO gl_edge (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
-    ('1/100/1000/', 8000, 'Vulnerability', 'IN_PROJECT', 1000, 'Project', ['severity:critical', 'state:detected'], []),
-    ('1/101/1001/', 8001, 'Vulnerability', 'IN_PROJECT', 1001, 'Project', ['severity:high', 'state:detected'], []),
-    ('1/102/1004/', 8002, 'Vulnerability', 'IN_PROJECT', 1004, 'Project', ['severity:critical', 'state:detected'], []);
-
 INSERT INTO gl_definition (
     id, traversal_path, project_id, branch, commit_sha, file_path, fqn, name,
     definition_type, start_line, end_line, start_byte, end_byte, start_char, end_char
@@ -231,91 +226,38 @@ INSERT INTO gl_work_item (id, iid, title, state, work_item_type, confidential, w
     (4003, 4, 'Q1 Objective', 'opened', 'epic', false, 13, '2024-01-02 10:00:00', '2024-03-30 12:00:00', NULL, 0, 3, 102, NULL, NULL, '1/102/'),
     (4010, 5, 'Deep WI', 'opened', 'issue', false, 5, '2024-04-15 09:00:00', '2024-04-15 09:00:00', NULL, 1010, 7, 0, NULL, NULL, '1/100/200/1010/');
 
-INSERT INTO gl_edge (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
-    ('1/100/', 1, 'User', 'MEMBER_OF', 100, 'Group', ['state:active'], []),
-    ('1/102/', 1, 'User', 'MEMBER_OF', 102, 'Group', ['state:active'], []),
-    ('1/100/', 2, 'User', 'MEMBER_OF', 100, 'Group', ['state:active'], []),
-    ('1/101/', 3, 'User', 'MEMBER_OF', 101, 'Group', ['state:active'], []),
-    ('1/101/', 4, 'User', 'MEMBER_OF', 101, 'Group', ['state:active', 'user_type:project_bot'], []),
-    ('1/102/', 4, 'User', 'MEMBER_OF', 102, 'Group', ['state:active', 'user_type:project_bot'], []),
-    ('1/101/', 5, 'User', 'MEMBER_OF', 101, 'Group', ['state:blocked', 'user_type:service_account'], []),
-    ('1/100/', 6, 'User', 'MEMBER_OF', 100, 'Group', ['state:active'], []),
-    ('1/101/', 6, 'User', 'MEMBER_OF', 101, 'Group', ['state:active'], []),
-    ('1/100/200/', 100, 'Group', 'CONTAINS', 200, 'Group', [], []),
-    ('1/100/200/300/', 200, 'Group', 'CONTAINS', 300, 'Group', [], []),
-    ('1/100/1000/', 100, 'Group', 'CONTAINS', 1000, 'Project', [], []),
-    ('1/100/1002/', 100, 'Group', 'CONTAINS', 1002, 'Project', [], []),
-    ('1/101/1001/', 101, 'Group', 'CONTAINS', 1001, 'Project', [], []),
-    ('1/101/1003/', 101, 'Group', 'CONTAINS', 1003, 'Project', [], []),
-    ('1/102/1004/', 102, 'Group', 'CONTAINS', 1004, 'Project', [], []),
-    ('1/100/200/1010/', 200, 'Group', 'CONTAINS', 1010, 'Project', [], []),
-    ('1/100/1000/', 1, 'User', 'AUTHORED', 2000, 'MergeRequest', [], ['state:opened']),
-    ('1/100/1000/', 1, 'User', 'AUTHORED', 2001, 'MergeRequest', [], ['state:opened']),
-    ('1/101/1001/', 2, 'User', 'AUTHORED', 2002, 'MergeRequest', [], ['state:merged']),
-    ('1/102/1004/', 3, 'User', 'AUTHORED', 2003, 'MergeRequest', [], ['state:closed']),
-    ('1/100/1000/', 1, 'User', 'AUTHORED', 3000, 'Note', [], []),
-    ('1/100/1000/', 2000, 'MergeRequest', 'HAS_NOTE', 3000, 'Note', ['state:opened'], []),
-    ('1/100/1000/', 2000, 'MergeRequest', 'HAS_NOTE', 3002, 'Note', ['state:opened'], []),
-    ('1/100/1000/', 2000, 'MergeRequest', 'HAS_NOTE', 3003, 'Note', ['state:opened'], []),
-    ('1/100/1000/', 2001, 'MergeRequest', 'HAS_NOTE', 3001, 'Note', ['state:opened'], []),
-    ('1/100/', 1, 'User', 'AUTHORED', 4000, 'WorkItem', [], ['state:opened', 'wi_type:issue']),
-    ('1/100/', 2, 'User', 'AUTHORED', 4001, 'WorkItem', [], ['state:closed', 'wi_type:incident']),
-    ('1/101/', 1, 'User', 'AUTHORED', 4002, 'WorkItem', [], ['state:opened', 'wi_type:task']),
-    ('1/102/', 3, 'User', 'AUTHORED', 4003, 'WorkItem', [], ['state:opened', 'wi_type:epic']),
-    ('1/100/', 4000, 'WorkItem', 'IN_GROUP', 100, 'Group', ['state:opened', 'wi_type:issue'], []),
-    ('1/100/', 4001, 'WorkItem', 'IN_GROUP', 100, 'Group', ['state:closed', 'wi_type:incident'], []),
-    ('1/101/', 4002, 'WorkItem', 'IN_GROUP', 101, 'Group', ['state:opened', 'wi_type:task'], []),
-    ('1/102/', 4003, 'WorkItem', 'IN_GROUP', 102, 'Group', ['state:opened', 'wi_type:epic'], []),
-    ('1/100/', 4000, 'WorkItem', 'IN_MILESTONE', 6000, 'Milestone', ['state:opened', 'wi_type:issue'], []),
-    ('1/100/', 4001, 'WorkItem', 'IN_MILESTONE', 6000, 'Milestone', ['state:closed', 'wi_type:incident'], []),
-    ('1/100/', 1, 'User', 'ASSIGNED', 4000, 'WorkItem', [], ['state:opened', 'wi_type:issue']),
-    ('1/100/', 2, 'User', 'ASSIGNED', 4000, 'WorkItem', [], ['state:opened', 'wi_type:issue']),
-    ('1/100/', 3, 'User', 'ASSIGNED', 4001, 'WorkItem', [], ['state:closed', 'wi_type:incident']),
-    ('1/100/', 4000, 'WorkItem', 'HAS_LABEL', 7000, 'Label', ['state:opened', 'wi_type:issue'], []),
-    ('1/100/', 4000, 'WorkItem', 'HAS_LABEL', 7001, 'Label', ['state:opened', 'wi_type:issue'], []),
-    ('1/100/', 4001, 'WorkItem', 'HAS_LABEL', 7002, 'Label', ['state:closed', 'wi_type:incident'], []);
-
-INSERT INTO gl_diff_edge (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
-    ('1/100/1000/', 2000, 'MergeRequest', 'HAS_DIFF', 5000, 'MergeRequestDiff', ['state:opened'], []),
-    ('1/100/1000/', 2000, 'MergeRequest', 'HAS_DIFF', 5001, 'MergeRequestDiff', ['state:opened'], []),
-    ('1/100/1000/', 2001, 'MergeRequest', 'HAS_DIFF', 5002, 'MergeRequestDiff', ['state:opened'], []);
-
-INSERT INTO gl_edge (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
-    ('1/100/', 4000, 'WorkItem', 'IN_PROJECT', 1000, 'Project', ['state:opened', 'wi_type:issue'], []),
-    ('1/100/', 4001, 'WorkItem', 'IN_PROJECT', 1000, 'Project', ['state:closed', 'wi_type:incident'], []),
-    ('1/100/200/1010/', 4010, 'WorkItem', 'IN_PROJECT', 1010, 'Project', ['state:opened', 'wi_type:issue'], []),
-    ('1/100/200/1010/', 7, 'User', 'AUTHORED', 4010, 'WorkItem', [], ['state:opened', 'wi_type:issue']),
-    ('1/100/', 2, 'User', 'CLOSED', 4001, 'WorkItem', [], ['state:closed', 'wi_type:incident']);
-
-INSERT INTO gl_edge (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
-    ('1/100/1000/', 2, 'User', 'APPROVED', 2000, 'MergeRequest', [], ['state:opened']),
-    ('1/100/1000/', 3, 'User', 'APPROVED', 2000, 'MergeRequest', [], ['state:opened']),
-    ('1/101/1001/', 1, 'User', 'APPROVED', 2002, 'MergeRequest', [], ['state:merged']);
-
--- MR -> IN_PROJECT edges (match project_id FK on gl_merge_request).
-INSERT INTO gl_edge (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
-    ('1/100/1000/', 2000, 'MergeRequest', 'IN_PROJECT', 1000, 'Project', ['state:opened'], []),
-    ('1/100/1000/', 2001, 'MergeRequest', 'IN_PROJECT', 1000, 'Project', ['state:opened'], []),
-    ('1/101/1001/', 2002, 'MergeRequest', 'IN_PROJECT', 1001, 'Project', ['state:merged'], []),
-    ('1/102/1004/', 2003, 'MergeRequest', 'IN_PROJECT', 1004, 'Project', ['state:closed'], []),
-    ('1/100/1000/', 2004, 'MergeRequest', 'IN_PROJECT', 1000, 'Project', ['state:merged'], []),
-    ('1/100/1000/', 2005, 'MergeRequest', 'IN_PROJECT', 1000, 'Project', ['state:merged'], []);
+INSERT INTO gl_edge (traversal_path, source_table, origin_id, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
+    ('1/100/', 'siphon_members', 1, 1, 'User', 'MEMBER_OF', 100, 'Group', ['state:active'], []),
+    ('1/102/', 'siphon_members', 2, 1, 'User', 'MEMBER_OF', 102, 'Group', ['state:active'], []),
+    ('1/100/', 'siphon_members', 3, 2, 'User', 'MEMBER_OF', 100, 'Group', ['state:active'], []),
+    ('1/101/', 'siphon_members', 4, 3, 'User', 'MEMBER_OF', 101, 'Group', ['state:active'], []),
+    ('1/101/', 'siphon_members', 5, 4, 'User', 'MEMBER_OF', 101, 'Group', ['state:active', 'user_type:project_bot'], []),
+    ('1/102/', 'siphon_members', 6, 4, 'User', 'MEMBER_OF', 102, 'Group', ['state:active', 'user_type:project_bot'], []),
+    ('1/101/', 'siphon_members', 7, 5, 'User', 'MEMBER_OF', 101, 'Group', ['state:blocked', 'user_type:service_account'], []),
+    ('1/100/', 'siphon_members', 8, 6, 'User', 'MEMBER_OF', 100, 'Group', ['state:active'], []),
+    ('1/101/', 'siphon_members', 9, 6, 'User', 'MEMBER_OF', 101, 'Group', ['state:active'], []),
+    ('1/100/', 'siphon_issue_assignees', 10, 1, 'User', 'ASSIGNED', 4000, 'WorkItem', [], ['state:opened', 'wi_type:issue']),
+    ('1/100/', 'siphon_issue_assignees', 11, 2, 'User', 'ASSIGNED', 4000, 'WorkItem', [], ['state:opened', 'wi_type:issue']),
+    ('1/100/', 'siphon_issue_assignees', 12, 3, 'User', 'ASSIGNED', 4001, 'WorkItem', [], ['state:closed', 'wi_type:incident']),
+    ('1/100/', 'siphon_label_links', 13, 4000, 'WorkItem', 'HAS_LABEL', 7000, 'Label', ['state:opened', 'wi_type:issue'], []),
+    ('1/100/', 'siphon_label_links', 14, 4000, 'WorkItem', 'HAS_LABEL', 7001, 'Label', ['state:opened', 'wi_type:issue'], []),
+    ('1/100/', 'siphon_label_links', 15, 4001, 'WorkItem', 'HAS_LABEL', 7002, 'Label', ['state:closed', 'wi_type:incident'], []),
+    ('1/100/1000/', 'siphon_approvals', 16, 2, 'User', 'APPROVED', 2000, 'MergeRequest', [], ['state:opened']),
+    ('1/100/1000/', 'siphon_approvals', 17, 3, 'User', 'APPROVED', 2000, 'MergeRequest', [], ['state:opened']),
+    ('1/101/1001/', 'siphon_approvals', 18, 1, 'User', 'APPROVED', 2002, 'MergeRequest', [], ['state:merged']);
 
 -- Organization 2: cross-org isolation test data.
 -- User 1 (alice) exists in both orgs — her User row is global (gl_user has
 -- no traversal_path), but her edges and the resources below are in org 2.
 
-INSERT INTO gl_group (id, name, full_path, visibility_level, traversal_path) VALUES
-    (900, 'Org2 Root Group', 'org2-root', 'public', '2/900/');
+INSERT INTO gl_group (id, name, full_path, visibility_level, parent_id, traversal_path) VALUES
+    (900, 'Org2 Root Group', 'org2-root', 'public', NULL, '2/900/');
 
-INSERT INTO gl_project (id, name, full_path, visibility_level, traversal_path) VALUES
-    (9000, 'Org2 Project', 'org2-root/org2-project', 'public', '2/900/9000/');
+INSERT INTO gl_project (id, name, full_path, visibility_level, namespace_id, traversal_path) VALUES
+    (9000, 'Org2 Project', 'org2-root/org2-project', 'public', 900, '2/900/9000/');
 
 INSERT INTO gl_merge_request (id, iid, title, state, source_branch, target_branch, project_id, author_id, traversal_path) VALUES
     (9100, 1, 'Org2 MR', 'opened', 'org2-feature', 'main', 9000, 1, '2/900/9000/');
 
-INSERT INTO gl_edge (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
-    ('2/900/', 1, 'User', 'MEMBER_OF', 900, 'Group', ['state:active'], []),
-    ('2/900/9000/', 900, 'Group', 'CONTAINS', 9000, 'Project', [], []),
-    ('2/900/9000/', 1, 'User', 'AUTHORED', 9100, 'MergeRequest', [], ['state:opened']),
-    ('2/900/9000/', 9100, 'MergeRequest', 'IN_PROJECT', 9000, 'Project', ['state:opened'], []);
+INSERT INTO gl_edge (traversal_path, source_table, origin_id, source_id, source_kind, relationship_kind, target_id, target_kind, source_tags, target_tags) VALUES
+    ('2/900/', 'siphon_members', 19, 1, 'User', 'MEMBER_OF', 900, 'Group', ['state:active'], []);

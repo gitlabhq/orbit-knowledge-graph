@@ -165,21 +165,6 @@ pipelines:
       query: generated
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: id
-            kind: Environment
-          to:
-            field: project_id
-            kind: Project
-          label: IN_PROJECT
-        - from:
-            field: id
-            kind: Environment
-          to:
-            field: merge_request_id
-            kind: MergeRequest
-          label: CREATED_FOR_MR
 storage:
   primary_key: [traversal_path, id]
   settings:
