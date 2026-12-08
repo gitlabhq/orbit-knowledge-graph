@@ -25,7 +25,10 @@ fixtures:
     content: |
       package com.example;
 
-      public class Child extends Base<String> {
+      public class Child extends Base<String> implements IfaceA, IfaceB<Integer> {
+          public void a() {}
+          public Integer b() { return 0; }
+
           public int callImplicit() {
               return helper();
           }
@@ -122,8 +125,10 @@ tests:
       RETURN child.fqn AS child, parent.fqn AS parent
       ORDER BY child, parent
     assert:
-      - { row_count: 10 }
+      - { row_count: 12 }
       - { row: { child: "com.example.Child", parent: "com.example.Base" } }
+      - { row: { child: "com.example.Child", parent: "com.example.IfaceA" } }
+      - { row: { child: "com.example.Child", parent: "com.example.IfaceB" } }
       - { row: { child: "com.example.Mid", parent: "com.example.Base" } }
       - { row: { child: "com.example.GrandChild", parent: "com.example.Mid" } }
       - { row: { child: "com.example.other.FqChild", parent: "com.example.Base" } }

@@ -451,30 +451,6 @@ mod tests {
     }
 
     #[test]
-    fn generic_supertypes_and_interface_extends_extracted() {
-        let result = parse(
-            "public class Child extends Base<String> implements IfaceA, IfaceB<Integer> {}\n\
-             public class FqChild extends com.example.Base<String> {}\n\
-             public interface IfaceSub extends IfaceA {}\n\
-             public interface IfaceMulti extends IfaceA, IfaceB<String> {}\n",
-        )
-        .unwrap();
-        let super_types_of = |name: &str| {
-            result
-                .definitions
-                .iter()
-                .find(|d| d.name == name)
-                .and_then(|d| d.metadata.as_ref())
-                .map(|m| m.super_types.clone())
-                .unwrap_or_default()
-        };
-        assert_eq!(super_types_of("Child"), vec!["Base", "IfaceA", "IfaceB"]);
-        assert_eq!(super_types_of("FqChild"), vec!["com.example.Base"]);
-        assert_eq!(super_types_of("IfaceSub"), vec!["IfaceA"]);
-        assert_eq!(super_types_of("IfaceMulti"), vec!["IfaceA", "IfaceB"]);
-    }
-
-    #[test]
     fn permits_clause_names_reach_the_reference_stream() {
         let probe = |code: &str| {
             JavaDsl::spec()
