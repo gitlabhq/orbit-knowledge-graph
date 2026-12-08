@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::{Loc, Val, Vals, dedup, intern, live, preorder, resolve};
 use crate::eval::{Cx, Module, Native};
 use crate::run::Outcome;
-use crate::store::{Block, Key, Row};
+use crate::store::{Block, Key};
 use crate::term::{Call, Elem, Env, Expr};
 
 pub struct Std;
@@ -335,8 +335,8 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         let size = args.len();
         let id = Key::Index(c as *const Call as usize, args);
         let timer = cx.timer();
-        let hit = cx.store.row(&id).is_some();
-        if !hit {
+        let hit = cx.store.row(&id);
+        let rid = hit.unwrap_or_else(|| {
             cx.reads.push(Default::default());
             let (mut vals, mut map) = (Vals::new(), FxHashMap::<u32, Vec<Loc>>::default());
             for r in roots(cx, &v.one()) {
@@ -346,22 +346,19 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                     map.entry(k).or_default().extend(ls);
                 }
             }
-            let mut reads = cx.reads.pop().unwrap_or_default();
+            let mut deps = cx.reads.pop().unwrap_or_default();
             if let Val::Sym(s) = v {
                 let files = &cx.store.files;
-                reads.retain(|b, _| !matches!(b, Block::Tree(t) if files[*t as usize].set == s));
-                reads.insert(Block::Set(s), cx.store.version(Block::Set(s)));
+                let r = &mut deps.reads;
+                r.retain(|b, _| !matches!(b, Block::Tree(t) if files[*t as usize].set == s));
+                r.insert(Block::Set(s), cx.store.version(Block::Set(s)));
             }
-            let row = Row {
-                vals,
-                reads,
-                map,
-                ..Row::default()
-            };
-            cx.store.derived.insert(id.clone(), row);
-        }
-        let row = &cx.store.derived[&id];
-        let reads = row.reads.clone();
+            let (id, row) = cx.store.insert(id, vals, deps);
+            row.map = map;
+            id
+        });
+        cx.depend(rid);
+        let row = cx.store.rows[rid as usize].as_ref().expect("valid row");
         let before = out.len();
         match &key {
             None => out.extend(row.vals.iter().copied()),
@@ -371,9 +368,8 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                 }
             }
         }
-        cx.merge(&reads);
-        let outcome = if hit { Outcome::Hit } else { Outcome::Miss };
-        let sizes = [size, reads.len(), out.len() - before];
+        let outcome = hit.map_or(Outcome::Miss, |_| Outcome::Hit);
+        let sizes = [size, row.deps.reads.len(), out.len() - before];
         cx.observe(timer, resolve(c.f), sizes, outcome);
     }
     dedup(out)

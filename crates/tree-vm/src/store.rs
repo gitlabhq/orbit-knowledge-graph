@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::{Loc, Val, Vals, intern};
 use crate::tree::{Node, Tree};
@@ -37,16 +37,22 @@ pub type Reads = FxHashMap<Block, u64>;
 pub enum Key {
     Call(u32, Vec<Val>),
     Index(usize, Vec<Val>),
-    Owner(u32),
+}
+
+#[derive(Clone, Default)]
+pub struct Deps {
+    pub reads: Reads,
+    pub rows: FxHashSet<u32>,
 }
 
 #[derive(Clone, Default)]
 pub struct Row {
     pub vals: Vals,
-    pub reads: Reads,
+    pub deps: Deps,
     pub wrote: Vec<(u16, Loc, Edge)>,
     pub out: Vec<u8>,
     pub map: FxHashMap<u32, Vec<Loc>>,
+    pub checked: u64,
 }
 
 #[derive(Clone, Default)]
@@ -54,7 +60,9 @@ pub struct Store {
     pub files: Vec<File>,
     pub kinds: usize,
     pub attrs: usize,
-    pub derived: FxHashMap<Key, Row>,
+    pub derived: FxHashMap<Key, u32>,
+    pub rows: Vec<Option<Box<Row>>>,
+    pub epoch: u64,
     pub sets: FxHashMap<u32, u64>,
     pub owners: FxHashMap<(u16, Loc, Edge), u32>,
 }
@@ -86,14 +94,56 @@ impl Store {
             Block::Set(s) => self.sets.get(&s).copied().unwrap_or(0),
         }
     }
-    pub fn row(&self, key: &Key) -> Option<&Row> {
-        self.derived
-            .get(key)
-            .filter(|r| r.reads.iter().all(|(b, v)| self.version(*b) == *v))
+    pub fn row(&mut self, key: &Key) -> Option<u32> {
+        let id = *self.derived.get(key)?;
+        self.valid(id).then_some(id)
+    }
+    fn valid(&mut self, id: u32) -> bool {
+        let Some(mut row) = self.rows[id as usize].take() else {
+            return false;
+        };
+        let ok = row.checked == self.epoch
+            || row.deps.reads.iter().all(|(b, v)| self.version(*b) == *v)
+                && stacker::maybe_grow(1 << 16, 1 << 22, || {
+                    row.deps.rows.iter().all(|&d| self.valid(d))
+                });
+        if ok {
+            row.checked = self.epoch;
+            self.rows[id as usize] = Some(row);
+        }
+        ok
+    }
+    pub fn insert(&mut self, key: Key, vals: Vals, deps: Deps) -> (u32, &mut Row) {
+        let id = self.rows.len() as u32;
+        if let Some(old) = self.derived.insert(key, id) {
+            self.rows[old as usize] = None;
+        }
+        let row = Row {
+            vals,
+            deps,
+            ..Row::default()
+        };
+        let row = self.rows.push_mut(Some(Box::new(row)));
+        (id, row.as_mut().expect("new row"))
+    }
+    pub fn collect(&self, id: u32, into: &mut Deps) {
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            if let Some(row) = self.rows[id as usize]
+                .as_ref()
+                .filter(|_| into.rows.insert(id))
+            {
+                for (b, v) in &row.deps.reads {
+                    into.reads.entry(*b).or_insert(*v);
+                }
+                stack.extend(&row.deps.rows);
+            }
+        }
     }
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];
         file.version += 1;
+        self.epoch += 1;
         *self.sets.entry(file.set).or_default() += 1;
         &mut file.tree
     }
@@ -114,6 +164,7 @@ impl Store {
                 _ => continue,
             }
             a.version += 1;
+            self.epoch += 1;
         }
     }
     pub fn edges(&self, kind: u16, at: Loc, slot: usize) -> &[Edge] {

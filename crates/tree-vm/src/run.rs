@@ -380,7 +380,7 @@ fn run_pass(
         cx.reads
             .pop()
             .into_iter()
-            .flatten()
+            .flat_map(|d| d.reads)
             .filter(|r| matches!(r.0, Block::Edge(..))),
     );
     changed
