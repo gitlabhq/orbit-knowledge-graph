@@ -299,17 +299,11 @@ fn kinds(e: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Build {
-    pub ti: u32,
-    pub at: u32,
+fn tree<'c>(cx: &'c mut Cx<'_>, b: Loc) -> &'c mut Tree {
+    cx.store.tree_mut(b.tree)
 }
 
-fn tree<'c>(cx: &'c mut Cx<'_>, b: Build) -> &'c mut Tree {
-    cx.store.tree_mut(b.ti)
-}
-
-pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>) {
+pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
     match e {
         Elem::Node(heads, items) => {
             let kind = match heads.first() {
@@ -341,7 +335,7 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
         }
         Elem::Extend(n, items) => {
             for v in get(env, *n).cloned().unwrap_or_default() {
-                if let Some(l) = v.loc().filter(|l| l.tree == b.ti) {
+                if let Some(l) = v.loc().filter(|l| l.tree == b.tree) {
                     let holder = (cx.holders.pop())
                         .unwrap_or_else(|| tree(cx, b).add(NONE, NodeSpec::default()));
                     fill(cx, b, holder, items, env);
@@ -355,8 +349,8 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
     }
 }
 
-fn synth(cx: &mut Cx<'_>, b: Build, kind: u32, sym: u32, flags: u32) -> u32 {
-    let base = tree(cx, b).nodes[b.at as usize].spec;
+fn synth(cx: &mut Cx<'_>, b: Loc, kind: u32, sym: u32, flags: u32) -> u32 {
+    let base = tree(cx, b).nodes[b.node as usize].spec;
     let spec = NodeSpec {
         kind,
         sym,
@@ -367,16 +361,16 @@ fn synth(cx: &mut Cx<'_>, b: Build, kind: u32, sym: u32, flags: u32) -> u32 {
     tree(cx, b).add(NONE, spec)
 }
 
-fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
+fn place(cx: &mut Cx<'_>, b: Loc, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
     let id = match v {
-        Val::Node(l) if l.tree == b.ti => {
+        Val::Node(l) if l.tree == b.tree => {
             let t = tree(cx, b);
             let mut up = t.nodes[l.node as usize].parent;
-            while up != b.at && up != NONE {
+            while up != b.node && up != NONE {
                 up = t.nodes[up as usize].parent;
             }
             let loose = t.nodes[l.node as usize].parent == NONE && l.node != t.root;
-            if up == b.at || loose {
+            if up == b.node || loose {
                 l.node
             } else {
                 t.copy(None, l.node, NONE, 0)
@@ -384,13 +378,13 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = cx.symbol(v);
-            let named = tree(cx, b).nodes[b.at as usize].spec.flags & NAMED_FLAG;
+            let named = tree(cx, b).nodes[b.node as usize].spec.flags & NAMED_FLAG;
             synth(cx, b, s, s, named | SYNTH)
         }
         Val::Stop => return,
     };
     if let Some(k) = rk {
-        let s = cx.symbol(Val::Node(Loc::new(b.ti as usize, id)));
+        let s = cx.symbol(Val::Node(Loc::new(b.tree as usize, id)));
         let spec = &mut tree(cx, b).nodes[id as usize].spec;
         spec.kind = k;
         spec.sym = s;
@@ -398,7 +392,7 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
     out.push(id);
 }
 
-fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
+fn fill(cx: &mut Cx<'_>, b: Loc, id: u32, items: &[Item], env: &Env) {
     for it in items {
         match &it.elem {
             Elem::Text(t) => {

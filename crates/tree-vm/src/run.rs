@@ -272,10 +272,7 @@ pub fn walk(
                 let mut ran = FxHashSet::default();
                 let mut i = 0;
                 while let Some(&(start, scope, outer)) = regions.get(i) {
-                    let at = Loc {
-                        tree: f as u32,
-                        node: start,
-                    };
+                    let at = Loc::new(f, start);
                     for (scope, m) in outer.map(|o| (o, true)).into_iter().chain([(scope, false)]) {
                         let passes = plan.passes[scope][pi].iter().filter(|p| p.mounted == m);
                         for pass in passes.filter(|p| ran.insert((start, &p.name))) {
