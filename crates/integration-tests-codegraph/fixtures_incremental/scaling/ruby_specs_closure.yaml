@@ -4,8 +4,6 @@ scaling:
   n: 30
   counters: [calls, misses, cycles, requeued]
   max_ratio: 2.1
-  expect: fail
-  reason: "T79 lazy re-export"
 
 fixtures:
   - path: spec/spec_helper.rb
