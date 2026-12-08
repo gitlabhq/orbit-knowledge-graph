@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 
+use std::borrow::Cow;
 use std::time::Instant;
 
 use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
@@ -170,9 +171,9 @@ impl Cx<'_> {
         let n = intern(name);
         c.named.iter().find(|x| x.0 == n).map(|x| &x.1)
     }
-    pub fn sym(&mut self, c: &Call, i: usize, env: &Env) -> String {
+    pub fn sym(&mut self, c: &Call, i: usize, env: &Env) -> &'static str {
         let v = self.arg(c, i, env);
-        v.first().map(|x| self.text(*x)).unwrap_or_default()
+        resolve(v.first().map_or(intern(""), |x| self.symbol(*x)))
     }
     pub fn apply(&mut self, c: &Call, i: usize, env: &Env, x: Vals) -> Vals {
         match c.args.get(i) {
@@ -383,12 +384,18 @@ impl Cx<'_> {
         env.truncate(mark);
         Vals::new()
     }
-    pub fn text(&mut self, v: Val) -> String {
+    pub fn text(&mut self, v: Val) -> Cow<'_, str> {
         match v {
-            Val::Sym(s) => resolve(s).to_owned(),
-            Val::Int(i) => i.to_string(),
-            Val::Node(l) | Val::Type(l) => self.node(l).text().to_owned(),
-            Val::Stop => String::new(),
+            Val::Sym(s) => resolve(s).into(),
+            Val::Int(i) => i.to_string().into(),
+            Val::Node(l) | Val::Type(l) => self.node(l).text().into(),
+            Val::Stop => "".into(),
+        }
+    }
+    pub fn symbol(&mut self, v: Val) -> u32 {
+        match v {
+            Val::Sym(s) => s,
+            v => intern(&self.text(v)),
         }
     }
     pub fn owner(&mut self, at: Loc) -> Loc {

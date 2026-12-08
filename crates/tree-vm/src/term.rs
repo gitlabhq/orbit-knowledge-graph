@@ -72,13 +72,13 @@ pub fn get(env: &Env, name: u32) -> Option<&Vals> {
     env.iter().rev().find(|e| e.0 == name).map(|e| &e.1)
 }
 
-fn text_ok(cx: &mut Cx<'_>, t: &Text, s: &str, env: &Env) -> bool {
+fn text_ok(cx: &mut Cx<'_>, t: &Text, v: Val, env: &Env) -> bool {
     match t {
-        Text::Lit(l) => resolve(*l) == s,
-        Text::Re(r) => r.is_match(s),
+        Text::Lit(l) => resolve(*l) == cx.text(v),
+        Text::Re(r) => r.is_match(&cx.text(v)),
         Text::Hole(e) => {
-            let vs = cx.eval(e, env);
-            vs.iter().any(|x| cx.text(*x) == s)
+            let s = cx.symbol(v);
+            cx.eval(e, env).iter().any(|x| cx.symbol(*x) == s)
         }
     }
 }
@@ -146,17 +146,11 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
             }
             true
         }
-        Elem::Text(t) => {
-            let s = cx.text(Val::Node(at));
-            text_ok(cx, t, &s, env)
-        }
+        Elem::Text(t) => text_ok(cx, t, Val::Node(at), env),
         Elem::Tag(k, v) => match (cx.node(at).tag(*k), v) {
             (None, _) => false,
             (Some(_), None) => true,
-            (Some(x), Some(t)) => {
-                let s = cx.text(x);
-                text_ok(cx, t, &s, env)
-            }
+            (Some(x), Some(t)) => text_ok(cx, t, x, env),
         },
         Elem::Hole(x, _) => cx.eval(x, env).contains(&Val::Node(at)),
         Elem::Extend(..) => false,
@@ -282,7 +276,7 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
             let kind = match heads.first() {
                 Some(Head::Kind(k)) => *k,
                 Some(Head::Hole(x)) => match cx.eval(x, env).first().copied() {
-                    Some(x) => intern(&cx.text(x)),
+                    Some(x) => cx.symbol(x),
                     None => 0,
                 },
                 _ => 0,
@@ -359,7 +353,7 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
             if up == b.at { l.node } else { t.copy(l.node) }
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
-            let s = intern(&cx.text(v));
+            let s = cx.symbol(v);
             let base = base(cx, b);
             tree(cx, b).add(
                 NONE,
@@ -374,10 +368,10 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         Val::Stop => return,
     };
     if let Some(k) = rk {
-        let s = intern(&cx.text(Val::Node(Loc {
+        let s = cx.symbol(Val::Node(Loc {
             tree: b.ti,
             node: id,
-        })));
+        }));
         let spec = &mut tree(cx, b).nodes[id as usize].spec;
         spec.kind = k;
         spec.sym = s;
@@ -447,7 +441,7 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
 fn text_of(cx: &mut Cx<'_>, vs: Vals) -> String {
     vs.into_iter()
         .filter(|v| *v != Val::Stop)
-        .map(|v| cx.text(v))
+        .map(|v| cx.text(v).into_owned())
         .collect::<Vec<_>>()
         .join("")
 }

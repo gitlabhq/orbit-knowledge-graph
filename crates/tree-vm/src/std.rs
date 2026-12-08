@@ -116,7 +116,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let mut groups: Vec<(String, Vals)> = Vec::new();
     for v in live(&cx.arg(c, 0, env)) {
         for k in cx.apply(c, 1, env, v.one()) {
-            let key = cx.text(k);
+            let key = cx.text(k).into_owned();
             if key.is_empty() {
                 continue;
             }
@@ -129,7 +129,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     }
     let reduce = match c.args.get(2) {
         Some(Expr::Call(m)) => Some((m.f, m.args.clone())),
-        Some(Expr::Lit(v)) => v.first().map(|x| (intern(&cx.text(*x)), Vec::new())),
+        Some(Expr::Lit(v)) => v.first().map(|x| (cx.symbol(*x), Vec::new())),
         _ => None,
     };
     let mut out = Vals::new();
@@ -170,7 +170,7 @@ fn pick(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
             Some((b, _)) => {
                 let o = match (k, b) {
                     (Some(Val::Int(x)), Some(Val::Int(y))) => x.cmp(&y),
-                    (Some(x), Some(y)) => cx.text(x).cmp(&cx.text(y)),
+                    (Some(x), Some(y)) => cx.text(x).into_owned().cmp(&cx.text(y).into_owned()),
                     (x, y) => y.is_some().cmp(&x.is_some()),
                 };
                 if max { o.is_gt() } else { o.is_lt() }
@@ -231,12 +231,12 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         return lookup(cx, c, env, &from, t);
     }
     let field = cx.named(c, "field").map(|f| match f {
-        Expr::Lit(v) => intern(&v.first().map(|x| cx.text(*x)).unwrap_or_default()),
+        Expr::Lit(v) => v.first().map_or(intern(""), |x| cx.symbol(*x)),
         _ => 0,
     });
     let step = match c.args.get(1) {
-        Some(Expr::Lit(v)) => v.first().map(|x| cx.text(*x)).unwrap_or_default(),
-        _ => String::new(),
+        Some(Expr::Lit(v)) => v.first().map_or("", |x| resolve(cx.symbol(*x))),
+        _ => "",
     };
     let (mut lambda, mut depth, mut stop) = (None, field.map_or(usize::MAX, |_| 1), None);
     for a in c.args.iter().skip(2) {
@@ -271,7 +271,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                     continue;
                 }
             }
-            let got: Vec<Loc> = match (field, step.as_str(), kind) {
+            let got: Vec<Loc> = match (field, step, kind) {
                 (Some(f), ..) => {
                     let n = cx.node(s);
                     n.children()
@@ -319,7 +319,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     let key = match cx.named(c, "key") {
         Some(k) => {
             let v = cx.eval(&k, env);
-            Some(v.iter().map(|x| intern(&cx.text(*x))).collect::<Vec<_>>())
+            Some(v.iter().map(|x| cx.symbol(*x)).collect::<Vec<_>>())
         }
         None => None,
     };
@@ -427,7 +427,7 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
                     .map_or(Val::Node(l).one(), |x| x.1.clone()),
             };
             for g in got {
-                let s = intern(&cx.text(g));
+                let s = cx.symbol(g);
                 let list = by_key.entry(s).or_default();
                 if list.last() != Some(&l) {
                     list.push(l);
@@ -441,17 +441,13 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
 fn regex(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Regex {
     let s = cx.sym(c, 2, env);
     let new = || Regex::new(s.trim_matches('"')).unwrap_or_else(|_| Regex::new("$^").expect("re"));
-    cx.store
-        .regexes
-        .entry(s.clone())
-        .or_insert_with(new)
-        .clone()
+    cx.store.regexes.entry(s).or_insert_with(new).clone()
 }
 
 fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
     let op = cx.sym(c, 1, env);
-    let strs: Vec<String> = input.iter().map(|v| cx.text(*v)).collect();
+    let strs: Vec<String> = input.iter().map(|v| cx.text(*v).into_owned()).collect();
     let syms = |v: Vec<String>| {
         dedup(
             v.into_iter()
@@ -460,7 +456,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 .collect(),
         )
     };
-    match op.as_str() {
+    match op {
         "" => syms(strs),
         "join" => {
             let sep = cx.sym(c, 2, env);
@@ -469,14 +465,14 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 .map(String::as_str)
                 .filter(|s| !s.is_empty())
                 .collect();
-            syms(vec![parts.join(&sep)])
+            syms(vec![parts.join(sep)])
         }
         "regex" => {
             let re = regex(cx, c, env);
             let rep = cx.sym(c, 3, env);
             syms(
                 strs.iter()
-                    .map(|s| re.replace_all(s, rep.as_str()).into_owned())
+                    .map(|s| re.replace_all(s, rep).into_owned())
                     .collect(),
             )
         }
@@ -495,7 +491,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             let p = cx.sym(c, 2, env);
             syms(
                 strs.iter()
-                    .map(|s| s.strip_prefix(p.as_str()).unwrap_or(s).to_owned())
+                    .map(|s| s.strip_prefix(p).unwrap_or(s).to_owned())
                     .collect(),
             )
         }
@@ -503,7 +499,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             let sep = cx.sym(c, 2, env);
             syms(
                 strs.iter()
-                    .flat_map(|s| s.split(sep.as_str()).map(str::to_owned).collect::<Vec<_>>())
+                    .flat_map(|s| s.split(sep).map(str::to_owned).collect::<Vec<_>>())
                     .collect(),
             )
         }
@@ -523,17 +519,13 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             .unwrap_or(0),
         _ => 0,
     });
-    let name = if tag.is_none() {
-        cx.sym(c, 1, env)
-    } else {
-        String::new()
-    };
+    let name = if tag.is_none() { cx.sym(c, 1, env) } else { "" };
     let mut out = Vals::new();
     for v in input {
         let Val::Node(l) = v else { continue };
         let n = cx.node(l);
         let s = n.spec();
-        let got = match (tag, name.as_str()) {
+        let got = match (tag, name) {
             (Some(t), _) => n.tag(t),
             (_, "kind") => Some(Val::Sym(s.kind)),
             (_, "text") => (!n.text().is_empty()).then(|| Val::sym(n.text())),
@@ -563,10 +555,7 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 }
 
 fn data(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    let name = match cx.arg(c, 0, env).first() {
-        Some(&Val::Sym(s)) => s,
-        v => intern(&v.map(|v| cx.text(*v)).unwrap_or_default()),
-    };
+    let name = intern(cx.sym(c, 0, env));
     let data = cx.program.scopes[cx.scope].data.get(&name);
     data.into_iter().flatten().map(|&s| Val::Sym(s)).collect()
 }

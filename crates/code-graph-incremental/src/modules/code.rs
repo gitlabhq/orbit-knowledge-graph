@@ -29,7 +29,7 @@ fn edit(
     f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
 ) -> Vals {
     let input = cx.arg(c, 0, env);
-    let opts: Vec<String> = (1..=n).map(|i| cx.sym(c, i, env)).collect();
+    let opts: Vec<String> = (1..=n).map(|i| cx.sym(c, i, env).to_owned()).collect();
     let mut out = Vals::new();
     for v in input {
         if v == Val::Stop {
@@ -47,7 +47,7 @@ fn edit(
 fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let input = cx.arg(c, 0, env);
     let set = cx.arg(c, 1, env);
-    let opts: Vec<String> = set.iter().map(|v| cx.text(*v)).collect();
+    let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
     let mut out = Vals::new();
     for v in input {
         let s = cx.text(v);

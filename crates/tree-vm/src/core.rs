@@ -48,7 +48,7 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 
 fn emit(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for v in live(&cx.arg(c, 0, env)) {
-        let s = cx.text(v);
+        let s = cx.text(v).into_owned();
         cx.out.extend_from_slice(s.as_bytes());
     }
     Val::Stop.one()
@@ -59,8 +59,8 @@ fn parse(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let grammar = cx.sym(c, 1, env);
     for v in at {
         if let Val::Node(l) = v {
-            let text = cx.text(v);
-            cx.mounts.push((l, text, grammar.clone()));
+            let text = cx.text(v).into_owned();
+            cx.mounts.push((l, text, grammar.to_owned()));
         }
     }
     Val::Stop.one()
