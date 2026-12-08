@@ -55,23 +55,38 @@ pub struct Tree {
     pub nodes: Vec<N>,
     pub tags: FxHashMap<u32, smallvec::SmallVec<[(u32, Val); 1]>>,
     pub mounts: Vec<(u32, u32)>,
+    pub free: Vec<u32>,
+    pub born: Vec<u64>,
 }
 
 impl Tree {
     pub fn add(&mut self, parent: u32, spec: NodeSpec) -> u32 {
-        let id = self.nodes.len() as u32;
-        if self.nodes.len() == self.nodes.capacity() {
+        if self.free.is_empty() && self.nodes.len() == self.nodes.capacity() {
             self.nodes.reserve_exact(self.nodes.len() / 8 + 16);
         }
-        self.nodes.push(N {
+        let id = self.free.pop().unwrap_or(self.nodes.len() as u32);
+        if let Some(w) = self.born.get_mut(id as usize / 64) {
+            *w |= 1 << (id % 64);
+        }
+        let n = N {
             spec,
             parent: NONE,
             first: NONE,
             next: NONE,
             prev: id,
-        });
+        };
+        match self.nodes.get_mut(id as usize) {
+            Some(slot) => *slot = n,
+            None => self.nodes.push(n),
+        }
         self.splice(id, parent, NONE);
         id
+    }
+    pub fn release(&mut self, n: u32) {
+        for d in self.order(n) {
+            self.tags.remove(&d);
+            self.free.push(d);
+        }
     }
     pub fn kids(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
         let first = Some(self.nodes[n as usize].first).filter(|&k| k != NONE);

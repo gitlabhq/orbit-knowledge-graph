@@ -357,8 +357,10 @@ fn run_pass(
         return false;
     }
     let start = if start == NONE { tree.root } else { start };
-    let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !phase.bottom_up));
+    let mut n = tree.begin(start, !phase.bottom_up);
     let mut changed = false;
+    let t = &mut store.files[f as usize].tree;
+    t.born = vec![0; t.nodes.len() / 64 + 1];
     let mut cx = cx(plan, store, out, scope, &phase.name, observer);
     cx.deadline = deadline;
     let (root, mut env) = (plan.program.root, crate::Env::new());
@@ -368,7 +370,8 @@ fn run_pass(
     while n != NONE {
         let tree = &cx.store.files[f as usize].tree;
         let kind = tree.nodes[n as usize].spec.kind;
-        let skip = n >= base || tree.mounted(n);
+        let skip = (tree.born.get(n as usize / 64)).is_none_or(|w| w >> (n % 64) & 1 == 1)
+            || tree.mounted(n);
         let cases = pass.by_kind.get(&kind).unwrap_or(&pass.any_kind);
         let mut next = None;
         for run in cases.chunk_by(|a, b| a.0 == b.0).filter(|_| !skip) {
@@ -390,6 +393,9 @@ fn run_pass(
             }
             cx.apply_staged();
             cx.store.tree_mut(f).replace(n, &new);
+            if n != start {
+                cx.store.tree_mut(f).release(n);
+            }
             next = Some(new[0]);
             changed = true;
             break;
