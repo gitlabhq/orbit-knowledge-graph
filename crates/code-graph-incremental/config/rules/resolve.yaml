@@ -41,7 +41,19 @@ define:
   'exported($name, $module)':
     _: 'if($name | text(match, "^[*]$"), none) or starred($name, $module) or map($module, $m => reach($m, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: $name) | reach(imports, 1)) or map($module, $m => reach($m, (__module_export $ROOT:(__name)), by: local_name($ROOT), 1, key: $name) | reach(imports, 1))'
   'starred($name, $module)': 'map($module, $m => own_export($name, $m) or reach($m, stars, $f => group(map($f, $k => own_export($name, $k) | is_def), $x => "k", only)))'
-  'own_export($name, $module)': 'reach($module, (__def $N:(__defname)), 1, (__def (__function|__method|__lambda))|(__lambda), key: $name) or reach($module, (__def $N:(__defname)), (__def (__function|__method|__lambda))|(__lambda), key: $name) or reach($module, (__def $N:(__default_export)), 1, key: $name) or reach($module, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: $name) | local_target or reach($module, (__def #exports), by: $ROOT | attr(tag: exports), (__def (__function|__method|__lambda))|(__lambda), key: $name) or reach($module, (__module_export $ROOT:(__name)), by: local_name($ROOT), 1, key: $name) | local_target or reach($module, (%import_kinds $ROOT:(__name "*" $A:(__alias))), by: $A, 1, key: $name) | namespace_module or reach($module, (%import_kinds $ROOT:(__name)), by: local_name($ROOT), 1, key: $name) | reexported($name) | is_def'
+  'own_export($name, $module)': 'reach($module, (__def $N:(__defname)), 1, (__def (__function|__method|__lambda))|(__lambda), key: $name) or reach($module, (__def)|(__module_export)|(__name), (__def (__function|__method|__lambda))|(__lambda), by: export_keys($ROOT), key: $name) | exported_as($name)'
+  'export_keys($ROOT)':
+    (__def): 'union($ROOT | child("__defname"), top($ROOT, $ROOT | child("__default_export")), $ROOT | attr(tag: exports))'
+    (__module_export): 'top($ROOT, $ROOT | child("__default_export"))'
+    '(__module_export $ROOT:(__name))': 'top($ROOT, local_name($ROOT))'
+    '(%import_kinds $ROOT:(__name))': 'top($ROOT, local_name($ROOT))'
+  'exported_as($ROOT, $name)':
+    (__def): '$ROOT'
+    (__module_export): 'local_target($ROOT)'
+    '(__module_export $ROOT:(__name))': 'local_target($ROOT)'
+    '(%import_kinds $ROOT:(__name "*" (__alias)))': 'namespace_module($ROOT) or reexported($ROOT, $name) | is_def'
+    '(%import_kinds $ROOT:(__name))': 'reexported($ROOT, $name) | is_def'
+  'top($ROOT, $key)': 'if(intersect(reach($ROOT, scope, 1), (_ #root)), $key)'
   'star_sources($module)': 'map(reach($module, (%import_kinds $ROOT:(__name)), by: $ROOT | written, 1, key: "*"), $i => difference(namespace_module($i), map(intersect(namespace_module($i), $module), $x => namespace_module($i))))'
   'namespace_module($ROOT)':
     '$I:(%import_kinds $ROOT)': '$I | modules'
