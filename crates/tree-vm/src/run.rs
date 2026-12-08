@@ -208,6 +208,7 @@ pub fn walk(
                 chunks[f].clear();
                 let old = std::mem::take(&mut wrote[f]);
                 let mut regions = vec![(NONE, host, None)];
+                let mut ran = FxHashSet::default();
                 let mut i = 0;
                 while let Some(&(start, scope, outer)) = regions.get(i) {
                     let own = plan.passes[scope][pi].iter().filter(|p| !p.mounted);
@@ -215,7 +216,7 @@ pub fn walk(
                         .map(|o: usize| plan.passes[o][pi].iter().filter(|p| p.mounted))
                         .into_iter()
                         .flatten();
-                    for pass in hosted.chain(own) {
+                    for pass in hosted.chain(own).filter(|p| ran.insert((start, &p.name))) {
                         while !cut
                             && run_pass(
                                 plan,

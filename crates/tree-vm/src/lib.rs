@@ -17,8 +17,7 @@ pub use crate::eval::{Cx, Module, Native};
 pub use crate::run::{Axis, Config, Event, Meter, Observer, Stop};
 pub use crate::std::Std;
 pub use crate::store::{Edge, Store};
-pub use crate::term::Call;
-pub use crate::term::Env;
+pub use crate::term::{Call, Env};
 pub use crate::tree::{EdgeKind, Node, NodeSpec, Tree};
 
 #[derive(Clone, Copy, Debug)]
@@ -134,13 +133,11 @@ impl EngineBuilder {
             .collect();
         let plan = load::plan(rules.pipeline, rules.modules, &self.natives, &scopes)?;
         for s in &rules.routing.sets {
-            let scope = s
-                .scopes
-                .first()
-                .and_then(|n| plan.scope_names.iter().position(|x| x == n))
-                .unwrap_or(0);
-            let settings = |n: &str| plan.settings[scope].get(n).cloned().unwrap_or_default();
-            frontend.load(&s.name, &settings)?;
+            for n in &s.scopes {
+                let scope = plan.scope_names.iter().position(|x| x == n).unwrap_or(0);
+                let settings = |n: &str| plan.settings[scope].get(n).cloned().unwrap_or_default();
+                frontend.load(&s.name, &settings)?;
+            }
         }
         Ok(Engine {
             plan,
@@ -443,12 +440,14 @@ impl Engine {
             if !routed.iter().any(|r| set.scopes.iter().any(|s| s == r.1)) {
                 continue;
             }
-            if let Ok((t, _)) = self
+            if let Ok((mut t, _)) = self
                 .frontend
                 .build(&set.name, &members, &self.config, meter)
             {
-                let scope = set.scopes.first().map_or(0, |s| self.scope(s));
-                store.add(t, intern(&set.of), scope);
+                let mut scopes = set.scopes.iter().map(|s| self.scope(s));
+                let host = scopes.next().unwrap_or(0);
+                t.mounts.extend(scopes.map(|s| (tree::NONE, s)));
+                store.add(t, intern(&set.of), host);
             }
         }
         let mut out = Vec::new();

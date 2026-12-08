@@ -256,10 +256,7 @@ impl tree_vm::Frontend for CodeGraph {
         set: &str,
         settings: &dyn Fn(&str) -> Vec<Vec<String>>,
     ) -> Result<(), tree_vm::Error> {
-        let mut project = crate::frontend::project::ProjectTree::default();
-        project.load(settings)?;
-        self.projects.insert(set.into(), project);
-        Ok(())
+        self.projects.entry(set.into()).or_default().load(settings)
     }
 
     fn joins(&self, set: &str, name: &str) -> bool {
