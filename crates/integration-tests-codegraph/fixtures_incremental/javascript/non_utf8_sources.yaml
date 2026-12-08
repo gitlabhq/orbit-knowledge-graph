@@ -1,5 +1,8 @@
 name: "JavaScript: a source with invalid UTF-8 bytes"
 
+skipped:
+  - { path: bad.js, label: fault_file_read }
+
 fixtures:
   - path: ok.js
     content: |

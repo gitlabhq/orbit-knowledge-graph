@@ -100,7 +100,7 @@ phases:
     - '(call target: (identifier "case") $X*)': '(__ssa_branch (__ssa_arm $X))'
     - '(call target: (identifier "cond") $X*)': '(__ssa_branch (__ssa_arm $X))'
     - '(call target: (identifier "with") $X*)': '(__ssa_branch (__ssa_arm $X))'
-    - '(call target: (identifier "for") $X*)': '{loop($X)}'
+    - '(call target: (identifier "for") $X*)': '(__ssa_loop $X)'
   - name: retag-calls
     rules:
     - '(call target: (dot left: $M:(alias) right: $F:(identifier)) $A:(arguments))': '(ex_ref (__import #import_type="Module" (__source @$M) (__source_path @{$M | text(regex, "\.", "/")}) (__name @{$M | text(regex, "(?s)^.*\.", "")})) (__call (__callee (__member @$F (__object @{$M | text(regex, "(?s)^.*\.", "")} $M))) $A))'

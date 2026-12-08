@@ -1,5 +1,11 @@
 name: "Python: sources that are not valid UTF-8"
 
+skipped:
+  - { path: comment_bad.py, label: fault_file_read }
+  - { path: latin1_name.py, label: fault_file_read }
+  - { path: string_bad.py, label: fault_file_read }
+  - { path: truncated.py, label: fault_file_read }
+
 fixtures:
   - path: ok.py
     content: |
@@ -116,6 +122,12 @@ steps:
     modify:
       - path: ok.py
         content_base64: ZGVmIG90aGVyKCk6CiAgICByZXR1cm4gIuki
+    skipped:
+      - { path: comment_bad.py, label: fault_file_read }
+      - { path: latin1_name.py, label: fault_file_read }
+      - { path: ok.py, label: fault_file_read }
+      - { path: string_bad.py, label: fault_file_read }
+      - { path: truncated.py, label: fault_file_read }
     tests:
       - name: "The file is listed as unreadable and its definition is gone"
         query: |
@@ -147,6 +159,11 @@ steps:
 
           def added():
               return other()
+    skipped:
+      - { path: comment_bad.py, label: fault_file_read }
+      - { path: latin1_name.py, label: fault_file_read }
+      - { path: string_bad.py, label: fault_file_read }
+      - { path: truncated.py, label: fault_file_read }
     tests:
       - name: "Its definitions and calls return"
         query: |

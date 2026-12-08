@@ -90,7 +90,7 @@ impl Val {
     }
     pub fn loc(self) -> Option<Loc> {
         match self {
-            Val::Node(l) => Some(l),
+            Val::Node(l) | Val::Type(l) => Some(l),
             _ => None,
         }
     }

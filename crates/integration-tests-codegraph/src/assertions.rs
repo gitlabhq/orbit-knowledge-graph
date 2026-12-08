@@ -171,6 +171,8 @@ pub struct IncrementalStep {
     pub rows: BTreeMap<String, Vec<RowsCheck>>,
     #[serde(default)]
     pub graph: GraphCheck,
+    #[serde(default)]
+    pub skipped: Vec<SkippedFile>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

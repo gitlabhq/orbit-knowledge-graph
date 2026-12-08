@@ -270,25 +270,23 @@ pub fn walk(
                 let mut ran = FxHashSet::default();
                 let mut i = 0;
                 while let Some(&(start, scope, outer)) = regions.get(i) {
-                    let own = plan.passes[scope][pi].iter().filter(|p| !p.mounted);
-                    let hosted = outer
-                        .map(|o: usize| plan.passes[o][pi].iter().filter(|p| p.mounted))
-                        .into_iter()
-                        .flatten();
-                    for pass in hosted.chain(own).filter(|p| ran.insert((start, &p.name))) {
-                        while !cut
-                            && run_pass(
-                                plan,
-                                store,
-                                (&mut chunks[f], &mut wrote[f]),
-                                mount,
-                                (f as u32, start, scope),
-                                (pass, &phase.name, observer),
-                                phase.children_first,
-                                (&mut reads, deadline, &mut cut),
-                            )
-                            && pass.repeat
-                        {}
+                    for (scope, m) in outer.map(|o| (o, true)).into_iter().chain([(scope, false)]) {
+                        let passes = plan.passes[scope][pi].iter().filter(|p| p.mounted == m);
+                        for pass in passes.filter(|p| ran.insert((start, &p.name))) {
+                            while !cut
+                                && run_pass(
+                                    plan,
+                                    store,
+                                    (&mut chunks[f], &mut wrote[f]),
+                                    mount,
+                                    (f as u32, start, scope),
+                                    (pass, &phase.name, observer),
+                                    phase.children_first,
+                                    (&mut reads, deadline, &mut cut),
+                                )
+                                && pass.repeat
+                            {}
+                        }
                     }
                     if i == 0 {
                         let mounts = &store.files[f].tree.mounts;

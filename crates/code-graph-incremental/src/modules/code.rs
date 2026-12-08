@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use tree_vm::{Call, Cx, Env, Loc, Module, Native, Val, Vals, intern};
+use tree_vm::{Call, Cx, Env, Event, Loc, Module, Native, Stop, Val, Vals, intern};
 
 pub struct Code;
 
@@ -13,7 +13,7 @@ impl Module for Code {
             ("aligned", aligned),
             ("map_prefix", |cx, c, env| edit(cx, c, env, 2, map_prefix)),
             ("prefix_patterns", prefix_patterns),
-            ("keep_last", |cx, c, env| edit(cx, c, env, 3, keep_last)),
+            ("keep_last", keep_last_fn),
             ("stem", |cx, c, env| edit(cx, c, env, 0, stem)),
             ("grammar", grammar),
             ("collapse_index", collapse_index_fn),
@@ -144,6 +144,20 @@ fn map_prefix<'s>(path: &'s str, o: &[String]) -> Cow<'s, str> {
             .map(|rest| format!("{to}{rest}")),
     };
     mapped.map_or(Cow::Borrowed(""), Cow::Owned)
+}
+
+fn keep_last_fn(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    let kept = edit(cx, c, env, 3, keep_last);
+    let input = cx.arg(c, 0, env);
+    if let Some(o) = cx.observer
+        && input
+            .iter()
+            .any(|&v| v != Val::Stop && !kept.contains(&Val::Sym(intern(&cx.text(v)))))
+    {
+        let name = &cx.store.files[cx.anchor.tree as usize].tree.name;
+        o.on(Event::Killed(&Stop::cut("fqn", name, 1, 0)));
+    }
+    kept
 }
 
 fn keep_last<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {

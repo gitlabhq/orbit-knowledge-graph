@@ -196,7 +196,7 @@ phases:
     - '(conditional_expression $A:(_ #named) $COND:(_ #named) $B:(_ #named))': '(__ssa_branch $COND (__ssa_arm $A) (__ssa_arm $B))'
     - '(for_statement left: $N:(identifier) right: (tuple|list|expression_list $E*) body: $B)': '(__ssa_loop (__arr $E) (__binding @$N (__declaration "function")) $B)'
     - '(for_statement left: $N:(identifier) right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function")) $B)'
-    - '(%comprehensions $BODY*)': '{loop($BODY)}'
+    - '(%comprehensions $BODY*)': '(__ssa_loop $BODY)'
     - ? '(function_definition name: $N parameters: (parameters (identifier "self") $P:(__binding)*) return_type: $R? body: $B $ANN:(__decorator)*)'
       : '(__def #flavor="self_method" (__defname @$N) (__method) (__ssa_return_type @$R $R)? $ANN $P $B)'
     - '(function_definition name: $N parameters: (parameters $P:(__binding)*)? return_type: $R? body: $B $ANN:(__decorator)*)': '(__def (__defname @$N) (__function) (__ssa_return_type @$R $R)? $ANN $P $B)'

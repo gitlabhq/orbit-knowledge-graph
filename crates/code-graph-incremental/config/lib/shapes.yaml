@@ -8,7 +8,6 @@ define:
   'bind($N, $R)': '(__binding @$N (__rhs @$R $R))'
   'bind_call($N, $R)': '(__binding @$N (__rhs $R))'
   'return_value_node($V)': '(__ssa_return (__rhs @$V $V))'
-  'loop($B)': '(__ssa_loop $B)'
   'source_file_node($ROOT, $C)': '(__source_file @$ROOT $C)'
   'package_export($P)': '(__module_export (__import (__source @$P) (__source_path @{$P | text(regex, "\.", "/") | text(regex, "$", "/*")}) (__name "*")))'
   'wildcard_import($P)': '(__import (__source @$P) (__source_path @$P) (__name "*"))'

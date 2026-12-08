@@ -282,10 +282,8 @@ fn atom(p: Pair<'_, Rule>) -> Expr {
         Rule::data => sigil(p.as_str()),
         Rule::string => Expr::Lit(Val::sym(unquote(p.as_str())).one()),
         Rule::number => Expr::Lit(Val::Int(p.as_str().parse().unwrap_or(0)).one()),
-        Rule::literal => match p.as_str() {
-            "none" => Expr::Lit(Val::Stop.one()),
-            s => Expr::Lit(Val::sym(s).one()),
-        },
+        Rule::literal if p.as_str() == "none" => Expr::Lit(Val::Stop.one()),
+        Rule::literal if p.as_str() == "false" => Expr::Lit(Default::default()),
         _ => Expr::Lit(Val::sym(p.as_str()).one()),
     }
 }
@@ -588,7 +586,8 @@ pub fn plan(
                                 Some(_) => vals.extend(prev.iter().cloned()),
                                 None => vals.extend(raw.get(r).cloned().unwrap_or_default()),
                             },
-                            None => vals.push(x.clone()),
+                            None if x.str() != "false" => vals.push(x.clone()),
+                            None => {}
                         }
                     }
                     raw.insert(k, vals);
@@ -660,13 +659,10 @@ pub fn plan(
         }
     }
     for (i, sees) in sees_of.iter().enumerate() {
-        let mut v: Vec<u32> = sees
-            .iter()
-            .filter_map(|s| scope_names.iter().position(|n| n == s))
+        program_scopes[i].sees = (0..scope_names.len())
+            .filter(|&x| i * x == 0 || x == i || sees.contains(&scope_names[x]))
             .map(|x| x as u32)
             .collect();
-        v.push(i as u32);
-        program_scopes[i].sees = v;
     }
     Ok(Plan {
         program: Program {

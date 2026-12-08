@@ -363,8 +363,8 @@ impl Cx<'_> {
         for (i, c) in cases.iter().enumerate() {
             env.truncate(mark);
             let timer = self.timer();
-            let ok = match at {
-                Some(Val::Node(l)) => {
+            let ok = match at.and_then(Val::loc) {
+                Some(l) => {
                     c.kinds
                         .as_ref()
                         .is_none_or(|ks| ks.contains(&self.node(l).kind()))

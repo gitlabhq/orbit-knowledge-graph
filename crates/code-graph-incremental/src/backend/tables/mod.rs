@@ -503,11 +503,11 @@ impl Sink<'_> {
     }
 
     fn parse<'l>(&self, line: &'l str) -> Result<Option<Line<'l>>, Error> {
-        let mut fields = line
-            .split('\t')
-            .map(|f| f.split_once('=').unwrap_or((f, "")));
-        let mut head = || fields.next().map(|(_, v)| v).unwrap_or_default();
-        let (name, at, tree) = (head(), head(), head());
+        let fields: Vec<(&str, &str)> = (line.split('\t'))
+            .map(|f| f.split_once('=').unwrap_or((f, "")))
+            .collect();
+        let head = |key| (fields.iter().find(|(k, _)| *k == key)).map_or("", |(_, v)| *v);
+        let (name, at, tree) = (head("shape"), head("ref"), head("tree"));
         let shape = (self.tables.shapes.iter())
             .position(|s| s.name == name)
             .ok_or_else(|| bad_line(format!("no line format {name}: {line:?}")))?;
@@ -518,6 +518,9 @@ impl Sink<'_> {
         let mut values: Vec<Option<Cow<'l, str>>> =
             (0..format.fields.len()).map(|_| None).collect();
         for (key, value) in fields {
+            if matches!(key, "shape" | "ref" | "tree") {
+                continue;
+            }
             let slot = (format.fields.iter().position(|f| f == key))
                 .ok_or_else(|| bad_line(format!("line format {name} has no field {key}")))?;
             values[slot].get_or_insert(unescape(value));
@@ -538,17 +541,8 @@ impl Sink<'_> {
             .map(|t| BatchBuilder::new(&t.specs, 0))
             .collect::<Result<Vec<_>, _>>()?;
         let mut out = Vec::new();
-        let directory = |line: &Line<'_>| tables[shapes[line.shape].table].entity == "Directory";
-        let mut directories: Option<String> = None;
-        self.lines(output, |line| {
-            if directory(&line) {
-                if directories.as_deref().is_none_or(|d| line.tree < d) {
-                    directories = Some(line.tree.to_string());
-                }
-            }
-            Ok(())
-        })?;
         let mut ids = Ids::default();
+        let mut directories = FxHashSet::default();
         self.lines(output, |line| {
             let shape = &shapes[line.shape];
             let Some((seed, parts)) = &shape.id else {
@@ -560,7 +554,7 @@ impl Sink<'_> {
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
             let written = scope.writes(&tables[at].entity, line.tree)
-                && (!directory(&line) || Some(line.tree) == directories.as_deref());
+                && (tables[at].entity != "Directory" || directories.insert(id));
             ids.insert(
                 line.at.to_string(),
                 Node {

@@ -75,8 +75,8 @@ define:
   'phi_targets($ROOT)': 'group(reach($ROOT, child, (__def|__lambda|__ssa_branch|__ssa_loop)) | phi_target, $x => text($x), min_by($y => attr($y, start_byte)))'
   'phi_target($ROOT)':
     '(__ssa_branch|__ssa_loop $P:(__phi)*)': '$P or none'
-    '(__binding $M:(__member (__object !(_))))': '$M or none'
-    '(__binding $M:(__ivar (__object !(_))))': '$M or none'
+    '(__binding $M:(__member (__object !(%kinds))))': '$M or none'
+    '(__binding $M:(__ivar (__object !(%kinds))))': '$M or none'
     (__binding (__member)): 'none'
     (__binding (__ivar)): 'none'
     '(__binding (__declaration "function"))': '$ROOT or none'
@@ -103,7 +103,7 @@ define:
   'value_of($ROOT)':
     (__ssa_arm): 'difference(value(tail($ROOT)), opaque) or none'
     (__binding (__ssa_typed)): '$ROOT or none'
-    '(_ $R:(__rhs !(_)))': 'if(read($R) | imported, $ROOT or none)'
+    '(_ $R:(__rhs !(%kinds)))': 'if(read($R) | imported, $ROOT or none)'
     '(__binding $R:(__rhs))': 'if(tail($R) | unread_member, $ROOT or none) or value(tail($R)) or none'
     (__binding): opaque or none
     _: 'value($ROOT)'
@@ -115,7 +115,7 @@ define:
     '(__ssa_branch !(__ssa_arm))': '$ROOT or none'
     (__ssa_return): '$ROOT'
   'receiver_calls($ROOT)':
-    '(__member (__dispatch $O:(__object)))': 'read($O) | produced'
+    '(__member $O:(__object) (__dispatch $D:(__object)))': 'if($O | name | is_contract, read($D) | produced)'
   'class($ROOT)': 'is_class($ROOT) or class(parent($ROOT))'
   'type_node($ROOT)':
     _: 'if(instances($ROOT), none)'
@@ -133,8 +133,9 @@ define:
     '(__call $K:(__callee /./))': '$K'
   'meaning($ROOT, $site)': 'member_for($ROOT, $site) | stored_value'
   'stored_value($ROOT)':
-    _: 'if(instances($ROOT), $ROOT or none) or $ROOT'
+    _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'field_value($ROOT) or $ROOT or none'
+    (_): '$ROOT'
   'field_value($ROOT)':
     '(__def $B:(__binding))': 'if(stored_typed($ROOT, $B), producer($B) or none)'
   'stored_typed($ROOT, $binding)':
@@ -179,11 +180,11 @@ define:
     _: '$ROOT'
   'labelled($ROOT)':
     '(_ #labelled)': '$ROOT'
-  'targets($ROOT, $implicit)':
-    '(__call $K:(__callee /./))': 'if(read($K), read_targets($ROOT, $K, $implicit) or none) or if($implicit, implicit_members(class(reach($ROOT, scope, 1) or $ROOT), $ROOT, text($K)) or none)'
+  'targets($ROOT)':
+    '(__call $K:(__callee /./))': 'if(read($K), read_targets($ROOT, $K) or none) or implicit_members(class(reach($ROOT, scope, 1) or $ROOT), $ROOT, text($K))'
   'implicit_members($owner, $site, $name)': 'members($owner, $name, cursor_role($site))'
-  'read_targets($ROOT, $K, $implicit)':
-    _: 'if(read_member($K), read_member($K) | member_for($ROOT) or none) or site_members($ROOT, read($K) | read_target($implicit))'
+  'read_targets($ROOT, $K)':
+    _: 'if(read_member($K), read_member($K) | member_for($ROOT) or none) or site_members($ROOT, read($K) | read_target)'
   'read_member($ROOT)':
     _: 'if(read($ROOT) | named_value, none) or if(read($ROOT), declared_member($ROOT) or none)'
   'declared_member($ROOT)':
@@ -192,9 +193,7 @@ define:
     _: 'if(bound_as($ROOT) | class_owned, declared_in(text($ROOT), $ROOT) | class_owned or none)'
   'class_owned($ROOT)':
     _: 'if(belongs($ROOT, class($ROOT)), $ROOT or none)'
-  'read_target($ROOT, $implicit)':
-    _: 'if($implicit, named_value($ROOT) or none)'
-    (_): '$ROOT'
+  'read_target($ROOT)': 'named_value($ROOT) or $ROOT'
   'impl_member($ROOT)':
     _: 'if(boundary($ROOT) | is_impl, $ROOT or none)'
   'impl_targets($ROOT)':
@@ -211,11 +210,12 @@ define:
     (__call): 'call_role($ROOT) or none'
     _: '"value"'
   'member_for($ROOT, $site)':
-    _: 'if(instances($ROOT), $ROOT or none) or $ROOT'
+    _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'if(keeps($ROOT, cursor_role($site)), $ROOT or none)'
     '(__def #constructor)': 'class(parent($ROOT)) or none'
     '(__def $N:(__defname))': 'class_member($ROOT, $N, cursor_role($site), $site) or $ROOT or none'
     (__binding /./): 'if(cursor_role($site) | text(match, "^value$"), $ROOT or none) or class_member($ROOT, text($ROOT), cursor_role($site), $site) or $ROOT or none'
+    (_): '$ROOT'
   'keeps($ROOT, $role)':
     _: 'if(both_callable($ROOT, $role), none) or fills($ROOT, $role)'
   'both_callable($ROOT, $role)':
@@ -229,7 +229,7 @@ define:
   'implicit_call($ROOT)':
     '(__call #implicit_self)': '$ROOT'
   'declares($ROOT, $def, $name)':
-    _: 'if(intersect($ROOT, $def), $ROOT or none)'
+    _: 'if(intersect($ROOT, union($def, stored($def) | boundary | intersect((__scope)))), $ROOT or none)'
     (__binding (__declaration)): 'if(intersect(text($ROOT), text($name)), $ROOT or none)'
   'first_member($ROOT, $name, $role)': 'find(members($ROOT, $name, $role), $m => $m)'
   'distinct_from($ROOT, $def)':
@@ -338,9 +338,10 @@ define:
     _: 'if(sited(cursor_role($ROOT), $cands), $cands | member_for($ROOT) or none) or free_members(cursor_role($ROOT), $cands)'
   'free_members($role, $cands)': '$cands | free_member($role)'
   'free_member($ROOT, $role)':
-    _: 'if(instances($ROOT), $ROOT or none) or $ROOT'
+    _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'if(keeps($ROOT, $role), $ROOT or none)'
     '(__def #constructor)': 'class(parent($ROOT)) or none'
+    (_): '$ROOT'
   'member($ROOT, $name, $role)':
     '(__def (__type_alias) $T:(__ssa_typed))': 'unaliased($ROOT) | member($name, $role) or none'
     (__def (__enum_variant)): 'lookup($name, $role, $ROOT) or lookup($name, $role, class(parent($ROOT))) or none'
