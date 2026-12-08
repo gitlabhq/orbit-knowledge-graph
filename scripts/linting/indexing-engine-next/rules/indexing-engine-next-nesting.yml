@@ -1,0 +1,32 @@
+id: indexing-engine-next-nesting
+language: rust
+severity: error
+message: Control flow is nested more than 3 levels deep; use early returns, continue, or a focused helper.
+note: Source-level nesting catches deep branching without penalizing tokio::select! or tracing macros. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/**
+ignores:
+  - crates/indexing-engine-next/src/testkit/**
+utils:
+  nested-branch:
+    all:
+      - any:
+          - kind: if_expression
+          - kind: match_expression
+          - kind: while_expression
+          - kind: for_expression
+          - kind: loop_expression
+      - not:
+          inside:
+            kind: else_clause
+rule:
+  matches: nested-branch
+  inside:
+    stopBy: end
+    matches: nested-branch
+    inside:
+      stopBy: end
+      matches: nested-branch
+      inside:
+        stopBy: end
+        matches: nested-branch
