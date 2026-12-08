@@ -351,7 +351,7 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
     let id = match v {
         Val::Node(l) if l.tree == b.ti => {
             let t = tree(cx, b);
-            let mut up = l.node;
+            let mut up = t.nodes[l.node as usize].parent;
             while up != b.at && up != NONE {
                 up = t.nodes[up as usize].parent;
             }
