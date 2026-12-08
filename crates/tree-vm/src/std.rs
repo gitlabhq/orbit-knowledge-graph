@@ -239,19 +239,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         Some(Expr::Lit(v)) => v.first().map_or("", |x| resolve(cx.symbol(*x))),
         _ => "",
     };
-    let (mut lambda, mut depth, mut stop) = (None, field.map_or(usize::MAX, |_| 1), None);
-    for a in c.args.iter().skip(2) {
-        match a {
-            Expr::Lambda(..) => lambda = Some(a.clone()),
-            Expr::Lit(v) => {
-                if let Some(Val::Int(n)) = v.first() {
-                    depth = *n as usize;
-                }
-            }
-            Expr::Term(t) => stop = Some((**t).clone()),
-            _ => {}
-        }
-    }
+    let (lambda, depth, stop) = options(c, field.map_or(usize::MAX, |_| 1));
     let (edge, attr) = step.split_once('.').unwrap_or((&step, ""));
     let kind = cx.program.edges.iter().position(|e| e == edge);
     let attr_at = |a: &str| cx.program.attrs.iter().position(|x| x == a);
@@ -385,35 +373,39 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
 
 type Index = (Vec<Loc>, FxHashMap<u32, Vec<Loc>>);
 
-fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bool) -> Index {
-    let by = cx.named(c, "by");
-    let mut depth = usize::MAX;
-    let mut stop = None;
-    for a in &c.args[2..] {
+fn options(c: &Call, mut depth: usize) -> (Option<&Expr>, usize, Option<&Elem>) {
+    let (mut lambda, mut stop) = (None, None);
+    for a in c.args.iter().skip(2) {
         match a {
+            Expr::Lambda(..) => lambda = Some(a),
             Expr::Lit(v) => {
                 if let Some(Val::Int(n)) = v.first() {
                     depth = *n as usize;
                 }
             }
-            Expr::Term(t) => stop = Some((**t).clone()),
+            Expr::Term(t) => stop = Some(&**t),
             _ => {}
         }
     }
+    (lambda, depth, stop)
+}
+
+fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bool) -> Index {
+    let by = cx.named(c, "by");
+    let (_, depth, stop) = options(c, usize::MAX);
     let root = cx.program.root;
-    let d = crate::term::root_path(t, root).0;
+    let (d, kinds) = crate::term::root_path(t, root);
     let mut all = Vec::new();
     let mut by_key: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
-    for l in within(cx, r, stop.as_ref(), env, depth == 1) {
+    for l in within(cx, r, stop, env, depth == 1) {
         let mut e: Env = (env.iter().filter(|x| x.0 != root && c.free.contains(&x.0)))
             .cloned()
             .collect();
         if d > 0 {
             e.push((root, Val::Node(l).one()));
         }
-        match cx.up(l, d) {
-            Some(a) if crate::term::matches(cx, t, a, &mut e) => {}
-            _ => continue,
+        if !cx.anchored(l, (&kinds, d, t), &mut e) {
+            continue;
         }
         all.push(l);
         if keyed {

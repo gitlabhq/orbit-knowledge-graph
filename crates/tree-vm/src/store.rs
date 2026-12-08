@@ -161,7 +161,7 @@ impl Store {
         for (l, slot) in at {
             let a = &mut self.files[l.tree as usize].edges[kind as usize][slot];
             let list = a.out.entry(l.node).or_default();
-            match (add, list.contains(&e)) {
+            match (add, if slot == 0 { !add } else { list.contains(&e) }) {
                 (true, false) => list.push(e.clone()),
                 (false, true) => list.retain(|x| *x != e),
                 _ => continue,
