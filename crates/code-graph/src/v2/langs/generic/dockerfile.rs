@@ -20,8 +20,10 @@ use crate::v2::types::{
 
 const MAX_STAGES_PER_FILE: usize = 1_000;
 const MAX_VARIABLES_PER_FILE: usize = 10_000;
+const MAX_RUNTIME_DEFINITIONS_PER_FILE: usize = 10_000;
 const MAX_REFERENCES_PER_FILE: usize = 20_000;
 const MAX_NAME_BYTES: usize = 512;
+const MAX_INSTRUCTION_NAME_CHARS: usize = 512;
 
 type AstNode<'r> = Node<'r, StrDoc<SupportLang>>;
 
@@ -93,6 +95,7 @@ struct DockerfileParser<'a> {
     stage_variables: HashMap<String, u32>,
     stage_count: usize,
     variable_count: usize,
+    runtime_definition_count: usize,
     stage: Option<Stage>,
 }
 
@@ -121,6 +124,7 @@ impl<'a> DockerfileParser<'a> {
             stage_variables: HashMap::new(),
             stage_count: 0,
             variable_count: 0,
+            runtime_definition_count: 0,
             stage: None,
         }
     }
@@ -130,6 +134,13 @@ impl<'a> DockerfileParser<'a> {
             "from_instruction" => return self.visit_from(index, instruction),
             "arg_instruction" => self.visit_variables(instruction, "arg_pair"),
             "env_instruction" => self.visit_variables(instruction, "env_pair"),
+            "expose_instruction" => self.visit_runtime_instruction("Port", None, instruction),
+            "entrypoint_instruction" => {
+                self.visit_runtime_instruction("Entrypoint", Some("ENTRYPOINT"), instruction)
+            }
+            "cmd_instruction" => {
+                self.visit_runtime_instruction("Command", Some("CMD"), instruction)
+            }
             _ => {
                 let enclosing = self.stage.as_ref().map(|s| s.definition as u32);
                 self.add_copy_from_refs(instruction, enclosing);
@@ -214,6 +225,49 @@ impl<'a> DockerfileParser<'a> {
         self.add_variable_refs(instruction, enclosing, None);
         self.stage_definitions.insert(name, stage_definition);
         ControlFlow::Continue(())
+    }
+
+    fn visit_runtime_instruction(
+        &mut self,
+        definition_type: &'static str,
+        fqn_segment: Option<&str>,
+        instruction: &AstNode<'_>,
+    ) {
+        let enclosing = self.stage.as_ref().map(|s| s.definition as u32);
+        self.add_variable_refs(instruction, enclosing, None);
+        let Some(stage) = &self.stage else {
+            return;
+        };
+        for part in instruction.children().filter(|n| {
+            matches!(
+                n.kind().as_ref(),
+                "expose_port" | "json_string_array" | "shell_command"
+            )
+        }) {
+            if self.runtime_definition_count >= MAX_RUNTIME_DEFINITIONS_PER_FILE {
+                return;
+            }
+            let name: String = part
+                .text()
+                .chars()
+                .take(MAX_INSTRUCTION_NAME_CHARS)
+                .collect();
+            let segment = fqn_segment.unwrap_or(&name);
+            let range = match fqn_segment {
+                Some(_) => node_to_range(instruction),
+                None => node_to_range(&part),
+            };
+            self.definitions.push(CanonicalDefinition {
+                definition_type,
+                kind: DefKind::Other,
+                fqn: Fqn::from_segments(&[self.stem, &stage.name, segment], "."),
+                name,
+                range: canonical_range(&range),
+                is_top_level: false,
+                metadata: None,
+            });
+            self.runtime_definition_count += 1;
+        }
     }
 
     fn visit_variables(&mut self, instruction: &AstNode<'_>, pair_kind: &str) {
@@ -508,6 +562,19 @@ mod tests {
         let result = parse(&format!("FROM img AS s\nENV{pairs}\n"));
         assert_eq!(names(&result, "Variable").len(), MAX_VARIABLES_PER_FILE);
         assert_eq!(names(&result, "Class"), ["Dockerfile.s"]);
+    }
+
+    #[test]
+    fn runtime_instructions_survive_a_full_variable_budget() {
+        let pairs: String = (0..MAX_VARIABLES_PER_FILE)
+            .map(|i| format!(" V{i}=1"))
+            .collect();
+        let result = parse(&format!(
+            "FROM img AS s\nENV{pairs}\nEXPOSE 8080\nENTRYPOINT [\"a\"]\nCMD [\"b\"]\n"
+        ));
+        assert_eq!(names(&result, "Port"), ["Dockerfile.s.8080"]);
+        assert_eq!(names(&result, "Entrypoint"), ["Dockerfile.s.ENTRYPOINT"]);
+        assert_eq!(names(&result, "Command"), ["Dockerfile.s.CMD"]);
     }
 
     #[test]

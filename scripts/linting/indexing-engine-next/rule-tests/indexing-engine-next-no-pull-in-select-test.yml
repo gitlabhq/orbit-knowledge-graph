@@ -1,0 +1,6 @@
+id: indexing-engine-next-no-pull-in-select
+valid:
+  - 'async fn direct_pull() { let pulled = stream.pull(&consumer, 10).await; tokio::select! { () = wait_for_stop(stop) => {} () = stream.wait_for_ready(&consumer) => {} } }'
+invalid:
+  - 'async fn select_pull() { tokio::select! { biased; () = wait_for_stop(stop) => return, pulled = stream.pull(&consumer, 10) => {} } }'
+  - 'async fn select_queue_pull() { select! { () = stop() => return, batch = queue.pull(&lane, 4) => {} } }'

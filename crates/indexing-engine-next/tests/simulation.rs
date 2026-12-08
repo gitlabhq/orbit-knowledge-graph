@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use indexing_engine_next::testkit::simulation::{
 use uuid::Uuid;
 
 const SEEDS: u64 = 300;
+const SEEDS_PER_TRACE_MODULE: usize = 25;
 
 fn task(n: u128) -> TaskId {
     TaskId::new(Uuid::from_u128(n))
@@ -246,7 +248,11 @@ impl RecordedEvents {
             .iter()
             .filter_map(|event| match event {
                 EngineEvent::Task(event) => Some(event.clone()),
-                EngineEvent::Lane(_) | EngineEvent::Trigger(_) | EngineEvent::Reconcile(_) => None,
+                EngineEvent::Lane(_)
+                | EngineEvent::Slot(_)
+                | EngineEvent::Pool(_)
+                | EngineEvent::Trigger(_)
+                | EngineEvent::Reconcile(_) => None,
             })
             .collect()
     }
@@ -289,11 +295,45 @@ async fn a_registered_observer_sees_every_step_of_a_task_with_its_identity() {
     assert!(events.iter().all(|event| event.task.id == events[0].task.id
         && event.task.tenant == Tenant::new("simulation")
         && event.task.worker == "simulation.write"));
-    assert_eq!(
+    assert!(matches!(
         events.last().map(|event| &event.step),
-        Some(&TaskStep::Finished {
+        Some(TaskStep::Finished {
             released_lease: true,
-            changed: true
+            changed: true,
+            ..
         })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interleaved_simulation_writes_no_trace_for_tlc() {
+    let simulation = two_processes().interleave_inside_steps();
+    let reports = vec![simulation.run(0).await];
+
+    let written = simulation.write_trace_check(&std::env::temp_dir(), &reports);
+
+    assert!(written.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "writes the traces that TLC checks; mise run spec:engine:trace runs this test and TLC"]
+async fn every_step_of_the_simulated_lane_loop_is_a_step_of_the_spec() {
+    let folder = PathBuf::from(
+        std::env::var("ENGINE_SPEC_TRACES")
+            .expect("ENGINE_SPEC_TRACES names the folder of the traces"),
     );
+    for (name, simulation) in [
+        ("TwoProcesses", two_processes()),
+        ("ThreeProcesses", three_processes()),
+    ] {
+        let reports = run_seeds(&simulation).await;
+        for (chunk, reports) in reports.chunks(SEEDS_PER_TRACE_MODULE).enumerate() {
+            for report in reports {
+                report.assert_rules_held();
+            }
+            simulation
+                .write_trace_check(&folder.join(format!("{name}{chunk}")), reports)
+                .expect("the trace module is written");
+        }
+    }
 }

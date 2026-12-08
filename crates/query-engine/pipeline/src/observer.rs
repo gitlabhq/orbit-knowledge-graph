@@ -167,6 +167,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: observers emit metrics and spans, which no scenario reads, so only counting observers can show that MultiObserver forwards each success-path call to every observer
     fn multi_observer_forwards_success_path_to_all() {
         let a = CountingObserver::default();
         let b = CountingObserver::default();
@@ -196,6 +197,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: observers emit metrics and spans, which no scenario reads, so only counting observers can show that an error reaches every observer and finish is not called
     fn multi_observer_forwards_error_path_to_all() {
         let a = CountingObserver::default();
         let b = CountingObserver::default();

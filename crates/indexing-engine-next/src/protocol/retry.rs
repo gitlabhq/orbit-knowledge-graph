@@ -109,6 +109,16 @@ impl NextStep {
         }
     }
 
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Retry { .. } => "retry",
+            Self::Redeliver { .. } => "redeliver",
+            Self::PauseLane { .. } => "pause_lane",
+            Self::MoveLane { .. } => "move_lane",
+            Self::DeadLetter { .. } => "dead_letter",
+        }
+    }
+
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::Retry { after } => format!("retry in {}", format_duration(*after)),
