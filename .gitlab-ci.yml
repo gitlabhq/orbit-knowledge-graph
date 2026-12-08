@@ -773,8 +773,8 @@ check_docs_i18n_markdown:
       changes:
         - docs-locale/${LOCALE_CODE}/**/*
         - .vale.ini
-        - .vale/gitlab_base
-        - .vale/gitlab_docs
+        - .vale/gitlab_base/**/*
+        - .vale/gitlab_docs/**/*
   script:
     - vale --config=".vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
     - vale --config="docs-locale/${LOCALE_CODE}/.vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
