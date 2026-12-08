@@ -1,6 +1,6 @@
 use regex::Regex;
 
-use crate::base::{Loc, Val, Vals, intern, resolve};
+use crate::base::{Loc, TRUE, Val, Vals, intern, resolve};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -310,7 +310,8 @@ fn tree<'c>(cx: &'c mut Cx<'_>, b: Build) -> &'c mut Tree {
 }
 
 fn base(cx: &mut Cx<'_>, b: Build) -> NodeSpec {
-    tree(cx, b).nodes[b.at as usize].spec
+    let spec = tree(cx, b).nodes[b.at as usize].spec;
+    NodeSpec { flags: 0, ..spec }
 }
 
 pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>) {
@@ -440,7 +441,7 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
             }
             Elem::Tag(k, v) => {
                 let val = match v {
-                    None => Val::sym("true"),
+                    None => TRUE,
                     Some(Text::Lit(s)) => Val::Sym(*s),
                     Some(Text::Hole(x)) => match cx.eval(x, env).first().copied() {
                         Some(Val::Stop) | None => continue,

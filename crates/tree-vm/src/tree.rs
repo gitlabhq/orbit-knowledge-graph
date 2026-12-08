@@ -1,6 +1,8 @@
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use rustc_hash::FxHashMap;
 
-use crate::base::{LABELLED, Loc, NAMED, Val, intern, preorder, resolve};
+use crate::base::{LABELLED, Loc, NAMED, TRUE, Val, intern, preorder, resolve};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeKind(pub u16);
@@ -14,6 +16,21 @@ pub struct NodeSpec {
     pub end: u32,
     pub synth: bool,
     pub named: bool,
+    pub flags: u16,
+}
+
+static FLAGS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+
+fn flag(k: u32, add: bool) -> u16 {
+    (FLAGS.iter().map(|s| match s.load(Relaxed) {
+        0 if add => s
+            .compare_exchange(0, k, Relaxed, Relaxed)
+            .unwrap_or_else(|x| x),
+        cur => cur,
+    }))
+    .take_while(|&cur| cur != 0)
+    .position(|cur| cur == k)
+    .map_or(0, |i| 1 << i)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +80,12 @@ impl Tree {
         self.nodes[n as usize].first == NONE
     }
     pub fn set_tag(&mut self, n: u32, k: u32, v: Val) {
+        let (bit, spec) = (flag(k, v == TRUE), &mut self.nodes[n as usize].spec);
+        spec.flags &= !bit;
+        if v == TRUE && bit != 0 {
+            spec.flags |= bit;
+            return;
+        }
         let tags = self.tags.entry(n).or_default();
         match tags.iter_mut().find(|t| t.0 == k) {
             Some(t) => t.1 = v,
@@ -70,6 +93,8 @@ impl Tree {
         }
     }
     pub fn move_tags(&mut self, from: u32, to: u32, keep: bool) {
+        let flags = std::mem::take(&mut self.nodes[from as usize].spec.flags);
+        self.nodes[to as usize].spec.flags |= flags;
         for (k, v) in self.tags.remove(&from).unwrap_or_default() {
             if !keep
                 || self
@@ -213,10 +238,11 @@ impl Tree {
                 field: 0,
                 sym: 0,
                 synth: true,
+                flags: 0,
                 ..at
             },
         );
-        self.set_tag(m, intern("mount_root"), Val::sym("true"));
+        self.set_tag(m, intern("mount_root"), TRUE);
         let mut map = vec![NONE; sub.nodes.len()];
         for n in sub.order(sub.root) {
             let x = &sub.nodes[n as usize];
@@ -232,7 +258,7 @@ impl Tree {
                 self.tags.insert(map[n as usize], t.clone());
             }
         }
-        self.set_tag(map[sub.root as usize], intern("root"), Val::sym("true"));
+        self.set_tag(map[sub.root as usize], intern("root"), TRUE);
         self.mounts.push((m, scope));
     }
 }
@@ -314,8 +340,9 @@ impl<'a> Node<'a> {
     }
     pub fn tag(&self, k: u32) -> Option<Val> {
         match k {
-            NAMED => self.spec().named.then(|| Val::sym("true")),
-            LABELLED => (self.spec().synth && self.spec().sym != 0).then(|| Val::sym("true")),
+            NAMED => self.spec().named.then(|| TRUE),
+            LABELLED => (self.spec().synth && self.spec().sym != 0).then(|| TRUE),
+            _ if self.spec().flags & flag(k, false) != 0 => Some(TRUE),
             _ => (self.tree.tags.get(&self.id)?.iter())
                 .find(|t| t.0 == k)
                 .map(|t| t.1),
