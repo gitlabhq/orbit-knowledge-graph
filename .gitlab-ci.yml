@@ -1724,6 +1724,7 @@ e2e:
       - e2e/diagnostics/
     reports:
       junit: e2e/diagnostics/junit.xml
+      dotenv: e2e/diagnostics/gkg-chart.env
     expire_in: 3 days
 
 e2e-ha:

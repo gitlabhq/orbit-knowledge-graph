@@ -82,6 +82,17 @@ BOOTSTRAP_PID=$!
 DICTS_PID=$!
 trap 'kill "$BOOTSTRAP_PID" "$DICTS_PID" 2>/dev/null || true' EXIT
 
+if [[ -z "${E2E_GKG_CHART_VERSION:-}" ]]; then
+  E2E_GKG_CHART_VERSION="$(curl -sSfL "https://gitlab.com/api/v4/projects/79421572/releases/permalink/latest" \
+    | grep -o '"tag_name":"v[^"]*"' | head -1 | sed 's/.*"v\(.*\)"/\1/')"
+fi
+[[ "$E2E_GKG_CHART_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || { log "Unexpected Orbit chart version: '${E2E_GKG_CHART_VERSION}'"; exit 1; }
+export E2E_GKG_CHART_VERSION
+mkdir -p "$E2E_DIR/diagnostics"
+printf 'E2E_GKG_CHART_VERSION=%s\n' "$E2E_GKG_CHART_VERSION" > "$E2E_DIR/diagnostics/gkg-chart.env"
+log "Orbit chart: ${E2E_GKG_CHART_VERSION}"
+
 log "Deploying via helmfile"
 cd "$E2E_DIR"
 helmfile --file helmfile.yaml.gotmpl sync

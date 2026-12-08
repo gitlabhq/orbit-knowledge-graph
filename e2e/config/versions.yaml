@@ -55,7 +55,6 @@ gitlab_lanes:
         digest: "sha256:41c700ed5c395341972a8e198ed544748ea0a7c14fd658842af4aec3103e27d0"
     repository: registry.gitlab.com/gitlab-org/build/cng
 gkg:
-  chart: "9.0.1"
   image:
     repository: registry.gitlab.com/gitlab-org/orbit/knowledge-graph/gkg
     tag: "0.159.1"

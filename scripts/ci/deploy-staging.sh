@@ -6,7 +6,7 @@ set -euo pipefail
 
 BRANCH="${DEPLOY_BRANCH:-deploy/staging}"
 CHART_REPO="oci://registry.gitlab.com/gitlab-org/orbit/orbit-helm-charts/orbit"
-CHART_VERSION="$(yq '.gkg.chart' e2e/config/versions.yaml)"
+CHART_VERSION="${E2E_GKG_CHART_VERSION:?E2E_GKG_CHART_VERSION comes from the e2e job}"
 IMAGE_TAG="${DEV_PREFIX:-dev}-${CI_COMMIT_SHORT_SHA}"
 REMOTE="https://gkg-automation:${AUTOMATION_BOT_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
 

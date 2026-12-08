@@ -153,7 +153,7 @@ releases:
     chart: {{ env "E2E_GKG_CHART" }}
 {{- else }}
     chart: oci://registry.gitlab.com/gitlab-org/orbit/orbit-helm-charts/orbit
-    version: {{ $v.gkg.chart }}
+    version: {{ requiredEnv "E2E_GKG_CHART_VERSION" }}
 {{- end }}
     labels:
       phase: pipeline
