@@ -195,7 +195,7 @@ fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
     let mut out = Vec::new();
     for v in set {
         match v {
-            Val::Node(l) => out.push(*l),
+            Val::Node(l) | Val::Type(l) => out.push(*l),
             Val::Sym(s) => {
                 let sees = &cx.program.scopes[cx.scope].sees;
                 for (i, f) in cx.store.files.iter().enumerate() {
@@ -526,7 +526,7 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     };
     let mut out = Vals::new();
     for v in input {
-        let Val::Node(l) = v else { continue };
+        let Some(l) = v.loc() else { continue };
         let n = cx.node(l);
         let s = n.spec();
         let got = match (tag, name.as_str()) {

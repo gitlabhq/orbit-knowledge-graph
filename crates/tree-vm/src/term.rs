@@ -319,7 +319,7 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
         }
         Elem::Extend(n, items) => {
             for v in get(env, *n).cloned().unwrap_or_default() {
-                if let Val::Node(l) = v {
+                if let Some(l) = v.loc() {
                     if l.tree == b.ti {
                         let spec = base(cx, b);
                         let holder = tree(cx, b).add(NONE, spec);

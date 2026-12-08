@@ -21,7 +21,7 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         return Vals::new();
     }
     for t in &to {
-        let Val::Node(tl) = t else { continue };
+        let Some(tl) = t.loc() else { continue };
         let mut rows = vec![Vec::new()];
         for name in &cx.program.attrs {
             let e = cx.named(c, name);
@@ -36,9 +36,9 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 .collect();
         }
         for f in &from {
-            if let Val::Node(fl) = f {
+            if let Some(fl) = f.loc() {
                 for r in &rows {
-                    cx.link(k as u16, *fl, *tl, r[..].into());
+                    cx.link(k as u16, fl, tl, r[..].into());
                 }
             }
         }
@@ -58,7 +58,7 @@ fn parse(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let at = live(&cx.arg(c, 0, env));
     let grammar = cx.sym(c, 1, env);
     for v in at {
-        if let Val::Node(l) = v {
+        if let Some(l) = v.loc() {
             let text = cx.text(v);
             cx.mounts.push((l, text, grammar.clone()));
         }

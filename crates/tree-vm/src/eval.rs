@@ -338,13 +338,13 @@ impl Cx<'_> {
         let mark = env.len();
         for c in cases {
             env.truncate(mark);
-            if let (Some(ks), Some(Val::Node(l))) = (&c.kinds, at) {
+            if let (Some(ks), Some(l)) = (&c.kinds, at.and_then(Val::loc)) {
                 if !ks.contains(&self.node(l).kind()) {
                     continue;
                 }
             }
-            let ok = match at {
-                Some(Val::Node(l)) => match self.up(l, c.depth) {
+            let ok = match at.and_then(Val::loc) {
+                Some(l) => match self.up(l, c.depth) {
                     Some(anchor) => term::matches(self, &c.term, anchor, &mut env),
                     None => false,
                 },
