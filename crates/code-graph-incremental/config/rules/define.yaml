@@ -133,8 +133,9 @@ define:
     '(__call $K:(__callee /./))': '$K'
   'meaning($ROOT, $site)': 'member_for($ROOT, $site) | stored_value'
   'stored_value($ROOT)':
-    _: 'if(instances($ROOT), $ROOT or none) or $ROOT'
+    _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'field_value($ROOT) or $ROOT or none'
+    (_): '$ROOT'
   'field_value($ROOT)':
     '(__def $B:(__binding))': 'if(stored_typed($ROOT, $B), producer($B) or none)'
   'stored_typed($ROOT, $binding)':
@@ -211,11 +212,12 @@ define:
     (__call): 'call_role($ROOT) or none'
     _: '"value"'
   'member_for($ROOT, $site)':
-    _: 'if(instances($ROOT), $ROOT or none) or $ROOT'
+    _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'if(keeps($ROOT, cursor_role($site)), $ROOT or none)'
     '(__def #constructor)': 'class(parent($ROOT)) or none'
     '(__def $N:(__defname))': 'class_member($ROOT, $N, cursor_role($site), $site) or $ROOT or none'
     (__binding /./): 'if(cursor_role($site) | text(match, "^value$"), $ROOT or none) or class_member($ROOT, text($ROOT), cursor_role($site), $site) or $ROOT or none'
+    (_): '$ROOT'
   'keeps($ROOT, $role)':
     _: 'if(both_callable($ROOT, $role), none) or fills($ROOT, $role)'
   'both_callable($ROOT, $role)':
@@ -338,9 +340,10 @@ define:
     _: 'if(sited(cursor_role($ROOT), $cands), $cands | member_for($ROOT) or none) or free_members(cursor_role($ROOT), $cands)'
   'free_members($role, $cands)': '$cands | free_member($role)'
   'free_member($ROOT, $role)':
-    _: 'if(instances($ROOT), $ROOT or none) or $ROOT'
+    _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'if(keeps($ROOT, $role), $ROOT or none)'
     '(__def #constructor)': 'class(parent($ROOT)) or none'
+    (_): '$ROOT'
   'member($ROOT, $name, $role)':
     '(__def (__type_alias) $T:(__ssa_typed))': 'unaliased($ROOT) | member($name, $role) or none'
     (__def (__enum_variant)): 'lookup($name, $role, $ROOT) or lookup($name, $role, class(parent($ROOT))) or none'
