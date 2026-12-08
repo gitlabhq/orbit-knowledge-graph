@@ -12,19 +12,22 @@ anyhow = { workspace = true }
 async-nats = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
+opentelemetry = { workspace = true }
 orbit-log-fields = { workspace = true }
+orbit-observability = { workspace = true }
 parking_lot = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tracing = { workspace = true }
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 bolero = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }

@@ -451,6 +451,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: pins that equal values share one placeholder and that numbering follows first use; param_count shows the total but no YAML assertion exposes placeholder numbering order
     fn param_interning() {
         let mut ctx = Context::new();
         let array = Value::Array(vec![Value::from("1/2/"), Value::from("1/3/")]);

@@ -43,6 +43,7 @@ DIRECTIVES = [
         r"#\s*yaml-language-server: \$schema=\S+",
         r"(//|/\*)\s*eslint-(disable|enable)(-next-line|-line)?( [\w@/-]+(, ?[\w@/-]+)*)?\s*(\*/)?",
         r"(//|/\*)\s*prettier-ignore\s*(\*/)?",
+        r"//\s*unit-test:.*",
         r"//\s*@ts-(expect-error|ignore|nocheck|check)",
         r"///\s*<reference (types|path|lib)=\"[^\"]+\"\s*/>",
         r"/\*\s*istanbul ignore (next|if|else|file)\s*\*/",

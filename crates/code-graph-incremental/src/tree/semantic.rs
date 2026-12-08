@@ -1,5 +1,7 @@
 use std::ops::ControlFlow;
 
+use itertools::Itertools;
+
 use super::{Cursor, Edge, EdgeKind, Node, Storage};
 use crate::canonical::Canonical as C;
 use crate::resolver::CLASS_LIKE;
@@ -160,6 +162,17 @@ impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
                 .and_then(|call| call.child(C::Callee))
                 .or_else(|| rhs.value_child(C::Member))
         })
+    }
+    pub fn stored_param(self) -> Option<Self> {
+        let name = self.bare_rhs()?.sym_opt()?;
+        let def = self.ancestors().find(|up| up.is(C::Def))?;
+        let param = def
+            .descendants()
+            .filter(|n| n.is(C::Binding) && !n.has(C::Ivar) && n.sym() == name)
+            .exactly_one()
+            .ok()?;
+        let of_def = param.parent().is_some_and(|up| up.index() == def.index());
+        (of_def && param.has(C::SsaTyped)).then_some(param)
     }
     pub fn rhs_call(self) -> Option<Self> {
         let tail = self.tail_expr();

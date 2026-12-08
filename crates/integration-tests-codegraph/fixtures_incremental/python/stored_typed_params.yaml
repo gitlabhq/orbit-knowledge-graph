@@ -1,0 +1,112 @@
+name: "Python: an attribute assigned from a typed parameter takes the parameter's type"
+
+fixtures:
+  - path: app/models.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
+
+      class Other:
+          def get(self):
+              pass
+
+
+      def make():
+          return None
+
+  - path: app/probe.py
+    content: |
+      from app.models import Client, Other
+
+
+      class Holder:
+          def __init__(self, c: Client, u, r: Client, w: Other, p: Client, e: Client = None, v=None):
+              self.c = c
+              self.renamed = e
+              self.u = u
+              self.late = v
+              r = Other()
+              self.r = r
+              self.w = w
+              self.p = p.inner
+
+          def inject(self, late: Client):
+              self.late = late
+
+          def nested(self, n: Client):
+              def inner(n):
+                  self.n = n
+
+          def outer(self):
+              def inner(z: Client):
+                  pass
+              self.z = z
+
+          def add(self, total: Client):
+              self.total = total
+              self.total += 1
+
+          def rewrite(self):
+              self.w = Client()
+
+          def stored(self):
+              self.c.get()
+
+          def defaulted(self):
+              self.renamed.get()
+
+          def injected(self):
+              self.late.get()
+
+          def added(self):
+              self.total.get()
+
+          def rewritten(self):
+              self.w.get()
+
+          def untyped(self):
+              self.u.get()
+
+          def rebound(self):
+              self.r.get()
+
+          def shadowed(self):
+              self.n.get()
+
+          def inner_param(self):
+              self.z.get()
+
+          def member(self):
+              self.p.get()
+
+tests:
+  - name: "an attribute assigned from a typed parameter is typed from it"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["stored", "defaulted", "injected", "added"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: added, owner: Client } }
+      - { row: { caller: stored, owner: Client } }
+      - { row: { caller: defaulted, owner: Client } }
+      - { row: { caller: injected, owner: Client } }
+
+  - name: "an attribute also assigned from a constructor keeps the constructed type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["rewritten"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: rewritten, owner: Client } }
+
+  - name: "Control: an untyped, rebound or shadowed parameter or a member of one is not linked"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["untyped", "rebound", "shadowed", "inner_param", "member"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { empty: true }
