@@ -375,10 +375,7 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         Val::Stop => return,
     };
     if let Some(k) = rk {
-        let s = cx.symbol(Val::Node(Loc {
-            tree: b.ti,
-            node: id,
-        }));
+        let s = cx.symbol(Val::Node(Loc::new(b.ti as usize, id)));
         let spec = &mut tree(cx, b).nodes[id as usize].spec;
         spec.kind = k;
         spec.sym = s;

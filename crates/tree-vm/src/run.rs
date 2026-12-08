@@ -200,15 +200,7 @@ pub fn walk(
                     .order(c.store.files[f].tree.root, false);
                 order.into_iter().any(|n| {
                     terms.iter().any(|t| {
-                        crate::term::matches(
-                            &mut c,
-                            t,
-                            Loc {
-                                tree: f as u32,
-                                node: n,
-                            },
-                            &mut Default::default(),
-                        )
+                        crate::term::matches(&mut c, t, Loc::new(f, n), &mut Default::default())
                     })
                 })
             });
@@ -301,7 +293,7 @@ pub fn walk(
                     let reason = plan.failures.get(label).cloned().unwrap_or_default();
                     if let Some(t) = fail(&file.tree.name, &file.tree.grammar, &reason) {
                         file.set = plan.sets.get("failures").copied().unwrap_or(0);
-                        file.tree = t;
+                        (file.tree, file.owners) = (t, FxHashMap::default());
                     }
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }

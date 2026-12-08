@@ -29,6 +29,7 @@ pub struct File {
     pub edges: Vec<Vec<Adjacency>>,
     pub set: u32,
     pub scope: u32,
+    pub owners: FxHashMap<u32, u32>,
 }
 
 pub type Reads = FxHashMap<Block, u64>;
@@ -79,6 +80,7 @@ impl Store {
             edges: vec![vec![Adjacency::default(); 1 + self.attrs]; self.kinds],
             set,
             scope,
+            owners: FxHashMap::default(),
         });
         self.files.len() as u32 - 1
     }
@@ -144,6 +146,7 @@ impl Store {
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];
         file.version += 1;
+        file.owners.clear();
         self.epoch += 1;
         *self.sets.entry(file.set).or_default() += 1;
         &mut file.tree

@@ -253,12 +253,7 @@ impl Cx<'_> {
             &mut out,
         );
         out.into_iter()
-            .map(|n| {
-                Val::Node(Loc {
-                    tree: at.tree,
-                    node: n,
-                })
-            })
+            .map(|n| Val::Node(Loc::new(at.tree as usize, n)))
             .collect()
     }
     pub fn anchored(
@@ -418,17 +413,21 @@ impl Cx<'_> {
     }
     pub fn owner(&mut self, at: Loc) -> Loc {
         self.read(Block::Tree(at.tree));
-        let tree = &self.store.files[at.tree as usize].tree;
-        let mut cur = at.node;
-        loop {
-            let n = &tree.nodes[cur as usize];
-            if self.program.scope_kinds.contains(&n.spec.kind) || n.parent == NONE {
-                return Loc {
-                    tree: at.tree,
-                    node: cur,
-                };
+        let file = &mut self.store.files[at.tree as usize];
+        let (nodes, owners) = (&file.tree.nodes, &mut file.owners);
+        let (mut cur, scopes) = (at.node, &self.program.scope_kinds);
+        let node = loop {
+            let n = &nodes[cur as usize];
+            match owners.get(&cur) {
+                Some(&o) => break o,
+                None if scopes.contains(&n.spec.kind) || n.parent == NONE => break cur,
+                None => cur = n.parent,
             }
-            cur = n.parent;
+        };
+        cur = at.node;
+        while cur != node && owners.insert(cur, node).is_none() {
+            cur = nodes[cur as usize].parent;
         }
+        Loc { node, ..at }
     }
 }
