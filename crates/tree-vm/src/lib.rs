@@ -66,7 +66,6 @@ pub trait Frontend: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct Route {
     pub name: String,
-    pub reads: Vec<String>,
     pub embeds: Vec<String>,
     pub sees: Vec<String>,
 }

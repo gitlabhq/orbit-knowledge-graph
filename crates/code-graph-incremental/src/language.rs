@@ -155,7 +155,6 @@ pub fn routing(enabled: &[&str]) -> tree_vm::Routing {
     let routes = Language::all()
         .map(|l| Route {
             name: l.name().into(),
-            reads: vec![project(l)],
             embeds: l.0.files.embeds.clone(),
             sees: members(l.group()).into_iter().map(Into::into).collect(),
         })
