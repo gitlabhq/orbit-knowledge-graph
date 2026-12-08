@@ -21,6 +21,7 @@ pub struct Call {
     pub f: u32,
     pub args: Vec<Expr>,
     pub named: Vec<(u32, Expr)>,
+    pub free: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]

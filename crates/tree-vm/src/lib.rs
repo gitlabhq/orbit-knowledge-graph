@@ -310,6 +310,7 @@ impl Engine {
         let mut failures = Vec::new();
         let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
         let (files, failed) = (set("per_input"), set("failures"));
+        let label = |r: &str| (self.plan.failures.get(r).cloned()).unwrap_or_else(|| r.into());
         let mut held: Vec<(String, Fingerprint, Option<String>, Option<String>)> = Vec::new();
         for i in inputs {
             let kept = session
@@ -322,16 +323,7 @@ impl Engine {
                 (Content::Unread, Some(k)) => (k.2.clone(), None),
                 (Content::Unread, None) => match source(i.name) {
                     Some(b) => (Some(String::from_utf8_lossy(&b).into_owned()), None),
-                    None => (
-                        None,
-                        Some(
-                            self.plan
-                                .failures
-                                .get("unread")
-                                .cloned()
-                                .unwrap_or_default(),
-                        ),
-                    ),
+                    None => (None, Some(label("unread"))),
                 },
             };
             if (self.routing.route)(i.name).is_none()
@@ -401,12 +393,7 @@ impl Engine {
                             routed.push((idx, route));
                         }
                         Err(stop) => {
-                            let label = self
-                                .plan
-                                .failures
-                                .get(&stop.reason)
-                                .cloned()
-                                .unwrap_or_else(|| stop.reason.clone());
+                            let label = label(&stop.reason);
                             self.kill(&Stop {
                                 label: label.clone(),
                                 ..stop

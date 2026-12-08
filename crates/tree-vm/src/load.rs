@@ -53,6 +53,9 @@ impl Y {
             .map(|y| y.str().to_owned())
             .collect()
     }
+    fn syms(&self) -> Vec<u32> {
+        self.list().into_iter().map(|y| intern(y.str())).collect()
+    }
 }
 
 pub fn yaml(name: &str, text: &str) -> Result<Y, Error> {
@@ -244,17 +247,23 @@ fn elem(p: Pair<'_, Rule>) -> Elem {
     }
 }
 
-fn call_expr(path: &str, args: Vec<Expr>, named: Vec<(u32, Expr)>) -> Expr {
+fn call_expr(path: &str, args: Vec<Expr>, named: Vec<(u32, Expr)>, free: Vec<u32>) -> Expr {
     Expr::Call(Arc::new(Call {
         f: intern(path),
         args,
         named,
+        free,
     }))
 }
 
 fn sigil(s: &str) -> Expr {
     match s.split_at(1) {
-        ("%", name) => call_expr("data", vec![Expr::Lit(Val::sym(name).one())], Vec::new()),
+        ("%", name) => call_expr(
+            "data",
+            vec![Expr::Lit(Val::sym(name).one())],
+            vec![],
+            vec![],
+        ),
         (_, name) => Expr::Var(intern(name)),
     }
 }
@@ -270,11 +279,7 @@ fn atom(p: Pair<'_, Rule>) -> Expr {
         Rule::term => Expr::Term(Arc::new(term(p))),
         Rule::hole | Rule::extend => Expr::Term(Arc::new(elem(p))),
         Rule::var => Expr::Var(intern(&p.as_str()[1..])),
-        Rule::data => call_expr(
-            "data",
-            vec![Expr::Lit(Val::sym(&p.as_str()[1..]).one())],
-            Vec::new(),
-        ),
+        Rule::data => sigil(p.as_str()),
         Rule::string => Expr::Lit(Val::sym(unquote(p.as_str())).one()),
         Rule::number => Expr::Lit(Val::Int(p.as_str().parse().unwrap_or(0)).one()),
         Rule::literal => match p.as_str() {
@@ -290,6 +295,12 @@ fn call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
     let path = it.next().expect("path").as_str().to_owned();
     let mut args: Vec<Expr> = first.into_iter().collect();
     let mut named = Vec::new();
+    let mut free = Vec::new();
+    let mut read = |p: &Pair<'_, Rule>| {
+        let all = std::iter::once(p.clone()).chain(p.clone().into_inner().flatten());
+        let vars = all.filter(|v| v.as_rule() == Rule::var);
+        free.extend(vars.map(|v| intern(&v.as_str()[1..])));
+    };
     if let Some(a) = it.next() {
         for x in a.into_inner() {
             match x.as_rule() {
@@ -297,17 +308,23 @@ fn call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
                     let mut n = x.into_inner();
                     let k = intern(n.next().expect("name").as_str());
                     let v = n.next().expect("value");
+                    if k != intern("key") {
+                        read(&v);
+                    }
                     let v = match bare(&v) {
                         Some(s) => Expr::Lit(Val::sym(&s).one()),
                         None => expr(v),
                     };
                     named.push((k, v));
                 }
-                _ => args.push(expr(x)),
+                _ => {
+                    read(&x);
+                    args.push(expr(x))
+                }
             }
         }
     }
-    call_expr(&path, args, named)
+    call_expr(&path, args, named, free)
 }
 
 fn bare(p: &Pair<'_, Rule>) -> Option<String> {
@@ -422,30 +439,15 @@ pub fn plan(
     let p = yaml("pipeline.yaml", pipeline)?;
     let edges = p.get("edges").map(Y::strs).unwrap_or_default();
     let attrs = p.get("edge_attributes").map(Y::strs).unwrap_or_default();
-    let scope_kinds = p
-        .get("scopes")
-        .map(Y::strs)
-        .unwrap_or_default()
-        .iter()
-        .map(|s| intern(s))
-        .collect();
+    let scope_kinds = p.get("scopes").map(Y::syms).unwrap_or_default();
     let phases: Vec<Phase> = p
         .get("phases")
         .map(Y::list)
         .unwrap_or_default()
         .into_iter()
         .map(|ph| Phase {
-            name: ph
-                .get("name")
-                .map(|n| n.str().to_owned())
-                .unwrap_or_default(),
-            walks: ph
-                .get("walks")
-                .map(Y::strs)
-                .unwrap_or_default()
-                .iter()
-                .map(|s| intern(s))
-                .collect(),
+            name: ph.get("name").map_or("", Y::str).to_owned(),
+            walks: ph.get("walks").map(Y::syms).unwrap_or_default(),
             children_first: ph.get("order").is_some_and(|o| o.str() == "children_first"),
             budget: ph.get("budget").and_then(|b| {
                 let label = b.get("label").or(ph.get("name"))?.str().to_owned();
@@ -484,10 +486,7 @@ pub fn plan(
             None => None,
         };
         mods.push(Module {
-            name: head
-                .get("name")
-                .map(|n| n.str().to_owned())
-                .unwrap_or_default(),
+            name: head.get("name").map_or("", Y::str).to_owned(),
             applies,
             when,
             imports: head.get("imports").map(Y::strs).unwrap_or_default(),

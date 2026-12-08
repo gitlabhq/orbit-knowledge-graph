@@ -141,6 +141,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                         .chain(args.iter().cloned())
                         .collect(),
                     named: Vec::new(),
+                    free: Vec::new(),
                 };
                 out.extend(cx.eval(&Expr::Call(call.into()), env));
             }
@@ -325,7 +326,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     let mut out = Vals::new();
     for v in live(from) {
         let mut args = vec![v, Val::Int(cx.scope as i64)];
-        for (name, vals) in env.iter().filter(|x| x.0 != root) {
+        for (name, vals) in env.iter().filter(|x| x.0 != root && c.free.contains(&x.0)) {
             args.push(Val::Sym(*name));
             args.extend(vals.iter().copied());
             args.push(Val::Stop);
@@ -392,7 +393,9 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
     let mut all = Vec::new();
     let mut by_key: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
     for l in within(cx, r, stop.as_ref(), env, depth == 1) {
-        let mut e: Env = env.iter().filter(|x| x.0 != root).cloned().collect();
+        let mut e: Env = (env.iter().filter(|x| x.0 != root && c.free.contains(&x.0)))
+            .cloned()
+            .collect();
         if d > 0 {
             e.push((root, Val::Node(l).one()));
         }
