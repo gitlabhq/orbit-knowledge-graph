@@ -193,7 +193,6 @@ fn text(p: Pair<'_, Rule>) -> Text {
         }
         Rule::data | Rule::var => Text::Hole(sigil(p.as_str())),
         Rule::splice => text(p.into_inner().next().expect("splice")),
-        Rule::literal | Rule::number => Text::Lit(intern(p.as_str())),
         Rule::hole => Text::Hole(expr(p.into_inner().next().expect("expr"))),
         _ => Text::Lit(intern(p.as_str())),
     }
@@ -258,10 +257,8 @@ fn atom(p: Pair<'_, Rule>) -> Expr {
             Expr::Lambda(v, Arc::new(expr(it.next().expect("body"))))
         }
         Rule::call => call(p, None),
-        Rule::term => Expr::Term(Arc::new(term(p))),
-        Rule::hole | Rule::extend => Expr::Term(Arc::new(elem(p))),
-        Rule::var => Expr::Var(intern(&p.as_str()[1..])),
-        Rule::data => sigil(p.as_str()),
+        Rule::term | Rule::hole | Rule::extend => Expr::Term(Arc::new(elem(p))),
+        Rule::var | Rule::data => sigil(p.as_str()),
         Rule::string => Expr::Lit(Val::sym(unquote(p.as_str())).one()),
         Rule::number => Expr::Lit(Val::Int(p.as_str().parse().unwrap_or(0)).one()),
         Rule::literal if p.as_str() == "none" => Expr::Lit(Val::Stop.one()),
