@@ -1284,6 +1284,7 @@ deploy-staging:
   variables:
     GIT_DEPTH: "0"
     HELM_VERSION: "3.20.0"
+    HELM_SHA256: "dbb4c8fc8e19d159d1a63dda8db655f9ffa4aac1b9a6b188b34a40957119b286"
   rules:
     - !reference [.skip-on-solo-schedule, rules]
     - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
@@ -1292,7 +1293,9 @@ deploy-staging:
   before_script:
     - test -n "${AUTOMATION_BOT_TOKEN}" || (echo "Missing AUTOMATION_BOT_TOKEN from Vault" && exit 1)
     - apk add --no-cache bash curl git yq
-    - curl -sSfL "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" | tar xz -C /tmp
+    - curl -sSfL -o /tmp/helm.tgz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+    - echo "${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c -
+    - tar xzf /tmp/helm.tgz -C /tmp
     - mv /tmp/linux-amd64/helm /usr/local/bin/helm
   script:
     - bash scripts/ci/deploy-staging.sh
