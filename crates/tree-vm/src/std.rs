@@ -16,15 +16,17 @@ impl Module for Std {
         vec![
             ("if", if_),
             ("union", union),
-            ("intersect", intersect),
-            ("difference", difference),
+            ("intersect", |cx, c, env| filter(cx, c, env, true)),
+            ("difference", |cx, c, env| filter(cx, c, env, false)),
             ("map", map),
             ("find", find),
             ("group", group),
-            ("count", count),
+            ("count", |cx, c, env| {
+                Val::Int(live(&cx.arg(c, 0, env)).len() as i64).one()
+            }),
             ("only", only),
-            ("min_by", min_by),
-            ("max_by", max_by),
+            ("min_by", |cx, c, env| pick(cx, c, env, false)),
+            ("max_by", |cx, c, env| pick(cx, c, env, true)),
             ("reach", reach),
             ("text", text),
             ("attr", attr),
@@ -85,14 +87,6 @@ fn filter(cx: &mut Cx<'_>, c: &Call, env: &Env, keep: bool) -> Vals {
         };
     }
     a
-}
-
-fn intersect(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    filter(cx, c, env, true)
-}
-
-fn difference(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    filter(cx, c, env, false)
 }
 
 fn map(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
@@ -157,10 +151,6 @@ fn only(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     if v.len() == 1 { v } else { Vals::new() }
 }
 
-fn count(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    Val::Int(live(&cx.arg(c, 0, env)).len() as i64).one()
-}
-
 fn pick(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
     let mut best: Option<(Option<Val>, Val)> = None;
     for v in live(&cx.arg(c, 0, env)) {
@@ -181,14 +171,6 @@ fn pick(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
         }
     }
     best.map(|b| b.1.one()).unwrap_or_default()
-}
-
-fn min_by(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    pick(cx, c, env, false)
-}
-
-fn max_by(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    pick(cx, c, env, true)
 }
 
 fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {

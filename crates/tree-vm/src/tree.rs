@@ -72,9 +72,6 @@ impl Tree {
             Some(self.nodes[k as usize].next).filter(|&k| k != NONE)
         })
     }
-    pub fn is_leaf(&self, n: u32) -> bool {
-        self.nodes[n as usize].first == NONE
-    }
     pub fn set_tag(&mut self, n: u32, k: u32, v: Val) {
         if v == TRUE && self.bit(k) != 0 {
             self.nodes[n as usize].spec.flags |= self.bit(k);

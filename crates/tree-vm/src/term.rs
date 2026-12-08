@@ -432,7 +432,9 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                 if it.quant == Quant::Opt
                     && let Elem::Node(_, inner) = elem
                     && !kids.is_empty()
-                    && kids.iter().all(|k| tree(cx, b).is_leaf(*k))
+                    && kids
+                        .iter()
+                        .all(|k| tree(cx, b).nodes[*k as usize].first == NONE)
                     && inner
                         .iter()
                         .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
