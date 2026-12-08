@@ -211,7 +211,7 @@ pub fn walk(
         let mut seen: Vec<Option<Reads>> = vec![None; n];
         let mut chunks = vec![Vec::new(); n];
         let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
-        let started = observer.map(|_| (Instant::now(), store.derived.len()));
+        let started = observer.map(|_| Instant::now());
         let (mut items, mut reruns, mut edges) = (0, 0, 0);
         loop {
             let stale: Vec<usize> = (0..n)
@@ -302,11 +302,12 @@ pub fn walk(
             }
         }
         out.extend(chunks.concat());
-        if let (Some(o), Some((t, rows))) = (observer, started) {
-            let counts = [items, reruns, store.derived.len() - rows, edges];
+        if let (Some(o), Some(t)) = (observer, started) {
+            let counts = [items, reruns, store.derived.len(), edges];
             let (phase, ns) = (&phase.name, t.elapsed().as_nanos() as u64);
             o.on(Event::Phase { phase, ns, counts });
         }
+        (store.rows, store.derived) = Default::default();
     }
     Ok(cuts)
 }
@@ -380,7 +381,7 @@ fn run_pass(
         cx.reads
             .pop()
             .into_iter()
-            .flatten()
+            .flat_map(|d| d.reads)
             .filter(|r| matches!(r.0, Block::Edge(..))),
     );
     changed

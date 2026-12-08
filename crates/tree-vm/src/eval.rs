@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
 use crate::run::{Event, Outcome};
-use crate::store::{Block, Edge, Key, Reads, Row, Store};
+use crate::store::{Block, Deps, Edge, Key, Store};
 use crate::term::{self, Build, Call, Elem, Env, Expr};
 use crate::tree::{NONE, Node};
 
@@ -64,7 +64,7 @@ pub struct Cx<'a> {
     pub store: &'a mut Store,
     pub anchor: Loc,
     pub scope: usize,
-    pub reads: Vec<Reads>,
+    pub reads: Vec<Deps>,
     pub busy: FxHashMap<Key, (usize, Vals, bool)>,
     pub cyclic: usize,
     pub out: &'a mut Vec<u8>,
@@ -80,15 +80,23 @@ impl Cx<'_> {
     pub fn read(&mut self, b: Block) {
         let v = self.store.version(b);
         if let Some(top) = self.reads.last_mut() {
-            top.entry(b).or_insert(v);
+            top.reads.entry(b).or_insert(v);
         }
     }
-    pub fn merge(&mut self, reads: &Reads) {
+    pub fn depend(&mut self, id: u32) {
+        match self.reads.as_mut_slice() {
+            [base] => self.store.collect(id, base),
+            [.., top] => _ = top.rows.insert(id),
+            [] => {}
+        }
+    }
+    pub fn merge(&mut self, deps: Deps) {
         if let Some(top) = self.reads.last_mut() {
-            for (b, v) in reads {
-                top.entry(*b).or_insert(*v);
+            for (b, v) in deps.reads {
+                top.reads.entry(b).or_insert(v);
             }
         }
+        deps.rows.into_iter().for_each(|id| self.depend(id));
     }
     pub fn timer(&mut self) -> Option<(Instant, u64)> {
         self.observer?;
@@ -272,13 +280,15 @@ impl Cx<'_> {
         let size = key.len();
         let key = Key::Call(f, key);
         let timer = self.timer();
-        if let Some(row) = self.store.row(&key).cloned() {
-            self.merge(&row.reads);
-            self.wrote.extend(row.wrote);
-            self.out.extend(row.out);
+        if let Some(id) = self.store.row(&key) {
+            self.depend(id);
+            let row = self.store.rows[id as usize].as_ref().expect("valid row");
+            self.wrote.extend(row.wrote.iter().cloned());
+            self.out.extend_from_slice(&row.out);
             let sizes = [size, row.reads.len(), row.vals.len()];
+            let vals = row.vals.clone();
             self.observe(timer, &d.name, sizes, Outcome::Hit);
-            return row.vals;
+            return vals;
         }
         if let Some(b) = self.busy.get_mut(&key) {
             b.2 = true;
@@ -292,44 +302,34 @@ impl Cx<'_> {
         let depth = self.busy.len();
         self.busy.insert(key.clone(), (depth, Vals::new(), false));
         let env: Env = d.params.iter().copied().zip(args).collect();
-        let (vals, reads) = stacker::maybe_grow(1 << 16, 1 << 22, || {
+        let (vals, deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
-                self.reads.push(Reads::default());
+                self.reads.push(Deps::default());
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
                     Body::Cases(cases) => self.cases(cases, &env),
                 };
-                let reads = self.reads.pop().unwrap_or_default();
+                let deps = self.reads.pop().unwrap_or_default();
                 let b = self.busy.get_mut(&key).expect("open call");
                 if !b.2 || b.1 == vals || self.cut {
-                    break (vals, reads);
+                    break (vals, deps);
                 }
                 b.1 = vals;
                 b.2 = false;
             }
         });
         self.busy.remove(&key);
+        let sizes = [size, deps.reads.len(), vals.len()];
         if self.cyclic >= depth && !self.cut {
             self.cyclic = usize::MAX;
-            self.store.derived.insert(
-                key,
-                Row {
-                    vals: vals.clone(),
-                    reads: reads.clone(),
-                    wrote: self.wrote[wrote..].to_vec(),
-                    out: self.out[out..].to_vec(),
-                    map: FxHashMap::default(),
-                },
-            );
+            let (id, row) = self.store.insert(key, vals.clone(), deps);
+            (row.wrote, row.out) = (self.wrote[wrote..].into(), self.out[out..].into());
+            self.depend(id);
+        } else {
+            self.merge(deps);
         }
         self.cyclic = self.cyclic.min(saved);
-        self.merge(&reads);
-        self.observe(
-            timer,
-            &d.name,
-            [size, reads.len(), vals.len()],
-            Outcome::Miss,
-        );
+        self.observe(timer, &d.name, sizes, Outcome::Miss);
         vals
     }
     pub fn cases(&mut self, cases: &[Case], env: &Env) -> Vals {
@@ -369,39 +369,18 @@ impl Cx<'_> {
         }
     }
     pub fn owner(&mut self, at: Loc) -> Loc {
-        let block = Block::Tree(at.tree);
-        self.read(block);
-        let key = Key::Owner(at.tree);
-        if self.store.row(&key).is_none() {
-            let reads = Reads::from_iter([(block, self.store.version(block))]);
-            let row = Row {
-                reads,
-                ..Row::default()
-            };
-            self.store.derived.insert(key.clone(), row);
-        }
-        let Store { files, derived, .. } = &mut *self.store;
-        let tree = &files[at.tree as usize].tree;
-        let known = &mut derived.get_mut(&key).expect("owner row").map;
-        let mut path = Vec::new();
+        self.read(Block::Tree(at.tree));
+        let tree = &self.store.files[at.tree as usize].tree;
         let mut cur = at.node;
-        let found = loop {
-            if let Some(o) = known.get(&cur) {
-                break o[0];
-            }
-            path.push(cur);
+        loop {
             let n = &tree.nodes[cur as usize];
             if self.program.scope_kinds.contains(&n.spec.kind) || n.parent == NONE {
-                break Loc {
+                return Loc {
                     tree: at.tree,
                     node: cur,
                 };
             }
             cur = n.parent;
-        };
-        for n in path {
-            known.insert(n, vec![found]);
         }
-        found
     }
 }
