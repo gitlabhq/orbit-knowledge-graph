@@ -14,40 +14,13 @@ use crate::term::{Call, Elem, Expr, Head, Item, Quant, Text, root_path};
 #[grammar = "rules.pest"]
 struct Rules;
 
-#[derive(Debug, Clone)]
-pub enum Y {
-    Str(String),
-    List(Vec<Y>),
-    Map(Vec<(String, Y)>),
-}
+pub type Y = serde_json::Value;
 
-impl Y {
-    pub fn get(&self, k: &str) -> Option<&Y> {
-        match self {
-            Y::Map(m) => m.iter().find(|e| e.0 == k).map(|e| &e.1),
-            _ => None,
-        }
-    }
-    pub fn str(&self) -> &str {
-        match self {
-            Y::Str(s) => s,
-            _ => "",
-        }
-    }
-    pub fn list(&self) -> Vec<&Y> {
-        match self {
-            Y::List(l) => l.iter().collect(),
-            Y::Str(_) => vec![self],
-            _ => Vec::new(),
-        }
-    }
-    pub fn map(&self) -> &[(String, Y)] {
-        match self {
-            Y::Map(m) => m,
-            _ => &[],
-        }
-    }
-    pub fn strs(&self) -> Vec<String> {
+trait Yaml {
+    fn str(&self) -> &str;
+    fn list(&self) -> Vec<&Y>;
+    fn map(&self) -> impl Iterator<Item = (&String, &Y)>;
+    fn strs(&self) -> Vec<String> {
         self.list()
             .into_iter()
             .map(|y| y.str().to_owned())
@@ -58,20 +31,36 @@ impl Y {
     }
 }
 
-pub fn yaml(name: &str, text: &str) -> Result<Y, Error> {
-    let v = serde_saphyr::from_str(text).map_err(|e| Error::new("yaml", format!("{name}: {e}")))?;
-    Ok(from_json(v))
+impl Yaml for Y {
+    fn str(&self) -> &str {
+        self.as_str().unwrap_or("")
+    }
+    fn list(&self) -> Vec<&Y> {
+        match self {
+            Y::Array(l) => l.iter().collect(),
+            Y::String(_) => vec![self],
+            _ => Vec::new(),
+        }
+    }
+    fn map(&self) -> impl Iterator<Item = (&String, &Y)> {
+        self.as_object().into_iter().flatten()
+    }
 }
 
-fn from_json(v: serde_json::Value) -> Y {
+pub fn yaml(name: &str, text: &str) -> Result<Y, Error> {
+    let mut v =
+        serde_saphyr::from_str(text).map_err(|e| Error::new("yaml", format!("{name}: {e}")))?;
+    scalars(&mut v);
+    Ok(v)
+}
+
+fn scalars(v: &mut Y) {
     match v {
-        serde_json::Value::Array(l) => Y::List(l.into_iter().map(from_json).collect()),
-        serde_json::Value::Object(m) => {
-            Y::Map(m.into_iter().map(|(k, v)| (k, from_json(v))).collect())
-        }
-        serde_json::Value::String(s) => Y::Str(s),
-        serde_json::Value::Null => Y::Str("none".into()),
-        other => Y::Str(other.to_string()),
+        Y::Array(l) => l.iter_mut().for_each(scalars),
+        Y::Object(m) => m.values_mut().for_each(scalars),
+        Y::String(_) => {}
+        Y::Null => *v = "none".into(),
+        other => *other = other.to_string().into(),
     }
 }
 
@@ -371,9 +360,9 @@ fn pipe(p: Pair<'_, Rule>) -> Expr {
 pub fn define(name: &str, params: Vec<u32>, body: &Y, tags: &mut Tags) -> Result<Define, Error> {
     let root = intern("ROOT");
     let body = match body {
-        Y::Str(s) => Body::Expr(value(s, tags)?),
-        Y::Map(m) => Body::Cases(cases(m, root, tags)?),
-        Y::List(_) => Body::Cases(Vec::new()),
+        Y::Object(m) => Body::Cases(cases(m, root, tags)?),
+        Y::Array(_) => Body::Cases(Vec::new()),
+        _ => Body::Expr(value(body.str(), tags)?),
     };
     Ok(Define {
         name: name.to_owned(),
@@ -382,7 +371,11 @@ pub fn define(name: &str, params: Vec<u32>, body: &Y, tags: &mut Tags) -> Result
     })
 }
 
-pub fn cases(m: &[(String, Y)], root: u32, tags: &mut Tags) -> Result<Vec<Case>, Error> {
+pub fn cases(
+    m: &serde_json::Map<String, Y>,
+    root: u32,
+    tags: &mut Tags,
+) -> Result<Vec<Case>, Error> {
     m.iter()
         .map(|(k, v)| {
             let term = pattern(k, tags)?;
@@ -470,7 +463,7 @@ pub fn plan(
     if let Some(f) = p.get("failures") {
         for (k, v) in f.map() {
             match v {
-                Y::Map(m) => {
+                Y::Object(m) => {
                     failures.extend(m.iter().map(|(a, b)| (a.clone(), b.str().to_owned())))
                 }
                 _ => {
@@ -483,7 +476,10 @@ pub fn plan(
     let mut tags = Tags::default();
     for (path, text) in modules {
         let y = yaml(path, text)?;
-        let head = y.get("module").cloned().unwrap_or(Y::Map(Vec::new()));
+        let head = y
+            .get("module")
+            .cloned()
+            .unwrap_or(Y::Object(Default::default()));
         let applies = head.get("applies");
         let when = applies
             .and_then(|a| a.get("when"))
@@ -493,7 +489,7 @@ pub fn plan(
             .map(|s| pattern(s, &mut tags))
             .collect::<Result<_, _>>()?;
         let applies = match applies {
-            Some(Y::Str(s)) if s == "all" => Some(Vec::new()),
+            Some(Y::String(s)) if s == "all" => Some(Vec::new()),
             Some(a) => a.get("scope").map(Y::strs),
             None => None,
         };
@@ -514,10 +510,10 @@ pub fn plan(
     let mut named: Vec<Vec<(String, Named)>> = Vec::new();
     for m in &mods {
         let mut out = Vec::new();
-        for (k, body) in m.y.get("define").map(Y::map).unwrap_or_default() {
+        for (k, body) in m.y.get("define").into_iter().flat_map(Y::map) {
             let (ov, name, params) = sig(k)?;
             match body {
-                Y::List(_) => out.push((name, Named::List(body.clone()))),
+                Y::Array(_) => out.push((name, Named::List(body.clone()))),
                 _ => {
                     let d = define(&name, params, body, &mut tags)
                         .map_err(|e| Error::new("rule", format!("{}: {name}: {e}", m.name)))?;
@@ -589,7 +585,7 @@ pub fn plan(
             let mut lists: FxHashMap<String, &Y> = FxHashMap::default();
             let mut raw: FxHashMap<String, Vec<Y>> = FxHashMap::default();
             for &i in &order {
-                for (k, v) in mods[i].y.get("data").map(Y::map).unwrap_or_default() {
+                for (k, v) in mods[i].y.get("data").into_iter().flat_map(Y::map) {
                     let k = k.strip_prefix("override ").unwrap_or(k).to_owned();
                     let prev = raw.get(&k).cloned().unwrap_or_default();
                     let mut vals = Vec::new();
@@ -642,7 +638,7 @@ pub fn plan(
                         continue;
                     };
                     for pass in ps.list().iter().flat_map(|p| match p {
-                        Y::Str(n) => lists.get(n).map_or(Vec::new(), |y| y.list()),
+                        Y::String(n) => lists.get(n).map_or(Vec::new(), |y| y.list()),
                         _ => vec![*p],
                     }) {
                         let mut groups = Vec::new();
@@ -706,9 +702,8 @@ pub fn plan(
         failures,
         sets: p
             .get("tree_sets")
-            .map(Y::map)
-            .unwrap_or_default()
-            .iter()
+            .into_iter()
+            .flat_map(Y::map)
             .map(|(name, role)| (role.str().to_owned(), intern(name)))
             .collect(),
     })
@@ -759,21 +754,14 @@ fn rules(
         return Ok(());
     }
     match r {
-        Y::Map(_) if r.get("rules").is_some() => {
+        Y::Object(_) if let Some(x) = r.get("rules") => {
             let mut inner = Vec::new();
-            rules(
-                &r.get("rules").cloned().unwrap_or(Y::List(Vec::new())),
-                names,
-                compiled,
-                &mut inner,
-                depth + 1,
-                tags,
-            )?;
+            rules(x, names, compiled, &mut inner, depth + 1, tags)?;
             out.push(Arc::new(
                 inner.iter().flat_map(|g| g.iter().cloned()).collect(),
             ));
         }
-        Y::Map(m) => {
+        Y::Object(m) => {
             let key = r as *const Y as usize;
             if let Some(c) = compiled.get(&key) {
                 out.push(c.clone());
@@ -783,7 +771,7 @@ fn rules(
             compiled.insert(key, c.clone());
             out.push(c);
         }
-        Y::Str(name) => {
+        Y::String(name) => {
             if let Some(y) = names.lists.get(name) {
                 for x in y.list() {
                     rules(x, names, compiled, out, depth + 1, tags)?;
@@ -795,11 +783,12 @@ fn rules(
                 out.push(Arc::new(c.clone()));
             }
         }
-        Y::List(l) => {
+        Y::Array(l) => {
             for x in l {
                 rules(x, names, compiled, out, depth + 1, tags)?;
             }
         }
+        _ => {}
     }
     Ok(())
 }
