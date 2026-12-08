@@ -122,6 +122,7 @@ struct Step {
     sh: Option<String>,
     spawn: Option<String>,
     wait: Option<String>,
+    kill: Option<String>,
     modify: Option<Vec<FileSpec>>,
     delete: Option<Vec<Bytes>>,
     hold: Option<String>,
@@ -581,6 +582,18 @@ impl Run {
                 .remove(name)
                 .ok_or_else(|| format!("nothing spawned as {name}"))?
                 .finish()
+        } else if let Some(name) = &step.kill {
+            let mut proc = self
+                .spawned
+                .remove(name)
+                .ok_or_else(|| format!("nothing spawned as {name}"))?;
+            match proc.child.kill() {
+                Ok(()) => Outcome {
+                    code: Some(0),
+                    ..proc.finish()
+                },
+                Err(error) => Outcome::failed(error),
+            }
         } else if let Some(files) = &step.modify {
             let repo = PathBuf::from(self.var("REPO"));
             for file in files {
