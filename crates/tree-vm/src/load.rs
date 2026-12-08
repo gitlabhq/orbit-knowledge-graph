@@ -357,25 +357,7 @@ fn pipe(p: Pair<'_, Rule>) -> Expr {
     acc
 }
 
-pub fn define(name: &str, params: Vec<u32>, body: &Y, tags: &mut Tags) -> Result<Define, Error> {
-    let root = intern("ROOT");
-    let body = match body {
-        Y::Object(m) => Body::Cases(cases(m, root, tags)?),
-        Y::Array(_) => Body::Cases(Vec::new()),
-        _ => Body::Expr(value(body.str(), tags)?),
-    };
-    Ok(Define {
-        name: name.to_owned(),
-        params,
-        body,
-    })
-}
-
-pub fn cases(
-    m: &serde_json::Map<String, Y>,
-    root: u32,
-    tags: &mut Tags,
-) -> Result<Vec<Case>, Error> {
+fn cases(m: &serde_json::Map<String, Y>, root: u32, tags: &mut Tags) -> Result<Vec<Case>, Error> {
     m.iter()
         .map(|(k, v)| {
             let term = pattern(k, tags)?;
@@ -505,6 +487,7 @@ pub fn plan(
         base.names.insert(intern(name), functions.len() as u32);
         functions.push(Function::Native(*f));
     }
+    let root = intern("ROOT");
     let mut named: Vec<Vec<(String, Named)>> = Vec::new();
     for m in &mods {
         let mut out = Vec::new();
@@ -513,16 +496,18 @@ pub fn plan(
             match body {
                 Y::Array(_) => out.push((name, Named::List(body.clone()))),
                 _ => {
-                    let d = define(&name, params, body, &mut tags)
-                        .map_err(|e| Error::new("rule", format!("{}: {name}: {e}", m.name)))?;
-                    out.push((name, Named::Fn(functions.len() as u32, ov)));
-                    functions.push(Function::Define(d));
+                    let body = match body {
+                        Y::Object(c) => cases(c, root, &mut tags).map(Body::Cases),
+                        _ => value(body.str(), &mut tags).map(Body::Expr),
+                    }
+                    .map_err(|e| Error::new("rule", format!("{}: {name}: {e}", m.name)))?;
+                    out.push((name.clone(), Named::Fn(functions.len() as u32, ov)));
+                    functions.push(Function::Define(Define { name, params, body }));
                 }
             }
         }
         named.push(out);
     }
-    let root = intern("ROOT");
     let mut compiled: FxHashMap<usize, Arc<Vec<Case>>> = FxHashMap::default();
     let mut program_scopes = Vec::new();
     let mut passes = Vec::new();
@@ -765,9 +750,7 @@ fn rules(
         }
         Y::String(name) => {
             if let Some(y) = names.lists.get(name) {
-                for x in y.list() {
-                    rules(x, names, compiled, out, depth + 1, tags)?;
-                }
+                rules(y, names, compiled, out, depth + 1, tags)?;
             } else if let Some(&f) = names.sc.names.get(&intern(name))
                 && let Function::Define(d) = &names.functions[f as usize]
                 && let Body::Cases(c) = &d.body
