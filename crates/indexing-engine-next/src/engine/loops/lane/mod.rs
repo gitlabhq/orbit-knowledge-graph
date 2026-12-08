@@ -139,7 +139,7 @@ async fn serve_lane(
         for (delivery, slot) in deliveries.into_iter().zip(free) {
             let delivered = EngineEvent::of_task(&delivery.message, now, TaskStep::Delivered);
             runner.engine.observer.observe(&delivered);
-            let slot = track_lane_slot(slot, &lane, &runner.engine.observer);
+            let slot = observe_lane_slot(slot, &lane, &runner.engine.observer);
             let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
             runs.spawn(run);
         }
@@ -158,7 +158,7 @@ async fn serve_lane(
     }
 }
 
-fn track_lane_slot(
+fn observe_lane_slot(
     slot: OwnedSemaphorePermit,
     lane: &LaneId,
     observer: &Arc<dyn Observer>,

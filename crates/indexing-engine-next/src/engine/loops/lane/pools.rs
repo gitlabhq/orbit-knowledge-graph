@@ -55,7 +55,7 @@ impl Pools {
         Arc::clone(semaphore)
     }
 
-    fn track_permit(
+    fn observe_pool_permit(
         &self,
         pool: String,
         held: tokio::sync::OwnedSemaphorePermit,
@@ -121,6 +121,6 @@ impl PoolAccess for Pools {
             .await
             .duration_since(started)
             .unwrap_or_default();
-        Ok(self.track_permit(name, held, waited))
+        Ok(self.observe_pool_permit(name, held, waited))
     }
 }
