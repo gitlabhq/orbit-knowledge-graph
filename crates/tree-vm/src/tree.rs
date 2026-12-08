@@ -82,12 +82,6 @@ impl Tree {
         self.splice(id, parent, NONE);
         id
     }
-    pub fn release(&mut self, n: u32) {
-        for d in self.order(n) {
-            self.tags.remove(&d);
-            self.free.push(d);
-        }
-    }
     pub fn kids(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
         let first = Some(self.nodes[n as usize].first).filter(|&k| k != NONE);
         std::iter::successors(first, |&k| {
@@ -135,6 +129,10 @@ impl Tree {
             self.move_tags(old, *one, true);
         }
         self.splice(old, NONE, NONE);
+        for d in self.order(old) {
+            self.tags.remove(&d);
+            self.free.push(d);
+        }
     }
     pub fn splice(&mut self, n: u32, parent: u32, before: u32) {
         let N {

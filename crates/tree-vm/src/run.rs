@@ -393,9 +393,6 @@ fn run_pass(
             }
             cx.apply_staged();
             cx.store.tree_mut(f).replace(n, &new);
-            if n != start {
-                cx.store.tree_mut(f).release(n);
-            }
             next = Some(new[0]);
             changed = true;
             break;
