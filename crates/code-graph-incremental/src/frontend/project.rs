@@ -141,7 +141,7 @@ impl ProjectTree {
 fn leaf(kind: u32, sym: u32) -> NodeSpec {
     NodeSpec {
         kind,
-        named: true,
+        flags: tree_vm::NAMED_FLAG,
         sym,
         ..Default::default()
     }

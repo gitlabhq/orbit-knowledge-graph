@@ -64,7 +64,7 @@ fn node(ts: tree_sitter::Node, kind: u32, field: u32, sym: u32) -> NodeSpec {
     NodeSpec {
         kind,
         field,
-        named: ts.is_named(),
+        flags: ts.is_named() as u32,
         sym,
         start: ts.start_byte() as u32,
         end: ts.end_byte() as u32,

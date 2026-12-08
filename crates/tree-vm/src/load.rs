@@ -6,7 +6,7 @@ use regex::Regex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::{Error, Val, Vals, intern};
+use crate::base::{Error, Val, Vals, intern, resolve};
 use crate::eval::{Body, Case, Define, Function, Native, Program, Scope};
 use crate::term::{Call, Elem, Expr, Head, Item, Quant, Text, root_path};
 
@@ -79,11 +79,22 @@ fn fail(what: &str, src: &str, e: impl std::fmt::Display) -> Error {
     Error::new("rule", format!("{what} {src:?}: {e}"))
 }
 
-pub fn pattern(src: &str) -> Result<Elem, Error> {
-    let mut p = Rules::parse(Rule::pattern, src).map_err(|e| fail("pattern", src, e))?;
-    let alts: Vec<Elem> = p
-        .next()
-        .expect("pattern")
+fn parse<'s>(rule: Rule, src: &'s str, tags: &mut Tags) -> Result<Pair<'s, Rule>, Error> {
+    let mut p = Rules::parse(rule, src).map_err(|e| fail(&format!("{rule:?}"), src, e))?;
+    let p = p.next().expect("parse");
+    let all = p.clone().into_inner().flatten();
+    for t in all.filter(|t| t.as_rule() == Rule::tag) {
+        let mut it = t.into_inner();
+        let k = intern(&it.next().expect("key").as_str()[1..]);
+        *tags.entry(k).or_insert(true) &= it.next().is_none();
+    }
+    Ok(p)
+}
+
+pub type Tags = FxHashMap<u32, bool>;
+
+pub fn pattern(src: &str, tags: &mut Tags) -> Result<Elem, Error> {
+    let alts: Vec<Elem> = parse(Rule::pattern, src, tags)?
         .into_inner()
         .filter(|x| x.as_rule() == Rule::item)
         .map(|x| item(x).elem)
@@ -91,11 +102,9 @@ pub fn pattern(src: &str) -> Result<Elem, Error> {
     Ok(one_or_alt(alts))
 }
 
-pub fn value(src: &str) -> Result<Expr, Error> {
-    let mut p = Rules::parse(Rule::value, src).map_err(|e| fail("value", src, e))?;
-    Ok(expr(
-        p.next().expect("value").into_inner().next().expect("expr"),
-    ))
+pub fn value(src: &str, tags: &mut Tags) -> Result<Expr, Error> {
+    let p = parse(Rule::value, src, tags)?;
+    Ok(expr(p.into_inner().next().expect("expr")))
 }
 
 pub fn sig(src: &str) -> Result<(bool, String, Vec<u32>), Error> {
@@ -359,11 +368,11 @@ fn pipe(p: Pair<'_, Rule>) -> Expr {
     acc
 }
 
-pub fn define(name: &str, params: Vec<u32>, body: &Y) -> Result<Define, Error> {
+pub fn define(name: &str, params: Vec<u32>, body: &Y, tags: &mut Tags) -> Result<Define, Error> {
     let root = intern("ROOT");
     let body = match body {
-        Y::Str(s) => Body::Expr(value(s)?),
-        Y::Map(m) => Body::Cases(cases(m, root)?),
+        Y::Str(s) => Body::Expr(value(s, tags)?),
+        Y::Map(m) => Body::Cases(cases(m, root, tags)?),
         Y::List(_) => Body::Cases(Vec::new()),
     };
     Ok(Define {
@@ -373,16 +382,16 @@ pub fn define(name: &str, params: Vec<u32>, body: &Y) -> Result<Define, Error> {
     })
 }
 
-pub fn cases(m: &[(String, Y)], root: u32) -> Result<Vec<Case>, Error> {
+pub fn cases(m: &[(String, Y)], root: u32, tags: &mut Tags) -> Result<Vec<Case>, Error> {
     m.iter()
         .map(|(k, v)| {
-            let term = pattern(k)?;
+            let term = pattern(k, tags)?;
             let (depth, _) = root_path(&term, root, &FxHashMap::default());
             Ok(Case {
                 name: k.clone(),
                 term,
                 depth,
-                body: value(v.str())?,
+                body: value(v.str(), tags)?,
             })
         })
         .collect()
@@ -407,6 +416,7 @@ pub struct Phase {
 }
 
 pub struct Plan {
+    pub bits: Arc<[u32]>,
     pub program: Program,
     pub phases: Vec<Phase>,
     pub passes: Vec<Vec<Vec<Pass>>>,
@@ -470,6 +480,7 @@ pub fn plan(
         }
     }
     let mut mods = Vec::new();
+    let mut tags = Tags::default();
     for (path, text) in modules {
         let y = yaml(path, text)?;
         let head = y.get("module").cloned().unwrap_or(Y::Map(Vec::new()));
@@ -479,7 +490,7 @@ pub fn plan(
             .map(Y::strs)
             .unwrap_or_default()
             .iter()
-            .map(|s| pattern(s))
+            .map(|s| pattern(s, &mut tags))
             .collect::<Result<_, _>>()?;
         let applies = match applies {
             Some(Y::Str(s)) if s == "all" => Some(Vec::new()),
@@ -508,7 +519,7 @@ pub fn plan(
             match body {
                 Y::List(_) => out.push((name, Named::List(body.clone()))),
                 _ => {
-                    let d = define(&name, params, body)
+                    let d = define(&name, params, body, &mut tags)
                         .map_err(|e| Error::new("rule", format!("{}: {name}: {e}", m.name)))?;
                     out.push((name, Named::Fn(functions.len() as u32, ov)));
                     functions.push(Function::Define(d));
@@ -636,7 +647,7 @@ pub fn plan(
                     }) {
                         let mut groups = Vec::new();
                         for r in pass.get("rules").map(Y::list).unwrap_or_default() {
-                            rules(r, &names, &mut compiled, &mut groups, 0)?;
+                            rules(r, &names, &mut compiled, &mut groups, 0, &mut tags)?;
                         }
                         let field = |k: &str| pass.get(k).map(|v| v.str().to_owned());
                         let (by_kind, any_kind) = by_kind(&groups, root, &sc.data);
@@ -666,7 +677,12 @@ pub fn plan(
             .map(|x| x as u32)
             .collect();
     }
+    tags.retain(|_, b| *b);
+    let mut bits: Vec<u32> = tags.into_keys().collect();
+    bits.sort_by_key(|&k| resolve(k));
+    bits.truncate(30);
     Ok(Plan {
+        bits: bits.into(),
         program: Program {
             functions,
             scopes: program_scopes,
@@ -737,6 +753,7 @@ fn rules(
     compiled: &mut FxHashMap<usize, Arc<Vec<Case>>>,
     out: &mut Vec<Arc<Vec<Case>>>,
     depth: usize,
+    tags: &mut Tags,
 ) -> Result<(), Error> {
     if depth > 16 {
         return Ok(());
@@ -750,6 +767,7 @@ fn rules(
                 compiled,
                 &mut inner,
                 depth + 1,
+                tags,
             )?;
             out.push(Arc::new(
                 inner.iter().flat_map(|g| g.iter().cloned()).collect(),
@@ -761,14 +779,14 @@ fn rules(
                 out.push(c.clone());
                 return Ok(());
             }
-            let c = Arc::new(cases(m, names.root)?);
+            let c = Arc::new(cases(m, names.root, tags)?);
             compiled.insert(key, c.clone());
             out.push(c);
         }
         Y::Str(name) => {
             if let Some(y) = names.lists.get(name) {
                 for x in y.list() {
-                    rules(x, names, compiled, out, depth + 1)?;
+                    rules(x, names, compiled, out, depth + 1, tags)?;
                 }
             } else if let Some(&f) = names.sc.names.get(&intern(name))
                 && let Function::Define(d) = &names.functions[f as usize]
@@ -779,7 +797,7 @@ fn rules(
         }
         Y::List(l) => {
             for x in l {
-                rules(x, names, compiled, out, depth + 1)?;
+                rules(x, names, compiled, out, depth + 1, tags)?;
             }
         }
     }

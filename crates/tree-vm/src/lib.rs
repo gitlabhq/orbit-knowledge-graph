@@ -21,7 +21,7 @@ pub use crate::run::{Axis, Config, Event, Meter, Observer, Outcome, Stop};
 pub use crate::std::Std;
 pub use crate::store::{Edge, Store};
 pub use crate::term::{Call, Env};
-pub use crate::tree::{EdgeKind, Node, NodeSpec, Tree};
+pub use crate::tree::{EdgeKind, NAMED_FLAG, Node, NodeSpec, Tree};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Content<'a> {
@@ -303,6 +303,7 @@ impl Engine {
         meter.spend()?;
         let started = Instant::now();
         let mut store = Store::default();
+        store.bits = self.plan.bits.clone();
         let mut failures = Vec::new();
         let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
         let (files, failed) = (set("per_input"), set("failures"));

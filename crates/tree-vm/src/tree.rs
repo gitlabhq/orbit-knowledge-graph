@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
 use rustc_hash::FxHashMap;
 
 use crate::base::{LABELLED, Loc, NAMED, TRUE, Val, intern, preorder, resolve};
@@ -14,24 +12,12 @@ pub struct NodeSpec {
     pub sym: u32,
     pub start: u32,
     pub end: u32,
-    pub synth: bool,
-    pub named: bool,
-    pub flags: u16,
+    pub flags: u32,
 }
 
-static FLAGS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
-
-fn flag(k: u32, add: bool) -> u16 {
-    (FLAGS.iter().map(|s| match s.load(Relaxed) {
-        0 if add => s
-            .compare_exchange(0, k, Relaxed, Relaxed)
-            .unwrap_or_else(|x| x),
-        cur => cur,
-    }))
-    .take_while(|&cur| cur != 0)
-    .position(|cur| cur == k)
-    .map_or(0, |i| 1 << i)
-}
+pub const NAMED_FLAG: u32 = 1;
+pub const SYNTH: u32 = 1 << 31;
+const TAG_BITS: u32 = !(NAMED_FLAG | SYNTH);
 
 #[derive(Clone, Copy, Debug)]
 pub struct N {
@@ -57,6 +43,7 @@ pub struct Tree {
     pub mounts: Vec<(u32, u32)>,
     pub free: Vec<u32>,
     pub born: Vec<u64>,
+    pub bits: std::sync::Arc<[u32]>,
 }
 
 impl Tree {
@@ -92,10 +79,8 @@ impl Tree {
         self.nodes[n as usize].first == NONE
     }
     pub fn set_tag(&mut self, n: u32, k: u32, v: Val) {
-        let (bit, spec) = (flag(k, v == TRUE), &mut self.nodes[n as usize].spec);
-        spec.flags &= !bit;
-        if v == TRUE && bit != 0 {
-            spec.flags |= bit;
+        if v == TRUE && self.bit(k) != 0 {
+            self.nodes[n as usize].spec.flags |= self.bit(k);
             return;
         }
         let tags = self.tags.entry(n).or_default();
@@ -104,16 +89,16 @@ impl Tree {
             None => tags.push((k, v)),
         }
     }
+    fn bit(&self, k: u32) -> u32 {
+        (self.bits.iter().position(|&b| b == k)).map_or(0, |i| 2 << i)
+    }
     pub fn move_tags(&mut self, from: u32, to: u32, keep: bool) {
-        let flags = std::mem::take(&mut self.nodes[from as usize].spec.flags);
+        let flags = self.nodes[from as usize].spec.flags & TAG_BITS;
+        self.nodes[from as usize].spec.flags &= !TAG_BITS;
         self.nodes[to as usize].spec.flags |= flags;
+        let held = self.tags.get(&to).cloned().unwrap_or_default();
         for (k, v) in self.tags.remove(&from).unwrap_or_default() {
-            if !keep
-                || self
-                    .tags
-                    .get(&to)
-                    .is_none_or(|t| t.iter().all(|t| t.0 != k))
-            {
+            if !keep || held.iter().all(|t| t.0 != k) {
                 self.set_tag(to, k, v);
             }
         }
@@ -253,8 +238,7 @@ impl Tree {
                 kind,
                 field: 0,
                 sym: 0,
-                synth: true,
-                flags: 0,
+                flags: at.flags & NAMED_FLAG | SYNTH,
                 ..at
             },
         );
@@ -330,7 +314,7 @@ impl<'a> Node<'a> {
     }
     pub fn sym_opt(&self) -> Option<u32> {
         let n = self.n();
-        if n.spec.sym == 0 && !n.spec.synth && n.first != NONE {
+        if n.spec.sym == 0 && n.spec.flags & SYNTH == 0 && n.first != NONE {
             return None;
         }
         let t = self.text();
@@ -338,7 +322,7 @@ impl<'a> Node<'a> {
     }
     pub fn text(&self) -> &'a str {
         let s = &self.n().spec;
-        if s.sym != 0 || s.synth {
+        if s.sym != 0 || s.flags & SYNTH != 0 {
             return resolve(s.sym);
         }
         let bytes = self.tree.source.get(s.start as usize..s.end as usize);
@@ -356,9 +340,9 @@ impl<'a> Node<'a> {
     }
     pub fn tag(&self, k: u32) -> Option<Val> {
         match k {
-            NAMED => self.spec().named.then(|| TRUE),
-            LABELLED => (self.spec().synth && self.spec().sym != 0).then(|| TRUE),
-            _ if self.spec().flags & flag(k, false) != 0 => Some(TRUE),
+            NAMED => (self.spec().flags & NAMED_FLAG != 0).then(|| TRUE),
+            LABELLED => (self.spec().flags & SYNTH != 0 && self.spec().sym != 0).then(|| TRUE),
+            _ if self.spec().flags & self.tree.bit(k) != 0 => Some(TRUE),
             _ => (self.tree.tags.get(&self.id)?.iter())
                 .find(|t| t.0 == k)
                 .map(|t| t.1),

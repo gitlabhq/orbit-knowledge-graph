@@ -69,11 +69,13 @@ pub struct Store {
     pub sets: FxHashMap<u32, u64>,
     pub owners: FxHashMap<(u16, Loc, Edge), u32>,
     pub regexes: FxHashMap<&'static str, std::sync::Arc<regex::Regex>>,
+    pub bits: std::sync::Arc<[u32]>,
 }
 
 impl Store {
     pub fn add(&mut self, mut tree: Tree, set: u32, scope: u32) -> u32 {
         let root = tree.root;
+        tree.bits = self.bits.clone();
         tree.set_tag(root, intern("root"), TRUE);
         self.files.push(File {
             tree,

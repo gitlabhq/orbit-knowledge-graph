@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 use std::sync::Arc;
 
 use crate::eval::Cx;
-use crate::tree::{NONE, NodeSpec, Tree};
+use crate::tree::{NAMED_FLAG, NONE, NodeSpec, SYNTH, Tree};
 
 #[derive(Debug, Clone)]
 pub enum Expr {
@@ -309,11 +309,6 @@ fn tree<'c>(cx: &'c mut Cx<'_>, b: Build) -> &'c mut Tree {
     cx.store.tree_mut(b.ti)
 }
 
-fn base(cx: &mut Cx<'_>, b: Build) -> NodeSpec {
-    let spec = tree(cx, b).nodes[b.at as usize].spec;
-    NodeSpec { flags: 0, ..spec }
-}
-
 pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>) {
     match e {
         Elem::Node(heads, items) => {
@@ -325,15 +320,14 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
                 },
                 _ => 0,
             };
-            let base = base(cx, b);
+            let base = tree(cx, b).nodes[b.at as usize].spec;
             let id = tree(cx, b).add(
                 NONE,
                 NodeSpec {
                     kind,
                     field: 0,
                     sym: 0,
-                    synth: true,
-                    named: true,
+                    flags: NAMED_FLAG | SYNTH,
                     ..base
                 },
             );
@@ -367,14 +361,13 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
             }
         }
         Elem::Text(Text::Lit(s)) => {
-            let base = base(cx, b);
+            let base = tree(cx, b).nodes[b.at as usize].spec;
             out.push(tree(cx, b).add(
                 NONE,
                 NodeSpec {
                     kind: *s,
                     sym: *s,
-                    synth: true,
-                    named: false,
+                    flags: SYNTH,
                     field: 0,
                     ..base
                 },
@@ -401,13 +394,13 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = cx.symbol(v);
-            let base = base(cx, b);
+            let base = tree(cx, b).nodes[b.at as usize].spec;
             tree(cx, b).add(
                 NONE,
                 NodeSpec {
                     kind: s,
                     sym: s,
-                    synth: true,
+                    flags: base.flags & NAMED_FLAG | SYNTH,
                     ..base
                 },
             )
@@ -437,7 +430,7 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                 };
                 let spec = &mut tree(cx, b).nodes[id as usize].spec;
                 spec.sym = intern(&s);
-                spec.synth = true;
+                spec.flags |= SYNTH;
             }
             Elem::Tag(k, v) => {
                 let val = match v {

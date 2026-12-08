@@ -291,7 +291,7 @@ impl tree_vm::Frontend for CodeGraph {
 fn failed(input: &Input<'_>) -> Tree {
     let root = NodeSpec {
         kind: tree_vm::intern("__failed"),
-        named: true,
+        flags: tree_vm::NAMED_FLAG,
         sym: tree_vm::intern(input.name),
         end: input.bytes as u32,
         ..Default::default()

@@ -7,6 +7,7 @@ use crate::eval::{Cx, Module, Native};
 use crate::run::Outcome;
 use crate::store::{Block, Key};
 use crate::term::{Call, Elem, Env, Expr};
+use crate::tree::NAMED_FLAG;
 
 pub struct Std;
 
@@ -504,7 +505,7 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 let i = p
                     .children()
                     .take_while(|k| k.id != l.node)
-                    .filter(|k| k.spec().named)
+                    .filter(|k| k.spec().flags & NAMED_FLAG != 0)
                     .count();
                 Val::Int(i as i64)
             }),

@@ -84,7 +84,7 @@ pub fn grammar(name: &str) -> Option<&'static Grammar> {
 pub(crate) fn spanned(kind: u32, sym: u32, start: usize, end: usize) -> NodeSpec {
     NodeSpec {
         kind,
-        named: true,
+        flags: tree_vm::NAMED_FLAG,
         sym,
         start: start as u32,
         end: end as u32,
