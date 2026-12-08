@@ -64,6 +64,63 @@ fn manifest_status(cwd: &Path, data: &Path) -> String {
     rows[0]["status"].as_str().unwrap_or_default().to_string()
 }
 
+struct KillOnDrop(Option<String>);
+
+impl KillOnDrop {
+    fn new(started: &Value) -> Self {
+        Self(Some(started["pid"].to_string()))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = &self.0 {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", pid])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+fn state_lock_path(cwd: &Path, data: &Path) -> PathBuf {
+    let sql = [
+        "workspace",
+        "sql",
+        "-F",
+        "json",
+        "SELECT project_id FROM _orbit_manifest",
+    ];
+    let project_id = json(&orbit(&sql, cwd, data))[0]["project_id"]
+        .as_i64()
+        .unwrap();
+    data.join("var").join(format!("{project_id}.lock"))
+}
+
+fn is_exclusively_locked(path: &Path) -> bool {
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    matches!(
+        file.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn kill(started: &Value) {
     let pid = started["pid"].to_string();
     let _ = std::process::Command::new("kill")
@@ -274,18 +331,34 @@ fn sql_and_schema_index_a_never_indexed_repository_but_leave_a_stale_head_to_ref
 fn async_index_of_a_directory_returns_before_the_child_finishes() {
     let (data, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let workspace = scratch.path().join("workspace");
-    std::fs::rename(big_repo(&workspace, 3000), workspace.join("big")).unwrap();
-    init_repo_at(&workspace.join("small"), ONE_FILE);
+    let first = workspace.join("first");
+    let second = workspace.join("second");
+    init_repo_at(&first, ONE_FILE);
+    init_repo_at(&second, ONE_FILE);
+    let reader = hold_revision_lock(&second, data.path(), true);
+    let second_state_lock = state_lock_path(&second, data.path());
+    std::fs::write(second.join("b.py"), "def b(): pass\n").unwrap();
 
-    let began = Instant::now();
     let started = start_async(&workspace, data.path(), &["."]);
+    let mut child = KillOnDrop::new(&started);
 
-    assert!(
-        began.elapsed() < Duration::from_secs(2),
-        "returned after {:?}",
-        began.elapsed()
+    assert_eq!(started["status"], "indexing");
+    wait_until("child to reach the second repository", || {
+        is_exclusively_locked(&second_state_lock)
+    });
+    assert_eq!(
+        files(&second, data.path()).0,
+        2,
+        "first repository is indexed while the second still waits for the reader"
     );
-    kill(&started);
+
+    drop(reader);
+    wait_until("child to finish the second repository", || {
+        !is_exclusively_locked(&second_state_lock)
+    });
+    child.disarm();
+
+    assert_eq!(files(&second, data.path()).0, 3);
 }
 
 #[test]
