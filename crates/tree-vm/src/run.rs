@@ -195,9 +195,7 @@ pub fn walk(
         let mut c = cx(plan, store, &mut sink, (base as usize, "", None));
         for (b, terms) in conds.iter().enumerate() {
             let hit = files.iter().any(|&f| {
-                let order = c.store.files[f]
-                    .tree
-                    .order(c.store.files[f].tree.root, false);
+                let order = c.store.files[f].tree.order(c.store.files[f].tree.root);
                 order.into_iter().any(|n| {
                     terms.iter().any(|t| {
                         crate::term::matches(
@@ -366,10 +364,8 @@ fn run_pass(
         return false;
     }
     let tree = &store.files[f as usize].tree;
-    let order = tree.order(
-        if start == NONE { tree.root } else { start },
-        children_first,
-    );
+    let start = if start == NONE { tree.root } else { start };
+    let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !children_first));
     let mut changed = false;
     let mut cx = cx(plan, store, out, (scope, phase, observer));
     cx.deadline = deadline;
@@ -377,14 +373,13 @@ fn run_pass(
     let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())
         .flat_map(|_| pass.groups.iter().map(|g| vec![[0; 5]; g.len()]))
         .collect();
-    for n in order {
-        let kind = cx.store.files[f as usize].tree.nodes[n as usize].spec.kind;
+    while n != NONE {
+        let tree = &cx.store.files[f as usize].tree;
+        let kind = tree.nodes[n as usize].spec.kind;
+        let skip = n >= base || tree.mounted(n);
         let cases = pass.by_kind.get(&kind).unwrap_or(&pass.any_kind);
-        for run in cases.chunk_by(|a, b| a.0 == b.0) {
-            let tree = &cx.store.files[f as usize].tree;
-            if tree.nodes[n as usize].parent == NONE && tree.root != n {
-                break;
-            }
+        let mut next = None;
+        for run in cases.chunk_by(|a, b| a.0 == b.0).filter(|_| !skip) {
             let (gi, g) = (run[0].0, &pass.groups[run[0].0]);
             let at = Loc { tree: f, node: n };
             cx.anchor = at;
@@ -403,6 +398,7 @@ fn run_pass(
             }
             cx.apply_staged();
             cx.store.tree_mut(f).replace(n, &new);
+            next = Some(new[0]);
             changed = true;
             break;
         }
@@ -414,6 +410,12 @@ fn run_pass(
                 tree.graft(seat.node, plan.mount_kind, &t, s);
             }
         }
+        let tree = &cx.store.files[f as usize].tree;
+        n = match next {
+            Some(r) if children_first => tree.step(r, start, false),
+            Some(r) => r,
+            None => tree.step(n, start, !children_first),
+        };
     }
     let cases = pass
         .groups

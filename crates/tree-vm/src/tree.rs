@@ -156,22 +156,53 @@ impl Tree {
             self.nodes[prev as usize].next = n;
         }
     }
-    pub fn order(&self, start: u32, children_first: bool) -> Vec<u32> {
-        let mounted = |n: u32| self.mounts.iter().any(|m| m.0 == n);
-        let mut out = preorder(start, |n, s| {
-            s.extend(self.kids(n).filter(|k| !mounted(*k)))
+    pub fn mounted(&self, n: u32) -> bool {
+        self.mounts.iter().any(|m| m.0 == n)
+    }
+    fn kid(&self, n: u32, down: bool) -> Option<u32> {
+        let mut kids = self.kids(n).filter(|k| !self.mounted(*k));
+        if down { kids.next() } else { kids.next_back() }
+    }
+    pub fn begin(&self, mut n: u32, down: bool) -> u32 {
+        while !down && let Some(k) = self.kid(n, false) {
+            n = k;
+        }
+        n
+    }
+    pub fn step(&self, mut n: u32, start: u32, down: bool) -> u32 {
+        if down && let Some(k) = self.kid(n, true) {
+            return k;
+        }
+        while n != start && self.nodes[n as usize].parent != NONE {
+            let (p, mut s) = (self.nodes[n as usize].parent, n);
+            loop {
+                s = match self.nodes[s as usize] {
+                    N { next, .. } if down => next,
+                    _ if s == self.nodes[p as usize].first => NONE,
+                    N { prev, .. } => prev,
+                };
+                if s == NONE || !self.mounted(s) {
+                    break;
+                }
+            }
+            match (s, down) {
+                (NONE, true) => n = p,
+                (NONE, false) => return p,
+                (s, true) => return s,
+                (s, false) => return self.begin(s, false),
+            }
+        }
+        NONE
+    }
+    pub fn order(&self, start: u32) -> Vec<u32> {
+        let walk = std::iter::successors(Some(start), |&n| {
+            Some(self.step(n, start, true)).filter(|&n| n != NONE)
         });
-        if mounted(start) {
-            out.remove(0);
-        }
-        if children_first {
-            out.reverse();
-        }
-        out
+        walk.filter(|&n| n != start || !self.mounted(n)).collect()
     }
     pub fn copy(&mut self, n: u32) -> u32 {
         let mut map = FxHashMap::default();
-        for x in self.order(n, false) {
+        for x in self.order(n) {
             let p = map
                 .get(&self.nodes[x as usize].parent)
                 .copied()
@@ -198,7 +229,7 @@ impl Tree {
         );
         self.set_tag(m, intern("mount_root"), Val::sym("true"));
         let mut map = vec![NONE; sub.nodes.len()];
-        for n in sub.order(sub.root, false) {
+        for n in sub.order(sub.root) {
             let x = &sub.nodes[n as usize];
             let mut s = x.spec;
             s.start_col += if s.start_row == 0 { at.start_col } else { 0 };
@@ -273,13 +304,6 @@ impl Tree {
     }
     pub fn grammar(&mut self, grammar: &str) {
         self.grammar = grammar.to_owned();
-    }
-    pub fn view(&self) -> Node<'_> {
-        Node {
-            tree: self,
-            id: self.root,
-            ti: 0,
-        }
     }
     pub fn node_count(&self) -> u32 {
         self.nodes.len() as u32
