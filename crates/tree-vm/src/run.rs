@@ -309,7 +309,6 @@ pub fn walk(
                 }
                 store.files[f].memo = FxHashMap::default();
                 store.prune(rows);
-                store.files[f].tree.nodes.shrink_to_fit();
                 for (a, b, add) in [(&wrote[f], &old, true), (&old, &wrote[f], false)] {
                     let b: FxHashSet<_> = b.iter().collect();
                     changes.extend(

@@ -60,6 +60,9 @@ pub struct Tree {
 impl Tree {
     pub fn add(&mut self, parent: u32, spec: NodeSpec) -> u32 {
         let id = self.nodes.len() as u32;
+        if self.nodes.len() == self.nodes.capacity() {
+            self.nodes.reserve_exact(self.nodes.len() / 8 + 16);
+        }
         self.nodes.push(N {
             spec,
             parent: NONE,
