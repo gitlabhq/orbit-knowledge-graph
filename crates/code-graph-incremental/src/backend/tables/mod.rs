@@ -503,11 +503,11 @@ impl Sink<'_> {
     }
 
     fn parse<'l>(&self, line: &'l str) -> Result<Option<Line<'l>>, Error> {
-        let mut fields = line
-            .split('\t')
-            .map(|f| f.split_once('=').unwrap_or((f, "")));
-        let mut head = || fields.next().map(|(_, v)| v).unwrap_or_default();
-        let (name, at, tree) = (head(), head(), head());
+        let fields: Vec<(&str, &str)> = (line.split('\t'))
+            .map(|f| f.split_once('=').unwrap_or((f, "")))
+            .collect();
+        let head = |key| (fields.iter().find(|(k, _)| *k == key)).map_or("", |(_, v)| *v);
+        let (name, at, tree) = (head("shape"), head("ref"), head("tree"));
         let shape = (self.tables.shapes.iter())
             .position(|s| s.name == name)
             .ok_or_else(|| bad_line(format!("no line format {name}: {line:?}")))?;
@@ -518,6 +518,9 @@ impl Sink<'_> {
         let mut values: Vec<Option<Cow<'l, str>>> =
             (0..format.fields.len()).map(|_| None).collect();
         for (key, value) in fields {
+            if matches!(key, "shape" | "ref" | "tree") {
+                continue;
+            }
             let slot = (format.fields.iter().position(|f| f == key))
                 .ok_or_else(|| bad_line(format!("line format {name} has no field {key}")))?;
             values[slot].get_or_insert(unescape(value));
