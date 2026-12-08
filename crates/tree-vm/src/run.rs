@@ -162,7 +162,7 @@ fn cx<'a>(
         anchor: Loc::default(),
         scope,
         reads: vec![Default::default()],
-        busy: FxHashMap::default(),
+        busy: Vec::new(),
         cyclic: usize::MAX,
         merged: 0,
         out,

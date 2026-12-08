@@ -66,7 +66,7 @@ pub struct Cx<'a> {
     pub anchor: Loc,
     pub scope: usize,
     pub reads: Vec<Deps>,
-    pub busy: FxHashMap<Key, (usize, Vals, bool)>,
+    pub busy: Vec<(Key, Vals, bool)>,
     pub cyclic: usize,
     pub merged: usize,
     pub out: &'a mut Vec<u8>,
@@ -224,9 +224,8 @@ impl Cx<'_> {
                 match &program.functions[f as usize] {
                     Function::Native(n) => n(self, c, env),
                     Function::Define(d) => {
-                        let args: Vec<Vals> =
-                            (0..c.args.len()).map(|i| self.arg(c, i, env)).collect();
-                        self.define(d, f, &args)
+                        let args = (0..c.args.len()).map(|i| self.arg(c, i, env)).collect();
+                        self.define(d, f, args)
                     }
                 }
             }
@@ -262,22 +261,21 @@ impl Cx<'_> {
         }
         Some(cur)
     }
-    pub fn define(&mut self, d: &Define, f: u32, args: &[Vals]) -> Vals {
-        let Some(first) = args.first() else {
-            return self.run_define(d, f, Vec::new());
+    pub fn define(&mut self, d: &Define, f: u32, mut args: Vec<Vals>) -> Vals {
+        let Some(first) = args.first().cloned() else {
+            return self.run_define(d, f, &args);
         };
         let mut out = Vals::new();
-        for v in first.clone() {
-            let mut a = vec![v.one()];
-            a.extend(args[1..].iter().cloned());
-            let r = self.run_define(d, f, a);
-            out.extend(r);
+        for v in first {
+            args[0] = v.one();
+            out.extend(self.run_define(d, f, &args));
         }
         dedup(out)
     }
-    fn run_define(&mut self, d: &Define, f: u32, args: Vec<Vals>) -> Vals {
-        let mut key = vec![Val::Int(self.scope as i64)];
-        for a in &args {
+    fn run_define(&mut self, d: &Define, f: u32, args: &[Vals]) -> Vals {
+        let mut key = Vec::with_capacity(1 + args.iter().map(|a| a.len() + 1).sum::<usize>());
+        key.push(Val::Int(self.scope as i64));
+        for a in args {
             key.extend(a.iter().copied());
             key.push(Val::Stop);
         }
@@ -294,10 +292,10 @@ impl Cx<'_> {
             self.observe(timer, &d.name, sizes, (Outcome::Hit, id));
             return vals;
         }
-        if let Some(b) = self.busy.get_mut(&key) {
-            b.2 = true;
-            self.cyclic = self.cyclic.min(b.0);
-            let vals = b.1.clone();
+        if let Some(i) = self.busy.iter().rposition(|b| b.0 == key) {
+            self.busy[i].2 = true;
+            self.cyclic = self.cyclic.min(i);
+            let vals = self.busy[i].1.clone();
             let sizes = [size, 0, vals.len(), 0, 0];
             self.observe(timer, &d.name, sizes, (Outcome::Cycle, u32::MAX));
             return vals;
@@ -305,8 +303,8 @@ impl Cx<'_> {
         let (wrote, out) = (self.wrote.len(), self.out.len());
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
         let depth = self.busy.len();
-        self.busy.insert(key.clone(), (depth, Vals::new(), false));
-        let mut env: Env = d.params.iter().copied().zip(args).collect();
+        self.busy.push((key, Vals::new(), false));
+        let mut env: Env = d.params.iter().copied().zip(args.iter().cloned()).collect();
         let (mut iterations, merged) = (0, self.merged);
         let (vals, deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
@@ -317,7 +315,7 @@ impl Cx<'_> {
                     Body::Cases(cases) => self.cases(cases, &mut env, None),
                 };
                 let deps = self.reads.pop().unwrap_or_default();
-                let b = self.busy.get_mut(&key).expect("open call");
+                let b = &mut self.busy[depth];
                 if !b.2 || b.1 == vals || self.cut {
                     break (vals, deps);
                 }
@@ -325,7 +323,7 @@ impl Cx<'_> {
                 b.2 = false;
             }
         });
-        self.busy.remove(&key);
+        let (key, ..) = self.busy.pop().expect("open call");
         let mut sizes = [size, deps.reads.len(), vals.len(), iterations, 0];
         let mut id = u32::MAX;
         if self.cyclic >= depth && !self.cut {
