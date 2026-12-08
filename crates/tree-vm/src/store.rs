@@ -44,7 +44,8 @@ pub struct Deps {
 
 #[derive(Clone)]
 pub struct Row {
-    pub key: Key,
+    f: u32,
+    args: Box<[Val]>,
     pub vals: Box<[Val]>,
     pub reads: Box<[(Block, u32)]>,
     pub rows: Box<[u32]>,
@@ -83,7 +84,7 @@ impl Cache {
         let same = |&i: &u32| {
             rows[i as usize]
                 .as_ref()
-                .is_some_and(|r| r.key.0 == f && *r.key.1 == *args)
+                .is_some_and(|r| r.f == f && *r.args == *args)
         };
         let id = *self.index.find(hash, same)?;
         let r = self.rows[id as usize].as_mut().expect("indexed row");
@@ -122,7 +123,7 @@ impl Cache {
         }
         let (id, hash, prio) = (
             self.rows.len() as u32,
-            FxBuildHasher.hash_one(&key),
+            FxBuildHasher.hash_one((key.0, &*key.1)),
             self.clock.saturating_add(cost as u32),
         );
         self.bytes += bytes as u64;
@@ -142,7 +143,8 @@ impl Cache {
             }
         }
         let row = Row {
-            key,
+            f: key.0,
+            args: key.1,
             vals,
             reads,
             rows,
@@ -157,13 +159,14 @@ impl Cache {
         self.rows.push(Some(Box::new(row)));
         let rows = &self.rows;
         (self.index).insert_unique(hash, id, |&i| {
-            FxBuildHasher.hash_one(&rows[i as usize].as_ref().expect("row").key)
+            let r = rows[i as usize].as_ref().expect("row");
+            FxBuildHasher.hash_one((r.f, &*r.args))
         });
         id
     }
     pub fn remove(&mut self, id: u32) {
         if let Some(r) = self.rows.get_mut(id as usize).and_then(Option::take) {
-            let hash = FxBuildHasher.hash_one(&r.key);
+            let hash = FxBuildHasher.hash_one((r.f, &*r.args));
             if let Ok(e) = self.index.find_entry(hash, |&x| x == id) {
                 e.remove();
             }
