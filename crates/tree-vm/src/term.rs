@@ -307,7 +307,7 @@ pub struct Build {
 }
 
 fn tree<'c>(cx: &'c mut Cx<'_>, b: Build) -> &'c mut Tree {
-    cx.store.tree_mut(b.ti)
+    &mut cx.store.files[b.ti as usize].tree
 }
 
 pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>) {
@@ -410,7 +410,7 @@ fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>)
     };
     if let Some(k) = rk {
         let s = cx.symbol(Val::Node(Loc::new(b.ti as usize, id)));
-        let spec = &mut tree(cx, b).nodes[id as usize].spec;
+        let spec = &mut cx.store.tree_mut(b.ti).nodes[id as usize].spec;
         spec.kind = k;
         spec.sym = s;
     }
