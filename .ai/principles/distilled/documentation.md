@@ -1,6 +1,6 @@
 ---
-source_checksum: c0a6705560a30cc7
-distilled_at_sha: 181e757c6115422b6b78d6e0052f22b5b2b0f8bc
+source_checksum: e471e3e0674ceebd
+distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
 ---
 <!-- Auto-generated from docs.gitlab.com by gitlab-ai-principles-distiller — do not edit manually -->
 
@@ -103,7 +103,6 @@ distilled_at_sha: 181e757c6115422b6b78d6e0052f22b5b2b0f8bc
 
 - DO NOT leave table cells empty; use **None** for cells with no meaningful value.
 - Make the header row and delimiter row the same length; DO NOT use shortened delimiters like `|-|-|-|`.
-- Use sentence case for table headers.
 - Place the `Description` column as the right-most column when possible.
 - Add spaces to make column widths consistent (padding may be skipped in the rightmost column of very wide tables); when skipping auto-format on a large table, still make the first two rows the same length and put spaces between `|` and cell contents.
 - DO NOT realign an entire table when only changing a few rows (to keep diffs readable).
@@ -215,7 +214,6 @@ distilled_at_sha: 181e757c6115422b6b78d6e0052f22b5b2b0f8bc
 ### Metadata
 
 - Include `stage`, `group`, `info`, and `title` front matter on every documentation page.
-- Use the `title` metadata attribute to set the page H1; DO NOT add a Markdown `# H1` heading.
 - Add `gitlab_dedicated: no` (or `yes`) metadata when a page's GitLab Dedicated availability differs from its GitLab Self-Managed availability.
 - Add `availability_details: no` metadata on pages that purposely omit availability details.
 - Add `ignore_in_report: true` metadata to keep a page out of the global navigation; it excludes the page from the technical writing team's navigation report so the page is not prompted for a `navigation.yaml` entry.
@@ -231,6 +229,7 @@ distilled_at_sha: 181e757c6115422b6b78d6e0052f22b5b2b0f8bc
 - DO NOT repeat tier, offering, or status in a subheading's badge when it matches the parent topic's badge.
 - Place history notes (`{{< history >}}` shortcode) after the details block and immediately after the heading; start each entry with `-` and link to the related issue, MR, or epic when possible.
 - Add a history entry only to the page for the feature that changed; DO NOT duplicate the entry on other pages.
+- List every release of a backported feature in a single history entry, oldest first. Use the same entry on the default branch and each stable branch receiving the documentation. DO NOT write `backported` or `and later` in that entry.
 - DO NOT link to the pricing page in history entries, and DO NOT include the subscription tier unless the feature is changing from one tier to another; for a tier change, use `moved` (e.g., `- [Moved](https://work-item-link) from GitLab Premium to GitLab Free in GitLab 19.0.`).
 - When a feature changes from seat-based billing to usage-based billing with GitLab Credits, add a `Changed to usage-based billing` entry only to the feature's history; DO NOT add an entry to the GitLab Credits history.
 - For a feature introduced as an experiment or beta, state the status in the `Introduced` history item and link it to the matching policy anchor (for example, `- [Introduced](https://work-item-link) as a [beta](../../policy/development_stages_support.md#beta) in GitLab 15.7.`); record a later experiment-to-beta move as a separate `Changed` item.
@@ -291,7 +290,7 @@ distilled_at_sha: 181e757c6115422b6b78d6e0052f22b5b2b0f8bc
 
 - Avoid writing about the document itself; get straight to the point instead of using phrases like "This page shows"
 - Do not promise work in future milestones; instead say work is being proposed
-- Avoid blockquotes
+- Avoid blockquotes in product documentation except in two cases: use them for AI prompt examples so they can be translated (inline code and code blocks are not translated), and on the GitLab Flavored Markdown page to distinguish plain text from rendered examples.
 - When linking to GitLab issues, include the GitLab issue number in the link text
 - Start optional steps with "Optional."
 

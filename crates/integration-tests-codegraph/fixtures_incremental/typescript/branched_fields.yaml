@@ -1,0 +1,149 @@
+name: "TypeScript: a field assigned from a fallback or a conditional takes the class it creates"
+
+fixtures:
+  - path: src/models.ts
+    content: |
+      export class Client {
+        get() {}
+      }
+
+      export class Other {
+        get() {}
+      }
+
+  - path: src/probe.ts
+    content: |
+      import { Client, Other } from "./models";
+
+      class TsHolder {
+        private declared: Other;
+        private bare;
+
+        constructor(x?: any) {
+          this.declared = x ?? new Client();
+          this.bare = x ?? new Client();
+        }
+
+        fromDeclared() {
+          this.declared.get();
+        }
+
+        fromBare() {
+          this.bare.get();
+        }
+      }
+
+  - path: src/probe.js
+    content: |
+      class Client {
+        get() {}
+      }
+
+      class Other {
+        get() {}
+      }
+
+      function make() {
+        return null;
+      }
+
+      export class Holder {
+        constructor(x, y, flag) {
+          this.a = x || new Client();
+          this.b = x ?? new Client();
+          this.c = flag ? new Client() : null;
+          this.d = flag ? null : new Client();
+          this.e = x || y || new Client();
+          this.f = x || y;
+          this.g = x || make();
+          this.h = flag && x;
+          this.i = new Client() + x;
+          this.j = make() === new Client();
+        }
+
+        build() {
+          this.k = make() || new Client();
+          this.l = make() ?? new Client();
+          this.m = make() ? new Client() : null;
+        }
+
+        fromOr() {
+          this.a.get();
+        }
+
+        fromNullish() {
+          this.b.get();
+        }
+
+        fromThen() {
+          this.c.get();
+        }
+
+        fromElse() {
+          this.d.get();
+        }
+
+        fromChain() {
+          this.e.get();
+        }
+
+        noClass() {
+          this.f.get();
+        }
+
+        untypedCall() {
+          this.g.get();
+        }
+
+        fromAnd() {
+          this.h.get();
+        }
+
+        fromSum() {
+          this.i.get();
+        }
+
+        fromCompare() {
+          this.j.get();
+        }
+      }
+
+tests:
+  - name: "a field assigned from a fallback or a conditional is typed from the class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromOr", "fromNullish", "fromThen", "fromElse", "fromChain", "fromBare"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: fromOr, owner: Client } }
+      - { row: { caller: fromNullish, owner: Client } }
+      - { row: { caller: fromThen, owner: Client } }
+      - { row: { caller: fromElse, owner: Client } }
+      - { row: { caller: fromChain, owner: Client } }
+      - { row: { caller: fromBare, owner: Client } }
+
+  - name: "a declared field type still wins"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "fromDeclared" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Other } }
+
+  - name: "a call on the left side is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "build" AND callee.name IN ["make", "Client"]
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 6 }
+
+  - name: "Control: any other expression is not linked"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["noClass", "untypedCall", "fromAnd", "fromSum", "fromCompare"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }

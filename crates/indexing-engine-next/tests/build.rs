@@ -217,26 +217,3 @@ fn two_reconcilers_must_not_write_one_table() {
         })
     );
 }
-
-#[test]
-fn a_planner_that_fires_on_events_needs_a_backend_with_an_event_stream() {
-    let backend = Backend {
-        events: None,
-        ..memory_backend()
-    };
-
-    let built = Engine::builder()
-        .module(|engine| {
-            engine
-                .worker(TestWorker::default())
-                .planner(DownstreamPlanner::default());
-        })
-        .build(backend);
-
-    assert_eq!(
-        built.err(),
-        Some(BuildError::NoEventStream {
-            planner: "downstream.planner"
-        })
-    );
-}

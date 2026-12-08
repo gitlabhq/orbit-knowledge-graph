@@ -63,6 +63,7 @@ pub mod safe {
         NOTEABLE_ID = "noteable_id";
         DIFF_ID = "diff_id";
         TASK_ID = "task_id";
+        JOB_ID = "job_id";
         DISPATCH_ID = "dispatch_id";
         CAMPAIGN_ID = "campaign_id";
         MESSAGE_ID = "message_id";
@@ -167,6 +168,7 @@ pub mod safe {
         SEEDED_TABLE_COUNT = "seeded_table_count";
 
         DURATION_S = labkit::DURATION_S;
+        WAIT_DURATION_S = "wait_duration_s";
         PARSE_DURATION_S = "parse_duration_s";
         RESOLVE_DURATION_S = "resolve_duration_s";
         EXTRACT_DURATION_S = "extract_duration_s";
@@ -199,6 +201,10 @@ pub mod safe {
         INDEXER_MODULES = "indexer_modules";
         HANDLER = "handler";
         TASK = "task";
+        LANE = "lane";
+        TARGET_LANE = "target_lane";
+        POOL = "pool";
+        NEXT_STEP = "next_step";
         TRIGGER = "trigger";
         WORKER_GROUP = "worker_group";
         WORKER_GROUPS = "worker_groups";
