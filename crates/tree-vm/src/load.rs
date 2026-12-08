@@ -144,7 +144,8 @@ fn node(p: Pair<'_, Rule>) -> Elem {
     for h in it.next().expect("head").into_inner() {
         match (h.as_rule(), h.as_str()) {
             (Rule::neg, _) => neg = true,
-            (Rule::var | Rule::data, s) => heads.push(Head::Hole(sigil(s))),
+            (Rule::data, s) => heads.push(Head::Data(intern(&s[1..]))),
+            (Rule::var, s) => heads.push(Head::Hole(sigil(s))),
             (Rule::string, s) => heads.push(Head::Kind(intern(unquote(s)))),
             (_, "_") => heads.push(Head::Any),
             (_, k) => heads.push(Head::Kind(intern(k))),

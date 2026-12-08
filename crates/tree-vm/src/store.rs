@@ -119,10 +119,8 @@ impl Store {
         }
     }
     fn forget(&mut self, id: u32, key: &Key) {
-        if let Ok(e) = self
-            .derived
-            .find_entry(FxBuildHasher.hash_one(key), |&x| x == id)
-        {
+        let hash = FxBuildHasher.hash_one(key);
+        if let Ok(e) = self.derived.find_entry(hash, |&x| x == id) {
             e.remove();
         }
     }

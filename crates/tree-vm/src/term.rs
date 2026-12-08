@@ -31,6 +31,7 @@ pub enum Head {
     Any,
     Kind(u32),
     Hole(Expr),
+    Data(u32),
     Not(Vec<Head>),
 }
 
@@ -90,6 +91,9 @@ fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
         Head::Any => true,
         Head::Kind(k) => kind == *k,
         Head::Hole(e) => cx.eval(e, env).contains(&Val::Sym(kind)),
+        Head::Data(n) => {
+            (cx.program.scopes[cx.scope].data.get(n)).is_some_and(|v| v.contains(&Val::Sym(kind)))
+        }
         Head::Not(hs) => !head_ok(cx, hs, kind, env),
     })
 }
@@ -284,14 +288,11 @@ fn kinds(e: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
         Elem::Alt(a) => all(&mut a.iter().map(|x| kinds(x, data))).map(|k| k.concat()),
         Elem::Node(heads, _) => all(&mut heads.iter().map(|h| match h {
             Head::Kind(k) => Some(vec![*k]),
-            Head::Hole(Expr::Call(c)) if c.f == intern("data") => match c.args.first() {
-                Some(Expr::Lit(v)) if let Some(Val::Sym(name)) = v.first() => Some(
-                    (data.get(name).into_iter().flatten())
-                        .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
-                        .collect(),
-                ),
-                _ => None,
-            },
+            Head::Data(n) => Some(
+                (data.get(n).into_iter().flatten())
+                    .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
+                    .collect(),
+            ),
             _ => None,
         }))
         .map(|k| k.concat()),
