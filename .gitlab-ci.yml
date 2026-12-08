@@ -1009,7 +1009,7 @@ cli-integration-test:
   script:
     - cargo build -p orbit-cli
     - bash scripts/ci/stage-orbit-cli.sh orbit-cli-e2e
-    - cargo nextest run --profile ci --test cli --test outside_repository --no-fail-fast
+    - cargo nextest run --profile ci --test cli --no-fail-fast
     - mv target/nextest/ci/junit.xml target/nextest/ci/junit-cli.xml
     - cargo nextest run --profile ci -p orbit-cli --test remote_cli --test no_index --test playbook_cli --no-fail-fast
     - ./target/debug/orbit playbook check

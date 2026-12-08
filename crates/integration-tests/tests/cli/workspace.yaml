@@ -1,0 +1,48 @@
+name: workspace index, list, and reset on the standard test repository
+git: init
+
+fixtures:
+  - path: src/main.py
+    content: "from utils import read_file\n\nclass Base:\n    def setup(self):\n        pass\n\ndef hello():\n    print('hello')\n\nclass App(Base):\n    def run(self):\n        hello()\n        read_file('x')\n"
+
+  - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
+
+cases:
+  - name: worktrees are indexed with their own branch and commit
+    steps:
+      - { id: main_sha, sh: git rev-parse HEAD, cwd: $REPO }
+      - { sh: git worktree add -q -b feature/tests $TMP/wt-feat, cwd: $REPO }
+      - modify: [{ path: $TMP/wt-feat/src/tests.py, content: "def test_hello(): pass\n" }]
+      - { sh: git add -A && git commit -qm "add tests", cwd: $TMP/wt-feat }
+      - { id: feat_sha, sh: git rev-parse HEAD, cwd: $TMP/wt-feat }
+      - { sh: "git worktree add -q -b fix/utils $TMP/wt-fix {{main_sha}}", cwd: $REPO }
+      - modify: [{ path: $TMP/wt-fix/src/utils.py, content: "def patched(): return True\n" }]
+      - { sh: git add -A && git commit -qm "patch utils", cwd: $TMP/wt-fix }
+      - { id: fix_sha, sh: git rev-parse HEAD, cwd: $TMP/wt-fix }
+      - run: [workspace, index, $REPO]
+      - run: [workspace, index, $TMP/wt-feat]
+      - run: [workspace, index, $TMP/wt-fix]
+      - run: [workspace, sql, -F, json, "SELECT branch, commit_sha, count(*) AS files FROM gl_file WHERE name IS NOT NULL GROUP BY ALL ORDER BY branch"]
+        assert:
+          - json:
+              eq:
+                - { branch: feature/tests, commit_sha: "{{feat_sha}}", files: 3 }
+                - { branch: fix/utils, commit_sha: "{{fix_sha}}", files: 2 }
+                - { branch: main, commit_sha: "{{main_sha}}", files: 2 }
+      - run: [workspace, sql, -F, json, "SELECT name, count(*) AS n FROM gl_file WHERE name IN ('tests.py', 'main.py') GROUP BY name ORDER BY name"]
+        assert: [{ json: { eq: [{ name: main.py, n: 3 }, { name: tests.py, n: 1 }] } }]
+      - run: [workspace, sql, -F, json, "SELECT source_id, target_id FROM gl_edge WHERE relationship_kind = 'DEFINES' LIMIT 1"]
+        assert: [{ row_count: 1 }]
+
+  - name: the gitlab hook recognizes the separate manifest
+    steps:
+      - run: [hook-guard, search, --gitlab]
+        stdin: &hook_input "{\"cwd\": \"$REPO\", \"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"glab mr view 42\"}}\n"
+        assert: [{ stdout_eq: "" }]
+      - run: [workspace, index, $REPO]
+        assert: [{ files_absent: [$DATA/graph.duckdb] }]
+      - run: [hook-guard, search, --gitlab]
+        stdin: *hook_input
+        assert:
+          - { json: { path: hookSpecificOutput.hookEventName, eq: PreToolUse } }
+          - { json: { path: hookSpecificOutput.additionalContext, contains: orbit } }

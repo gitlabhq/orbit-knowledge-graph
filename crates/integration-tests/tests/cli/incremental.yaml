@@ -1,0 +1,74 @@
+name: incremental indexes and refreshes match a full index
+git: init
+
+env:
+  GRAPH_TABLES: "SELECT 'd' t, x::VARCHAR r FROM gl_directory x UNION ALL SELECT 'f', x::VARCHAR FROM gl_file x UNION ALL SELECT 'def', x::VARCHAR FROM gl_definition x UNION ALL SELECT 'imp', x::VARCHAR FROM gl_imported_symbol x UNION ALL SELECT 'e', x::VARCHAR FROM gl_edge x ORDER BY ALL"
+
+fixtures:
+  - { path: lib/settings.rb, content: "class Settings\n  def self.load\n  end\nend\n" }
+
+  - path: config/application.rb
+    content: "require \"rails\"\nrequire_relative \"../lib/settings\"\n\nmodule Demo\n  class Application\n    def boot\n      config.eager_load = true\n      Settings.load\n    end\n  end\nend\n"
+
+  - { path: near.py, content: "def thing():\n    pass\n" }
+  - { path: far.py, content: "def thing():\n    pass\n" }
+  - { path: middle.py, content: "from far import *\n" }
+  - { path: hub.py, content: "from near import *\nfrom middle import *\n" }
+  - { path: app.py, content: "from hub import *\n\ndef run():\n    thing()\n" }
+  - { path: README.md, content: "# demo\n" }
+
+cases:
+  - name: an incremental index matches a full index of the same tree
+    steps:
+      - &index_matches_full
+        sh: |
+          orbit workspace index "$REPO" >/dev/null
+          rm -rf "$TMP/full"
+          ORBIT_DATA_DIR="$TMP/full" orbit workspace index "$REPO" >/dev/null
+          orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/graph.json"
+          ORBIT_DATA_DIR="$TMP/full" orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/full.json"
+          diff "$TMP/graph.json" "$TMP/full.json"
+      - modify: [{ path: lib/settings.rb, content: "class Settings\n  def self.load\n  end\n\n  def self.reload\n  end\nend\n" }]
+      - *index_matches_full
+      - modify: [{ path: lib/tools/runner.rb, content: "class Runner\n  def go\n    Settings.reload\n  end\nend\n" }]
+      - *index_matches_full
+      - sh: git mv near.py close.py
+        cwd: $REPO
+      - modify: [{ path: hub.py, content: "from close import *\nfrom middle import *\n" }]
+      - *index_matches_full
+      - delete: [far.py]
+      - *index_matches_full
+      - delete: [lib/tools]
+      - *index_matches_full
+
+  - name: a refresh matches a full index when files come and go
+    steps:
+      - run: [workspace, index, $REPO]
+      - modify: [{ path: pkg/sub/deep.py, content: "def deep():\n    run()\n", mtime: +2s }]
+      - sh: git mv near.py close.py
+        cwd: $REPO
+      - modify: [{ path: hub.py, content: "from close import *\nfrom middle import *\n", mtime: +2s }]
+      - delete: [far.py]
+      - run: [refresh, $REPO]
+      - &matches_full
+        sh: |
+          rm -rf "$TMP/full"
+          ORBIT_DATA_DIR="$TMP/full" orbit workspace index "$REPO" >/dev/null
+          orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/graph.json"
+          ORBIT_DATA_DIR="$TMP/full" orbit workspace sql -F json "$GRAPH_TABLES" >"$TMP/full.json"
+          diff "$TMP/graph.json" "$TMP/full.json"
+
+  - name: a skip-worktree file stays out of full and incremental indexes
+    fixtures:
+      - { path: app.py, content: "def app():\n    pass\n" }
+      - { path: local.py, content: "def local():\n    pass\n" }
+    steps:
+      - sh: git update-index --skip-worktree local.py
+        cwd: $REPO
+      - modify: [{ path: local.py, content: "def edited():\n    pass\n" }]
+      - run: [workspace, index, $REPO]
+      - run: [workspace, sql, -F, json, "SELECT path FROM gl_file ORDER BY path"]
+        assert: [{ json: { eq: [{ path: app.py }] } }]
+      - *matches_full
+      - modify: [{ path: local.py, content: "def edited_again():\n    pass\n", mtime: +2s }]
+      - *index_matches_full

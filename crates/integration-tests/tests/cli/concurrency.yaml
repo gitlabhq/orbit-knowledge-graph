@@ -1,0 +1,76 @@
+name: concurrent readers, writers, and locks on the local graph
+git: init
+
+fixtures: &test_repo
+  - path: src/main.py
+    content: "from utils import read_file\n\nclass Base:\n    def setup(self):\n        pass\n\ndef hello():\n    print('hello')\n\nclass App(Base):\n    def run(self):\n        hello()\n        read_file('x')\n"
+
+  - { path: src/utils.py, content: "import os\n\ndef read_file(path):\n    return open(path).read()\n" }
+
+cases:
+  - name: concurrent readers see the same rows
+    steps:
+      - run: [workspace, index, $REPO]
+      - { spawn: r1, run: &files [workspace, sql, -F, json, "SELECT id, name, path FROM gl_file WHERE name IS NOT NULL ORDER BY path LIMIT 50"] }
+      - { spawn: r2, run: *files }
+      - { spawn: r3, run: *files }
+      - { spawn: r4, run: *files }
+      - { spawn: r5, run: *files }
+      - { wait: r1, assert: [{ row_count: 2 }] }
+      - { wait: r2, assert: [{ same_as: r1 }] }
+      - { wait: r3, assert: [{ same_as: r1 }] }
+      - { wait: r4, assert: [{ same_as: r1 }] }
+      - { wait: r5, assert: [{ same_as: r1 }] }
+
+  - name: sequential reads are consistent
+    steps:
+      - run: [workspace, index, $REPO]
+      - { id: first, run: *files, assert: [{ row_count: 2 }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+      - { run: *files, assert: [{ same_as: first }] }
+
+  - name: a reader during a writer sees the graph
+    steps:
+      - run: [workspace, index, $REPO]
+      - { spawn: writer, run: [workspace, index, $REPO] }
+      - { run: *files, assert: [{ row_count: 2 }] }
+      - wait: writer
+
+  - name: concurrent writers both complete under the revision lock
+    steps:
+      - run: [workspace, index, $REPO]
+      - { spawn: w1, run: [workspace, index, $REPO] }
+      - { spawn: w2, run: [workspace, index, $REPO] }
+      - wait: w1
+      - wait: w2
+      - { run: *files, assert: [{ row_count: 2 }] }
+
+  - name: a busy graph is reported in one line
+    steps:
+      - run: [workspace, index, $REPO]
+      - { id: manifest, run: [workspace, sql, -F, json, "SELECT database_path FROM _orbit_manifest"] }
+      - { hold: writer, duckdb: "{{manifest:0.database_path}}" }
+      - run: [workspace, sql, --all, "SELECT 1"]
+        exit: nonzero
+        assert:
+          - { stderr_lines: 1 }
+          - { stderr_starts_with: "The local graph is busy:" }
+          - { stderr_contains: "(PID $PID)" }
+
+  - name: fresh repositories index concurrently into separate databases
+    steps:
+      - sh: cp -R "$REPO" "$TMP/two"
+      - { spawn: one, run: [workspace, index, $REPO] }
+      - { spawn: two, run: [workspace, index, $TMP/two] }
+      - wait: one
+      - wait: two
+      - run: [workspace, sql, -F, json, "SELECT DISTINCT database_path FROM _orbit_manifest WHERE status = 'indexed'"]
+        assert: [{ row_count: 2 }]

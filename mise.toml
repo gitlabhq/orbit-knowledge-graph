@@ -155,7 +155,7 @@ run = "cargo nextest run -p integration-tests-codegraph --no-capture"
 description = "Run code-graph and code-graph-incremental YAML suites with OpenCypher-like checks (no Docker)"
 
 [tasks."test:cli"]
-run = "cargo build -p orbit-cli && cargo nextest run --test cli --test outside_repository --no-fail-fast"
+run = "cargo build -p orbit-cli && cargo nextest run --test cli --no-fail-fast"
 description = "Run CLI integration tests — concurrency, worktrees (no Docker)"
 
 [tasks."test:agent-plugins"]
