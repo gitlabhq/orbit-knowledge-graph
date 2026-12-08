@@ -831,10 +831,7 @@ fn check_one(
                     format!("matches {}", shown()),
                 ),
                 "lines" => {
-                    let lines = text
-                        .split(|b| *b == b'\n')
-                        .filter(|l| !l.is_empty())
-                        .count();
+                    let lines = String::from_utf8_lossy(&text).lines().count();
                     expect(
                         Some(lines as u64) == expected.as_u64(),
                         format!("{lines} lines"),

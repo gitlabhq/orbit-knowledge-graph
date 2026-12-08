@@ -1,0 +1,105 @@
+name: orbit context prints definitions, files, and their connections
+git: init
+
+cases:
+  - name: context relationship order is stable across overloads
+    fixtures:
+      - { path: src/Target.java, content: "public class Target {\n    public Target() {}\n    public void ping() {}\n}\n" }
+      - path: src/Caller.java
+        content: "public class Caller {\n    public Caller(Target t) { t.ping(); }\n    public Caller(Target t, int n) { t.ping(); }\n    public void run(Target t) { t.ping(); }\n    public void run(Target t, int n) { t.ping(); }\n    public void run(Target t, int n, int m) { t.ping(); }\n}\n"
+
+    steps:
+      - run: [workspace, index, $REPO]
+      - id: ping
+        run: &ping [context, Target.ping, --repo, $REPO]
+        assert: &overload_order
+          - { stdout_count: { text: "<-- Caller.Caller ", n: 2 } }
+          - { stdout_count: { text: "<-- Caller.run ", n: 3 } }
+
+      - { run: *ping, assert: [{ stdout_matches: '(?s)public void ping\(\) \{\}.*Connections \(5 indexed\):' }] }
+      - &same_ping { run: *ping, assert: [{ same_as: ping }] }
+      - *same_ping
+      - *same_ping
+      - *same_ping
+      - *same_ping
+      - *same_ping
+      - *same_ping
+      - *same_ping
+      - *same_ping
+      - *same_ping
+      - id: target
+        run: &target [context, Target, --repo, $REPO]
+        assert: *overload_order
+      - { run: *target, assert: [{ stdout_matches: '(?s)public void ping\(\) \{\}.*Used via members \(5 indexed\):' }] }
+      - &same_target { run: *target, assert: [{ same_as: target }] }
+      - *same_target
+      - *same_target
+      - *same_target
+      - *same_target
+      - *same_target
+      - *same_target
+      - *same_target
+      - *same_target
+      - *same_target
+      - run: [context, Caller.run, Caller.run, --repo, $REPO]
+        assert: [{ stdout_count: { text: "|    public void run(", n: 3 } }]
+
+      - run: [context, src/Target.java, --repo, $REPO]
+        assert:
+          - { stdout_contains: public class Target }
+          - { stdout_contains: "» indexed callers of ping: Caller (src/Caller.java:2), Caller (:3), run (:4), run (:5), run (:6)" }
+
+  - name: file context bounds connections and keeps full definition follow-ups
+    git: ~
+    steps:
+      - sh: |
+          mkdir -p src tests
+          awk 'BEGIN { for (i = 0; i < 67; i++) printf "def entry_%d():\n    return %d\n\n", i, i }' >src/models.py
+          awk 'BEGIN { for (i = 0; i < 25; i++) printf "import dependency_%d\nfrom models import entry_0\ndef caller_%d():\n    return entry_0()\n\n", i, i }' >src/callers.py
+          cp src/callers.py tests/callers.py
+          git init -q && git add -A && git commit -qm initial
+        cwd: $REPO
+
+      - run: [workspace, index, $REPO]
+      - run: [context, src/models.py, --repo, $REPO]
+        assert:
+          - { stdout_starts_with: "src/models.py:1-200\n" }
+          - { stdout_contains: "» src/models.py has 201 lines; `" }
+          - { stdout_contains: " context src/models.py:201-201` reads the rest\n" }
+          - { stdout_contains: "» indexed callers of entry_0: caller_0 (src/callers.py:3), caller_1 (:8), caller_2 (:13), caller_3 (:18), caller_4 (:23), +20 more, 25 in tests\n" }
+
+      - run: [context, src.models.entry_0, --repo, $REPO]
+        assert:
+          - { stdout_contains: return 0 }
+          - { stdout_count: { text: "[calls]", n: 50 } }
+          - { stdout_not_contains: connections omitted }
+
+  - name: context on a markdown section shows parent and child sections
+    fixtures:
+      - path: docs/guide.md
+        content: "# Guide\n\nIntro.\n\n## Setup\n\nInstall it.\n\n### Windows\n\nUse winget.\n\n### Linux\n\nUse apt.\n\n### macOS\n\nUse brew.\n"
+
+    steps:
+      - run: [workspace, index, $REPO]
+      - run: [context, guide.Guide.Setup, --repo, $REPO]
+        assert:
+          - { stdout_count: { text: "Connections (", n: 1 } }
+          - { stdout_contains: "Connections (4 indexed):" }
+          - { stdout_matches: '(?s)Connections \(.*<-- guide#Guide  \[defines\]' }
+          - { stdout_matches: '(?s)Connections \(.*--> guide#Guide#Setup#Windows  \[defines\]' }
+          - { stdout_not_matches: '(?s)Connections \(.*docs/guide\.md  \[defines\]' }
+          - { stdout_count: { text: "\n  --> ", n: 3 } }
+          - { stdout_matches: '(?s)\n  --> guide#Guide#Setup#Windows\s.*\n  --> guide#Guide#Setup#Linux\s.*\n  --> guide#Guide#Setup#macOS\s' }
+
+      - run: [context, guide.Guide.Setup.Linux, --repo, $REPO]
+        assert:
+          - { stdout_contains: "Connections (1 indexed):" }
+          - { stdout_matches: '(?s)Connections \(.*<-- guide#Guide#Setup  \[defines\]' }
+          - { stdout_not_matches: '(?s)Connections \(.*-->' }
+
+      - run: [context, guide.Guide, --repo, $REPO]
+        assert:
+          - { stdout_contains: "Connections (2 indexed):" }
+          - { stdout_matches: '(?s)Connections \(.*<-- docs/guide\.md  \[defines\]' }
+          - { stdout_matches: '(?s)Connections \(.*--> guide#Guide#Setup  \[defines\]' }
+          - { stdout_not_matches: '(?s)Connections \(.*Linux' }

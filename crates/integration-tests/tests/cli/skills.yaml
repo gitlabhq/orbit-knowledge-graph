@@ -1,0 +1,76 @@
+name: orbit skills serves the embedded skill without a remote
+env: { PATH: /nonexistent-orbit-test-path }
+
+cases:
+  - name: skills lists and serves local content without a remote environment
+    steps:
+      - run: [skills]
+        assert:
+          - { stderr_eq: "warning: no GitLab credential found; using the embedded local skill\n" }
+          - { stdout_starts_with: "orbit — " }
+          - { stdout_contains: Orbit CLI }
+
+      - run: [skills, get, orbit]
+        assert:
+          - { stdout_contains: "name: orbit-cli" }
+          - { stdout_contains: references/local/cli.md }
+          - { stdout_contains: "`orbit skills get orbit [path]`" }
+
+      - run: [skills, get, orbit, SKILL.md]
+        assert: [{ stdout_matches: . }]
+
+      - id: canonical
+        run: [skills, get, orbit, references/local/cli.md]
+        assert:
+          - { stdout_matches: . }
+          - { stdout_not_contains: "skills get orbit <path>" }
+
+      - run: [skills, orbit, references/local/cli.md]
+        assert: [{ same_as: canonical }]
+
+      - run: [skills, references/local/cli.md]
+        assert: [{ same_as: canonical }]
+
+      - run: [skill, SKILL.md]
+
+  - name: skills help presents get as the canonical command
+    steps:
+      - run: [skills, --help]
+        assert:
+          - { stdout_contains: "get   Print an instance-matched agent skill file." }
+          - { stdout_not_contains: NAME_OR_PATH }
+
+      - run: [skills, get, --help]
+        assert:
+          - stdout_contains: "Print a file from an agent skill served by the selected instance. The orbit skill is composed with local CLI guidance; other skills are printed as the server returns them."
+
+          - { stdout_contains: "Usage: orbit skills get <NAME> [PATH]" }
+
+  - name: skills reject unknown names and paths
+    steps:
+      - run: [skills, get, unknown-name]
+        exit: nonzero
+        assert:
+          - { stdout_eq: "" }
+          - { stderr_contains: 'could not fetch the "unknown-name" skill' }
+          - { stderr_contains: no GitLab credential found }
+          - { stderr_not_contains: embedded local skill }
+
+      - run: [skills, get, references/local/cli.md]
+        exit: nonzero
+        assert:
+          - { stdout_eq: "" }
+          - { stderr_contains: 'invalid skill name "references/local/cli.md"' }
+          - { stderr_not_contains: path shorthand }
+
+      - run: [skills, get, orbit, references/does-not-exist.md]
+        exit: nonzero
+        assert: &lists_files
+          - { stdout_eq: "" }
+          - { stderr_contains: Available files }
+          - { stderr_contains: SKILL.md }
+          - { stderr_contains: "skills get <name> [path]" }
+
+      - { run: [skills, get, orbit, ../Cargo.toml], exit: nonzero, assert: *lists_files }
+      - { run: [skills, get, orbit, /etc/passwd], exit: nonzero, assert: *lists_files }
+      - { run: [skills, get, orbit, references/local/../../../secret], exit: nonzero, assert: *lists_files }
