@@ -1,6 +1,5 @@
 mod gql;
 mod graph;
-mod raw_row;
 mod text;
 mod toon;
 
@@ -17,7 +16,6 @@ pub use graph::{
     ColumnDescriptor, GraphEdge, GraphFormatter, GraphNode, GraphResponse, GroupColumnDescriptor,
     PaginationResponse,
 };
-pub use raw_row::row_to_json;
 pub use toon::{TOON_OUTPUT_FORMAT_VERSION, ToonFormatter};
 
 pub static RAW_OUTPUT_FORMAT_VERSION: LazyLock<Version> = LazyLock::new(|| {
@@ -66,6 +64,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: compares two source files, the response schema $id and the version pin; no query output carries the schema $id
     fn query_response_schema_id_major_matches_raw_output_format_version() {
         let schema: Value = serde_json::from_str(include_str!(concat!(
             env!("SCHEMA_DIR"),

@@ -1,7 +1,9 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
-use query_engine::compiler::{CompiledQueryContext, Input, QueryType};
-use query_engine::formatters::{GraphFormatter, GraphResponse, ResultFormatter};
+use query_engine::compiler::{Input, QueryType};
+use query_engine::formatters::{
+    GraphFormatter, GraphResponse, RAW_OUTPUT_FORMAT_VERSION, ResultFormatter,
+};
 use query_engine::pipeline::PipelineError;
 use query_engine::shared::PipelineOutput;
 use regex::Regex;
@@ -27,10 +29,21 @@ pub(super) fn validate_response(input: &Input, response: Value, label: &str) -> 
     );
     let response: GraphResponse =
         serde_json::from_value(response).expect("response should deserialize");
-    assert!(
-        !response.format_version.is_empty(),
-        "{label}: empty format_version"
+    assert_eq!(
+        response.format_version,
+        RAW_OUTPUT_FORMAT_VERSION.to_string(),
+        "{label}: format_version"
     );
+    let prefix = query_engine::compiler::internal_column_prefix();
+    for node in &response.nodes {
+        assert!(
+            node.properties.keys().all(|key| !key.starts_with(prefix)),
+            "{label}: {} {} leaks an internal column: {:?}",
+            node.entity_type,
+            node.id,
+            node.properties.keys().collect::<Vec<_>>()
+        );
+    }
     if input.query_type == QueryType::Aggregation {
         assert!(
             response.rows.is_some(),
@@ -95,12 +108,12 @@ pub(super) fn assert_no_private_details(message: &str, label: &str) {
     }
 }
 
-pub(super) fn assert_compilation(
-    compiled: Result<Arc<CompiledQueryContext>, PipelineError>,
+pub(super) fn assert_compilation<T>(
+    compiled: Result<T, PipelineError>,
     expect: &QueryExpect,
     (backend, frontend): (&str, &str),
     label: &str,
-) -> Option<Arc<CompiledQueryContext>> {
+) -> Option<T> {
     let expected = expect
         .compile_error
         .as_ref()
@@ -114,7 +127,10 @@ pub(super) fn assert_compilation(
         (Ok(_), Some(reason)) => {
             panic!("{label}: expected a {reason} rejection but the query compiled")
         }
-        (Err(error), None) => panic!("{label}: unexpected compile error: {error}"),
+        (Err(error), None) => panic!(
+            "{label}: unexpected {} failure: {error}",
+            error.failure_reason().as_str()
+        ),
         (Err(error), Some(reason)) => {
             let actual = error.failure_reason().as_str();
             assert!(

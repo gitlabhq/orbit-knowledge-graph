@@ -115,6 +115,9 @@ stages:
       - match: '(binary_expression left: $L (instanceof) right: $T:name)'
         replace: '(binary_expression $L (__member (__object @$T $T)))'
 
+      - match: '(parenthesized_expression $E:object_creation_expression)'
+        replace: '$E'
+
   - name: retag-expressions
     rules:
       - match: '(member_access_expression object: $O:__ivar name: $M:name)'
@@ -176,6 +179,8 @@ stages:
 
   - name: classify
     rules:
+      - match: '(assignment_expression left: $N:variable_name right: $B:(__binding "/^\$/"))'
+        replace: '(php_chain @$N $B (__binding @$N $N (__rhs @$B)))'
       - match: '(assignment_expression left: $N:__ivar right: $R:__call)'
         replace: '(__binding $N (__rhs $R))'
       - match: '(assignment_expression left: $N:__ivar right: $R)'
@@ -192,6 +197,10 @@ stages:
         replace: '(__binding @$N $N (__rhs $R))'
       - match: '(assignment_expression left: $N:variable_name right: $R)'
         replace: '(__binding @$N $N (__rhs @$R $R))'
+      - match: '(augmented_assignment_expression left: $N:__ivar ("??=") right: $R)'
+        replace: '(__binding $N (__rhs $R))'
+      - match: '(augmented_assignment_expression left: $N:variable_name ("??=") right: $R)'
+        replace: '(__binding @$N (__rhs (__ssa_branch (__ssa_arm @$N $N) (__ssa_arm $R))))'
       - match: '(static_variable_declaration name: $N:variable_name value: $V:__call)'
         replace: '(__binding @$N (__rhs $V))'
       - match: '(static_variable_declaration name: $N:variable_name value: $V)'
@@ -207,6 +216,10 @@ stages:
         replace: '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
       - match: '(conditional_expression condition: $C body: $B alternative: $A)'
         replace: '(__ssa_branch $C (__ssa_arm $B) (__ssa_arm $A))'
+      - match: '(conditional_expression condition: $C alternative: $A)'
+        replace: '(__ssa_branch (__ssa_arm $C) (__ssa_arm $A))'
+      - match: '(binary_expression left: $L ("??") right: $R)'
+        replace: '(__ssa_branch (__ssa_arm $L) (__ssa_arm $R))'
       - match: '(foreach_statement body: $B)'
         replace: '(__ssa_loop $B)'
       - match: '(for_statement body: $B)'

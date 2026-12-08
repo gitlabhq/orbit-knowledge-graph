@@ -7,9 +7,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::resources::DELETED_ENTRY_TTL;
-use crate::task::{TaskId, WorkerKey};
-use crate::trigger::TimerKey;
-use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
+use crate::api::TaskId;
+use crate::ports::queue::WorkerKey;
+use crate::ports::store::{
+    DeleteOutcome, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
+};
 
 pub(super) struct NatsVersionedStore<K, V> {
     bucket: kv::Store,
@@ -43,7 +45,10 @@ impl EntryName for TaskId {
 
 impl EntryName for TimerKey {
     fn entry_name(&self) -> String {
-        format!("{}.{}", self.planner, self.timer)
+        match self {
+            TimerKey::Planner { planner, timer } => format!("planner.{planner}.{timer}"),
+            TimerKey::Reconciler { reconciler } => format!("reconciler.{reconciler}"),
+        }
     }
 }
 

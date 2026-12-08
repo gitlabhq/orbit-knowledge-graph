@@ -108,63 +108,33 @@ mod tests {
     }
 
     #[test]
-    fn no_security_context_denies() {
-        assert!(!can_see_debug_sql(&make_ctx(None)));
-    }
-
-    #[test]
-    fn saas_team_member_allowed() {
-        assert!(can_see_debug_sql(&saas_ctx(true, false)));
-    }
-
-    #[test]
-    fn saas_non_team_member_denied() {
-        assert!(!can_see_debug_sql(&saas_ctx(false, false)));
-    }
-
-    #[test]
-    fn saas_admin_non_team_member_denied() {
-        assert!(!can_see_debug_sql(&saas_ctx(false, true)));
-    }
-
-    #[test]
-    fn saas_admin_team_member_allowed() {
-        assert!(can_see_debug_sql(&saas_ctx(true, true)));
-    }
-
-    #[test]
-    fn self_managed_admin_allowed() {
-        assert!(can_see_debug_sql(&self_managed_ctx(true)));
-    }
-
-    #[test]
-    fn self_managed_non_admin_denied() {
-        assert!(!can_see_debug_sql(&self_managed_ctx(false)));
-    }
-
-    #[test]
-    fn dedicated_admin_allowed() {
-        let sc = SecurityContext::new(1, vec!["1/".into()])
-            .unwrap()
-            .with_role(true, None)
-            .with_realm(Some(compiler::Realm::Dedicated));
-        assert!(can_see_debug_sql(&make_ctx(Some(sc))));
-    }
-
-    #[test]
-    fn dedicated_non_admin_denied() {
-        let sc = SecurityContext::new(1, vec!["1/".into()])
-            .unwrap()
-            .with_realm(Some(compiler::Realm::Dedicated));
-        assert!(!can_see_debug_sql(&make_ctx(Some(sc))));
-    }
-
-    #[test]
-    fn missing_realm_denied() {
-        let sc = SecurityContext::new(1, vec!["1/".into()])
+    // unit-test: realm and is_gitlab_team_member come from the JWT and the scenario harness hardcodes both to None, so no scenario can vary the debug-SQL policy inputs
+    fn debug_sql_visibility_follows_realm_admin_and_team_membership() {
+        let dedicated = |admin: bool| {
+            let sc = SecurityContext::new(1, vec!["1/".into()])
+                .unwrap()
+                .with_role(admin, None)
+                .with_realm(Some(compiler::Realm::Dedicated));
+            make_ctx(Some(sc))
+        };
+        let no_realm = SecurityContext::new(1, vec!["1/".into()])
             .unwrap()
             .with_role(true, Some(50))
             .with_team_member(true);
-        assert!(!can_see_debug_sql(&make_ctx(Some(sc))));
+        let cases = [
+            ("no security context", make_ctx(None), false),
+            ("SaaS team member", saas_ctx(true, false), true),
+            ("SaaS non-member", saas_ctx(false, false), false),
+            ("SaaS admin non-member", saas_ctx(false, true), false),
+            ("SaaS admin member", saas_ctx(true, true), true),
+            ("self-managed admin", self_managed_ctx(true), true),
+            ("self-managed non-admin", self_managed_ctx(false), false),
+            ("Dedicated admin", dedicated(true), true),
+            ("Dedicated non-admin", dedicated(false), false),
+            ("missing realm", make_ctx(Some(no_realm)), false),
+        ];
+        for (name, ctx, allowed) in cases {
+            assert_eq!(can_see_debug_sql(&ctx), allowed, "{name}");
+        }
     }
 }

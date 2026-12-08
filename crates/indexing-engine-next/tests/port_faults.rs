@@ -5,11 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-use indexing_engine_next::ports::Ports;
+use indexing_engine_next::backend::Backend;
+use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue};
+use indexing_engine_next::ledger::{JobSummary, Ledger, LedgerEntry};
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
+use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
-use indexing_engine_next::{LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
+use indexing_engine_next::{Engine, EngineConfig};
+use indexing_engine_next::{LaneConfig, LaneId, MAX_TASK_AGE};
 
 use support::{
     ExclusivePlanner, ExclusiveWorker, MINUTE, Run, TestPlanner, TestWorker, events, nonzero,
@@ -58,6 +61,15 @@ impl Ledger for FailFirstSubmitted {
         }
         self.ledger.record(entry).await
     }
+
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        self.ledger.last_job(tenant, worker, key).await
+    }
 }
 
 fn store_did_not_answer() -> Run {
@@ -65,46 +77,46 @@ fn store_did_not_answer() -> Run {
 }
 
 fn exclusive_flow_with_unreadable_progress(worker: ExclusiveWorker) -> Testkit {
-    Testkit::new()
-        .wrap_ports(|ports| fail_every_nth_progress_read(ports, 1))
-        .module(|engine| {
-            engine.worker(worker).planner(ExclusivePlanner::default());
-        })
+    let memory = MemoryBackend::default();
+    let backend = fail_every_nth_progress_read(memory.backend(), 1);
+    let builder = Engine::builder().module(|engine| {
+        engine.worker(worker).planner(ExclusivePlanner::default());
+    });
+    Testkit::start_on(builder, memory, backend)
 }
 
-fn fail_the_first_move(ports: Ports) -> Ports {
-    Ports {
+fn fail_the_first_move(backend: Backend) -> Backend {
+    Backend {
         queue: Arc::new(FailFirstMove {
-            queue: ports.queue.clone(),
+            queue: backend.queue.clone(),
             failed: AtomicBool::new(false),
         }),
-        ..ports
+        ..backend
     }
 }
 
-fn fail_the_first_submit_record(ports: Ports) -> Ports {
-    Ports {
-        ledger: Arc::new(FailFirstSubmitted {
-            ledger: ports.ledger.clone(),
-            failed: AtomicBool::new(false),
-        }),
-        ..ports
-    }
+fn fail_the_first_submit_record(ledger: Arc<dyn Ledger>) -> Arc<dyn Ledger> {
+    Arc::new(FailFirstSubmitted {
+        ledger,
+        failed: AtomicBool::new(false),
+    })
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_move_that_fails_to_publish_moves_on_the_next_delivery() {
     let backfill = LaneId::new(TestWorker::NAME, Lane::BACKFILL);
-    let live = LaneConfig::new(nonzero(1), MINUTE).on_timeout(backfill);
+    let live = LaneConfig::new(nonzero(1), MINUTE).on_timeout(Lane::BACKFILL);
     let stall = || Run::Sleep(5 * MINUTE);
     let worker = TestWorker::default().runs(1, [stall(), stall(), Run::Done]);
-    let kit = Testkit::new()
-        .lane::<TestWorker>(Lane::DEFAULT, live)
-        .lane::<TestWorker>(Lane::BACKFILL, LaneConfig::new(nonzero(1), 10 * MINUTE))
-        .wrap_ports(fail_the_first_move)
-        .module(|engine| {
-            engine.worker(worker).planner(TestPlanner::default());
-        });
+    let config = EngineConfig::default()
+        .with_lane(LaneId::new(TestWorker::NAME, Lane::DEFAULT), live)
+        .with_lane(backfill, LaneConfig::new(nonzero(1), 10 * MINUTE));
+    let builder = Engine::builder().config(config).module(|engine| {
+        engine.worker(worker).planner(TestPlanner::default());
+    });
+    let memory = MemoryBackend::default();
+    let backend = fail_the_first_move(memory.backend());
+    let kit = Testkit::start_on(builder, memory, backend);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -114,9 +126,9 @@ async fn a_move_that_fails_to_publish_moves_on_the_next_delivery() {
         [
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:1 started attempt 1",
-            "1m30s test.worker/default task:1 started attempt 1",
+            "1m30s test.worker/default task:1 started attempt 2",
             "2m30s test.worker/default task:1 timed out, move to backfill",
-            "2m30s test.worker/backfill task:1 started attempt 2",
+            "2m30s test.worker/backfill task:1 started attempt 3",
             "2m30s test.worker/backfill task:1 done",
         ]
     );
@@ -172,13 +184,15 @@ async fn a_failed_run_with_unreadable_progress_retries_and_its_entry_expires() {
 
 #[tokio::test(start_paused = true)]
 async fn a_submit_retried_after_a_failed_ledger_write_records_its_job() {
-    let kit = Testkit::new()
-        .wrap_ports(fail_the_first_submit_record)
-        .module(|engine| {
-            engine
-                .worker(TestWorker::default())
-                .planner(TestPlanner::default());
-        });
+    let memory = MemoryBackend::default();
+    let ledger = fail_the_first_submit_record(memory.ledger());
+    let backend = memory.backend();
+    let builder = Engine::builder().ledger(ledger).module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(TestPlanner::default());
+    });
+    let kit = Testkit::start_on(builder, memory, backend);
 
     let failed = kit.try_fire::<TestPlanner>(events([1])).await;
     kit.fire::<TestPlanner>(events([1])).await;

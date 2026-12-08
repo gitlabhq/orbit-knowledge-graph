@@ -138,12 +138,12 @@ fn typed_edges_check_endpoint_types_and_keep_pair_support() {
 #[test]
 fn compile_errors_assert_the_rejection_reason() {
     let query = json!({"gql": "CREATE (d:Definition)"});
-    run_suite(query.clone(), "compile_error: schema");
-    run_suite(query.clone(), "compile_error: {duckdb: schema, gql: parse}");
+    run_suite(query.clone(), "compile_error: parse");
+    run_suite(query.clone(), "compile_error: {duckdb: parse, gql: schema}");
     rejects(
         query.clone(),
-        "compile_error: parse",
-        "rejected as schema, expected parse",
+        "compile_error: schema",
+        "rejected as parse, expected schema",
     );
     rejects(
         query.clone(),
@@ -167,11 +167,11 @@ fn compile_errors_assert_the_rejection_reason() {
     );
     run_suite(
         query.clone(),
-        "compile_error: schema\ncompile_error_not_contains: [MERGE, DROP]",
+        "compile_error: parse\ncompile_error_not_contains: [MERGE, DROP]",
     );
     rejects(
         query.clone(),
-        "compile_error: schema\ncompile_error_not_contains: ['Orbit query sy.tax']",
+        "compile_error: parse\ncompile_error_not_contains: ['Orbit query sy.tax']",
         "compile error shows /Orbit query sy.tax/",
     );
     rejects(
@@ -214,12 +214,12 @@ fn edge_prop_absent_checks_every_edge() {
         json!({"gql": "MATCH (a:Definition {id: 1})-[:CALLS]->(b:Definition) RETURN a, b"});
     run_suite(
         traversal.clone(),
-        "edges: {CALLS: [[1, 2]]}\nedge_prop_absent: [path_id, step, depth]",
+        "edges: {CALLS: [[1, 2]]}\nedge_prop_absent: [path_id, step]",
     );
     rejects(
         traversal,
         "edges: {CALLS: [[1, 2]]}\nedge_prop_absent: [weight]",
-        "edge_prop_absent takes depth, path_id, or step, got weight",
+        "edge_prop_absent takes path_id or step, got weight",
     );
     rejects(
         json!({"json": r#"{"query_type": "path_finding",
@@ -537,7 +537,7 @@ fn pagination_coverage_compares_typed_node_identities_without_excerpt_values() {
     full["pagination"] = json!({"has_more": false, "truncated": false});
     let mut page = full.clone();
     page["nodes"][0]["username"] = json!("page-specific excerpt");
-    let mut collected = super::PageCollection::default();
+    let mut collected = super::pagination::PageCollection::default();
     collected.push(&super::validate_response(&input, page, "page"));
     collected.assert_matches(
         &super::validate_response(&input, full.clone(), "full"),

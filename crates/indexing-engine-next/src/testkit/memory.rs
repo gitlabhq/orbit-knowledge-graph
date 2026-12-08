@@ -8,20 +8,28 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::clock::Clock;
-use crate::config::MAX_TASK_AGE;
-use crate::lane::LaneId;
-use crate::ports::Ports;
-use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue};
+use crate::api::TaskId;
+use crate::api::config::MAX_TASK_AGE;
+use crate::api::lane::LaneId;
+use crate::ports::Backend;
+use crate::ports::clock::Clock;
+use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue};
+use crate::ports::store::{
+    DeleteOutcome, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
+};
+use crate::protocol::lease::LeaseRules;
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
-use crate::trigger::TimerKey;
-use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 const ACK_WAIT: Duration = Duration::from_secs(30);
+const LEASE_RULES: LeaseRules = LeaseRules {
+    ttl: Duration::from_secs(60),
+    renew_every: Duration::from_secs(20),
+    skew_margin: Duration::from_secs(5),
+};
 
-pub struct MemoryPorts {
-    ports: Ports,
+pub struct MemoryBackend {
+    backend: Backend,
     progress: Arc<MemoryStore<TaskId, TaskProgress>>,
     ledger: Arc<MemoryLedger>,
     events: MemoryEventStream,
@@ -81,7 +89,7 @@ trait Wipe: Send + Sync {
     fn wipe(&self);
 }
 
-impl Default for MemoryPorts {
+impl Default for MemoryBackend {
     fn default() -> Self {
         let leases = Arc::new(MemoryStore::default());
         let timers = Arc::new(MemoryStore::default());
@@ -90,7 +98,7 @@ impl Default for MemoryPorts {
         let queue = Arc::new(QueueState::default());
         let ledger = Arc::new(MemoryLedger::default());
         let events = MemoryEventStream::default();
-        let ports = Ports {
+        let backend = Backend {
             clock: Arc::new(MemoryClock {
                 started_at: Instant::now(),
             }),
@@ -100,12 +108,12 @@ impl Default for MemoryPorts {
             leases: leases.clone(),
             pending: pending.clone(),
             progress: progress.clone(),
-            ledger: ledger.clone(),
-            events: Arc::new(events.clone()),
+            events: Some(Arc::new(events.clone())),
             timers: timers.clone(),
+            lease_rules: LEASE_RULES,
         };
         Self {
-            ports,
+            backend,
             progress: progress.clone(),
             ledger,
             events,
@@ -115,13 +123,13 @@ impl Default for MemoryPorts {
     }
 }
 
-impl MemoryPorts {
-    pub fn ports(&self) -> Ports {
-        self.ports.clone()
+impl MemoryBackend {
+    pub fn backend(&self) -> Backend {
+        self.backend.clone()
     }
 
-    pub fn ledger(&self) -> &MemoryLedger {
-        &self.ledger
+    pub fn ledger(&self) -> Arc<MemoryLedger> {
+        Arc::clone(&self.ledger)
     }
 
     pub fn events(&self) -> &MemoryEventStream {
@@ -276,7 +284,9 @@ impl TaskQueue for MemoryQueue {
     async fn publish(&self, message: TaskMessage) -> anyhow::Result<()> {
         let mut messages = self.state.messages.lock();
         let has_live_copy = messages.iter().any(|queued| {
-            queued.message.task == message.task && queued.state != MessageState::Acked
+            queued.message.task == message.task
+                && queued.message.moves == message.moves
+                && queued.state != MessageState::Acked
         });
         if has_live_copy {
             return Ok(());

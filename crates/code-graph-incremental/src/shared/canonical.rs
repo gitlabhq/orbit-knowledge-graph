@@ -222,6 +222,17 @@ pub enum Canonical {
     Link,
     #[strum(serialize = "__anchor")]
     Anchor,
+    #[strum(
+        serialize = "__agent_instructions",
+        props(def_type = "true", display = "AgentInstructions")
+    )]
+    AgentInstructions,
+    #[strum(serialize = "__skill", props(def_type = "true", display = "Skill"))]
+    Skill,
+    #[strum(serialize = "__import_tag")]
+    ImportTag,
+    #[strum(serialize = "__import_digest")]
+    ImportDigest,
 }
 
 impl From<Canonical> for u16 {

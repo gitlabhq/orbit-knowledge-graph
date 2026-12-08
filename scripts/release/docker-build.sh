@@ -51,7 +51,7 @@ METADATA_FILE=$(mktemp)
 
 docker buildx build \
   --platform "$PLATFORM" \
-  --push \
+  --output type=image,push=true,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true \
   --metadata-file "$METADATA_FILE" \
   --cache-from "type=registry,ref=${CACHE_REF}" \
   $CACHE_TO \

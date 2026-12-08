@@ -1535,6 +1535,7 @@ dependencies = [
  "tree-sitter-scala",
  "tree-sitter-swift",
  "tree-sitter-typescript",
+ "tree-sitter-yaml",
  "tree-sitter-zig",
  "twox-hash",
  "zstd 0.14.3",
@@ -2574,7 +2575,6 @@ dependencies = [
 name = "formatters"
 version = "0.1.0"
 dependencies = [
- "arrow",
  "compiler",
  "indexmap 2.14.2",
  "orbit-arrow",
@@ -3385,6 +3385,7 @@ dependencies = [
  "futures",
  "gitaly-protos",
  "gitlab-client",
+ "indexing-engine-next",
  "indexmap 2.14.2",
  "jsonschema",
  "labkit-events",
@@ -5031,6 +5032,7 @@ dependencies = [
  "orbit-prompts",
  "orbit-search",
  "orbit-utils",
+ "playbooks",
  "rand 0.10.2",
  "regex",
  "reqwest 0.13.4",
@@ -6151,6 +6153,24 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "playbooks"
+version = "0.1.0"
+dependencies = [
+ "compiler",
+ "named-queries",
+ "ontology",
+ "orbit-utils",
+ "pest",
+ "pest_derive",
+ "rust-embed",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "portable-atomic"
@@ -8372,10 +8392,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.2",
  "itoa",
  "memchr",

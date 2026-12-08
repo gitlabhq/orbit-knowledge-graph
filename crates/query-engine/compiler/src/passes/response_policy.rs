@@ -13,7 +13,7 @@ pub fn apply_text_excerpts(
     input: &Input,
     model: &(impl query_data_model::OrbitQueryModel + ?Sized),
 ) {
-    let Node::Query(query) = node else { return };
+    let Node::Query(query) = node;
     let max_chars = (WORKHORSE_GRPC_MESSAGE_CAP_BYTES
         / MAX_UTF8_BYTES_PER_CHAR
         / u64::from(input.sorted_rows().max(1))) as u32;

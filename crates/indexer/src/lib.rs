@@ -4,6 +4,7 @@ pub mod checkpoint;
 pub mod clickhouse;
 pub mod config;
 pub mod engine;
+pub mod engine_next;
 pub mod locking;
 pub mod modules;
 pub mod nats;

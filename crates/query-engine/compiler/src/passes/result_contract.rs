@@ -107,10 +107,6 @@ impl ResultContext {
         self.nodes.len()
     }
 
-    pub fn add_edge(&mut self, edge: EdgeMeta) {
-        self.edges.push(edge);
-    }
-
     pub fn edges(&self) -> &[EdgeMeta] {
         &self.edges
     }
@@ -169,26 +165,22 @@ fn apply_with(
         }
         QueryType::PathFinding | QueryType::Hydration => HashSet::new(),
     };
-    match node {
-        Node::Query(q) => {
-            for node in &input.nodes {
-                if selectable_nodes.contains(node.id.as_str())
-                    && let Some(entity) = &node.entity
-                {
-                    ctx.add_node(&node.id, entity);
-                }
-            }
-            enforce_return_columns(
-                q,
-                input,
-                &selectable_nodes,
-                &metadata.nodes,
-                model,
-                redaction_column,
-            )?
+    let Node::Query(q) = node;
+    for node in &input.nodes {
+        if selectable_nodes.contains(node.id.as_str())
+            && let Some(entity) = &node.entity
+        {
+            ctx.add_node(&node.id, entity);
         }
-        Node::Insert(_) => return Ok(()),
     }
+    enforce_return_columns(
+        q,
+        input,
+        &selectable_nodes,
+        &metadata.nodes,
+        model,
+        redaction_column,
+    )?;
 
     if matches!(
         input.query_type,

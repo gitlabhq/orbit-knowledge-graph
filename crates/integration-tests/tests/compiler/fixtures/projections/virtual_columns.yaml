@@ -87,6 +87,23 @@ cases:
                 columns: [project_id, commit_sha, branch, path]
                 injected_columns: [project_id, commit_sha, branch, path]
 
+  - name: A selected column that a virtual property depends on is not injected again
+    query:
+      json: |
+        {"query_type":"aggregation","nodes":[{"id":"f","entity":"File","node_ids":[1],"columns":["path","content"]}],"aggregations":[{"count":"f","as":"total"}],"limit":5}
+    missing_frontends:
+      gql: GQL cannot select node properties in an aggregation without grouping by the node.
+    physical:
+      clickhouse:
+        hydration:
+          static:
+            $exact:
+              f:
+                entity_type: File
+                virtual_columns: [{ column_name: content, service: gitaly, lookup: blob_content }]
+                columns: [path, project_id, commit_sha, branch]
+                injected_columns: [project_id, commit_sha, branch]
+
   - name: An aggregation hydrates a selected virtual property
     query:
       json: |

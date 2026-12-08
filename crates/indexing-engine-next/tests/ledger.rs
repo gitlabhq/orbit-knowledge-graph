@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use indexing_engine_next::task::TaskId;
-use indexing_engine_next::{JobId, Key, Lane, Ledger, LedgerEntry, LogLedger, TaskEnd, TaskResult};
+use indexing_engine_next::TaskId;
+use indexing_engine_next::ledger::{Ledger, LedgerEntry, LogLedger, TaskEnd, TaskResult};
+use indexing_engine_next::{JobId, Key, Lane};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]

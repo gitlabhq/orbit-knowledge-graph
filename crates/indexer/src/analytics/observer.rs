@@ -313,7 +313,7 @@ mod tests {
         ORBIT_SDLC_INDEXING_SCHEMA,
     };
     use orbit_server_config::{
-        AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+        AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
     };
     use uuid::Uuid;
 
@@ -321,7 +321,7 @@ mod tests {
 
     fn analytics_config() -> Arc<AnalyticsConfig> {
         Arc::new(AnalyticsConfig {
-            enabled: Some(true),
+            consent: AnalyticsConsent::Always,
             collector_url: "https://collector.example".to_string(),
             local_collector_url: String::new(),
             deployment: DeploymentConfig {

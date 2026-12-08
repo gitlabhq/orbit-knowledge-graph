@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use super::FaultBudget;
-use super::ports::build_ports;
+use super::ports::build_backend;
 use super::world::{ACK_WAIT_TICKS, Actor, SharedWorld, StepOrder, TICK, ticks_in};
-use crate::ports::Ports;
+use crate::ports::Backend;
 
 pub struct SimulatedNats {
     world: SharedWorld,
@@ -25,8 +25,8 @@ impl Default for SimulatedNats {
 }
 
 impl SimulatedNats {
-    pub fn ports(&self) -> Ports {
-        build_ports(
+    pub fn backend(&self) -> Backend {
+        build_backend(
             &self.world,
             Actor::Process {
                 index: 0,

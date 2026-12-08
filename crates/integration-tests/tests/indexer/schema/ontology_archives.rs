@@ -305,6 +305,7 @@ impl TestContext {
             schema: defaults.schema,
             gitlab: None,
             analytics: defaults.analytics,
+            engine_next: None,
         };
         Self { server, config }
     }

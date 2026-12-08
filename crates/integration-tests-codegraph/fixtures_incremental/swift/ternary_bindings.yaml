@@ -1,0 +1,76 @@
+name: "Swift: a local assigned from a ternary or parentheses takes the value's type"
+
+fixtures:
+  - path: Probe.swift
+    content: |
+      class Client {
+          func get() {}
+      }
+
+      class Other {
+          func get() {}
+      }
+
+      func check() -> Bool { return true }
+
+      func bothArms(flag: Bool) {
+          let c = flag ? Client() : Other()
+          c.get()
+      }
+
+      func oneArm(flag: Bool, x: Any) {
+          let c = flag ? x : Client()
+          c.get()
+      }
+
+      func condition() {
+          let c = check() ? Client() : Client()
+          c.get()
+      }
+
+      func reassigned(flag: Bool) {
+          var c: Any = 1
+          c = flag ? Client() : Client()
+          c.get()
+      }
+
+      func paren() {
+          let c = (Client())
+          c.get()
+      }
+
+      func tuple() {
+          let c = (Client(), Other())
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from a ternary or parentheses is typed from its value"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["bothArms", "oneArm", "condition", "reassigned", "paren"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: bothArms, owner: Client } }
+      - { row: { caller: bothArms, owner: Other } }
+      - { row: { caller: oneArm, owner: Client } }
+      - { row: { caller: condition, owner: Client } }
+      - { row: { caller: reassigned, owner: Client } }
+      - { row: { caller: paren, owner: Client } }
+
+  - name: "the call in the condition is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "condition" AND callee.name = "check"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+
+  - name: "Control: a local assigned from a two-element tuple is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "tuple" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

@@ -3,7 +3,9 @@ mod support;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use indexing_engine_next::backend::Backend;
 use indexing_engine_next::prelude::*;
+use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{
     BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_TASK_AGE, PoolConfig,
 };
@@ -43,8 +45,12 @@ fn build_test_flow(config: EngineConfig) -> Option<BuildError> {
                 .worker(TestWorker::default())
                 .planner(TestPlanner::default());
         })
-        .build()
+        .build(memory_backend())
         .err()
+}
+
+fn memory_backend() -> Backend {
+    MemoryBackend::default().backend()
 }
 
 fn lane() -> LaneConfig {
@@ -67,7 +73,7 @@ fn a_name_must_be_lowercase_parts_joined_by_dots() {
             .module(|engine| {
                 engine.pool(name);
             })
-            .build();
+            .build(memory_backend());
 
         assert_eq!(
             built.err(),
@@ -87,7 +93,7 @@ fn two_workers_must_not_share_a_name() {
                 .worker(TestWorker::default())
                 .worker(TestWorker::default());
         })
-        .build();
+        .build(memory_backend());
 
     assert_eq!(
         built.err(),
@@ -112,22 +118,6 @@ fn a_config_lane_must_belong_to_a_registered_worker() {
 }
 
 #[test]
-fn an_on_timeout_lane_must_belong_to_the_same_worker() {
-    let config = EngineConfig::default().with_lane(
-        LaneId::new("test.worker", Lane::DEFAULT),
-        lane().on_timeout(LaneId::new("downstream.worker", Lane::new("big"))),
-    );
-
-    assert_eq!(
-        build_test_flow(config),
-        Some(BuildError::UnknownTimeoutLane {
-            lane: LaneId::new("test.worker", Lane::DEFAULT),
-            on_timeout: LaneId::new("downstream.worker", Lane::new("big"))
-        })
-    );
-}
-
-#[test]
 fn a_lane_max_age_must_stay_below_the_max_task_age() {
     let too_old = MAX_TASK_AGE;
     let config = EngineConfig::default().with_lane(
@@ -146,7 +136,7 @@ fn a_lane_max_age_must_stay_below_the_max_task_age() {
 
 #[test]
 fn a_config_pool_must_be_registered_by_a_module() {
-    let config = EngineConfig::default().with_pool("parse", PoolConfig::Pod(nonzero(4)));
+    let config = EngineConfig::default().with_pool("parse", PoolConfig::Local(nonzero(4)));
 
     assert_eq!(
         build_test_flow(config),
@@ -181,7 +171,7 @@ fn a_stream_trigger_must_take_at_least_one_event_at_a_time() {
         .module(|engine| {
             engine.planner(EmptyBatchPlanner);
         })
-        .build();
+        .build(memory_backend());
 
     assert_eq!(
         built.err(),
@@ -197,7 +187,7 @@ fn a_done_trigger_must_wait_on_a_registered_worker() {
         .module(|engine| {
             engine.planner(DownstreamPlanner::default());
         })
-        .build();
+        .build(memory_backend());
 
     assert_eq!(
         built.err(),
@@ -216,7 +206,7 @@ fn two_reconcilers_must_not_write_one_table() {
                 .reconciler(FirstStatusWriter)
                 .reconciler(SecondStatusWriter);
         })
-        .build();
+        .build(memory_backend());
 
     assert_eq!(
         built.err(),
@@ -224,6 +214,29 @@ fn two_reconcilers_must_not_write_one_table() {
             table: "task_status",
             first: "first.status.writer",
             second: "second.status.writer"
+        })
+    );
+}
+
+#[test]
+fn a_planner_that_fires_on_events_needs_a_backend_with_an_event_stream() {
+    let backend = Backend {
+        events: None,
+        ..memory_backend()
+    };
+
+    let built = Engine::builder()
+        .module(|engine| {
+            engine
+                .worker(TestWorker::default())
+                .planner(DownstreamPlanner::default());
+        })
+        .build(backend);
+
+    assert_eq!(
+        built.err(),
+        Some(BuildError::NoEventStream {
+            planner: "downstream.planner"
         })
     );
 }

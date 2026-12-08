@@ -1,15 +1,25 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
-- version: 135
+- version: 138
   scope: sdlc
   entities:
   - MergeRequest
+  note: "The MergeRequest pipeline stops writing REVIEWER and APPROVED edges. Their link-table pipelines are now the only writers, so a merge request update no longer replaces those edges with copies that lack user tags (#1559). MergeRequest writes the shared edge table, so the dispatcher widens this to a full rebuild, which restores the tags on stored edges."
+- version: 137
+  scope: code
+  note: "CI images from image:, services: and image variables in .gitlab-ci.yml become ImportedSymbol rows; re-index code to backfill them."
+- version: 136
+  scope: code
   note: >-
-    The MergeRequest pipeline stops writing REVIEWER and APPROVED edges. Their
-    link-table pipelines are now the only writers, so a merge request update no
-    longer replaces those edges with copies that lack user tags (#1559). MergeRequest
-    writes the shared edge table, so the dispatcher widens this to a full rebuild,
-    which restores the tags on stored edges.
+    Dockerfile FROM lines record the image tag and digest on ImportedSymbol;
+    re-index code to backfill them.
+- version: 135
+  scope: code
+  note: >-
+    Markdown files named AGENTS.md, CLAUDE.md or CLAUDE.local.md get a file-level
+    Definition(AgentInstructions), and SKILL.md files get a Definition(Skill) named by
+    front matter name or its directory. Both copy the file's front_matter_* values;
+    re-index code to backfill them.
 - version: 134
   scope: none
   note: >-

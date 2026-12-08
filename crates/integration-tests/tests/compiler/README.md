@@ -69,10 +69,13 @@ the defaults.
 
 `hydration_plan` and `result_ctx` are compared as JSON. The runner serializes
 the state and matches it with the fixture value. A map matches on the keys it
-lists, a list matches by length and position, and other values compare
-exactly. An empty map is rejected, because it matches anything. To assert the exact
-keys of a map, wrap it as `{$exact: {...}}`. The map then fails on any key it
-does not list, and `{$exact: {}}` asserts an empty map. A failure names
+lists, and other values compare exactly. A list matches in any order: each
+listed item must match a different actual item, and the lengths must be equal.
+A list that ends with `...` allows other items. Query output values in server
+scenarios match lists by position instead, because their order is part of the
+result. There a trailing `...` allows more items after the listed prefix. An empty map is rejected, because it matches anything. To assert
+the exact keys of a map, wrap it as `{$exact: {...}}`. The map then fails on
+any key it does not list, and `{$exact: {}}` asserts an empty map. A failure names
 the JSON path that differs. Collections of keyed records serialize as maps:
 static templates by `node_alias`, dynamic entries by `entity_type`, and
 `virtual_filters` by property. A plan serializes as `none`, `{static: {...}}`,
@@ -192,7 +195,7 @@ physical:
   clickhouse:
     rejected:
       phase: gql_parse
-      reason: schema
+      reason: parse
       contains: ["expected end of query, ORDER BY, SKIP, LIMIT, or DEBUG"]
       not_contains: [EOI, function]
 ```
@@ -211,7 +214,7 @@ mirrors the scenario tree: `scenarios/search/filter_starts_with.yaml` checks the
 query in `server/data_correctness/scenarios/search/filter_starts_with.yaml`.
 Production route cases stay in `edge_scans/production_variant_routes.yaml`.
 
-CTE assertions refer to top-level named query definitions, not execution order.
+CTE assertions refer to top-level named query definitions.
 Use one of these forms in a pattern block:
 
 ```yaml
@@ -221,11 +224,13 @@ ctes:
 
 ```yaml
 ctes:
-  exact_order: [_candidate_p, _candidate_mr]
+  defined: [_candidate_p, _candidate_mr]
 ```
 
-The exact order must list every top-level CTE and can use bound captures.
-Omitting `ctes` leaves definitions unchecked. Empty blocks, empty orders,
+The `defined` list names every top-level CTE in any order, or ends with `...`
+to allow others. It can use bound captures. Every `node` check fails when a CTE
+reads a CTE defined after it.
+Omitting `ctes` leaves definitions unchecked. Empty blocks, empty lists,
 `absent: false`, and combining both forms are rejected.
 
 ## Schema calls
@@ -233,9 +238,11 @@ Omitting `ctes` leaves definitions unchecked. Empty blocks, empty orders,
 `schema/` holds the checks for `CALL db.schema()`, which `gql::prepare` answers
 with a schema response instead of compiling a query. Each case names the
 `call`, the introspection `scope` (`all` or `local`), and one of `expect` or
-`rejected`. `expect` takes `query` for a statement that prepares as a query,
-`overview` for the compact overview of the scope, or `{node: Name}` for one
-domain with that node, its properties, and no edges. `rejected` takes
+`rejected`. `expect` is matched against the JSON of the prepared statement like a state
+field: `query` for a statement that prepares as a query, or `{schema: {...}}`
+for the schema response, with `domains` and `edges` as in the response. An
+empty map is rejected, and `edges: []` asserts that the response has no edges.
+`rejected` takes
 `contains`, and every rejection must be safe to show a client.
 
 ```yaml
