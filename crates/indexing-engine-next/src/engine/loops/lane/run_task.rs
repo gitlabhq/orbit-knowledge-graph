@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Display;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::bail;
+use futures::FutureExt;
 use tracing::Instrument;
 
 use super::Runner;
@@ -16,6 +18,7 @@ use crate::api::trigger::StreamEvent;
 use crate::api::worker::{
     Access, Completion, EncodedOutcome, Exclusive, Permit, Shared, TaskContext, TaskError,
 };
+use crate::engine::describe_panic;
 use crate::engine::submit::clear_if_still_pending;
 use crate::engine::{ErasedWorker, RegisteredWorker};
 use crate::ports::clock::Clock;
@@ -545,9 +548,12 @@ async fn run_attempt<A: Access>(
 ) -> Attempt {
     tokio::select! {
         biased;
-        ran = worker.run(ctx, input) => match ran {
-            Ok(outcome) => Attempt::Finished(outcome),
-            Err(error) => Attempt::Failed(FailedRun::Error(error)),
+        ran = AssertUnwindSafe(worker.run(ctx, input)).catch_unwind() => match ran {
+            Ok(Ok(outcome)) => Attempt::Finished(outcome),
+            Ok(Err(error)) => Attempt::Failed(FailedRun::Error(error)),
+            Err(payload) => Attempt::Failed(FailedRun::Panicked {
+                message: describe_panic(payload),
+            }),
         },
         () = clock.sleep(timeout) => Attempt::Failed(FailedRun::TimedOut),
     }

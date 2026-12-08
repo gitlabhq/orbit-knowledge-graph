@@ -14,8 +14,8 @@ use crate::api::Failure;
 use crate::api::config::LaneConfig;
 use crate::api::lane::LaneId;
 use crate::api::worker::{Permit, PoolAccess};
-use crate::engine::Engine;
 use crate::engine::schedule::wait_for_stop;
+use crate::engine::{Engine, describe_panic};
 use crate::ports::observer::{
     EngineEvent, LaneEvent, LaneStep, Observer, SlotEvent, SlotStep, TaskStep,
 };
@@ -37,8 +37,9 @@ pub(super) async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
     let pools = Pools::new(
         engine.registry.list_registered_pools().clone(),
         engine.config.pools.clone(),
-        Arc::clone(&engine.backend.clock),
+        &engine.backend,
         Arc::clone(&engine.observer),
+        engine.holder.clone(),
     );
     let leases = Leases::new(
         &engine.backend,
@@ -63,7 +64,7 @@ pub(super) async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
         ));
     }
     while let Some(joined) = lanes.join_next().await {
-        resume_if_panicked(joined);
+        log_joined_lane(joined);
     }
 }
 
@@ -89,7 +90,7 @@ async fn serve_lane(
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut stop) => break,
-                Some(joined) = runs.join_next() => resume_if_panicked(joined),
+                Some(joined) = runs.join_next() => log_joined_task(joined, &lane),
                 _freed = slots.acquire() => {}
             }
             continue;
@@ -130,7 +131,7 @@ async fn serve_lane(
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut stop) => break,
-                Some(joined) = runs.join_next() => resume_if_panicked(joined),
+                Some(joined) = runs.join_next() => log_joined_task(joined, &lane),
                 () = runner.engine.backend.queue.wait_for_ready(&lane) => {}
             }
             continue;
@@ -154,7 +155,7 @@ async fn serve_lane(
         );
     }
     while let Some(joined) = runs.join_next().await {
-        resume_if_panicked(joined);
+        log_joined_task(joined, &lane);
     }
 }
 
@@ -206,10 +207,30 @@ impl Runner {
     }
 }
 
-fn resume_if_panicked(joined: Result<(), JoinError>) {
+fn log_joined_task(joined: Result<(), JoinError>, lane: &LaneId) {
     if let Err(error) = joined
         && error.is_panic()
     {
-        std::panic::resume_unwind(error.into_panic());
+        let message = describe_panic(error.into_panic());
+        orbit_log_fields::error!(
+            safe(TASK) = lane.worker(),
+            safe(LANE) = lane.lane().as_str(),
+            safe(ERROR_TYPE) = "task_panicked",
+            expanded(ERROR_MESSAGE) = message.as_str(),
+            "a lane task panicked"
+        );
+    }
+}
+
+fn log_joined_lane(joined: Result<(), JoinError>) {
+    if let Err(error) = joined
+        && error.is_panic()
+    {
+        let message = describe_panic(error.into_panic());
+        orbit_log_fields::error!(
+            safe(ERROR_TYPE) = "lane_panicked",
+            expanded(ERROR_MESSAGE) = message.as_str(),
+            "a lane loop panicked"
+        );
     }
 }

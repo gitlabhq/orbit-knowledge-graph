@@ -8,6 +8,7 @@ use super::lane::{Lane, LaneId};
 
 const DEFAULT_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MAX_TASK_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const MAX_LANE_AGE: Duration = Duration::from_secs(MAX_TASK_AGE.as_secs() / 2);
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,7 +1,9 @@
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use futures::FutureExt;
 use tokio::sync::watch;
 use tracing::Instrument;
 
@@ -10,7 +12,7 @@ use crate::api::payload::{Key, Tenant};
 use crate::api::reconciler::{JobSummary, ReconcileContext, ReconcileHost, TICK_LIMIT};
 use crate::api::trigger::Fired;
 use crate::engine::schedule::{Schedule, Tick};
-use crate::engine::{Engine, ReconcilerEntry};
+use crate::engine::{Engine, ReconcilerEntry, describe_panic};
 use crate::ports::observer::{
     EngineEvent, ReconcileEvent, ReconcileStep, TriggerKind, TriggerStep,
 };
@@ -49,13 +51,20 @@ async fn reconcile_once(engine: &Engine, entry: &ReconcilerEntry) {
     let ctx = ReconcileContext::new(Arc::new(engine.clone()));
     let span = orbit_log_fields::info_span!("engine.reconcile", safe(TASK) = entry.name);
     let step = tokio::select! {
-        reconciled = entry.reconciler.reconcile(&ctx).instrument(span) => match reconciled {
-            Ok(()) => {
+        reconciled = AssertUnwindSafe(entry.reconciler.reconcile(&ctx))
+            .catch_unwind()
+            .instrument(span) => match reconciled
+        {
+            Ok(Ok(())) => {
                 let now = engine.backend.clock.now().await;
                 let duration = now.duration_since(started).unwrap_or_default();
                 ReconcileStep::Completed { duration }
             }
-            Err(error) => ReconcileStep::Failed(Failure::new("reconcile_failed", error)),
+            Ok(Err(error)) => ReconcileStep::Failed(Failure::new("reconcile_failed", error)),
+            Err(payload) => ReconcileStep::Failed(Failure::new(
+                "reconcile_panicked",
+                describe_panic(payload),
+            )),
         },
         () = engine.backend.clock.sleep(TICK_LIMIT) => ReconcileStep::TimedOut { limit: TICK_LIMIT },
     };

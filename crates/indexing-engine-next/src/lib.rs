@@ -18,8 +18,8 @@ mod protocol;
 pub mod testkit;
 
 pub use api::config::{
-    ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_TASK_AGE, NonZeroDuration,
-    PoolConfig, TimerConfig, read_duration,
+    ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_LANE_AGE, MAX_TASK_AGE,
+    NonZeroDuration, PoolConfig, TimerConfig, read_duration,
 };
 pub use api::lane::{InvalidLane, InvalidLaneId, Lane, LaneId};
 pub use api::payload::{Key, Payload, Tenant};
@@ -35,8 +35,8 @@ pub use engine::{BuildError, Engine, EngineBuilder, Module, SubmitTask};
 pub mod backend {
     pub use crate::ports::{
         Backend, Clock, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream,
-        InFlight, Revision, StartPolicy, StreamEvent, SystemClock, TaskMessage, TaskProgress,
-        TaskQueue, TimerKey, Versioned, VersionedStore, WorkerKey, WriteOutcome,
+        InFlight, PoolPermitKey, Revision, StartPolicy, StreamEvent, SystemClock, TaskMessage,
+        TaskProgress, TaskQueue, TimerKey, Versioned, VersionedStore, WorkerKey, WriteOutcome,
     };
 }
 

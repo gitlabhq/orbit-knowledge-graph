@@ -61,6 +61,7 @@ pub async fn open_backend(
             &settings,
         )),
         leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
+        pool_permits: Arc::new(NatsVersionedStore::new(bucket.clone(), "pool")),
         timers: Arc::new(NatsVersionedStore::new(bucket.clone(), "timer")),
         pending: Arc::new(NatsVersionedStore::new(bucket, "pending")),
         progress: Arc::new(NatsVersionedStore::new(progress_bucket, "progress")),
