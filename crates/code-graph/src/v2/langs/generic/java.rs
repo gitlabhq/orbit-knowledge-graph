@@ -20,37 +20,47 @@ pub struct JavaDsl;
 
 type N<'a> = Node<'a, StrDoc<SupportLang>>;
 
+fn java_type_name(node: &N<'_>) -> String {
+    if node.kind() == "generic_type"
+        && let Some(base) = node.children().find(|c| {
+            matches!(
+                c.kind().as_ref(),
+                "type_identifier" | "scoped_type_identifier"
+            )
+        })
+    {
+        return base.text().to_string();
+    }
+    node.text().to_string()
+}
+
 fn java_super_types(node: &N<'_>) -> Vec<String> {
     let mut result = Vec::new();
-    let type_kinds = ["type_identifier", "generic_type", "scoped_type_identifier"];
+    let is_type = |n: &N<'_>| {
+        matches!(
+            n.kind().as_ref(),
+            "type_identifier" | "generic_type" | "scoped_type_identifier"
+        )
+    };
 
     if let Some(superclass) = node.field("superclass") {
-        let text = superclass.text().to_string();
-        let name = text.strip_prefix("extends ").unwrap_or(&text).trim();
-        if !name.is_empty() {
-            result.push(name.to_string());
-        }
+        result.extend(
+            superclass
+                .children()
+                .filter(is_type)
+                .map(|c| java_type_name(&c)),
+        );
     }
-    if let Some(interfaces) = node.field("interfaces") {
-        for child in interfaces.children() {
-            let ck = child.kind();
-            if type_kinds.iter().any(|&k| k == ck.as_ref()) {
-                result.push(child.text().to_string());
-            } else if ck.as_ref() == "type_list" {
-                for inner in child.children() {
-                    if type_kinds.iter().any(|&k| k == inner.kind().as_ref()) {
-                        result.push(inner.text().to_string());
-                    }
-                }
-            }
-        }
-    }
-    for child in node.children() {
-        if child.kind() == "extends_interfaces" {
-            for inner in child.children() {
-                if type_kinds.iter().any(|&k| k == inner.kind().as_ref()) {
-                    result.push(inner.text().to_string());
-                }
+    let list_holders = node
+        .field("interfaces")
+        .into_iter()
+        .chain(node.children().filter(|c| c.kind() == "extends_interfaces"));
+    for holder in list_holders {
+        for child in holder.children() {
+            if is_type(&child) {
+                result.push(java_type_name(&child));
+            } else if child.kind() == "type_list" {
+                result.extend(child.children().filter(is_type).map(|c| java_type_name(&c)));
             }
         }
     }
@@ -437,7 +447,31 @@ mod tests {
             parse("public class Dog extends Animal implements Serializable {\n}\n").unwrap();
         let dog = result.definitions.iter().find(|d| d.name == "Dog").unwrap();
         let meta = dog.metadata.as_ref().expect("Dog should have metadata");
-        assert!(!meta.super_types.is_empty());
+        assert_eq!(meta.super_types, vec!["Animal", "Serializable"]);
+    }
+
+    #[test]
+    fn generic_supertypes_and_interface_extends_extracted() {
+        let result = parse(
+            "public class Child extends Base<String> implements IfaceA, IfaceB<Integer> {}\n\
+             public class FqChild extends com.example.Base<String> {}\n\
+             public interface IfaceSub extends IfaceA {}\n\
+             public interface IfaceMulti extends IfaceA, IfaceB<String> {}\n",
+        )
+        .unwrap();
+        let super_types_of = |name: &str| {
+            result
+                .definitions
+                .iter()
+                .find(|d| d.name == name)
+                .and_then(|d| d.metadata.as_ref())
+                .map(|m| m.super_types.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(super_types_of("Child"), vec!["Base", "IfaceA", "IfaceB"]);
+        assert_eq!(super_types_of("FqChild"), vec!["com.example.Base"]);
+        assert_eq!(super_types_of("IfaceSub"), vec!["IfaceA"]);
+        assert_eq!(super_types_of("IfaceMulti"), vec!["IfaceA", "IfaceB"]);
     }
 
     #[test]
