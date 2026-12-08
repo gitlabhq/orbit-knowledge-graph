@@ -54,9 +54,7 @@ impl Tree {
             next: NONE,
             prev: id,
         });
-        if parent != NONE {
-            self.append(parent, &[id]);
-        }
+        self.splice(id, parent, NONE);
         id
     }
     pub fn kids(&self, n: u32) -> Kids<'_> {
@@ -95,76 +93,68 @@ impl Tree {
         }
     }
     pub fn replace(&mut self, old: u32, new: &[u32]) {
-        let field = self.nodes[old as usize].spec.field;
+        let p = self.nodes[old as usize].parent;
         for &n in new {
-            self.detach(n);
-            self.nodes[n as usize].spec.field = field;
+            self.nodes[n as usize].spec.field = self.nodes[old as usize].spec.field;
+            self.splice(n, p, if p == NONE { NONE } else { old });
         }
-        if self.nodes[old as usize].parent == NONE {
-            if let [one] = new {
-                self.root = *one;
-                self.move_tags(old, *one, true);
-            }
-            return;
+        if let ([one], NONE) = (new, p) {
+            self.root = *one;
+            self.move_tags(old, *one, true);
         }
-        for &n in new {
-            self.insert(n, old);
-        }
-        self.detach(old);
+        self.splice(old, NONE, NONE);
     }
-    fn insert(&mut self, n: u32, before: u32) {
-        let p = self.nodes[before as usize].parent;
-        let prev = self.nodes[before as usize].prev;
-        self.nodes[n as usize].parent = p;
-        self.nodes[n as usize].next = before;
-        self.nodes[n as usize].prev = prev;
-        self.nodes[before as usize].prev = n;
-        if self.nodes[p as usize].first == before {
-            self.nodes[p as usize].first = n;
-        } else {
-            self.nodes[prev as usize].next = n;
-        }
-    }
-    pub fn append(&mut self, parent: u32, kids: &[u32]) {
-        for &k in kids {
-            self.detach(k);
-            let first = self.nodes[parent as usize].first;
-            self.nodes[k as usize].parent = parent;
-            if first == NONE {
-                self.nodes[parent as usize].first = k;
-                self.nodes[k as usize].prev = k;
-            } else {
-                let last = self.nodes[first as usize].prev;
-                self.nodes[last as usize].next = k;
-                self.nodes[k as usize].prev = last;
-                self.nodes[first as usize].prev = k;
-            }
-            self.nodes[k as usize].next = NONE;
-        }
-    }
-    pub fn detach(&mut self, n: u32) {
+    pub fn splice(&mut self, n: u32, parent: u32, before: u32) {
         let N {
             parent: p,
             next,
             prev,
             ..
         } = self.nodes[n as usize];
-        if p == NONE {
+        if p != NONE {
+            if self.nodes[p as usize].first == n {
+                self.nodes[p as usize].first = next;
+            } else {
+                self.nodes[prev as usize].next = next;
+            }
+            let after = if next == NONE {
+                self.nodes[p as usize].first
+            } else {
+                next
+            };
+            if after != NONE {
+                self.nodes[after as usize].prev = prev;
+            }
+        }
+        let first = if parent == NONE {
+            NONE
+        } else {
+            self.nodes[parent as usize].first
+        };
+        let at = if before == NONE { first } else { before };
+        let prev = if at == NONE {
+            n
+        } else {
+            self.nodes[at as usize].prev
+        };
+        self.nodes[n as usize] = N {
+            parent,
+            next: before,
+            prev,
+            ..self.nodes[n as usize]
+        };
+        if at == NONE {
+            if parent != NONE {
+                self.nodes[parent as usize].first = n;
+            }
             return;
         }
-        let first = self.nodes[p as usize].first;
-        if first == n {
-            self.nodes[p as usize].first = next;
-            if next != NONE {
-                self.nodes[next as usize].prev = prev;
-            }
+        self.nodes[at as usize].prev = n;
+        if first == before {
+            self.nodes[parent as usize].first = n;
         } else {
-            self.nodes[prev as usize].next = next;
-            let after = if next == NONE { first } else { next };
-            self.nodes[after as usize].prev = prev;
+            self.nodes[prev as usize].next = n;
         }
-        let x = &mut self.nodes[n as usize];
-        (x.parent, x.next, x.prev) = (NONE, NONE, n);
     }
     pub fn order(&self, start: u32, children_first: bool) -> Vec<u32> {
         let mounted = |n: u32| self.mounts.iter().any(|m| m.0 == n);

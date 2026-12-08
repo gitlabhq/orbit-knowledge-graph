@@ -448,7 +448,7 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                         t.nodes[k as usize].spec.field = f;
                     }
                 }
-                t.append(id, &kids);
+                kids.iter().for_each(|&k| t.splice(k, id, NONE));
             }
         }
     }

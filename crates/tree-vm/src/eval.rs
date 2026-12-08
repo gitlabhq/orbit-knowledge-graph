@@ -161,7 +161,7 @@ impl Cx<'_> {
         for (at, holder) in std::mem::take(&mut self.staged) {
             let t = self.store.tree_mut(at.tree);
             let kids: Vec<u32> = t.kids(holder).collect();
-            t.append(at.node, &kids);
+            kids.iter().for_each(|&k| t.splice(k, at.node, NONE));
             t.move_tags(holder, at.node, false);
         }
     }
