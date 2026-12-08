@@ -156,9 +156,9 @@ impl Cx<'_> {
         self.read(Block::Tree(at.tree));
         self.store.node(at)
     }
-    pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> Vec<Edge> {
+    pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> impl Iterator<Item = &Edge> {
         self.read(Block::Edge(at.tree, kind, slot as u32));
-        self.store.edges(kind, at, slot).to_vec()
+        self.store.edges(kind, at, slot)
     }
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: Box<[Val]>) {
         self.wrote.push((kind, from, Edge { other: to, attrs }));

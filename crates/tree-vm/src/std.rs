@@ -249,7 +249,6 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 (_, "child", _) => cx.node(s).children().map(|k| k.loc()).collect(),
                 (_, _, Some(k)) => cx
                     .edges(k as u16, s, slot)
-                    .into_iter()
                     .filter(|e| {
                         without.is_none_or(|i| e.attrs.get(i).is_none_or(|v| *v == Val::Stop))
                     })

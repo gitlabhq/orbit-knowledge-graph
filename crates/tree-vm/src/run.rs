@@ -220,7 +220,7 @@ pub fn walk(
             .and_then(|(_, b)| budgets.iter().find(|x| x.0 == *b).map(|x| x.1));
         let mut seen: Vec<Option<Deps>> = vec![None; n];
         let mut chunks = vec![Vec::new(); n];
-        let mut wrote: Vec<Vec<_>> = vec![Vec::new(); n];
+        let mut wrote: Vec<Vec<u32>> = vec![Vec::new(); n];
         let started = observer.map(|_| Instant::now());
         let mut tick = started;
         let report = |store: &Store, file: &str, counts: [usize; 3]| {
@@ -307,12 +307,12 @@ pub fn walk(
                     }
                     i += 1;
                 }
-                let (cut, mut reads) = (cx.cut, cx.reads.pop().unwrap_or_default());
-                wrote[f] = cx.wrote;
+                let (cut, mut reads, mut written) =
+                    (cx.cut, cx.reads.pop().unwrap_or_default(), cx.wrote);
                 reads.reads.retain(|b, _| matches!(b, Block::Edge(..)));
                 if let Some((label, _)) = phase.budget.as_ref().filter(|_| cut) {
                     chunks[f].clear();
-                    wrote[f].clear();
+                    written.clear();
                     let file = &mut store.files[f];
                     let reason = plan.failures.get(label).cloned().unwrap_or_default();
                     if let Some(t) = fail(&file.tree.name, &file.tree.grammar, &reason) {
@@ -332,26 +332,31 @@ pub fn walk(
                         store.cache.remove(id);
                     }
                 }
-                for (a, b, add) in [(&wrote[f], &old, true), (&old, &wrote[f], false)] {
-                    let b: FxHashSet<_> = b.iter().collect();
-                    changes.extend(
-                        a.iter()
-                            .filter(|w| !b.contains(w))
-                            .map(|w| (w.clone(), add)),
-                    );
-                }
+                let mut held = FxHashSet::default();
+                wrote[f] = (written.iter())
+                    .map(|(k, from, e)| store.intern(*k, *from, e))
+                    .filter(|&id| held.insert(id))
+                    .collect();
+                let old_held: FxHashSet<u32> = old.iter().copied().collect();
+                changes.extend(
+                    wrote[f]
+                        .iter()
+                        .filter(|i| !old_held.contains(i))
+                        .map(|&i| (i, true)),
+                );
+                changes.extend(
+                    old.iter()
+                        .filter(|i| !held.contains(i))
+                        .map(|&i| (i, false)),
+                );
                 seen[f] = Some(reads);
             }
             if changes.is_empty() {
                 break;
             }
             edges += changes.iter().filter(|c| c.1).count();
-            for ((k, from, e), add) in changes {
-                let n = store.owners.entry((k, from, e.clone())).or_default();
-                *n = if add { *n + 1 } else { n.saturating_sub(1) };
-                if *n == add as u32 {
-                    store.link(k, from, e, add);
-                }
+            for (id, add) in changes {
+                store.hold(id, add);
             }
         }
         out.extend(chunks.concat());

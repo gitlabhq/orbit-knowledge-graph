@@ -18,17 +18,10 @@ pub struct Edge {
     pub attrs: Box<[Val]>,
 }
 
-#[derive(Clone, Default)]
-pub struct Adjacency {
-    pub version: u32,
-    pub out: FxHashMap<u32, Vec<Edge>>,
-}
-
 #[derive(Clone)]
 pub struct File {
     pub tree: Tree,
     pub version: u32,
-    pub edges: std::collections::BTreeMap<(u16, usize), Adjacency>,
     pub set: u32,
     pub scope: u32,
 }
@@ -191,7 +184,10 @@ pub struct Store {
     pub files: Vec<File>,
     pub cache: Cache,
     pub sets: FxHashMap<u32, u32>,
-    pub owners: FxHashMap<(u16, Loc, Edge), u32>,
+    edges: Vec<EdgeRec>,
+    find: hashbrown::HashTable<u32>,
+    index: FxHashMap<(u16, u32, Loc), smallvec::SmallVec<[u32; 2]>>,
+    versions: FxHashMap<Block, u32>,
     pub bits: std::sync::Arc<[u32]>,
 }
 
@@ -203,7 +199,6 @@ impl Store {
         self.files.push(File {
             tree,
             version: 0,
-            edges: Default::default(),
             set,
             scope,
         });
@@ -219,9 +214,7 @@ impl Store {
     pub fn version(&self, b: Block) -> u32 {
         match b {
             Block::Tree(f) => self.files[f as usize].version,
-            Block::Edge(f, k, d) => {
-                (self.files[f as usize].edges.get(&(k, d as usize))).map_or(0, |a| a.version)
-            }
+            Block::Edge(..) => self.versions.get(&b).copied().unwrap_or(0),
             Block::Set(s) => self.sets.get(&s).copied().unwrap_or(0),
         }
     }
@@ -246,9 +239,9 @@ impl Store {
     pub fn reset(&mut self) {
         self.cache.clear();
         self.sets = Default::default();
+        self.versions.clear();
         for file in &mut self.files {
             file.version = 0;
-            file.edges.values_mut().for_each(|a| a.version = 0);
         }
     }
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
@@ -258,30 +251,74 @@ impl Store {
         *self.sets.entry(file.set).or_default() += 1;
         &mut file.tree
     }
-    pub fn link(&mut self, kind: u16, from: Loc, e: Edge, add: bool) {
-        let mut at = vec![(from, 0)];
-        at.extend(
-            e.attrs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, v)| Some((v.loc()?, i + 1))),
-        );
-        for (l, slot) in at {
-            let edges = &mut self.files[l.tree as usize].edges;
-            let a = edges.entry((kind, slot)).or_default();
-            let list = a.out.entry(l.node).or_default();
-            match (add, if slot == 0 { !add } else { list.contains(&e) }) {
-                (true, false) => list.push(e.clone()),
-                (false, true) => list.retain(|x| *x != e),
-                _ => continue,
+    pub fn intern(&mut self, kind: u16, from: Loc, e: &Edge) -> u32 {
+        let (edges, hash) = (&self.edges, FxBuildHasher.hash_one((kind, from, e)));
+        let same = |&i: &u32| {
+            (
+                edges[i as usize].kind,
+                edges[i as usize].from,
+                &edges[i as usize].edge,
+            ) == (kind, from, e)
+        };
+        if let Some(&id) = self.find.find(hash, same) {
+            return id;
+        }
+        let id = self.edges.len() as u32;
+        self.edges.push(EdgeRec {
+            kind,
+            from,
+            edge: e.clone(),
+            refs: 0,
+        });
+        let edges = &self.edges;
+        let hasher = |&i: &u32| {
+            let r = &edges[i as usize];
+            FxBuildHasher.hash_one((r.kind, r.from, &r.edge))
+        };
+        self.find.insert_unique(hash, id, hasher);
+        id
+    }
+    pub fn hold(&mut self, id: u32, add: bool) {
+        let r = &mut self.edges[id as usize];
+        match add {
+            true => r.refs += 1,
+            false if r.refs > 0 => r.refs -= 1,
+            false => return,
+        }
+        if r.refs != add as u32 {
+            return;
+        }
+        let (kind, attrs) = (r.kind, r.edge.attrs.iter().enumerate());
+        let slots = [(r.from, 0)]
+            .into_iter()
+            .chain(attrs.filter_map(|(i, v)| Some((v.loc()?, i + 1))));
+        for (at, slot) in slots.collect::<Vec<_>>() {
+            let list = self.index.entry((kind, slot as u32, at)).or_default();
+            if add {
+                list.push(id)
+            } else {
+                list.retain(|i| *i != id)
             }
-            a.version += 1;
+            *self
+                .versions
+                .entry(Block::Edge(at.tree, kind, slot as u32))
+                .or_default() += 1;
             self.cache.epoch += 1;
         }
     }
-    pub fn edges(&self, kind: u16, at: Loc, slot: usize) -> &[Edge] {
-        let a = self.files[at.tree as usize].edges.get(&(kind, slot));
-        a.and_then(|a| a.out.get(&at.node))
-            .map_or(&[], Vec::as_slice)
+    pub fn edges(&self, kind: u16, at: Loc, slot: usize) -> impl Iterator<Item = &Edge> {
+        let list = self
+            .index
+            .get(&(kind, slot as u32, at))
+            .map_or(&[][..], |v| &v[..]);
+        list.iter().map(|&i| &self.edges[i as usize].edge)
     }
+}
+
+#[derive(Clone)]
+struct EdgeRec {
+    kind: u16,
+    from: Loc,
+    edge: Edge,
+    refs: u32,
 }
