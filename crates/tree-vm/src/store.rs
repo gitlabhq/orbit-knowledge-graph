@@ -107,9 +107,35 @@ impl Store {
         let id = *self.derived.find(FxBuildHasher.hash_one(key), same)?;
         self.valid(id).then_some(id)
     }
-    pub fn prune(&mut self, from: usize) {
+    pub fn release(&mut self, from: usize, f: u32, seen: &mut Deps) {
+        let mut local = FxHashSet::default();
         for id in from as u32..self.rows.len() as u32 {
-            self.valid(id);
+            let own = |b: &Block| matches!(*b, Block::Tree(t) | Block::Edge(t, ..) if t == f);
+            if self.valid(id)
+                && let Some(r) = &self.rows[id as usize]
+                && r.reads.iter().all(|(b, _)| own(b))
+                && r.rows.iter().all(|d| local.contains(d))
+            {
+                local.insert(id);
+            }
+        }
+        let mut keep = FxHashSet::default();
+        for id in (from as u32..self.rows.len() as u32).rev() {
+            if let Some(r) = &self.rows[id as usize]
+                && (keep.contains(&id) || !local.contains(&id))
+            {
+                keep.extend(r.rows.iter().copied());
+            }
+        }
+        for id in local.into_iter().filter(|id| !keep.contains(id)) {
+            let row = self.rows[id as usize].take().expect("valid row");
+            let edges = row
+                .reads
+                .iter()
+                .filter(|(b, _)| matches!(b, Block::Edge(..)));
+            edges.for_each(|&(b, v)| _ = seen.reads.entry(b).or_insert(v));
+            seen.rows.remove(&id);
+            self.forget(id, &row.key);
         }
     }
     fn forget(&mut self, id: u32, key: &Key) {

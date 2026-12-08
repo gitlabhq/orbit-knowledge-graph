@@ -321,7 +321,7 @@ pub fn walk(
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
                 store.files[f].memo = FxHashMap::default();
-                store.prune(rows);
+                store.release(rows, f as u32, &mut reads);
                 for (a, b, add) in [(&wrote[f], &old, true), (&old, &wrote[f], false)] {
                     let b: FxHashSet<_> = b.iter().collect();
                     changes.extend(
