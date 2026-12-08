@@ -119,7 +119,6 @@ impl EngineBuilder {
         validate::reject_unconfigured_timers(&self)?;
         validate::reject_tables_with_two_writers(&self)?;
         validate::reject_reconcilers_more_frequent_than_a_tick(&self)?;
-        validate::reject_event_triggers_without_event_stream(&self, &backend)?;
         let registry = Registry::from_entries(
             self.module.workers,
             self.module.planners,
