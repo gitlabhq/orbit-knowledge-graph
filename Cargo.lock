@@ -9726,6 +9726,7 @@ dependencies = [
 name = "tree-vm"
 version = "0.1.0"
 dependencies = [
+ "hashbrown 0.16.1",
  "lasso",
  "pest",
  "pest_derive",

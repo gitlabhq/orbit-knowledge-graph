@@ -68,6 +68,7 @@ pub struct Cx<'a> {
     pub reads: Vec<Deps>,
     pub spare: Vec<Deps>,
     pub busy: Vec<(Vals, bool)>,
+    pub calls: FxHashMap<Key, usize>,
     pub key: Vec<Val>,
     pub cyclic: usize,
     pub merged: usize,
@@ -291,8 +292,7 @@ impl Cx<'_> {
         let key = Key::Call(f, key);
         let timer = self.timer();
         let found = self.store.row(&key);
-        let i = found.map_or(usize::MAX, |id| !id as usize);
-        if i < self.busy.len() {
+        if let Some(&i) = self.calls.get(&key).filter(|_| found.is_none()) {
             self.busy[i].1 = true;
             self.cyclic = self.cyclic.min(i);
             let vals = self.busy[i].0.clone();
@@ -316,7 +316,7 @@ impl Cx<'_> {
         let (wrote, out) = (self.wrote.len(), self.out.len());
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
         let depth = self.busy.len();
-        self.store.derived.insert(key.clone(), !(depth as u32));
+        self.calls.insert(key.clone(), depth);
         self.busy.push((Vals::new(), false));
         let mut env: Env = d.params.iter().copied().zip(args.iter().cloned()).collect();
         let (mut iterations, merged) = (0, self.merged);
@@ -338,7 +338,7 @@ impl Cx<'_> {
             }
         });
         self.busy.pop();
-        self.store.derived.remove(&key);
+        self.calls.remove(&key);
         let mut sizes = [size, deps.reads.len(), vals.len(), iterations, 0];
         let current = deps.reads.iter().all(|(b, v)| self.store.version(*b) == *v);
         let id = if self.cyclic >= depth && !self.cut && current {

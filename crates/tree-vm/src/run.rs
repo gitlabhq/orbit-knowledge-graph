@@ -166,6 +166,7 @@ fn cx<'a>(
         reads: vec![Default::default()],
         spare: Vec::new(),
         busy: Vec::new(),
+        calls: FxHashMap::default(),
         key: Vec::new(),
         cyclic: usize::MAX,
         merged: 0,
@@ -261,6 +262,7 @@ pub fn walk(
                         &plan.program.edges[*k as usize],
                     ]));
                 }
+                let rows = store.rows.len();
                 let host = store.files[f].scope as usize;
                 let mut reads = Reads::default();
                 let deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
@@ -306,6 +308,7 @@ pub fn walk(
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
                 store.files[f].memo = FxHashMap::default();
+                store.prune(rows);
                 store.files[f].tree.nodes.shrink_to_fit();
                 for (a, b, add) in [(&wrote[f], &old, true), (&old, &wrote[f], false)] {
                     let b: FxHashSet<_> = b.iter().collect();

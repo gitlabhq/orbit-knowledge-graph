@@ -1,4 +1,6 @@
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::hash::BuildHasher;
+
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::base::{Loc, TRUE, Val, Vals, intern};
 use crate::tree::{Node, Tree};
@@ -46,8 +48,9 @@ pub struct Deps {
     pub rows: FxHashSet<u32>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Row {
+    pub key: Key,
     pub vals: Vals,
     pub reads: Box<[(Block, u64)]>,
     pub rows: Box<[u32]>,
@@ -60,7 +63,7 @@ pub struct Row {
 #[derive(Clone, Default)]
 pub struct Store {
     pub files: Vec<File>,
-    pub derived: FxHashMap<Key, u32>,
+    pub derived: hashbrown::HashTable<u32>,
     pub rows: Vec<Option<Box<Row>>>,
     pub epoch: u64,
     pub sets: FxHashMap<u32, u64>,
@@ -99,8 +102,27 @@ impl Store {
         }
     }
     pub fn row(&mut self, key: &Key) -> Option<u32> {
-        let id = *self.derived.get(key)?;
-        (id as usize >= self.rows.len() || self.valid(id)).then_some(id)
+        let rows = &self.rows;
+        let same = |&i: &u32| rows[i as usize].as_ref().is_some_and(|r| r.key == *key);
+        let id = *self.derived.find(FxBuildHasher.hash_one(key), same)?;
+        self.valid(id).then_some(id)
+    }
+    pub fn prune(&mut self, from: usize) {
+        for id in from as u32..self.rows.len() as u32 {
+            let row = self.rows[id as usize].as_ref();
+            if row.is_some_and(|r| r.reads.iter().any(|(b, v)| self.version(*b) != *v)) {
+                let row = self.rows[id as usize].take().expect("row");
+                self.forget(id, &row.key);
+            }
+        }
+    }
+    fn forget(&mut self, id: u32, key: &Key) {
+        if let Ok(e) = self
+            .derived
+            .find_entry(FxBuildHasher.hash_one(key), |&x| x == id)
+        {
+            e.remove();
+        }
     }
     fn valid(&mut self, id: u32) -> bool {
         let Some(mut row) = self.rows[id as usize].take() else {
@@ -114,20 +136,28 @@ impl Store {
         if ok {
             row.checked = self.epoch;
             self.rows[id as usize] = Some(row);
+        } else {
+            self.forget(id, &row.key);
         }
         ok
     }
     pub fn insert(&mut self, key: Key, vals: Vals, deps: &mut Deps) -> (u32, &mut Row) {
-        let id = self.rows.len() as u32;
-        self.derived.insert(key, id);
-        let row = Row {
+        let (id, hash) = (self.rows.len() as u32, FxBuildHasher.hash_one(&key));
+        self.rows.push(Some(Box::new(Row {
+            key,
             vals,
             reads: deps.reads.drain().collect(),
             rows: deps.rows.drain().collect(),
-            ..Row::default()
-        };
-        let row = self.rows.push_mut(Some(Box::new(row)));
-        (id, row.as_mut().expect("new row"))
+            wrote: Box::default(),
+            out: Box::default(),
+            map: None,
+            checked: 0,
+        })));
+        let rows = &self.rows;
+        let rehash =
+            |&i: &u32| FxBuildHasher.hash_one(&rows[i as usize].as_ref().expect("row").key);
+        self.derived.insert_unique(hash, id, rehash);
+        (id, self.rows[id as usize].as_mut().expect("new row"))
     }
     pub fn collect(&self, id: u32, into: &mut Deps) {
         let mut stack = vec![id];

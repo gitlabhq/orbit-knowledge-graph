@@ -22,6 +22,7 @@ pest = { workspace = true }
 pest_derive = { workspace = true }
 regex = { workspace = true }
 rayon = { workspace = true }
+hashbrown = { workspace = true }
 rustc-hash = { workspace = true }
 serde-saphyr = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
