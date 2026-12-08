@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustc_hash::FxHashMap;
-use tree_vm::{Event, Observer, Outcome};
+use tree_vm::{Event, Observer, Outcome, intern, resolve};
 
 const STREAMS: [(&str, &str); 6] = [
     (
@@ -24,7 +24,7 @@ const STREAMS: [(&str, &str); 6] = [
     ),
 ];
 
-type Totals = FxHashMap<(String, String, &'static str), [u64; 5]>;
+type Totals = FxHashMap<(u32, u32, &'static str), [u64; 5]>;
 
 /// Writes one line per memo miss to `rows.tsv` (the row graph: `kids` are child row ids, `id` is empty for rows not stored), and per rule, rerun, phase and kill. Every call is summed per (phase, name, outcome) in memory and written to `names.tsv` on flush.
 pub struct Tsv(Mutex<([BufWriter<File>; 6], Totals)>);
@@ -46,6 +46,7 @@ impl Tsv {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (files, totals) = &mut *guard;
         for ((phase, name, outcome), [calls, ns, key, reads, size]) in totals.drain() {
+            let (phase, name) = (resolve(phase), resolve(name));
             writeln!(
                 files[5],
                 "{phase}\t{name}\t{outcome}\t{calls}\t{ns}\t{key}\t{reads}\t{size}"
@@ -75,21 +76,25 @@ impl Observer for Tsv {
                     Outcome::Miss => "miss",
                     Outcome::Cycle => "cycle",
                 };
-                let t = (totals.entry((phase.to_owned(), name.to_owned(), outcome))).or_default();
+                let t = (totals.entry((intern(phase), intern(name), outcome))).or_default();
                 let add = [1, ns, key as u64, reads as u64, size as u64];
                 t.iter_mut().zip(add).for_each(|(a, b)| *a += b);
                 if outcome != "miss" {
                     return;
                 }
-                let id = (id != u32::MAX)
-                    .then_some(id)
-                    .map_or(String::new(), |i| i.to_string());
-                let kids: Vec<String> = kids.iter().map(u32::to_string).collect();
-                writeln!(
-                    files[0],
-                    "{phase}\t{file}\t{name}\t{id}\t{key}\t{reads}\t{size}\t{iterations}\t{members}\t{ns}\t{}",
-                    kids.join(",")
-                )
+                let w = &mut files[0];
+                let _ = write!(w, "{phase}\t{file}\t{name}\t");
+                if id != u32::MAX {
+                    let _ = write!(w, "{id}");
+                }
+                let _ = write!(
+                    w,
+                    "\t{key}\t{reads}\t{size}\t{iterations}\t{members}\t{ns}\t"
+                );
+                for (i, k) in kids.iter().enumerate() {
+                    let _ = write!(w, "{}{k}", if i == 0 { "" } else { "," });
+                }
+                writeln!(w)
             }
             Event::Phase { phase, ns, counts } => {
                 let [items, reruns, rows, edges] = counts;
