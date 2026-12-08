@@ -8,7 +8,7 @@ pub mod store;
 use std::sync::Arc;
 
 pub use clock::{Clock, SystemClock};
-pub use events::{EventConsumer, EventDelivery, EventStream, StreamEvent};
+pub use events::{EventConsumer, EventDelivery, EventStream, StartPolicy, StreamEvent};
 pub use queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
 pub use store::{DeleteOutcome, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome};
 
@@ -23,6 +23,6 @@ pub struct Backend {
     pub pending: Arc<dyn VersionedStore<WorkerKey, TaskMessage>>,
     pub progress: Arc<dyn VersionedStore<TaskId, TaskProgress>>,
     pub timers: Arc<dyn VersionedStore<TimerKey, u64>>,
-    pub events: Option<Arc<dyn EventStream>>,
+    pub events: Arc<dyn EventStream>,
     pub lease_rules: LeaseRules,
 }

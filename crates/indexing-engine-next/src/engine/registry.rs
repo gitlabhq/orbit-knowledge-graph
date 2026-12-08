@@ -17,6 +17,7 @@ pub(crate) struct Registry {
     planners: BTreeMap<&'static str, PlannerEntry>,
     reconcilers: BTreeMap<&'static str, ReconcilerEntry>,
     pools: BTreeSet<&'static str>,
+    done_listeners: BTreeSet<&'static str>,
 }
 
 #[derive(Clone)]
@@ -68,6 +69,14 @@ impl Registry {
         reconcilers: Vec<ReconcilerEntry>,
         pools: Vec<&'static str>,
     ) -> Self {
+        let done_listeners = planners
+            .iter()
+            .flat_map(|entry| entry.triggers.iter())
+            .filter_map(|trigger| match trigger {
+                Trigger::Done(done) => Some(done.worker()),
+                Trigger::Stream { .. } | Trigger::Timer(_) => None,
+            })
+            .collect();
         Self {
             workers: workers
                 .into_iter()
@@ -82,6 +91,7 @@ impl Registry {
                 .map(|entry| (entry.name, entry))
                 .collect(),
             pools: pools.into_iter().collect(),
+            done_listeners,
         }
     }
 
@@ -103,6 +113,10 @@ impl Registry {
 
     pub(crate) fn list_reconcilers(&self) -> impl Iterator<Item = &ReconcilerEntry> {
         self.reconcilers.values()
+    }
+
+    pub(crate) fn has_done_listener(&self, worker: &str) -> bool {
+        self.done_listeners.contains(worker)
     }
 }
 
