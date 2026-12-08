@@ -12,6 +12,8 @@ use ::std::path::Path;
 use ::std::sync::Arc;
 use ::std::time::Instant;
 
+use rayon::prelude::*;
+
 pub use crate::base::{Error, Fingerprint, Loc, Span, Val, Vals, intern, resolve};
 pub use crate::core::Core;
 pub use crate::eval::{Cx, Module, Native};
@@ -355,7 +357,23 @@ impl Engine {
             Some(built.ok()?.0)
         };
         let mut routed: Vec<Option<&str>> = vec![None; held.len()];
-        for (idx, (name, print, text, skipped)) in held.iter().enumerate() {
+        let built: Vec<_> = held
+            .par_iter()
+            .map(|(name, print, text, skipped)| {
+                let (route, t) = ((self.routing.route)(name)?, text.as_ref()?);
+                let input = Input {
+                    name,
+                    grammar: Some(route),
+                    print: *print,
+                    bytes: t.len() as u64,
+                    content: Content::Text(t),
+                };
+                skipped
+                    .is_none()
+                    .then(|| self.frontend.build(route, &[input], &self.config, meter))
+            })
+            .collect();
+        for ((idx, (name, _, text, skipped)), built) in held.iter().enumerate().zip(built) {
             let Some(route) = (self.routing.route)(name) else {
                 continue;
             };
@@ -382,32 +400,23 @@ impl Engine {
                     }
                     fail(r.clone(), &mut store)
                 }
-                (Some(t), None) => {
-                    let input = Input {
-                        name,
-                        grammar: Some(route),
-                        print: *print,
-                        bytes: t.len() as u64,
-                        content: Content::Text(t),
-                    };
-                    match self.frontend.build(route, &[input], &self.config, meter) {
-                        Ok((tree, cut)) => {
-                            if let Some(c) = cut {
-                                self.kill(&c);
-                            }
-                            store.add(tree, files, scope);
-                            routed[idx] = Some(route);
+                (Some(_), None) => match built.expect("built for every routed text") {
+                    Ok((tree, cut)) => {
+                        if let Some(c) = cut {
+                            self.kill(&c);
                         }
-                        Err(stop) => {
-                            let label = label(&stop.reason);
-                            self.kill(&Stop {
-                                label: label.clone(),
-                                ..stop
-                            });
-                            fail(label, &mut store)
-                        }
+                        store.add(tree, files, scope);
+                        routed[idx] = Some(route);
                     }
-                }
+                    Err(stop) => {
+                        let label = label(&stop.reason);
+                        self.kill(&Stop {
+                            label: label.clone(),
+                            ..stop
+                        });
+                        fail(label, &mut store)
+                    }
+                },
                 (None, None) => {}
             }
         }
