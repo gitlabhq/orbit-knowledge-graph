@@ -242,7 +242,9 @@ async fn uncontended_pool_acquire_on_system_clock_does_not_log_pool_wait() {
         .submit::<UncontendedPoolWorker>(Tenant::new("tenant-1"), 1)
         .await
         .expect("the task submits");
-    done.notified().await;
+    tokio::time::timeout(MINUTE, done.notified())
+        .await
+        .expect("the worker acquires the pool and finishes");
     stop.notify_one();
     serving.await.unwrap().expect("the engine stops cleanly");
 
