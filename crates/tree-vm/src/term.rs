@@ -150,34 +150,35 @@ fn fits(cx: &mut Cx<'_>, it: &Item, k: Loc, env: &mut Env) -> bool {
     it.field.is_none_or(|f| f == cx.store.node(k).field()) && matches(cx, &it.elem, k, env)
 }
 
-fn span(cx: &Cx<'_>, it: &Item, at: Loc, from: u32, env: &Env) -> (u32, u32) {
+fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: bool) -> u32 {
     let t = cx.store.node(at).tree;
     let root = cx.program.root;
-    let mut cur = match get(env, root).map(|v| v.as_slice()) {
-        Some([Val::Node(l)]) if l.tree == at.tree && root_guard(&it.elem, root).is_some() => l.node,
-        _ => return (from, NONE),
+    let (mut k, end, anchored) = match get(env, root).map(|v| v.as_slice()) {
+        Some([Val::Node(l)]) if l.tree == at.tree && root_guard(&it.elem, root).is_some() => {
+            let mut cur = l.node;
+            while cur != NONE && t.nodes[cur as usize].parent != at.node {
+                cur = t.nodes[cur as usize].parent;
+            }
+            (
+                cur,
+                t.nodes.get(cur as usize).map_or(NONE, |n| n.next),
+                true,
+            )
+        }
+        _ => (from, NONE, false),
     };
-    while cur != NONE && t.nodes[cur as usize].parent != at.node {
-        cur = t.nodes[cur as usize].parent;
-    }
-    match t.kids(at.node).skip_while(|&k| k != from).any(|k| k == cur) {
-        true => (cur, t.nodes[cur as usize].next),
-        false => (NONE, NONE),
-    }
-}
-
-fn find(
-    cx: &mut Cx<'_>,
-    it: &Item,
-    at: Loc,
-    (mut k, end): (u32, u32),
-    env: &mut Env,
-    keep: bool,
-) -> u32 {
     let mark = env.len();
     while k != end {
-        let ok = fits(cx, it, Loc::new(at.tree as usize, k), env);
-        if !keep {
+        let ok = fits(cx, it, Loc::new(at.tree as usize, k), env)
+            && (!anchored
+                || cx
+                    .store
+                    .node(at)
+                    .tree
+                    .kids(at.node)
+                    .skip_while(|&x| x != from)
+                    .any(|x| x == k));
+        if !keep || !ok {
             env.truncate(mark);
         }
         if ok {
@@ -193,7 +194,7 @@ fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {
     let mut pos = first;
     for (i, it) in items.iter().enumerate() {
         if it.neg {
-            if find(cx, it, at, span(cx, it, at, first, env), env, false) != NONE {
+            if find(cx, it, at, first, env, false) != NONE {
                 return false;
             }
             continue;
@@ -201,22 +202,14 @@ fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {
         if it.quant == Quant::Star {
             let end = (items[i + 1..].iter())
                 .find(|x| !x.neg && x.quant != Quant::Star)
-                .map_or(NONE, |n| {
-                    find(cx, n, at, span(cx, n, at, pos, env), env, false)
-                });
-            let (mut got, mut k) = (Vals::new(), pos);
+                .map_or(NONE, |n| find(cx, n, at, pos, env, false));
+            let (mut got, mut k, mark) = (Vals::new(), pos, env.len());
             while k != end {
-                if find(
-                    cx,
-                    it,
-                    at,
-                    (k, cx.store.node(at).tree.nodes[k as usize].next),
-                    env,
-                    false,
-                ) != NONE
-                {
-                    got.push(Val::Node(Loc::new(at.tree as usize, k)));
+                let l = Loc::new(at.tree as usize, k);
+                if fits(cx, it, l, env) {
+                    got.push(Val::Node(l));
                 }
+                env.truncate(mark);
                 k = cx.store.node(at).tree.nodes[k as usize].next;
             }
             if let Elem::Capture(n, ..) = it.elem {
@@ -225,7 +218,7 @@ fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {
             pos = end;
             continue;
         }
-        match find(cx, it, at, span(cx, it, at, pos, env), env, true) {
+        match find(cx, it, at, pos, env, true) {
             NONE if it.quant == Quant::Opt => {
                 if let Elem::Capture(n, ..) = it.elem {
                     env.push((n, Vals::new()));
