@@ -291,6 +291,8 @@ stages:
       - match: '(public_field_definition name: $N type: (type_annotation (function_type)) value:? $V)'
         replace: '(__def (__defname @$N) (__property) $V)'
         tag: { callable: "true" }
+      - match: '(public_field_definition name: $N value: $V:__call)'
+        replace: '(__def (__defname @$N $N) (__property) (__binding (__ivar @$N) (__rhs $V)))'
       - match: '(public_field_definition name: $N value: $V)'
         replace: '(__def (__defname @$N $N) (__property) $V)'
       - match: '(public_field_definition name: $N)'
