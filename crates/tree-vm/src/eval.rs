@@ -249,13 +249,6 @@ impl Cx<'_> {
             })
             .collect()
     }
-    pub fn data(&self, name: u32) -> Vec<u32> {
-        self.program.scopes[self.scope]
-            .data
-            .get(&name)
-            .cloned()
-            .unwrap_or_default()
-    }
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
         let mut cur = at;
         for _ in 0..depth {
@@ -307,13 +300,13 @@ impl Cx<'_> {
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
         let depth = self.busy.len();
         self.busy.insert(key.clone(), (depth, Vals::new(), false));
-        let env: Env = d.params.iter().copied().zip(args).collect();
+        let mut env: Env = d.params.iter().copied().zip(args).collect();
         let (vals, deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
                 self.reads.push(Deps::default());
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
-                    Body::Cases(cases) => self.cases(cases, &env, None),
+                    Body::Cases(cases) => self.cases(cases, &mut env, None),
                 };
                 let deps = self.reads.pop().unwrap_or_default();
                 let b = self.busy.get_mut(&key).expect("open call");
@@ -338,9 +331,8 @@ impl Cx<'_> {
         self.observe(timer, &d.name, sizes, Outcome::Miss);
         vals
     }
-    pub fn cases(&mut self, cases: &[Case], env: &Env, mut stats: Option<&mut [[u64; 5]]>) -> Vals {
+    pub fn cases(&mut self, cases: &[Case], env: &mut Env, mut n: Option<&mut [[u64; 5]]>) -> Vals {
         let at = env.first().and_then(|v| v.1.first().copied());
-        let mut env = env.clone();
         let mark = env.len();
         for (i, c) in cases.iter().enumerate() {
             env.truncate(mark);
@@ -352,18 +344,18 @@ impl Cx<'_> {
                         .is_none_or(|ks| ks.contains(&self.node(l).kind()))
                         && self
                             .up(l, c.depth)
-                            .is_some_and(|anchor| term::matches(self, &c.term, anchor, &mut env))
+                            .is_some_and(|anchor| term::matches(self, &c.term, anchor, env))
                 }
                 _ => matches!(c.term, Elem::Any),
             };
             let matched = self.spent(timer);
             let timer = ok.then(|| self.timer()).flatten();
             let v = if ok {
-                self.eval(&c.body, &env)
+                self.eval(&c.body, env)
             } else {
                 Vals::new()
             };
-            if let Some(s) = stats.as_deref_mut() {
+            if let Some(s) = n.as_deref_mut() {
                 let d = [
                     1,
                     ok as u64,
@@ -374,9 +366,11 @@ impl Cx<'_> {
                 s[i].iter_mut().zip(d).for_each(|(a, b)| *a += b);
             }
             if !v.is_empty() {
+                env.truncate(mark);
                 return v.into_iter().filter(|x| *x != Val::Stop).collect();
             }
         }
+        env.truncate(mark);
         Vals::new()
     }
     pub fn text(&mut self, v: Val) -> String {

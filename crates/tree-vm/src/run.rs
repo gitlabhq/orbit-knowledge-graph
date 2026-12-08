@@ -361,8 +361,8 @@ fn run_pass(
             }
             let at = Loc { tree: f, node: n };
             cx.anchor = at;
-            let env = vec![(root, Val::Node(at).one())];
-            let v = cx.cases(g, &env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
+            let mut env = vec![(root, Val::Node(at).one())];
+            let v = cx.cases(g, &mut env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
             let new: Vec<u32> = v
                 .iter()
                 .filter_map(|x| x.loc())

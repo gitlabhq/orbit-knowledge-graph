@@ -563,6 +563,10 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 }
 
 fn data(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    let name = cx.sym(c, 0, env);
-    cx.data(intern(&name)).into_iter().map(Val::Sym).collect()
+    let name = match cx.arg(c, 0, env).first() {
+        Some(&Val::Sym(s)) => s,
+        v => intern(&v.map(|v| cx.text(*v)).unwrap_or_default()),
+    };
+    let data = cx.program.scopes[cx.scope].data.get(&name);
+    data.into_iter().flatten().map(|&s| Val::Sym(s)).collect()
 }
