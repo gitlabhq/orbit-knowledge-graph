@@ -317,6 +317,7 @@ fn call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
                     };
                     named.push((k, v));
                 }
+                _ if args.is_empty() => args.push(expr(x)),
                 _ => {
                     read(&x);
                     args.push(expr(x))
