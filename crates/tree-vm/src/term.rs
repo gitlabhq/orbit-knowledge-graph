@@ -87,7 +87,7 @@ fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
     heads.iter().any(|hd| match hd {
         Head::Any => true,
         Head::Kind(k) => kind == *k,
-        Head::Hole(e) => text_ok(cx, &Text::Hole(e.clone()), resolve(kind), env),
+        Head::Hole(e) => cx.eval(e, env).contains(&Val::Sym(kind)),
         Head::Not(hs) => !head_ok(cx, hs, kind, env),
     })
 }
@@ -319,14 +319,14 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
         }
         Elem::Extend(n, items) => {
             for v in get(env, *n).cloned().unwrap_or_default() {
-                if let Val::Node(l) = v {
-                    if l.tree == b.ti {
-                        let spec = base(cx, b);
-                        let holder = tree(cx, b).add(NONE, spec);
-                        fill(cx, b, holder, items, env);
-                        cx.staged.push((l, holder));
-                        out.push(l.node);
-                    }
+                if let Val::Node(l) = v
+                    && l.tree == b.ti
+                {
+                    let spec = base(cx, b);
+                    let holder = tree(cx, b).add(NONE, spec);
+                    fill(cx, b, holder, items, env);
+                    cx.staged.push((l, holder));
+                    out.push(l.node);
                 }
             }
         }
@@ -423,13 +423,12 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
                     })
                     && !kids.is_empty()
                 {
-                    if let Elem::Node(_, inner) = elem {
-                        if inner
+                    if let Elem::Node(_, inner) = elem
+                        && inner
                             .iter()
                             .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
-                        {
-                            continue;
-                        }
+                    {
+                        continue;
                     }
                 }
                 kids.retain(|k| *k != id);
