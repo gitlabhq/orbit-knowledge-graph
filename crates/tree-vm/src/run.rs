@@ -151,7 +151,9 @@ fn cx<'a>(
     plan: &'a Plan,
     store: &'a mut Store,
     out: &'a mut Vec<u8>,
-    (scope, phase, observer): (usize, &'a str, Option<&'a dyn Observer>),
+    scope: usize,
+    phase: &'a str,
+    observer: Option<&'a dyn Observer>,
 ) -> Cx<'a> {
     Cx {
         observer,
@@ -193,7 +195,7 @@ pub fn walk(
             .collect();
         let mut mask = 0;
         let mut sink = Vec::new();
-        let mut c = cx(plan, store, &mut sink, (base as usize, "", None));
+        let mut c = cx(plan, store, &mut sink, base as usize, "", None);
         for (b, terms) in conds.iter().enumerate() {
             let hit = files.iter().any(|&f| {
                 let order = c.store.files[f].tree.order(c.store.files[f].tree.root);
@@ -357,7 +359,7 @@ fn run_pass(
     let start = if start == NONE { tree.root } else { start };
     let (base, mut n) = (tree.nodes.len() as u32, tree.begin(start, !phase.bottom_up));
     let mut changed = false;
-    let mut cx = cx(plan, store, out, (scope, &phase.name, observer));
+    let mut cx = cx(plan, store, out, scope, &phase.name, observer);
     cx.deadline = deadline;
     let (root, mut env) = (plan.program.root, crate::Env::new());
     let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())

@@ -360,7 +360,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         }
         let outcome = hit.map_or(Outcome::Miss, |_| Outcome::Hit);
         let sizes = [size, row.reads.len(), out.len() - before, 1, 0];
-        cx.observe(timer, resolve(c.f), sizes, (outcome, rid));
+        cx.observe(timer, resolve(c.f), sizes, outcome, rid);
     }
     dedup(out)
 }
@@ -401,7 +401,7 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
         if kinds
             .as_ref()
             .is_some_and(|k| !k.contains(&cx.node(l).kind()))
-            || !cx.anchored(l, (d, t), &mut e)
+            || !cx.anchored(l, d, t, &mut e)
         {
             continue;
         }
