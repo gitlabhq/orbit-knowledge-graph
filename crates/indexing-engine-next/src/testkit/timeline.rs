@@ -33,21 +33,32 @@ impl Timeline {
 
     fn add_trigger_line(&self, event: &TriggerEvent) {
         let text = match &event.step {
+            TriggerStep::Planned { .. }
+            | TriggerStep::PlanFailed {
+                retry_after: None, ..
+            } => return,
             TriggerStep::PlanFailed {
                 failure,
-                retry_after,
+                retry_after: Some(retry_after),
+                ..
             } => format!(
                 "plan failed, retry in {}: {}",
                 format_duration(*retry_after),
                 failure.message
             ),
-            TriggerStep::Dropped { events, failure } => {
+            TriggerStep::Dropped {
+                events, failure, ..
+            } => {
                 let noun = if *events == 1 { "event" } else { "events" };
                 format!("plan failed, dropped {events} {noun}: {}", failure.message)
             }
-            TriggerStep::PullFailed(failure) => format!("pull failed: {}", failure.message),
-            TriggerStep::SettleFailed(failure) => format!("settle failed: {}", failure.message),
-            TriggerStep::ClaimFailed(failure) => format!("claim failed: {}", failure.message),
+            TriggerStep::PullFailed { failure, .. } => format!("pull failed: {}", failure.message),
+            TriggerStep::SettleFailed { failure, .. } => {
+                format!("settle failed: {}", failure.message)
+            }
+            TriggerStep::ClaimFailed { failure, .. } => {
+                format!("claim failed: {}", failure.message)
+            }
         };
         let at = format_duration(event.at.duration_since(UNIX_EPOCH).unwrap_or_default());
         self.state
@@ -61,6 +72,7 @@ impl Timeline {
 impl Timeline {
     fn add_reconcile_line(&self, event: &ReconcileEvent) {
         let text = match &event.step {
+            ReconcileStep::Completed { .. } => return,
             ReconcileStep::Failed(failure) => format!("reconcile failed: {}", failure.message),
             ReconcileStep::TimedOut { limit } => {
                 format!("reconcile timed out after {}", format_duration(*limit))
@@ -82,7 +94,7 @@ impl Observer for Timeline {
             EngineEvent::Task(event) => event,
             EngineEvent::Trigger(event) => return self.add_trigger_line(event),
             EngineEvent::Reconcile(event) => return self.add_reconcile_line(event),
-            EngineEvent::Lane(_) => return,
+            EngineEvent::Lane(_) | EngineEvent::Slot(_) | EngineEvent::Pool(_) => return,
         };
 
         let mut state = self.state.lock();
@@ -121,7 +133,7 @@ fn describe_step(step: &TaskStep) -> Option<String> {
         TaskStep::Started { attempt, .. } => Some(format!("started attempt {attempt}")),
         TaskStep::Finished { changed: true, .. } => Some("done".to_owned()),
         TaskStep::Finished { changed: false, .. } => Some("no change".to_owned()),
-        TaskStep::Failed { failure, next } => Some(format!(
+        TaskStep::Failed { failure, next, .. } => Some(format!(
             "{}, {}",
             failure.kind.replace('_', " "),
             next.describe()

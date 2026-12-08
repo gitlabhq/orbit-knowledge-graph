@@ -97,6 +97,7 @@ mod tests {
     use crate::ast::{Expr, Node, Query, SelectExpr, TableRef};
 
     #[test]
+    // unit-test: GQL and the JSON schema reject sum/avg/min/max without an argument before codegen, so the emitters' fail-closed error for an argument-less aggregate is reachable only from a hand-built AST
     fn aggregate_codegen_rejects_missing_arguments_except_row_count() {
         use crate::input::AggFunction;
 
