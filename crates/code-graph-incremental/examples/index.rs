@@ -121,7 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         driver::candidates(&repository, &routing, options.limits.max_inputs).count();
     let ontology = ontology::Ontology::load_embedded()?;
     let written = std::sync::Mutex::new((BTreeMap::<String, usize>::new(), 0));
-    let report = driver::repository(
+    driver::repository(
         repository,
         options,
         &Envelope::new([
@@ -147,19 +147,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
-    let mut unread: Vec<&str> = (report.failures.iter())
-        .filter(|f| f.reason == "fault_file_read")
-        .map(|f| f.name.as_str())
-        .collect();
-    unread.sort_unstable();
-    unread.dedup();
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "repository": root, "output": output, "elapsed_seconds": started.elapsed().as_secs_f64(),
             "selected_files": selected_files, "rows": counts,
-            "skipped": report.failures.iter().filter_map(|f| f.stop.as_ref()).map(ToString::to_string).collect::<Vec<_>>(),
-            "unread_files": unread,
         }))?
     );
     Ok(())
