@@ -14,7 +14,7 @@ use crate::api::Failure;
 use crate::api::config::LaneConfig;
 use crate::api::lane::LaneId;
 use crate::api::worker::{Permit, PoolAccess};
-use crate::engine::schedule::{WaitOutcome, remaining_until, sleep_or_stop, wait_for_stop};
+use crate::engine::schedule::{remaining_until, wait_for_stop};
 use crate::engine::{Engine, describe_panic};
 use crate::ports::observer::{
     EngineEvent, LaneEvent, LaneStep, Observer, SlotEvent, SlotStep, TaskStep,
@@ -96,12 +96,13 @@ async fn serve_lane(
             continue;
         }
 
-        let now = runner.engine.backend.clock.now().await;
+        let clock = runner.engine.backend.clock.as_ref();
+        let now = clock.now().await;
         if let Some(paused) = runner.find_pause(&lane, now) {
-            if sleep_or_stop(runner.engine.backend.clock.as_ref(), &mut stop, paused).await
-                == WaitOutcome::Stopped
-            {
-                break;
+            tokio::select! {
+                biased;
+                () = wait_for_stop(&mut stop) => break,
+                () = clock.sleep(paused) => {}
             }
             continue;
         }
@@ -109,16 +110,19 @@ async fn serve_lane(
         let deliveries = match runner.engine.backend.queue.pull(&lane, free.len()).await {
             Ok(deliveries) => deliveries,
             Err(error) => {
-                observe_lane_step(
-                    &runner.engine.observer,
-                    &lane,
-                    now,
-                    LaneStep::PullFailed(Failure::new("pull_failed", error)),
-                );
-                if sleep_or_stop(runner.engine.backend.clock.as_ref(), &mut stop, PULL_RETRY).await
-                    == WaitOutcome::Stopped
-                {
-                    break;
+                let pull_failed = LaneEvent {
+                    at: now,
+                    lane: lane.clone(),
+                    step: LaneStep::PullFailed(Failure::new("pull_failed", error)),
+                };
+                runner
+                    .engine
+                    .observer
+                    .observe(&EngineEvent::Lane(pull_failed));
+                tokio::select! {
+                    biased;
+                    () = wait_for_stop(&mut stop) => break,
+                    () = clock.sleep(PULL_RETRY) => {}
                 }
                 continue;
             }
@@ -200,15 +204,6 @@ impl Runner {
         };
         Some(left)
     }
-}
-
-fn observe_lane_step(observer: &Arc<dyn Observer>, lane: &LaneId, at: SystemTime, step: LaneStep) {
-    let event = LaneEvent {
-        at,
-        lane: lane.clone(),
-        step,
-    };
-    observer.observe(&EngineEvent::Lane(event));
 }
 
 fn log_joined_task(joined: Result<(), JoinError>, lane: &LaneId) {

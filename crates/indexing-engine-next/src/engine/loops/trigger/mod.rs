@@ -10,9 +10,7 @@ use crate::api::config::EngineConfig;
 use crate::api::lane::Lane;
 use crate::api::planner::PlanError;
 use crate::api::trigger::{EventBatch, Fired, StreamEvent, Trigger, done_subject};
-use crate::engine::schedule::{
-    Schedule, Tick, WaitOutcome, remaining_until, sleep_or_stop, wait_for_stop,
-};
+use crate::engine::schedule::{Schedule, Tick, remaining_until, wait_for_stop};
 use crate::engine::{Engine, ErasedPlanner, Registry};
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy};
 use crate::ports::observer::{TriggerKind, TriggerStep};
@@ -152,10 +150,10 @@ async fn serve_event_source(
                 engine
                     .observe_trigger_step(source.planner_name, failed)
                     .await;
-                if sleep_or_stop(engine.backend.clock.as_ref(), &mut stop, PULL_RETRY).await
-                    == WaitOutcome::Stopped
-                {
-                    break;
+                tokio::select! {
+                    biased;
+                    () = wait_for_stop(&mut stop) => break,
+                    () = engine.backend.clock.sleep(PULL_RETRY) => {}
                 }
             }
         }

@@ -3,7 +3,6 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
 use crate::ports::Backend;
-use crate::ports::clock::Clock;
 use crate::ports::store::{TimerKey, WriteOutcome};
 use crate::protocol::tick::TickPhase;
 
@@ -58,26 +57,8 @@ impl Schedule {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitOutcome {
-    Elapsed,
-    Stopped,
-}
-
 pub(crate) async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
-}
-
-pub(crate) async fn sleep_or_stop(
-    clock: &dyn Clock,
-    stop: &mut watch::Receiver<bool>,
-    duration: Duration,
-) -> WaitOutcome {
-    tokio::select! {
-        biased;
-        () = wait_for_stop(stop) => WaitOutcome::Stopped,
-        () = clock.sleep(duration) => WaitOutcome::Elapsed,
-    }
 }
 
 pub(crate) fn elapsed_since(started: SystemTime, now: SystemTime) -> Duration {
