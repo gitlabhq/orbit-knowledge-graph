@@ -185,6 +185,7 @@ impl KitPod {
         let planner = self.find_planner(name);
         let kind = match &fired {
             Fired::Timer(_) => TriggerKind::Timer,
+            Fired::Events(batch) if batch.is_done() => TriggerKind::Done,
             Fired::Events(_) => TriggerKind::Stream,
             Fired::Manual { .. } => TriggerKind::Manual,
             Fired::Sweep { .. } => TriggerKind::Sweep,

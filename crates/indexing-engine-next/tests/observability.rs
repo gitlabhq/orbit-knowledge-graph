@@ -10,7 +10,10 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use orbit_observability::indexer::engine_next as metric;
 
-use indexing_engine_next::event::{EngineEvent, MetricsObserver, Observer, SlotStep};
+use indexing_engine_next::event::{
+    EngineEvent, Failure, MetricsObserver, Observer, SlotStep, TriggerEvent, TriggerKind,
+    TriggerStep,
+};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId, PoolConfig};
@@ -329,8 +332,10 @@ async fn pool_metrics_record_wait_duration_and_active_permits() {
     kit.run_until_idle().await;
     metrics.flush();
 
-    let (count, sum) =
-        metrics.histogram(metric::POOL_WAIT_DURATION.otel_name, &[("pool", "parse")]);
+    let (count, sum) = metrics.histogram(
+        metric::POOL_WAIT_DURATION.otel_name,
+        &[("pool", "parse"), ("outcome", "acquired")],
+    );
     assert_eq!(count, 2);
     assert!(sum >= 3.0, "expected >= 3.0s pool wait, got {sum}");
     assert_eq!(
@@ -391,6 +396,48 @@ async fn reconcile_and_replan_metrics_record_runs_durations_and_tasks() {
     );
 }
 
+struct FailingDonePlanner;
+
+#[async_trait]
+impl Planner for FailingDonePlanner {
+    const NAME: &'static str = "failing.done.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::done::<TestWorker>()]
+    }
+
+    async fn plan(&self, _ctx: &mut PlanContext, _fired: Fired) -> Result<(), PlanError> {
+        Err(anyhow!("the done event could not be planned").into())
+    }
+}
+
+struct FailingReplanReconciler;
+
+#[async_trait]
+impl Reconciler for FailingReplanReconciler {
+    const NAME: &'static str = "failing.replan.reconciler";
+    const WRITES: &'static [&'static str] = &[];
+    const EVERY: Duration = Duration::from_secs(60);
+
+    async fn reconcile(&self, ctx: &ReconcileContext) -> Result<(), ReconcileError> {
+        ctx.replan::<FailingDonePlanner>(&Tenant::new("tenant-1"), vec![Key::new("task", 1)])
+            .await
+    }
+}
+
+struct FailingCampaignReconciler;
+
+#[async_trait]
+impl Reconciler for FailingCampaignReconciler {
+    const NAME: &'static str = "failing.campaign.reconciler";
+    const WRITES: &'static [&'static str] = &[];
+    const EVERY: Duration = Duration::from_secs(60);
+
+    async fn reconcile(&self, ctx: &ReconcileContext) -> Result<(), ReconcileError> {
+        ctx.campaign::<FailingDonePlanner>("rebuild").await
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn failing_stream_trigger_metrics_record_retries_and_dropped_events() {
     let metrics = MetricHarness::new();
@@ -411,15 +458,214 @@ async fn failing_stream_trigger_metrics_record_retries_and_dropped_events() {
             &[
                 ("planner", "failing.stream.planner"),
                 ("trigger", "stream"),
-                ("outcome", "plan_failed"),
+                ("outcome", "failed"),
             ]
         ),
-        4
+        5
     );
     assert_eq!(
         metrics.counter(
             metric::TRIGGER_EVENTS_DROPPED.otel_name,
-            &[("planner", "failing.stream.planner")]
+            &[("planner", "failing.stream.planner"), ("trigger", "stream")]
+        ),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failing_done_trigger_labels_runs_and_drops_as_done_not_stream() {
+    let metrics = MetricHarness::new();
+    let kit = Testkit::start(Engine::builder().observer(metrics.observer.clone()).module(
+        |engine| {
+            engine
+                .worker(TestWorker::default())
+                .planner(TestPlanner::default())
+                .planner(FailingDonePlanner);
+        },
+    ));
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    tokio::time::sleep(SECOND).await;
+    kit.run_until_idle().await;
+    metrics.flush();
+
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_RUNS.otel_name,
+            &[
+                ("planner", "failing.done.planner"),
+                ("trigger", "done"),
+                ("outcome", "failed"),
+            ]
+        ),
+        5
+    );
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_RUNS.otel_name,
+            &[("planner", "failing.done.planner"), ("trigger", "stream")]
+        ),
+        0
+    );
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_EVENTS_DROPPED.otel_name,
+            &[("planner", "failing.done.planner"), ("trigger", "done")]
+        ),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn manual_and_sweep_planner_failures_record_trigger_runs() {
+    let metrics = MetricHarness::new();
+    let kit = Testkit::start(Engine::builder().observer(metrics.observer.clone()).module(
+        |engine| {
+            engine
+                .worker(TestWorker::default())
+                .planner(FailingDonePlanner)
+                .reconciler(FailingReplanReconciler)
+                .reconciler(FailingCampaignReconciler);
+        },
+    ));
+
+    tokio::time::sleep(SECOND).await;
+    kit.run_until_idle().await;
+    metrics.flush();
+
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_RUNS.otel_name,
+            &[
+                ("planner", "failing.done.planner"),
+                ("trigger", "manual"),
+                ("outcome", "failed"),
+            ]
+        ),
+        1
+    );
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_RUNS.otel_name,
+            &[
+                ("planner", "failing.done.planner"),
+                ("trigger", "sweep"),
+                ("outcome", "failed"),
+            ]
+        ),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pool_wait_histogram_records_timed_out_waits() {
+    let metrics = MetricHarness::new();
+    let worker = TestWorker::default()
+        .runs(1, [Run::HoldPool("storage", 3 * SECOND)])
+        .runs(2, [Run::HoldPool("storage", SECOND)]);
+    let kit = Testkit::start(
+        Engine::builder()
+            .config(
+                EngineConfig::default()
+                    .with_lane(
+                        LaneId::new("test.worker", Lane::DEFAULT),
+                        LaneConfig::new(nonzero(2), MINUTE),
+                    )
+                    .with_pool(
+                        "storage",
+                        PoolConfig::Cluster(indexing_engine_next::ClusterPoolConfig {
+                            cluster: true,
+                            per_key: nonzero(1),
+                            unknown_key: nonzero(1),
+                            max_wait: SECOND,
+                        }),
+                    ),
+            )
+            .observer(metrics.observer.clone())
+            .module(|engine| {
+                engine
+                    .pool("storage")
+                    .worker(worker)
+                    .planner(TestPlanner::default().with_keys([1, 2]));
+            }),
+    );
+
+    kit.fire::<TestPlanner>(manual([1, 2])).await;
+    tokio::time::sleep(SECOND).await;
+    kit.run_until_idle().await;
+    metrics.flush();
+
+    let (timed_out_count, timed_out_sum) = metrics.histogram(
+        metric::POOL_WAIT_DURATION.otel_name,
+        &[("pool", "storage"), ("outcome", "timed_out")],
+    );
+    assert!(timed_out_count >= 1, "expected timed_out wait");
+    assert!(
+        timed_out_sum >= 1.0,
+        "expected >= 1.0s timed_out wait, got {timed_out_sum}"
+    );
+}
+
+#[test]
+fn non_run_trigger_errors_are_counted_separately_from_trigger_runs() {
+    let metrics = MetricHarness::new();
+    let now = std::time::SystemTime::UNIX_EPOCH;
+    let pull_failed = TriggerEvent {
+        at: now,
+        planner: "done.planner",
+        step: TriggerStep::PullFailed {
+            kind: TriggerKind::Done,
+            failure: Failure {
+                kind: "pull_failed",
+                message: "stream disconnected".to_owned(),
+            },
+        },
+    };
+    let settle_failed = TriggerEvent {
+        at: now,
+        planner: "done.planner",
+        step: TriggerStep::SettleFailed {
+            kind: TriggerKind::Done,
+            failure: Failure {
+                kind: "ack_progress_failed",
+                message: "ack timeout".to_owned(),
+            },
+        },
+    };
+    metrics.observer.observe(&EngineEvent::Trigger(pull_failed));
+    metrics
+        .observer
+        .observe(&EngineEvent::Trigger(settle_failed));
+    metrics.flush();
+
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_RUNS.otel_name,
+            &[("planner", "done.planner")]
+        ),
+        0
+    );
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_ERRORS.otel_name,
+            &[
+                ("planner", "done.planner"),
+                ("trigger", "done"),
+                ("step", "pull_failed"),
+                ("error_kind", "pull_failed"),
+            ]
+        ),
+        1
+    );
+    assert_eq!(
+        metrics.counter(
+            metric::TRIGGER_ERRORS.otel_name,
+            &[
+                ("planner", "done.planner"),
+                ("trigger", "done"),
+                ("step", "settle_failed"),
+                ("error_kind", "ack_progress_failed"),
+            ]
         ),
         1
     );

@@ -17,7 +17,7 @@ pub mod labels {
 const DOMAIN: &str = "indexer.engine";
 
 pub const TASKS_SUBMITTED: MetricSpec = MetricSpec::counter(
-    "gkg.engine.tasks.submitted",
+    "gkg.indexer.engine.tasks.submitted",
     "Tasks submitted to the indexing engine, labelled by worker, lane, and dedupe outcome.",
     None,
     &[labels::WORKER, labels::LANE, labels::OUTCOME],
@@ -25,7 +25,7 @@ pub const TASKS_SUBMITTED: MetricSpec = MetricSpec::counter(
 );
 
 pub const TASKS_FINISHED: MetricSpec = MetricSpec::counter(
-    "gkg.engine.tasks.finished",
+    "gkg.indexer.engine.tasks.finished",
     "Tasks finished by the indexing engine, labelled by worker, lane, and outcome (done|no_change).",
     None,
     &[labels::WORKER, labels::LANE, labels::OUTCOME],
@@ -33,7 +33,7 @@ pub const TASKS_FINISHED: MetricSpec = MetricSpec::counter(
 );
 
 pub const TASK_DURATION: MetricSpec = MetricSpec::histogram_f64(
-    "gkg.engine.task.duration",
+    "gkg.indexer.engine.task.duration",
     "Execution duration of a task attempt in the indexing engine.",
     Some("s"),
     &[labels::WORKER, labels::LANE, labels::OUTCOME],
@@ -42,7 +42,7 @@ pub const TASK_DURATION: MetricSpec = MetricSpec::histogram_f64(
 );
 
 pub const TASK_WAIT_DURATION: MetricSpec = MetricSpec::histogram_f64(
-    "gkg.engine.task.wait.duration",
+    "gkg.indexer.engine.task.wait.duration",
     "Time a task waited from submit until execution started.",
     Some("s"),
     &[labels::WORKER, labels::LANE],
@@ -51,7 +51,7 @@ pub const TASK_WAIT_DURATION: MetricSpec = MetricSpec::histogram_f64(
 );
 
 pub const TASK_ROWS: MetricSpec = MetricSpec::counter(
-    "gkg.engine.task.rows",
+    "gkg.indexer.engine.task.rows",
     "Total rows reported by finished tasks in the indexing engine.",
     None,
     &[labels::WORKER, labels::LANE],
@@ -59,7 +59,7 @@ pub const TASK_ROWS: MetricSpec = MetricSpec::counter(
 );
 
 pub const TASK_FAILURES: MetricSpec = MetricSpec::counter(
-    "gkg.engine.task.failures",
+    "gkg.indexer.engine.task.failures",
     "Failed task attempts, labelled by worker, lane, error kind, and retry next step.",
     None,
     &[
@@ -72,7 +72,7 @@ pub const TASK_FAILURES: MetricSpec = MetricSpec::counter(
 );
 
 pub const TASK_ERRORS: MetricSpec = MetricSpec::counter(
-    "gkg.engine.task.errors",
+    "gkg.indexer.engine.task.errors",
     "Non-attempt task errors and lease losses, labelled by worker, lane, step, and error kind.",
     None,
     &[
@@ -85,7 +85,7 @@ pub const TASK_ERRORS: MetricSpec = MetricSpec::counter(
 );
 
 pub const ACTIVE_SLOTS: MetricSpec = MetricSpec::up_down_counter(
-    "gkg.engine.slots.active",
+    "gkg.indexer.engine.slots.active",
     "Lane slots currently held by running tasks, labelled by worker and lane.",
     None,
     &[labels::WORKER, labels::LANE],
@@ -93,7 +93,7 @@ pub const ACTIVE_SLOTS: MetricSpec = MetricSpec::up_down_counter(
 );
 
 pub const LANE_PULL_ERRORS: MetricSpec = MetricSpec::counter(
-    "gkg.engine.lane.pull.errors",
+    "gkg.indexer.engine.lane.pull.errors",
     "Failed queue pulls on a lane, labelled by worker, lane, and error kind.",
     None,
     &[labels::WORKER, labels::LANE, labels::ERROR_KIND],
@@ -101,16 +101,16 @@ pub const LANE_PULL_ERRORS: MetricSpec = MetricSpec::counter(
 );
 
 pub const POOL_WAIT_DURATION: MetricSpec = MetricSpec::histogram_f64(
-    "gkg.engine.pool.wait.duration",
-    "Time spent waiting to acquire a pool permit.",
+    "gkg.indexer.engine.pool.wait.duration",
+    "Time spent waiting to acquire a pool permit, labelled by pool and outcome (acquired|timed_out).",
     Some("s"),
-    &[labels::POOL],
+    &[labels::POOL, labels::OUTCOME],
     LATENCY,
     DOMAIN,
 );
 
 pub const ACTIVE_POOL_PERMITS: MetricSpec = MetricSpec::up_down_counter(
-    "gkg.engine.pool.permits.active",
+    "gkg.indexer.engine.pool.permits.active",
     "Pool permits currently held by tasks, labelled by pool.",
     None,
     &[labels::POOL],
@@ -118,15 +118,28 @@ pub const ACTIVE_POOL_PERMITS: MetricSpec = MetricSpec::up_down_counter(
 );
 
 pub const TRIGGER_RUNS: MetricSpec = MetricSpec::counter(
-    "gkg.engine.trigger.runs",
-    "Planner trigger runs, labelled by planner, trigger kind, and outcome.",
+    "gkg.indexer.engine.trigger.runs",
+    "Planner runs, labelled by planner, trigger kind, and outcome (ok|failed).",
     None,
     &[labels::PLANNER, labels::TRIGGER, labels::OUTCOME],
     DOMAIN,
 );
 
+pub const TRIGGER_ERRORS: MetricSpec = MetricSpec::counter(
+    "gkg.indexer.engine.trigger.errors",
+    "Non-run trigger transport and claim errors, labelled by planner, trigger kind, step, and error kind.",
+    None,
+    &[
+        labels::PLANNER,
+        labels::TRIGGER,
+        labels::STEP,
+        labels::ERROR_KIND,
+    ],
+    DOMAIN,
+);
+
 pub const TRIGGER_DURATION: MetricSpec = MetricSpec::histogram_f64(
-    "gkg.engine.trigger.duration",
+    "gkg.indexer.engine.trigger.duration",
     "Duration of a planner run, labelled by planner and trigger kind.",
     Some("s"),
     &[labels::PLANNER, labels::TRIGGER],
@@ -135,7 +148,7 @@ pub const TRIGGER_DURATION: MetricSpec = MetricSpec::histogram_f64(
 );
 
 pub const TRIGGER_TASKS_SUBMITTED: MetricSpec = MetricSpec::counter(
-    "gkg.engine.trigger.tasks.submitted",
+    "gkg.indexer.engine.trigger.tasks.submitted",
     "Tasks submitted by a planner run, labelled by planner and trigger kind.",
     None,
     &[labels::PLANNER, labels::TRIGGER],
@@ -143,15 +156,15 @@ pub const TRIGGER_TASKS_SUBMITTED: MetricSpec = MetricSpec::counter(
 );
 
 pub const TRIGGER_EVENTS_DROPPED: MetricSpec = MetricSpec::counter(
-    "gkg.engine.trigger.events.dropped",
-    "Trigger events dropped after exhausting retry attempts, labelled by planner.",
+    "gkg.indexer.engine.trigger.events.dropped",
+    "Trigger events dropped after exhausting retry attempts, labelled by planner and trigger kind.",
     None,
-    &[labels::PLANNER],
+    &[labels::PLANNER, labels::TRIGGER],
     DOMAIN,
 );
 
 pub const RECONCILE_RUNS: MetricSpec = MetricSpec::counter(
-    "gkg.engine.reconcile.runs",
+    "gkg.indexer.engine.reconcile.runs",
     "Reconciler ticks, labelled by reconciler and outcome.",
     None,
     &[labels::RECONCILER, labels::OUTCOME],
@@ -159,7 +172,7 @@ pub const RECONCILE_RUNS: MetricSpec = MetricSpec::counter(
 );
 
 pub const RECONCILE_DURATION: MetricSpec = MetricSpec::histogram_f64(
-    "gkg.engine.reconcile.duration",
+    "gkg.indexer.engine.reconcile.duration",
     "Duration of a reconciler tick, labelled by reconciler.",
     Some("s"),
     &[labels::RECONCILER],
@@ -180,6 +193,7 @@ pub const CATALOG: &[&MetricSpec] = &[
     &POOL_WAIT_DURATION,
     &ACTIVE_POOL_PERMITS,
     &TRIGGER_RUNS,
+    &TRIGGER_ERRORS,
     &TRIGGER_DURATION,
     &TRIGGER_TASKS_SUBMITTED,
     &TRIGGER_EVENTS_DROPPED,

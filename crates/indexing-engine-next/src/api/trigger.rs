@@ -110,6 +110,12 @@ impl EventBatch {
         }
     }
 
+    pub(crate) fn is_done(&self) -> bool {
+        self.events
+            .first()
+            .is_some_and(|event| event.subject.starts_with("orbit.done."))
+    }
+
     pub(crate) fn source_lane(&self) -> Option<&Lane> {
         self.source_lane.as_ref()
     }

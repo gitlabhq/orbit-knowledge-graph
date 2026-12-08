@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::{
     EngineEvent, Failure, LaneEvent, LaneStep, NextStep, Observer, PoolEvent, PoolStep,
-    ReconcileEvent, ReconcileStep, TaskEvent, TaskStep, TriggerEvent, TriggerStep,
+    ReconcileEvent, ReconcileStep, TaskEvent, TaskStep, TriggerEvent, TriggerKind, TriggerStep,
 };
 
 pub(crate) struct LogObserver;
@@ -165,14 +165,18 @@ fn log_lane_event(event: &LaneEvent) {
 }
 
 fn log_pool_event(event: &PoolEvent) {
-    if let PoolStep::Acquired { waited } = event.step
-        && !waited.is_zero()
-    {
-        orbit_log_fields::debug!(
+    match event.step {
+        PoolStep::Acquired { waited } if !waited.is_zero() => orbit_log_fields::debug!(
             safe(POOL) = event.pool.as_str(),
             safe(WAIT_DURATION_S) = waited.as_secs_f64(),
             "a task waited for a pool permit"
-        );
+        ),
+        PoolStep::TimedOut { waited } => orbit_log_fields::warn!(
+            safe(POOL) = event.pool.as_str(),
+            safe(WAIT_DURATION_S) = waited.as_secs_f64(),
+            "a task timed out waiting for a pool permit"
+        ),
+        PoolStep::Acquired { .. } | PoolStep::Released => {}
     }
 }
 
@@ -194,7 +198,7 @@ fn log_trigger_event(event: &TriggerEvent) {
         TriggerStep::PlanFailed {
             kind,
             failure,
-            retry_after,
+            retry_after: Some(retry_after),
         } => orbit_log_fields::warn!(
             safe(TASK) = event.planner,
             safe(TRIGGER) = kind.as_str(),
@@ -204,29 +208,45 @@ fn log_trigger_event(event: &TriggerEvent) {
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "a trigger of the engine failed"
         ),
-        TriggerStep::Dropped { events, failure } => orbit_log_fields::warn!(
+        TriggerStep::PlanFailed {
+            kind,
+            failure,
+            retry_after: None,
+        } => log_trigger_step_failure(event.planner, *kind, "plan_failed", failure),
+        TriggerStep::Dropped {
+            kind,
+            events,
+            failure,
+        } => orbit_log_fields::warn!(
             safe(TASK) = event.planner,
+            safe(TRIGGER) = kind.as_str(),
             safe(PHASE) = "dropped",
             safe(COUNT) = *events,
             safe(ERROR_TYPE) = failure.kind,
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "a trigger of the engine dropped events"
         ),
-        TriggerStep::PullFailed(failure) => {
-            log_trigger_step_failure(event.planner, "pull_failed", failure)
+        TriggerStep::PullFailed { kind, failure } => {
+            log_trigger_step_failure(event.planner, *kind, "pull_failed", failure)
         }
-        TriggerStep::SettleFailed(failure) => {
-            log_trigger_step_failure(event.planner, "settle_failed", failure)
+        TriggerStep::SettleFailed { kind, failure } => {
+            log_trigger_step_failure(event.planner, *kind, "settle_failed", failure)
         }
-        TriggerStep::ClaimFailed(failure) => {
-            log_trigger_step_failure(event.planner, "claim_failed", failure)
+        TriggerStep::ClaimFailed { kind, failure } => {
+            log_trigger_step_failure(event.planner, *kind, "claim_failed", failure)
         }
     }
 }
 
-fn log_trigger_step_failure(planner: &'static str, phase: &'static str, failure: &Failure) {
+fn log_trigger_step_failure(
+    planner: &'static str,
+    kind: TriggerKind,
+    phase: &'static str,
+    failure: &Failure,
+) {
     orbit_log_fields::warn!(
         safe(TASK) = planner,
+        safe(TRIGGER) = kind.as_str(),
         safe(PHASE) = phase,
         safe(ERROR_TYPE) = failure.kind,
         expanded(ERROR_MESSAGE) = failure.message.as_str(),

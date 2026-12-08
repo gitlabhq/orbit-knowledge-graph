@@ -4,7 +4,7 @@ use orbit_observability::indexer::engine_next::{self as engine, labels};
 
 use super::{
     EngineEvent, LaneEvent, LaneStep, Observer, PoolEvent, PoolStep, ReconcileEvent, ReconcileStep,
-    SlotEvent, SlotStep, TaskEvent, TaskStep, TriggerEvent, TriggerStep,
+    SlotEvent, SlotStep, TaskEvent, TaskStep, TriggerEvent, TriggerKind, TriggerStep,
 };
 
 #[derive(Clone)]
@@ -21,6 +21,7 @@ pub struct MetricsObserver {
     pool_wait_duration: Histogram<f64>,
     active_pool_permits: UpDownCounter<i64>,
     trigger_runs: Counter<u64>,
+    trigger_errors: Counter<u64>,
     trigger_duration: Histogram<f64>,
     trigger_tasks_submitted: Counter<u64>,
     trigger_events_dropped: Counter<u64>,
@@ -48,6 +49,7 @@ impl MetricsObserver {
             pool_wait_duration: engine::POOL_WAIT_DURATION.build_histogram_f64(meter),
             active_pool_permits: engine::ACTIVE_POOL_PERMITS.build_up_down_counter_i64(meter),
             trigger_runs: engine::TRIGGER_RUNS.build_counter_u64(meter),
+            trigger_errors: engine::TRIGGER_ERRORS.build_counter_u64(meter),
             trigger_duration: engine::TRIGGER_DURATION.build_histogram_f64(meter),
             trigger_tasks_submitted: engine::TRIGGER_TASKS_SUBMITTED.build_counter_u64(meter),
             trigger_events_dropped: engine::TRIGGER_EVENTS_DROPPED.build_counter_u64(meter),
@@ -180,14 +182,23 @@ impl MetricsObserver {
     }
 
     fn record_pool(&self, event: &PoolEvent) {
-        let pool = [KeyValue::new(labels::POOL, event.pool.clone())];
+        let pool = KeyValue::new(labels::POOL, event.pool.clone());
         match event.step {
             PoolStep::Acquired { waited } => {
-                self.pool_wait_duration.record(waited.as_secs_f64(), &pool);
-                self.active_pool_permits.add(1, &pool);
+                self.pool_wait_duration.record(
+                    waited.as_secs_f64(),
+                    &[pool.clone(), KeyValue::new(labels::OUTCOME, "acquired")],
+                );
+                self.active_pool_permits.add(1, &[pool]);
+            }
+            PoolStep::TimedOut { waited } => {
+                self.pool_wait_duration.record(
+                    waited.as_secs_f64(),
+                    &[pool, KeyValue::new(labels::OUTCOME, "timed_out")],
+                );
             }
             PoolStep::Released => {
-                self.active_pool_permits.add(-1, &pool);
+                self.active_pool_permits.add(-1, &[pool]);
             }
         }
     }
@@ -223,53 +234,45 @@ impl MetricsObserver {
                     &[
                         planner,
                         KeyValue::new(labels::TRIGGER, kind.as_str()),
-                        KeyValue::new(labels::OUTCOME, "plan_failed"),
+                        KeyValue::new(labels::OUTCOME, "failed"),
                     ],
                 );
             }
-            TriggerStep::Dropped { events, .. } => {
-                self.trigger_runs.add(
-                    1,
-                    &[
-                        planner.clone(),
-                        KeyValue::new(labels::TRIGGER, "stream"),
-                        KeyValue::new(labels::OUTCOME, "dropped"),
-                    ],
-                );
+            TriggerStep::Dropped { kind, events, .. } => {
                 let count = u64::try_from(*events).unwrap_or(u64::MAX);
-                self.trigger_events_dropped.add(count, &[planner]);
-            }
-            TriggerStep::PullFailed(_) => {
-                self.trigger_runs.add(
-                    1,
-                    &[
-                        planner,
-                        KeyValue::new(labels::TRIGGER, "stream"),
-                        KeyValue::new(labels::OUTCOME, "pull_failed"),
-                    ],
+                self.trigger_events_dropped.add(
+                    count,
+                    &[planner, KeyValue::new(labels::TRIGGER, kind.as_str())],
                 );
             }
-            TriggerStep::SettleFailed(_) => {
-                self.trigger_runs.add(
-                    1,
-                    &[
-                        planner,
-                        KeyValue::new(labels::TRIGGER, "stream"),
-                        KeyValue::new(labels::OUTCOME, "settle_failed"),
-                    ],
-                );
+            TriggerStep::PullFailed { kind, failure } => {
+                self.record_trigger_error(planner, *kind, "pull_failed", failure.kind);
             }
-            TriggerStep::ClaimFailed(_) => {
-                self.trigger_runs.add(
-                    1,
-                    &[
-                        planner,
-                        KeyValue::new(labels::TRIGGER, "timer"),
-                        KeyValue::new(labels::OUTCOME, "claim_failed"),
-                    ],
-                );
+            TriggerStep::SettleFailed { kind, failure } => {
+                self.record_trigger_error(planner, *kind, "settle_failed", failure.kind);
+            }
+            TriggerStep::ClaimFailed { kind, failure } => {
+                self.record_trigger_error(planner, *kind, "claim_failed", failure.kind);
             }
         }
+    }
+
+    fn record_trigger_error(
+        &self,
+        planner: KeyValue,
+        kind: TriggerKind,
+        step: &'static str,
+        error_kind: &'static str,
+    ) {
+        self.trigger_errors.add(
+            1,
+            &[
+                planner,
+                KeyValue::new(labels::TRIGGER, kind.as_str()),
+                KeyValue::new(labels::STEP, step),
+                KeyValue::new(labels::ERROR_KIND, error_kind),
+            ],
+        );
     }
 
     fn record_reconcile(&self, event: &ReconcileEvent) {

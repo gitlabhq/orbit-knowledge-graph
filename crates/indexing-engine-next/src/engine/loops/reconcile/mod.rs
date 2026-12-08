@@ -12,7 +12,7 @@ use crate::api::trigger::Fired;
 use crate::engine::schedule::{Schedule, Tick};
 use crate::engine::{Engine, ReconcilerEntry};
 use crate::ports::observer::{
-    EngineEvent, ReconcileEvent, ReconcileStep, TriggerEvent, TriggerKind, TriggerStep,
+    EngineEvent, ReconcileEvent, ReconcileStep, TriggerKind, TriggerStep,
 };
 use crate::ports::store::TimerKey;
 
@@ -81,23 +81,26 @@ async fn fire_named_planner(
         return Err(anyhow!("no module registered the planner {name}"));
     };
     let started = engine.backend.clock.now().await;
-    let report = engine
+    match engine
         .fire_planner(name, planner.as_ref(), fired, kind)
         .await
-        .map_err(|error| anyhow!("{error}"))?;
-    let now = engine.backend.clock.now().await;
-    let event = TriggerEvent {
-        at: now,
-        planner: name,
-        step: TriggerStep::Planned {
-            kind,
-            duration: now.duration_since(started).unwrap_or_default(),
-            tasks: report.tasks,
-            events: 0,
-        },
-    };
-    engine.observer.observe(&EngineEvent::Trigger(event));
-    Ok(report.next_page)
+    {
+        Ok(report) => {
+            engine
+                .observe_planned(name, kind, started, report.tasks, 0)
+                .await;
+            Ok(report.next_page)
+        }
+        Err(error) => {
+            let failed = TriggerStep::PlanFailed {
+                kind,
+                failure: Failure::new("plan_failed", &error),
+                retry_after: None,
+            };
+            engine.observe_trigger_step(name, failed).await;
+            Err(anyhow!("{error}"))
+        }
+    }
 }
 
 #[async_trait]

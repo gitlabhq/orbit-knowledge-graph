@@ -85,7 +85,8 @@ impl Runner {
         }
 
         let run = self.load_run_progress(delivery, now).await;
-        self.fail_task(delivery, None, &run, refused, lane).await;
+        self.fail_task(delivery, None, &run, refused, Duration::ZERO, lane)
+            .await;
     }
 
     async fn run_with_lease(
@@ -113,14 +114,20 @@ impl Runner {
         let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
         let started_at = run.started_at;
         let clock = self.engine.backend.clock.as_ref();
+        let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
+        let duration = clock
+            .now()
+            .await
+            .duration_since(attempt_started)
+            .unwrap_or_default();
 
-        self.settle(&delivery, Some(&hold), &run, attempt, lane)
+        self.settle(&delivery, Some(&hold), &run, attempt, duration, lane)
             .await;
     }
 
@@ -139,14 +146,21 @@ impl Runner {
 
         let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
         let clock = self.engine.backend.clock.as_ref();
+        let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
+        let duration = clock
+            .now()
+            .await
+            .duration_since(attempt_started)
+            .unwrap_or_default();
 
-        self.settle(&delivery, None, &run, attempt, lane).await;
+        self.settle(&delivery, None, &run, attempt, duration, lane)
+            .await;
     }
 
     async fn keep_in_flight(&self, delivery: &Delivery) -> Infallible {
@@ -197,11 +211,18 @@ impl Runner {
         hold: Option<&Hold>,
         run: &RunProgress,
         attempt: Attempt,
+        duration: Duration,
         lane: &LaneConfig,
     ) {
         match attempt {
-            Attempt::Finished(outcome) => self.finish_task(delivery, hold, run, outcome).await,
-            Attempt::Failed(failed) => self.fail_task(delivery, hold, run, failed, lane).await,
+            Attempt::Finished(outcome) => {
+                self.finish_task(delivery, hold, run, outcome, duration)
+                    .await;
+            }
+            Attempt::Failed(failed) => {
+                self.fail_task(delivery, hold, run, failed, duration, lane)
+                    .await;
+            }
         }
     }
 
@@ -211,6 +232,7 @@ impl Runner {
         hold: Option<&Hold>,
         run: &RunProgress,
         outcome: EncodedOutcome,
+        duration: Duration,
     ) {
         let message = &delivery.message;
         for child in outcome.children {
@@ -250,7 +272,6 @@ impl Runner {
         }
         let now = self.engine.backend.clock.now().await;
         let released_lease = self.close_task(delivery, hold, &run.stored, now).await;
-        let duration = now.duration_since(run.started_at).unwrap_or_default();
 
         let finished = TaskStep::Finished {
             released_lease,
@@ -269,6 +290,7 @@ impl Runner {
         hold: Option<&Hold>,
         run: &RunProgress,
         failed: FailedRun,
+        duration: Duration,
         lane: &LaneConfig,
     ) {
         let message = &delivery.message;
@@ -314,7 +336,6 @@ impl Runner {
             }
         }
 
-        let duration = now.duration_since(run.started_at).unwrap_or_default();
         let failed = TaskStep::Failed {
             failure,
             next,

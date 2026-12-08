@@ -110,6 +110,7 @@ pub struct PoolEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolStep {
     Acquired { waited: Duration },
+    TimedOut { waited: Duration },
     Released,
 }
 
@@ -149,18 +150,28 @@ pub enum TriggerStep {
         tasks: usize,
         events: usize,
     },
-    PullFailed(Failure),
+    PullFailed {
+        kind: TriggerKind,
+        failure: Failure,
+    },
     PlanFailed {
         kind: TriggerKind,
         failure: Failure,
-        retry_after: Duration,
+        retry_after: Option<Duration>,
     },
     Dropped {
+        kind: TriggerKind,
         events: usize,
         failure: Failure,
     },
-    SettleFailed(Failure),
-    ClaimFailed(Failure),
+    SettleFailed {
+        kind: TriggerKind,
+        failure: Failure,
+    },
+    ClaimFailed {
+        kind: TriggerKind,
+        failure: Failure,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

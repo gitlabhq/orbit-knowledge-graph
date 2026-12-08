@@ -110,6 +110,17 @@ impl PoolAccess for Pools {
                     biased;
                     held = semaphore.acquire_owned() => held.map_err(TaskError::permanent)?,
                     () = self.clock.sleep(cluster.max_wait) => {
+                        let waited = self
+                            .clock
+                            .now()
+                            .await
+                            .duration_since(started)
+                            .unwrap_or_default();
+                        let timed_out = PoolEvent {
+                            pool: name,
+                            step: PoolStep::TimedOut { waited },
+                        };
+                        self.observer.observe(&EngineEvent::Pool(timed_out));
                         return Err(TaskError::defer(cluster.max_wait, "pool_wait"));
                     }
                 }

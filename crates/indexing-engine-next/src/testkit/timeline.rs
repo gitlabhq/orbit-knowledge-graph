@@ -33,23 +33,32 @@ impl Timeline {
 
     fn add_trigger_line(&self, event: &TriggerEvent) {
         let text = match &event.step {
-            TriggerStep::Planned { .. } => return,
+            TriggerStep::Planned { .. }
+            | TriggerStep::PlanFailed {
+                retry_after: None, ..
+            } => return,
             TriggerStep::PlanFailed {
                 failure,
-                retry_after,
+                retry_after: Some(retry_after),
                 ..
             } => format!(
                 "plan failed, retry in {}: {}",
                 format_duration(*retry_after),
                 failure.message
             ),
-            TriggerStep::Dropped { events, failure } => {
+            TriggerStep::Dropped {
+                events, failure, ..
+            } => {
                 let noun = if *events == 1 { "event" } else { "events" };
                 format!("plan failed, dropped {events} {noun}: {}", failure.message)
             }
-            TriggerStep::PullFailed(failure) => format!("pull failed: {}", failure.message),
-            TriggerStep::SettleFailed(failure) => format!("settle failed: {}", failure.message),
-            TriggerStep::ClaimFailed(failure) => format!("claim failed: {}", failure.message),
+            TriggerStep::PullFailed { failure, .. } => format!("pull failed: {}", failure.message),
+            TriggerStep::SettleFailed { failure, .. } => {
+                format!("settle failed: {}", failure.message)
+            }
+            TriggerStep::ClaimFailed { failure, .. } => {
+                format!("claim failed: {}", failure.message)
+            }
         };
         let at = format_duration(event.at.duration_since(UNIX_EPOCH).unwrap_or_default());
         self.state

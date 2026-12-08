@@ -139,23 +139,54 @@ async fn engine_runs_worker_planner_and_reconciler_inside_tracing_spans_and_logs
     serving.await.unwrap().expect("the engine stops cleanly");
 
     let logs = buffer.text();
+    let lines: Vec<&str> = logs.lines().collect();
+    let worker_line = lines
+        .iter()
+        .find(|line| line.contains("worker ran inside its span"))
+        .unwrap_or_else(|| panic!("worker log missing from:\n{logs}"));
     for expected in [
-        "the engine started",
-        "a lane loop started",
-        "engine.plan",
-        "task=\"logging.planner\"",
-        "trigger=\"timer\"",
-        "planner ran inside its span",
         "engine.task",
         "task=\"logging.worker\"",
         "lane=\"default\"",
         "job_id=",
         "task_id=",
         "attempt=1",
-        "worker ran inside its span",
-        "engine.reconcile",
-        "task=\"logging.reconciler\"",
-        "reconciler ran inside its span",
+    ] {
+        assert!(
+            worker_line.contains(expected),
+            "{expected} missing from worker line: {worker_line}"
+        );
+    }
+
+    let planner_line = lines
+        .iter()
+        .find(|line| line.contains("planner ran inside its span"))
+        .unwrap_or_else(|| panic!("planner log missing from:\n{logs}"));
+    for expected in [
+        "engine.plan",
+        "task=\"logging.planner\"",
+        "trigger=\"timer\"",
+    ] {
+        assert!(
+            planner_line.contains(expected),
+            "{expected} missing from planner line: {planner_line}"
+        );
+    }
+
+    let reconciler_line = lines
+        .iter()
+        .find(|line| line.contains("reconciler ran inside its span"))
+        .unwrap_or_else(|| panic!("reconciler log missing from:\n{logs}"));
+    for expected in ["engine.reconcile", "task=\"logging.reconciler\""] {
+        assert!(
+            reconciler_line.contains(expected),
+            "{expected} missing from reconciler line: {reconciler_line}"
+        );
+    }
+
+    for expected in [
+        "the engine started",
+        "a lane loop started",
         "the engine is stopping",
         "the engine stopped",
     ] {

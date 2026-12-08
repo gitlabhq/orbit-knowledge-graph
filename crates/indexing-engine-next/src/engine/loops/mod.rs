@@ -14,11 +14,10 @@ use super::schedule::wait_for_stop;
 
 impl Engine {
     pub async fn serve(&self, shutdown: impl Future<Output = ()> + Send) -> anyhow::Result<()> {
-        orbit_log_fields::info!(
-            safe(COUNT) = self.config.lanes.len(),
-            safe(ENABLED) = self.config.planner,
-            "the engine started"
-        );
+        orbit_log_fields::info!(safe(COUNT) = self.config.lanes.len(), "the engine started");
+        if self.config.planner {
+            orbit_log_fields::info!("the engine planner loop started");
+        }
         let queue = Arc::clone(&self.backend.queue);
         let (stop_tx, stop_rx) = watch::channel(false);
         let serving = self.serve_until_stopped(stop_rx);

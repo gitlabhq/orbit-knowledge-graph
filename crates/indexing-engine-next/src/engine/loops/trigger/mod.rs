@@ -13,7 +13,7 @@ use crate::api::trigger::{EventBatch, Fired, StreamEvent, Trigger, done_subject}
 use crate::engine::schedule::{Schedule, Tick, wait_for_stop};
 use crate::engine::{Engine, ErasedPlanner, Registry};
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy};
-use crate::ports::observer::{EngineEvent, TriggerEvent, TriggerKind, TriggerStep};
+use crate::ports::observer::{TriggerKind, TriggerStep};
 use crate::ports::queue::InFlight;
 use crate::ports::store::TimerKey;
 use crate::protocol::retry::RETRY_BACKOFF;
@@ -143,8 +143,13 @@ async fn serve_event_source(
             Ok(Some(batch)) => plan_and_settle(engine, source, batch).await,
             Ok(None) => break,
             Err(error) => {
-                let failed = TriggerStep::PullFailed(Failure::new("pull_failed", error));
-                observe_trigger(engine, source.planner_name, failed).await;
+                let failed = TriggerStep::PullFailed {
+                    kind: source.kind,
+                    failure: Failure::new("pull_failed", error),
+                };
+                engine
+                    .observe_trigger_step(source.planner_name, failed)
+                    .await;
                 tokio::select! {
                     biased;
                     () = wait_for_stop(&mut stop) => break,
@@ -175,11 +180,11 @@ async fn collect_batch(
     match linger_for_more(engine, stream, source, &mut batch, stop).await {
         Ok(Linger::Ready) => Ok(Some(batch)),
         Ok(Linger::Stopped) => {
-            release_batch(engine, source.planner_name, &batch).await;
+            release_batch(engine, source, &batch).await;
             Ok(None)
         }
         Err(error) => {
-            release_batch(engine, source.planner_name, &batch).await;
+            release_batch(engine, source, &batch).await;
             Err(error)
         }
     }
@@ -195,7 +200,7 @@ async fn pull_first_batch(
         let pulled = stream.pull(&source.consumer, source.batch).await?;
         if !pulled.is_empty() {
             if *stop.borrow() {
-                release_batch(engine, source.planner_name, &pulled).await;
+                release_batch(engine, source, &pulled).await;
                 return Ok(None);
             }
             return Ok(Some(pulled));
@@ -231,7 +236,7 @@ async fn linger_for_more(
             break;
         };
         if remaining_until(next_renew, now).is_none() {
-            renew_deliveries(engine, source.planner_name, batch).await;
+            renew_deliveries(engine, source, batch).await;
             next_renew = now + renew_every;
         }
         let until_renew = remaining_until(next_renew, now).unwrap_or(renew_every);
@@ -269,9 +274,13 @@ async fn serve_timer(engine: &Engine, source: &TimerSource, mut stop: watch::Rec
         match tick {
             Tick::Claimed => fire_timer(engine, source).await,
             Tick::ClaimFailed(error) => {
-                let failure = Failure::new("timer_claim_failed", error);
-                let failed = TriggerStep::ClaimFailed(failure);
-                observe_trigger(engine, source.planner_name, failed).await;
+                let failed = TriggerStep::ClaimFailed {
+                    kind: TriggerKind::Timer,
+                    failure: Failure::new("timer_claim_failed", error),
+                };
+                engine
+                    .observe_trigger_step(source.planner_name, failed)
+                    .await;
             }
         }
     }
@@ -287,21 +296,29 @@ async fn fire_timer(engine: &Engine, source: &TimerSource) {
             TriggerKind::Timer,
         )
         .await;
-    let now = engine.backend.clock.now().await;
-    let step = match fired {
-        Ok(report) => TriggerStep::Planned {
-            kind: TriggerKind::Timer,
-            duration: now.duration_since(started).unwrap_or_default(),
-            tasks: report.tasks,
-            events: 0,
-        },
-        Err(error) => TriggerStep::PlanFailed {
-            kind: TriggerKind::Timer,
-            failure: Failure::new("plan_failed", error),
-            retry_after: source.every,
-        },
-    };
-    observe_trigger(engine, source.planner_name, step).await;
+    match fired {
+        Ok(report) => {
+            engine
+                .observe_planned(
+                    source.planner_name,
+                    TriggerKind::Timer,
+                    started,
+                    report.tasks,
+                    0,
+                )
+                .await;
+        }
+        Err(error) => {
+            let failed = TriggerStep::PlanFailed {
+                kind: TriggerKind::Timer,
+                failure: Failure::new("plan_failed", error),
+                retry_after: Some(source.every),
+            };
+            engine
+                .observe_trigger_step(source.planner_name, failed)
+                .await;
+        }
+    }
 }
 
 struct PendingDelivery {
@@ -325,36 +342,39 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
     let event_count = events.len();
     let planned = tokio::select! {
         biased;
-        never = keep_in_flight(engine, source.planner_name, &pending) => match never {},
+        never = keep_in_flight(engine, source, &pending) => match never {},
         planned = plan_by_source_lane(engine, source, events) => planned,
     };
 
     let settled = match planned {
         Ok(tasks) => {
-            let now = engine.backend.clock.now().await;
-            let step = TriggerStep::Planned {
-                kind: source.kind,
-                duration: now.duration_since(started).unwrap_or_default(),
-                tasks,
-                events: event_count,
-            };
-            observe_trigger(engine, source.planner_name, step).await;
+            engine
+                .observe_planned(
+                    source.planner_name,
+                    source.kind,
+                    started,
+                    tasks,
+                    event_count,
+                )
+                .await;
             ack_all(&pending).await
         }
-        Err(error) => {
-            settle_failed_plan(engine, source.planner_name, source.kind, &pending, error).await
-        }
+        Err(error) => settle_failed_plan(engine, source, &pending, error).await,
     };
     if let Err(error) = settled {
-        let failed = TriggerStep::SettleFailed(Failure::new("settle_failed", error));
-        observe_trigger(engine, source.planner_name, failed).await;
+        let failed = TriggerStep::SettleFailed {
+            kind: source.kind,
+            failure: Failure::new("settle_failed", error),
+        };
+        engine
+            .observe_trigger_step(source.planner_name, failed)
+            .await;
     }
 }
 
 async fn settle_failed_plan(
     engine: &Engine,
-    planner: &'static str,
-    kind: TriggerKind,
+    source: &EventSource,
     pending: &[PendingDelivery],
     error: PlanError,
 ) -> anyhow::Result<()> {
@@ -366,20 +386,23 @@ async fn settle_failed_plan(
     let dropped = decisions.iter().filter(|delay| delay.is_none()).count();
     let failure = Failure::new("plan_failed", error);
 
-    if let Some(retry_after) = shortest_retry {
-        let failed = TriggerStep::PlanFailed {
-            kind,
-            failure: failure.clone(),
-            retry_after,
-        };
-        observe_trigger(engine, planner, failed).await;
-    }
+    let failed = TriggerStep::PlanFailed {
+        kind: source.kind,
+        failure: failure.clone(),
+        retry_after: shortest_retry,
+    };
+    engine
+        .observe_trigger_step(source.planner_name, failed)
+        .await;
     if dropped > 0 {
         let dropped_step = TriggerStep::Dropped {
+            kind: source.kind,
             events: dropped,
             failure,
         };
-        observe_trigger(engine, planner, dropped_step).await;
+        engine
+            .observe_trigger_step(source.planner_name, dropped_step)
+            .await;
     }
 
     let settlements = pending
@@ -422,7 +445,7 @@ async fn plan_by_source_lane(
 
 async fn keep_in_flight(
     engine: &Engine,
-    planner: &'static str,
+    source: &EventSource,
     pending: &[PendingDelivery],
 ) -> Infallible {
     let every = engine.backend.lease_rules.renew_every;
@@ -430,13 +453,18 @@ async fn keep_in_flight(
         engine.backend.clock.sleep(every).await;
         let results = join_all(pending.iter().map(|item| item.in_flight.ack_progress())).await;
         if let Err(error) = first_error(results) {
-            let failed = TriggerStep::SettleFailed(Failure::new("ack_progress_failed", error));
-            observe_trigger(engine, planner, failed).await;
+            let failed = TriggerStep::SettleFailed {
+                kind: source.kind,
+                failure: Failure::new("ack_progress_failed", error),
+            };
+            engine
+                .observe_trigger_step(source.planner_name, failed)
+                .await;
         }
     }
 }
 
-async fn renew_deliveries(engine: &Engine, planner: &'static str, deliveries: &[EventDelivery]) {
+async fn renew_deliveries(engine: &Engine, source: &EventSource, deliveries: &[EventDelivery]) {
     let results = join_all(
         deliveries
             .iter()
@@ -444,8 +472,13 @@ async fn renew_deliveries(engine: &Engine, planner: &'static str, deliveries: &[
     )
     .await;
     if let Err(error) = first_error(results) {
-        let failed = TriggerStep::SettleFailed(Failure::new("ack_progress_failed", error));
-        observe_trigger(engine, planner, failed).await;
+        let failed = TriggerStep::SettleFailed {
+            kind: source.kind,
+            failure: Failure::new("ack_progress_failed", error),
+        };
+        engine
+            .observe_trigger_step(source.planner_name, failed)
+            .await;
     }
 }
 
@@ -453,7 +486,7 @@ async fn ack_all(pending: &[PendingDelivery]) -> anyhow::Result<()> {
     first_error(join_all(pending.iter().map(|item| item.in_flight.ack())).await)
 }
 
-async fn release_batch(engine: &Engine, planner: &'static str, deliveries: &[EventDelivery]) {
+async fn release_batch(engine: &Engine, source: &EventSource, deliveries: &[EventDelivery]) {
     let results = join_all(
         deliveries
             .iter()
@@ -461,22 +494,18 @@ async fn release_batch(engine: &Engine, planner: &'static str, deliveries: &[Eve
     )
     .await;
     if let Err(error) = first_error(results) {
-        let failed = TriggerStep::SettleFailed(Failure::new("settle_failed", error));
-        observe_trigger(engine, planner, failed).await;
+        let failed = TriggerStep::SettleFailed {
+            kind: source.kind,
+            failure: Failure::new("settle_failed", error),
+        };
+        engine
+            .observe_trigger_step(source.planner_name, failed)
+            .await;
     }
 }
 
 fn first_error(results: Vec<anyhow::Result<()>>) -> anyhow::Result<()> {
     results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
-}
-
-async fn observe_trigger(engine: &Engine, planner: &'static str, step: TriggerStep) {
-    let event = TriggerEvent {
-        at: engine.backend.clock.now().await,
-        planner,
-        step,
-    };
-    engine.observer.observe(&EngineEvent::Trigger(event));
 }
 
 fn group_by_source_lane(events: Vec<StreamEvent>) -> Vec<(Option<Lane>, Vec<StreamEvent>)> {

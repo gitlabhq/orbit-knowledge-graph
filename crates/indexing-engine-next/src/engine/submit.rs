@@ -1,5 +1,6 @@
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
+use std::time::SystemTime;
 
 use anyhow::bail;
 use tracing::Instrument;
@@ -12,7 +13,7 @@ use crate::api::trigger::Fired;
 use crate::api::worker::{Worker, encode_input};
 use crate::api::{JobId, TaskId};
 use crate::ports::ledger::LedgerEntry;
-use crate::ports::observer::{EngineEvent, TaskStep, TriggerKind};
+use crate::ports::observer::{EngineEvent, TaskStep, TriggerEvent, TriggerKind, TriggerStep};
 use crate::ports::queue::{TaskMessage, WorkerKey};
 use crate::ports::store::{DeleteOutcome, VersionedStore, WriteOutcome};
 
@@ -69,6 +70,38 @@ impl Engine {
         }
         .instrument(span)
         .await
+    }
+
+    pub(crate) async fn observe_planned(
+        &self,
+        planner: &'static str,
+        kind: TriggerKind,
+        started: SystemTime,
+        tasks: usize,
+        events: usize,
+    ) {
+        let now = self.backend.clock.now().await;
+        let step = TriggerStep::Planned {
+            kind,
+            duration: now.duration_since(started).unwrap_or_default(),
+            tasks,
+            events,
+        };
+        let event = TriggerEvent {
+            at: now,
+            planner,
+            step,
+        };
+        self.observer.observe(&EngineEvent::Trigger(event));
+    }
+
+    pub(crate) async fn observe_trigger_step(&self, planner: &'static str, step: TriggerStep) {
+        let event = TriggerEvent {
+            at: self.backend.clock.now().await,
+            planner,
+            step,
+        };
+        self.observer.observe(&EngineEvent::Trigger(event));
     }
 
     pub(super) async fn submit_task(
