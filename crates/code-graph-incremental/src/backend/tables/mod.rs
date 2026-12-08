@@ -10,7 +10,6 @@ use crate::driver::Report;
 use crate::error::Error;
 use tree_vm::Fingerprint;
 use tree_vm::Meter;
-use tree_vm::Output;
 use tree_vm::Session;
 use tree_vm::{Content, Input};
 
@@ -487,16 +486,13 @@ fn bad_line(why: String) -> Error {
 impl Sink<'_> {
     fn lines(
         &self,
-        output: &Output,
+        output: &[u8],
         mut each: impl FnMut(Line<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        for chunk in output.chunks() {
-            let chunk = chunk.map_err(|e| bad_line(e.to_string()))?;
-            let text = std::str::from_utf8(chunk).map_err(|e| bad_line(e.to_string()))?;
-            for line in text.lines() {
-                if let Some(line) = self.parse(line)? {
-                    each(line)?;
-                }
+        let text = std::str::from_utf8(output).map_err(|e| bad_line(e.to_string()))?;
+        for line in text.lines() {
+            if let Some(line) = self.parse(line)? {
+                each(line)?;
             }
         }
         Ok(())
@@ -533,7 +529,7 @@ impl Sink<'_> {
         }))
     }
 
-    fn write(&self, scope: &Scope, output: &Output) -> Result<Vec<(String, RecordBatch)>, Error> {
+    fn write(&self, scope: &Scope, output: &[u8]) -> Result<Vec<(String, RecordBatch)>, Error> {
         let tables = &self.tables.tables;
         let shapes = &self.tables.shapes;
         let mut builders = tables
