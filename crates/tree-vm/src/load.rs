@@ -88,7 +88,7 @@ pub fn pattern(src: &str, tags: &mut Tags) -> Result<Elem, Error> {
         .filter(|x| x.as_rule() == Rule::item)
         .map(|x| item(x).elem)
         .collect();
-    Ok(one_or_alt(alts))
+    Ok(one_or(alts, Elem::Alt))
 }
 
 pub fn value(src: &str, tags: &mut Tags) -> Result<Expr, Error> {
@@ -110,11 +110,11 @@ pub fn sig(src: &str) -> Result<(bool, String, Vec<u32>), Error> {
     Ok((ov, name, params))
 }
 
-fn one_or_alt(mut v: Vec<Elem>) -> Elem {
+fn one_or<T>(mut v: Vec<T>, alt: fn(Vec<T>) -> T) -> T {
     if v.len() == 1 {
         v.pop().expect("one")
     } else {
-        Elem::Alt(v)
+        alt(v)
     }
 }
 
@@ -123,7 +123,7 @@ fn unquote(s: &str) -> &str {
 }
 
 fn term(p: Pair<'_, Rule>) -> Elem {
-    one_or_alt(p.into_inner().map(node).collect())
+    one_or(p.into_inner().map(node).collect(), Elem::Alt)
 }
 
 fn node(p: Pair<'_, Rule>) -> Elem {
@@ -193,14 +193,7 @@ fn text(p: Pair<'_, Rule>) -> Text {
             Text::Re(Regex::new(&body).unwrap_or_else(|_| Regex::new("$^").expect("regex")))
         }
         Rule::data | Rule::var => Text::Hole(sigil(p.as_str())),
-        Rule::splice => {
-            let x = p.into_inner().next().expect("splice");
-            match x.as_rule() {
-                Rule::var => Text::Hole(sigil(x.as_str())),
-                _ => Text::Hole(expr(x.into_inner().next().expect("expr"))),
-            }
-        }
-        Rule::literal | Rule::number => Text::Lit(intern(p.as_str())),
+        Rule::splice => text(p.into_inner().next().expect("splice")),
         Rule::hole => Text::Hole(expr(p.into_inner().next().expect("expr"))),
         _ => Text::Lit(intern(p.as_str())),
     }
@@ -246,23 +239,13 @@ fn elem(p: Pair<'_, Rule>) -> Elem {
     }
 }
 
-fn call_expr(path: &str, args: Vec<Expr>, named: Vec<(u32, Expr)>, free: Vec<u32>) -> Expr {
-    Expr::Call(Arc::new(Call {
-        f: intern(path),
-        args,
-        named,
-        free,
-    }))
-}
-
 fn sigil(s: &str) -> Expr {
     match s.split_at(1) {
-        ("%", name) => call_expr(
-            "data",
-            vec![Expr::Lit(Val::sym(name).one())],
-            vec![],
-            vec![],
-        ),
+        ("%", name) => Expr::Call(Arc::new(Call {
+            f: intern("data"),
+            args: vec![Expr::Lit(Val::sym(name).one())],
+            ..Default::default()
+        })),
         (_, name) => Expr::Var(intern(name)),
     }
 }
@@ -275,10 +258,8 @@ fn atom(p: Pair<'_, Rule>) -> Expr {
             Expr::Lambda(v, Arc::new(expr(it.next().expect("body"))))
         }
         Rule::call => call(p, None),
-        Rule::term => Expr::Term(Arc::new(term(p))),
-        Rule::hole | Rule::extend => Expr::Term(Arc::new(elem(p))),
-        Rule::var => Expr::Var(intern(&p.as_str()[1..])),
-        Rule::data => sigil(p.as_str()),
+        Rule::term | Rule::hole | Rule::extend => Expr::Term(Arc::new(elem(p))),
+        Rule::var | Rule::data => sigil(p.as_str()),
         Rule::string => Expr::Lit(Val::sym(unquote(p.as_str())).one()),
         Rule::number => Expr::Lit(Val::Int(p.as_str().parse().unwrap_or(0)).one()),
         Rule::literal if p.as_str() == "none" => Expr::Lit(Val::Stop.one()),
@@ -289,7 +270,7 @@ fn atom(p: Pair<'_, Rule>) -> Expr {
 
 fn call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
     let mut it = p.into_inner();
-    let path = it.next().expect("path").as_str().to_owned();
+    let f = intern(it.next().expect("path").as_str());
     let mut args: Vec<Expr> = first.into_iter().collect();
     let mut named = Vec::new();
     let mut free = Vec::new();
@@ -322,7 +303,12 @@ fn call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
             }
         }
     }
-    call_expr(&path, args, named, free)
+    Expr::Call(Arc::new(Call {
+        f,
+        args,
+        named,
+        free,
+    }))
 }
 
 fn bare(p: &Pair<'_, Rule>) -> Option<String> {
@@ -337,16 +323,8 @@ fn bare(p: &Pair<'_, Rule>) -> Option<String> {
 }
 
 pub fn expr(p: Pair<'_, Rule>) -> Expr {
-    let mut alts: Vec<Expr> = p
-        .into_inner()
-        .filter(|x| x.as_rule() == Rule::pipe)
-        .map(pipe)
-        .collect();
-    if alts.len() == 1 {
-        alts.pop().expect("one")
-    } else {
-        Expr::Or(alts)
-    }
+    let alts = p.into_inner().filter(|x| x.as_rule() == Rule::pipe);
+    one_or(alts.map(pipe).collect(), Expr::Or)
 }
 
 fn pipe(p: Pair<'_, Rule>) -> Expr {
@@ -358,25 +336,7 @@ fn pipe(p: Pair<'_, Rule>) -> Expr {
     acc
 }
 
-pub fn define(name: &str, params: Vec<u32>, body: &Y, tags: &mut Tags) -> Result<Define, Error> {
-    let root = intern("ROOT");
-    let body = match body {
-        Y::Object(m) => Body::Cases(cases(m, root, tags)?),
-        Y::Array(_) => Body::Cases(Vec::new()),
-        _ => Body::Expr(value(body.str(), tags)?),
-    };
-    Ok(Define {
-        name: name.to_owned(),
-        params,
-        body,
-    })
-}
-
-pub fn cases(
-    m: &serde_json::Map<String, Y>,
-    root: u32,
-    tags: &mut Tags,
-) -> Result<Vec<Case>, Error> {
+fn cases(m: &serde_json::Map<String, Y>, root: u32, tags: &mut Tags) -> Result<Vec<Case>, Error> {
     m.iter()
         .map(|(k, v)| {
             let term = pattern(k, tags)?;
@@ -506,6 +466,7 @@ pub fn plan(
         base.names.insert(intern(name), functions.len() as u32);
         functions.push(Function::Native(*f));
     }
+    let root = intern("ROOT");
     let mut named: Vec<Vec<(String, Named)>> = Vec::new();
     for m in &mods {
         let mut out = Vec::new();
@@ -514,16 +475,18 @@ pub fn plan(
             match body {
                 Y::Array(_) => out.push((name, Named::List(body.clone()))),
                 _ => {
-                    let d = define(&name, params, body, &mut tags)
-                        .map_err(|e| Error::new("rule", format!("{}: {name}: {e}", m.name)))?;
-                    out.push((name, Named::Fn(functions.len() as u32, ov)));
-                    functions.push(Function::Define(d));
+                    let body = match body {
+                        Y::Object(c) => cases(c, root, &mut tags).map(Body::Cases),
+                        _ => value(body.str(), &mut tags).map(Body::Expr),
+                    }
+                    .map_err(|e| Error::new("rule", format!("{}: {name}: {e}", m.name)))?;
+                    out.push((name.clone(), Named::Fn(functions.len() as u32, ov)));
+                    functions.push(Function::Define(Define { name, params, body }));
                 }
             }
         }
         named.push(out);
     }
-    let root = intern("ROOT");
     let mut compiled: FxHashMap<usize, Arc<Vec<Case>>> = FxHashMap::default();
     let mut program_scopes = Vec::new();
     let mut passes = Vec::new();
@@ -766,9 +729,7 @@ fn rules(
         }
         Y::String(name) => {
             if let Some(y) = names.lists.get(name) {
-                for x in y.list() {
-                    rules(x, names, compiled, out, depth + 1, tags)?;
-                }
+                rules(y, names, compiled, out, depth + 1, tags)?;
             } else if let Some(&f) = names.sc.names.get(&intern(name))
                 && let Function::Define(d) = &names.functions[f as usize]
                 && let Body::Cases(c) = &d.body

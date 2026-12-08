@@ -33,7 +33,7 @@ impl Stop {
         Stop {
             reason: reason.into(),
             name: name.into(),
-            label: String::new(),
+            label: reason.into(),
             axis,
             spent,
             limit,
@@ -43,7 +43,6 @@ impl Stop {
     pub fn cut(reason: &str, name: &str, spent: u64, limit: u64) -> Self {
         Stop {
             fatal: false,
-            label: reason.into(),
             ..Stop::new(reason, name, Axis::Steps, spent, limit)
         }
     }
@@ -272,10 +271,7 @@ pub fn walk(
                 let mut ran = FxHashSet::default();
                 let mut i = 0;
                 while let Some(&(start, scope, outer)) = regions.get(i) {
-                    let at = Loc {
-                        tree: f as u32,
-                        node: start,
-                    };
+                    let at = Loc::new(f, start);
                     for (scope, m) in outer.map(|o| (o, true)).into_iter().chain([(scope, false)]) {
                         let passes = plan.passes[scope][pi].iter().filter(|p| p.mounted == m);
                         for pass in passes.filter(|p| ran.insert((start, &p.name))) {

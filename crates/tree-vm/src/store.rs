@@ -111,11 +111,7 @@ impl Store {
     }
     pub fn prune(&mut self, from: usize) {
         for id in from as u32..self.rows.len() as u32 {
-            let row = self.rows[id as usize].as_ref();
-            if row.is_some_and(|r| r.reads.iter().any(|(b, v)| self.version(*b) != *v)) {
-                let row = self.rows[id as usize].take().expect("row");
-                self.forget(id, &row.key);
-            }
+            self.valid(id);
         }
     }
     fn forget(&mut self, id: u32, key: &Key) {

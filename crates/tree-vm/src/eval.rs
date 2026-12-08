@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::base::{Loc, Val, Vals, dedup, intern, live, resolve};
 use crate::run::{Event, Outcome};
 use crate::store::{Block, Deps, Edge, Key, Store};
-use crate::term::{self, Build, Call, Elem, Env, Expr};
+use crate::term::{self, Call, Elem, Env, Expr};
 use crate::tree::{NONE, Node};
 
 pub type Native = fn(&mut Cx<'_>, &Call, &Env) -> Vals;
@@ -171,10 +171,7 @@ impl Cx<'_> {
         }
     }
     pub fn arg(&mut self, c: &Call, i: usize, env: &Env) -> Vals {
-        match c.args.get(i) {
-            Some(e) => self.eval(e, env),
-            None => Vals::new(),
-        }
+        c.args.get(i).map_or_else(Vals::new, |e| self.eval(e, env))
     }
     pub fn named<'c>(&self, c: &'c Call, name: &str) -> Option<&'c Expr> {
         let n = intern(name);
@@ -185,10 +182,9 @@ impl Cx<'_> {
         resolve(v.first().map_or(intern(""), |x| self.symbol(*x)))
     }
     pub fn apply(&mut self, c: &Call, i: usize, env: &Env, x: Vals) -> Vals {
-        match c.args.get(i) {
-            Some(e) => self.apply_expr(e, env, x),
-            None => Vals::new(),
-        }
+        c.args
+            .get(i)
+            .map_or_else(Vals::new, |e| self.apply_expr(e, env, x))
     }
     pub fn apply_expr(&mut self, e: &Expr, env: &Env, x: Vals) -> Vals {
         match e {
@@ -244,22 +240,10 @@ impl Cx<'_> {
     pub fn build(&mut self, t: &Elem, env: &Env) -> Vals {
         let at = self.anchor;
         let mut out = Vec::new();
-        term::build(
-            self,
-            Build {
-                ti: at.tree,
-                at: at.node,
-            },
-            t,
-            env,
-            &mut out,
-        );
+        term::build(self, at, t, env, &mut out);
         out.into_iter()
             .map(|n| Val::Node(Loc::new(at.tree as usize, n)))
             .collect()
-    }
-    pub fn anchored(&mut self, l: Loc, d: usize, t: &Elem, env: &mut Env) -> bool {
-        (self.up(l, d)).is_some_and(|a| term::matches(self, t, a, env))
     }
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
         let mut cur = at;
@@ -369,7 +353,9 @@ impl Cx<'_> {
             env.truncate(mark);
             let timer = self.timer();
             let ok = match at.and_then(Val::loc) {
-                Some(l) => self.anchored(l, c.depth, &c.term, env),
+                Some(l) => {
+                    (self.up(l, c.depth)).is_some_and(|a| term::matches(self, &c.term, a, env))
+                }
                 _ => matches!(c.term, Elem::Any),
             };
             let matched = self.spent(timer);

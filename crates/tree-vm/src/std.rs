@@ -16,15 +16,17 @@ impl Module for Std {
         vec![
             ("if", if_),
             ("union", union),
-            ("intersect", intersect),
-            ("difference", difference),
+            ("intersect", |cx, c, env| filter(cx, c, env, true)),
+            ("difference", |cx, c, env| filter(cx, c, env, false)),
             ("map", map),
             ("find", find),
             ("group", group),
-            ("count", count),
+            ("count", |cx, c, env| {
+                Val::Int(live(&cx.arg(c, 0, env)).len() as i64).one()
+            }),
             ("only", only),
-            ("min_by", min_by),
-            ("max_by", max_by),
+            ("min_by", |cx, c, env| pick(cx, c, env, false)),
+            ("max_by", |cx, c, env| pick(cx, c, env, true)),
             ("reach", reach),
             ("text", text),
             ("attr", attr),
@@ -87,14 +89,6 @@ fn filter(cx: &mut Cx<'_>, c: &Call, env: &Env, keep: bool) -> Vals {
     a
 }
 
-fn intersect(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    filter(cx, c, env, true)
-}
-
-fn difference(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    filter(cx, c, env, false)
-}
-
 fn map(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let mut out = Vals::new();
     for v in live(&cx.arg(c, 0, env)) {
@@ -141,8 +135,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                     args: std::iter::once(Expr::Lit(g))
                         .chain(args.iter().cloned())
                         .collect(),
-                    named: Vec::new(),
-                    free: Vec::new(),
+                    ..Default::default()
                 };
                 out.extend(cx.eval(&Expr::Call(call.into()), env));
             }
@@ -155,10 +148,6 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 fn only(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let v = dedup(live(&cx.arg(c, 0, env)));
     if v.len() == 1 { v } else { Vals::new() }
-}
-
-fn count(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    Val::Int(live(&cx.arg(c, 0, env)).len() as i64).one()
 }
 
 fn pick(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
@@ -181,14 +170,6 @@ fn pick(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
         }
     }
     best.map(|b| b.1.one()).unwrap_or_default()
-}
-
-fn min_by(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    pick(cx, c, env, false)
-}
-
-fn max_by(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    pick(cx, c, env, true)
 }
 
 fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
@@ -259,7 +240,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 (Some(f), ..) => {
                     let n = cx.node(s);
                     n.children()
-                        .filter(|k| k.field() == f)
+                        .filter(|k| k.spec().field == f)
                         .map(|k| k.loc())
                         .collect()
                 }
@@ -399,7 +380,7 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
         if kinds
             .as_ref()
             .is_some_and(|k| !k.contains(&cx.node(l).kind()))
-            || !cx.anchored(l, d, t, &mut e)
+            || !(cx.up(l, d)).is_some_and(|a| crate::term::matches(cx, t, a, &mut e))
         {
             continue;
         }
@@ -468,10 +449,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 
 fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
-    let tag = cx.named(c, "tag").map(|e| match e {
-        Expr::Lit(v) if let Some(Val::Sym(s)) = v.first() => *s,
-        _ => 0,
-    });
+    let tag = cx.named(c, "tag").map(|e| lit(cx, Some(e)).unwrap_or(0));
     let name = if tag.is_none() { cx.sym(c, 1, env) } else { "" };
     let mut out = Vals::new();
     for v in input {

@@ -164,7 +164,7 @@ fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         })
         .collect();
     let root = cx.node(at);
-    if root.loc() != root.host_root().loc() {
+    if root.loc() != root.at(root.tree.root).loc() {
         return Vals::new();
     }
     let facts = Build::new(root).run();

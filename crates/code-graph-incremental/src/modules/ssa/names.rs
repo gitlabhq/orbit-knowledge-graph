@@ -215,7 +215,7 @@ impl<'t> Build<'t> {
         let path = import.child_sym(k.source_path).map_or("", tree_vm::resolve);
         let mut segments = path.split('/').filter(|s| !s.is_empty());
         let Some(first) = segments.next() else {
-            return Some(self.root.host_root());
+            return Some(self.root.at(self.root.tree.root));
         };
         let mut module = (self.lookup(intern(first)).into_iter())
             .map(|n| self.at(n))
