@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::base::{Loc, Val};
 use crate::eval::Cx;
@@ -378,23 +378,20 @@ fn run_pass(
         .flat_map(|_| pass.groups.iter().map(|g| vec![[0; 5]; g.len()]))
         .collect();
     for n in order {
-        for (gi, g) in pass.groups.iter().enumerate() {
+        let kind = cx.store.files[f as usize].tree.nodes[n as usize].spec.kind;
+        let cases = pass.by_kind.get(&kind).unwrap_or(&pass.any_kind);
+        for run in cases.chunk_by(|a, b| a.0 == b.0) {
             let tree = &cx.store.files[f as usize].tree;
-            let node = &tree.nodes[n as usize];
-            if node.parent == NONE && tree.root != n {
+            if tree.nodes[n as usize].parent == NONE && tree.root != n {
                 break;
             }
-            let kind = node.spec.kind;
-            if g.iter()
-                .all(|c| c.kinds.as_ref().is_some_and(|k| !k.contains(&kind)))
-            {
-                continue;
-            }
+            let (gi, g) = (run[0].0, &pass.groups[run[0].0]);
             let at = Loc { tree: f, node: n };
             cx.anchor = at;
             env.clear();
             env.push((root, Val::Node(at).one()));
-            let v = cx.cases(g, &mut env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
+            let run = run.iter().map(|&(_, c)| (c, &g[c]));
+            let v = cx.cases(run, &mut env, stats.get_mut(gi).map(|s| s.as_mut_slice()));
             let new: Vec<u32> = v
                 .iter()
                 .filter_map(|x| x.loc())

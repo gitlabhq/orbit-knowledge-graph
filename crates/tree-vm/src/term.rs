@@ -1,6 +1,7 @@
 use regex::Regex;
 
 use crate::base::{Loc, Val, Vals, intern, resolve};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -245,16 +246,29 @@ fn root_guard(e: &Elem, root: u32) -> Option<(usize, Option<&Elem>)> {
     }
 }
 
-pub fn root_path(e: &Elem, root: u32) -> (usize, Option<Vec<u32>>) {
+pub fn root_path(e: &Elem, root: u32, data: &FxHashMap<u32, Vals>) -> (usize, Option<Vec<u32>>) {
     let (depth, guard) = root_guard(e, root).unwrap_or((0, Some(e)));
+    let data_kinds = |x: &Expr| match x {
+        Expr::Call(c) if c.f == intern("data") => match c.args.first() {
+            Some(Expr::Lit(v)) if let Some(Val::Sym(name)) = v.first() => Some(
+                (data.get(name).into_iter().flatten())
+                    .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
+                    .collect(),
+            ),
+            _ => None,
+        },
+        _ => None,
+    };
     let kinds = match guard {
         Some(Elem::Node(heads, _)) => heads
             .iter()
             .map(|h| match h {
-                Head::Kind(k) => Some(*k),
+                Head::Kind(k) => Some(vec![*k]),
+                Head::Hole(x) => data_kinds(x),
                 _ => None,
             })
-            .collect(),
+            .collect::<Option<Vec<_>>>()
+            .map(|k| k.concat()),
         _ => None,
     };
     (depth, kinds)

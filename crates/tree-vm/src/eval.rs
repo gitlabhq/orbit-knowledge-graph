@@ -20,7 +20,6 @@ pub enum Body {
 #[derive(Debug, Clone)]
 pub struct Case {
     pub name: String,
-    pub kinds: Option<Vec<u32>>,
     pub term: Elem,
     pub depth: usize,
     pub body: Expr,
@@ -261,14 +260,8 @@ impl Cx<'_> {
             })
             .collect()
     }
-    pub fn anchored(
-        &mut self,
-        l: Loc,
-        (k, d, t): (&Option<Vec<u32>>, usize, &Elem),
-        env: &mut Env,
-    ) -> bool {
-        k.as_ref().is_none_or(|k| k.contains(&self.node(l).kind()))
-            && (self.up(l, d)).is_some_and(|a| term::matches(self, t, a, env))
+    pub fn anchored(&mut self, l: Loc, (d, t): (usize, &Elem), env: &mut Env) -> bool {
+        (self.up(l, d)).is_some_and(|a| term::matches(self, t, a, env))
     }
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
         let mut cur = at;
@@ -336,7 +329,7 @@ impl Cx<'_> {
                 self.frame();
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
-                    Body::Cases(cases) => self.cases(cases, &mut env, None),
+                    Body::Cases(cases) => self.cases(cases.iter().enumerate(), &mut env, None),
                 };
                 let deps = self.reads.pop().unwrap_or_default();
                 let b = &mut self.busy[depth];
@@ -366,14 +359,19 @@ impl Cx<'_> {
         self.observe(timer, &d.name, sizes, (Outcome::Miss, id));
         vals
     }
-    pub fn cases(&mut self, cases: &[Case], env: &mut Env, mut n: Option<&mut [[u64; 5]]>) -> Vals {
+    pub fn cases<'c>(
+        &mut self,
+        cases: impl IntoIterator<Item = (usize, &'c Case)>,
+        env: &mut Env,
+        mut n: Option<&mut [[u64; 5]]>,
+    ) -> Vals {
         let at = env.first().and_then(|v| v.1.first().copied());
         let mark = env.len();
-        for (i, c) in cases.iter().enumerate() {
+        for (i, c) in cases {
             env.truncate(mark);
             let timer = self.timer();
             let ok = match at.and_then(Val::loc) {
-                Some(l) => self.anchored(l, (&c.kinds, c.depth, &c.term), env),
+                Some(l) => self.anchored(l, (c.depth, &c.term), env),
                 _ => matches!(c.term, Elem::Any),
             };
             let matched = self.spent(timer);
