@@ -12,10 +12,6 @@ pub struct NodeSpec {
     pub sym: u32,
     pub start: u32,
     pub end: u32,
-    pub start_row: u32,
-    pub start_col: u32,
-    pub end_row: u32,
-    pub end_col: u32,
     pub synth: bool,
     pub named: bool,
 }
@@ -31,11 +27,13 @@ pub struct N {
 
 pub const NONE: u32 = u32::MAX;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub name: String,
     pub grammar: String,
     pub source: std::sync::Arc<[u8]>,
+    pub lines: Vec<u32>,
+    pub trim: bool,
     pub root: u32,
     pub nodes: Vec<N>,
     pub tags: FxHashMap<u32, Vec<(u32, Val)>>,
@@ -223,12 +221,7 @@ impl Tree {
         for n in sub.order(sub.root) {
             let x = &sub.nodes[n as usize];
             let mut s = x.spec;
-            s.start_col += if s.start_row == 0 { at.start_col } else { 0 };
-            s.end_col += if s.end_row == 0 { at.start_col } else { 0 };
-            s.start_row += at.start_row;
-            s.end_row += at.start_row;
-            s.start += at.start;
-            s.end += at.start;
+            (s.start, s.end) = (s.start + at.start, s.end + at.start);
             let p = if n == sub.root {
                 m
             } else {
@@ -248,15 +241,22 @@ impl Tree {
     pub fn new(capacity: usize, root: NodeSpec, name: &str) -> Self {
         let mut t = Tree {
             name: name.to_owned(),
-            grammar: String::new(),
-            source: Default::default(),
-            root: 0,
             nodes: Vec::with_capacity(capacity),
-            tags: FxHashMap::default(),
-            mounts: Vec::new(),
+            ..Default::default()
         };
         t.add(NONE, root);
         t
+    }
+    pub fn position(&self, at: u32, end: bool) -> [i64; 2] {
+        let at = match self.source.get(..at as usize).unwrap_or_default() {
+            _ if !(end && self.trim) => at,
+            [.., b'\r', b'\n'] => at - 2,
+            [.., b'\n' | b'\r'] => at - 1,
+            _ => at,
+        };
+        let row = self.lines.partition_point(|&l| l <= at);
+        let start = row.checked_sub(1).map_or(0, |r| self.lines[r]);
+        [row as i64 + 1, (at - start) as i64 + 1]
     }
 }
 

@@ -1,10 +1,9 @@
-use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
+use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME};
 
 use tree_vm::Tree;
 
 pub fn parse(source: &str, label: &str) -> Tree {
-    let lines = LineIndex::new(source);
-    let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
+    let node = |kind, sym, start, end| super::spanned(kind, sym, start, end);
     let document = markdown::parse(source);
     let sections = document.sections;
     let targets: Vec<_> = document
@@ -29,6 +28,7 @@ pub fn parse(source: &str, label: &str) -> Tree {
         ),
         label,
     );
+    tree.trim = true;
 
     if let Some(block) = document.front_matter {
         let (start, end) = (block.start, block.end);

@@ -1494,6 +1494,7 @@ dependencies = [
  "cpu-time",
  "globset",
  "heap-count",
+ "memchr",
  "ontology",
  "orbit-arrow",
  "orbit-utils",

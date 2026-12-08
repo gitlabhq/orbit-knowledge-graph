@@ -310,16 +310,15 @@ impl Engine {
         let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
         let (files, failed) = (set("per_input"), set("failures"));
         let label = |r: &str| (self.plan.failures.get(r).cloned()).unwrap_or_else(|| r.into());
-        let mut held = Vec::new();
+        let (old, mut held) = (&session.held, Vec::new());
         for i in inputs {
-            let kept = session
-                .held
-                .iter()
-                .find(|h| h.0 == i.name && h.1 == i.print);
-            let skipped = match (i.content, kept) {
+            let skipped = match (
+                i.content,
+                old.binary_search_by(|h| h.0.as_str().cmp(i.name)),
+            ) {
                 (Content::Skipped(r), _) => Some(r.to_owned()),
-                (Content::Text(_), _) | (Content::Unread, None) => None,
-                (Content::Unread, Some(k)) => k.2.clone(),
+                (Content::Unread, Ok(k)) if old[k].1 == i.print => old[k].2.clone(),
+                _ => None,
             };
             if (self.routing.route)(i.name).is_none()
                 && let Ok((t, _)) =

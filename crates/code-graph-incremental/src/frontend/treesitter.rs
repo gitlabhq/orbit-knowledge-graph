@@ -61,7 +61,6 @@ impl Grammar {
 }
 
 fn node(ts: tree_sitter::Node, kind: u32, field: u32, sym: u32) -> NodeSpec {
-    let (sp, ep) = (ts.start_position(), ts.end_position());
     NodeSpec {
         kind,
         field,
@@ -69,10 +68,6 @@ fn node(ts: tree_sitter::Node, kind: u32, field: u32, sym: u32) -> NodeSpec {
         sym,
         start: ts.start_byte() as u32,
         end: ts.end_byte() as u32,
-        start_row: sp.row as u32,
-        start_col: sp.column as u32,
-        end_row: ep.row as u32,
-        end_col: ep.column as u32,
         ..Default::default()
     }
 }

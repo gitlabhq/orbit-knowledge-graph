@@ -14,6 +14,7 @@ profile = ["tree-vm/profile"]
 arrow = { workspace = true }
 cpu-time = { workspace = true }
 globset = { workspace = true }
+memchr = { workspace = true }
 regex = { workspace = true }
 rayon = { workspace = true }
 rkyv = { workspace = true }

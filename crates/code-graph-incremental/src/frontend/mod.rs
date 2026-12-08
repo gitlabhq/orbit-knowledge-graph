@@ -5,7 +5,6 @@ pub mod treesitter;
 
 use std::sync::LazyLock;
 
-use orbit_utils::markdown::LineIndex;
 use tree_vm::Engine;
 use tree_vm::Input;
 use tree_vm::Meter;
@@ -25,14 +24,17 @@ impl Grammar {
         limits: &Meter,
     ) -> Result<(Tree, Option<Stop>), Stop> {
         let source = input.content.text().unwrap_or("");
-        match self {
-            Grammar::TreeSitter(grammar) => grammar.parse(source, input.name, limits, max_depth),
+        let (mut tree, cut) = match self {
+            Grammar::TreeSitter(grammar) => grammar.parse(source, input.name, limits, max_depth)?,
             Grammar::Native(read) => {
                 let tree = read(source, input.name);
                 limits.spend()?;
-                Ok((tree, None))
+                (tree, None)
             }
-        }
+        };
+        let breaks = memchr::memchr_iter(b'\n', source.as_bytes());
+        tree.lines = breaks.map(|i| i as u32 + 1).collect();
+        Ok((tree, cut))
     }
 }
 
@@ -79,26 +81,13 @@ pub fn grammar(name: &str) -> Option<&'static Grammar> {
     GRAMMARS.iter().find(|(n, _)| *n == name).map(|(_, g)| g)
 }
 
-pub(crate) fn spanned(
-    lines: &LineIndex,
-    source: &str,
-    kind: u32,
-    sym: u32,
-    start: usize,
-    end: usize,
-) -> NodeSpec {
-    let (start_row, start_col) = lines.position(start);
-    let (end_row, end_col) = lines.end_position(source, end);
+pub(crate) fn spanned(kind: u32, sym: u32, start: usize, end: usize) -> NodeSpec {
     NodeSpec {
         kind,
         named: true,
         sym,
         start: start as u32,
         end: end as u32,
-        start_row: start_row as u32,
-        start_col: start_col as u32,
-        end_row: end_row as u32,
-        end_col: end_col as u32,
         ..Default::default()
     }
 }
