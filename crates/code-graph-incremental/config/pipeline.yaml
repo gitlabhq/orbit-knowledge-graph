@@ -17,9 +17,8 @@ edges:
 - wildcards
 - frees
 edge_attributes:
-  site: node
-  resolution: symbol
-  name: symbol
+- site
+- resolution
 tree_sets:
   files: per_input
   project: whole

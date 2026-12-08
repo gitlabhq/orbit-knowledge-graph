@@ -339,6 +339,7 @@ impl Engine {
         held.sort_by(|a, b| a.0.cmp(&b.0));
         let mut store = Store {
             kinds: self.plan.program.edges.len(),
+            attrs: self.plan.program.attrs.len(),
             ..Store::default()
         };
         let mut failures = Vec::new();

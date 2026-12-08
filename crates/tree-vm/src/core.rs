@@ -1,4 +1,4 @@
-use crate::base::{Val, Vals, intern, live};
+use crate::base::{Val, Vals, live};
 use crate::eval::{Cx, Module, Native};
 use crate::term::{Call, Env};
 
@@ -20,23 +20,26 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     if to.is_empty() {
         return Vals::new();
     }
-    let site = match cx.named(c, "site") {
-        Some(e) => cx.eval(&e, env).first().and_then(|v| v.loc()),
-        None => None,
-    };
-    let res = cx.named(c, "resolution");
     for t in &to {
         let Val::Node(tl) = t else { continue };
-        let r = match &res {
-            Some(e) => {
-                let v = cx.apply_expr(e, env, t.one());
-                v.first().map(|x| intern(&cx.text(*x))).unwrap_or(0)
-            }
-            None => 0,
-        };
+        let mut rows = vec![Vec::new()];
+        for name in &cx.program.attrs {
+            let e = cx.named(c, name);
+            let vals = live(&e.map_or_else(Vals::new, |e| cx.apply_expr(&e, env, t.one())));
+            let vals = if vals.is_empty() {
+                Val::Stop.one()
+            } else {
+                vals
+            };
+            rows = (rows.iter())
+                .flat_map(|r| vals.iter().map(|v| [&r[..], &[*v]].concat()))
+                .collect();
+        }
         for f in &from {
             if let Val::Node(fl) = f {
-                cx.link(k as u16, *fl, *tl, site, r);
+                for r in &rows {
+                    cx.link(k as u16, *fl, *tl, r[..].into());
+                }
             }
         }
     }

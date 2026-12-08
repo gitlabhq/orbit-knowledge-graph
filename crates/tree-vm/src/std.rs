@@ -249,10 +249,14 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             _ => {}
         }
     }
-    let edge = step.split('.').next().unwrap_or_default();
+    let (edge, attr) = step.split_once('.').unwrap_or((&step, ""));
     let kind = cx.program.edges.iter().position(|e| e == edge);
-    let site = step.contains('.');
-    let without = cx.named(c, "without").is_some();
+    let attr_at = |a: &str| cx.program.attrs.iter().position(|x| x == a);
+    let slot = attr_at(attr).map_or(0, |i| i + 1);
+    let without = match cx.named(c, "without") {
+        Some(Expr::Lit(v)) => v.first().and_then(|x| attr_at(&cx.text(*x))),
+        _ => None,
+    };
     let mut level = roots(cx, &from);
     let mut seen: FxHashSet<Loc> = FxHashSet::default();
     let mut out = Vals::new();
@@ -280,9 +284,11 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 },
                 (_, "child", _) => cx.node(s).children().map(|k| k.loc()).collect(),
                 (_, _, Some(k)) => cx
-                    .edges(k as u16, s, site)
+                    .edges(k as u16, s, slot)
                     .into_iter()
-                    .filter(|e| !(without && e.resolution != 0))
+                    .filter(|e| {
+                        without.is_none_or(|i| e.attrs.get(i).is_none_or(|v| *v == Val::Stop))
+                    })
                     .map(|e| e.other)
                     .collect(),
                 _ => Vec::new(),

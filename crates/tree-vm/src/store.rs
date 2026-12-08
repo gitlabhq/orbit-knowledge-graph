@@ -6,15 +6,14 @@ use crate::tree::{Node, Tree};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Block {
     Tree(u32),
-    Edge(u32, u16, bool),
+    Edge(u32, u16, usize),
     Set(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Edge {
     pub other: Loc,
-    pub site: Option<Loc>,
-    pub resolution: u32,
+    pub attrs: Box<[Val]>,
 }
 
 #[derive(Clone, Default)]
@@ -27,7 +26,7 @@ pub struct Adjacency {
 pub struct File {
     pub tree: Tree,
     pub version: u64,
-    pub edges: Vec<[Adjacency; 2]>,
+    pub edges: Vec<Vec<Adjacency>>,
     pub set: u32,
     pub scope: u32,
 }
@@ -54,6 +53,7 @@ pub struct Row {
 pub struct Store {
     pub files: Vec<File>,
     pub kinds: usize,
+    pub attrs: usize,
     pub derived: FxHashMap<Key, Row>,
     pub sets: FxHashMap<u32, u64>,
     pub owners: FxHashMap<(u16, Loc, Edge), u32>,
@@ -70,7 +70,7 @@ impl Store {
         self.files.push(File {
             tree,
             version: 0,
-            edges: vec![Default::default(); self.kinds],
+            edges: vec![vec![Adjacency::default(); 1 + self.attrs]; self.kinds],
             set,
             scope,
         });
@@ -86,7 +86,7 @@ impl Store {
     pub fn version(&self, b: Block) -> u64 {
         match b {
             Block::Tree(f) => self.files[f as usize].version,
-            Block::Edge(f, k, d) => self.files[f as usize].edges[k as usize][d as usize].version,
+            Block::Edge(f, k, d) => self.files[f as usize].edges[k as usize][d].version,
             Block::Set(s) => self.sets.get(&s).copied().unwrap_or(0),
         }
     }
@@ -101,32 +101,27 @@ impl Store {
         *self.sets.entry(file.set).or_default() += 1;
         &mut file.tree
     }
-    pub fn link(&mut self, kind: u16, from: Loc, e: Edge) {
-        let fwd = &mut self.files[from.tree as usize].edges[kind as usize][0];
-        let list = fwd.out.entry(from.node).or_default();
-        if list.contains(&e) {
-            return;
-        }
-        list.push(e);
-        fwd.version += 1;
-        if let Some(s) = e.site {
-            let by = &mut self.files[s.tree as usize].edges[kind as usize][1];
-            by.out.entry(s.node).or_default().push(e);
-            by.version += 1;
-        }
-    }
-    pub fn unlink(&mut self, kind: u16, from: Loc, e: Edge) {
-        let fwd = &mut self.files[from.tree as usize].edges[kind as usize][0];
-        fwd.out.entry(from.node).or_default().retain(|x| *x != e);
-        fwd.version += 1;
-        if let Some(s) = e.site {
-            let by = &mut self.files[s.tree as usize].edges[kind as usize][1];
-            by.out.entry(s.node).or_default().retain(|x| *x != e);
-            by.version += 1;
+    pub fn link(&mut self, kind: u16, from: Loc, e: Edge, add: bool) {
+        let mut at = vec![(from, 0)];
+        at.extend(
+            e.attrs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| Some((v.loc()?, i + 1))),
+        );
+        for (l, slot) in at {
+            let a = &mut self.files[l.tree as usize].edges[kind as usize][slot];
+            let list = a.out.entry(l.node).or_default();
+            match (add, list.contains(&e)) {
+                (true, false) => list.push(e.clone()),
+                (false, true) => list.retain(|x| *x != e),
+                _ => continue,
+            }
+            a.version += 1;
         }
     }
-    pub fn edges(&self, kind: u16, at: Loc, by_site: bool) -> &[Edge] {
-        let a = &self.files[at.tree as usize].edges[kind as usize][by_site as usize];
+    pub fn edges(&self, kind: u16, at: Loc, slot: usize) -> &[Edge] {
+        let a = &self.files[at.tree as usize].edges[kind as usize][slot];
         a.out.get(&at.node).map_or(&[], |v| v.as_slice())
     }
 }

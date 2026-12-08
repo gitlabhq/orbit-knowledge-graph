@@ -48,6 +48,7 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub scopes: Vec<Scope>,
     pub edges: Vec<String>,
+    pub attrs: Vec<String>,
     pub scope_kinds: Vec<u32>,
     pub root: u32,
 }
@@ -87,17 +88,12 @@ impl Cx<'_> {
         self.read(Block::Tree(at.tree));
         self.store.node(at)
     }
-    pub fn edges(&mut self, kind: u16, at: Loc, by_site: bool) -> Vec<Edge> {
-        self.read(Block::Edge(at.tree, kind, by_site));
-        self.store.edges(kind, at, by_site).to_vec()
+    pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> Vec<Edge> {
+        self.read(Block::Edge(at.tree, kind, slot));
+        self.store.edges(kind, at, slot).to_vec()
     }
-    pub fn link(&mut self, kind: u16, from: Loc, to: Loc, site: Option<Loc>, resolution: u32) {
-        let e = Edge {
-            other: to,
-            site,
-            resolution,
-        };
-        self.wrote.push((kind, from, e));
+    pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: Box<[Val]>) {
+        self.wrote.push((kind, from, Edge { other: to, attrs }));
     }
     pub fn apply_staged(&mut self) {
         for (at, holder) in std::mem::take(&mut self.staged) {

@@ -421,6 +421,7 @@ pub fn plan(
 ) -> Result<Plan, Error> {
     let p = yaml("pipeline.yaml", pipeline)?;
     let edges = p.get("edges").map(Y::strs).unwrap_or_default();
+    let attrs = p.get("edge_attributes").map(Y::strs).unwrap_or_default();
     let scope_kinds = p
         .get("scopes")
         .map(Y::strs)
@@ -671,6 +672,7 @@ pub fn plan(
             functions,
             scopes: program_scopes,
             edges,
+            attrs,
             scope_kinds,
             root,
         },

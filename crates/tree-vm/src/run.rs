@@ -248,13 +248,13 @@ pub fn walk(
                     }
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
-                let new: FxHashSet<_> = wrote[f].iter().copied().collect();
-                let had: FxHashSet<_> = old.iter().copied().collect();
+                let new: FxHashSet<_> = wrote[f].iter().cloned().collect();
+                let had: FxHashSet<_> = old.iter().cloned().collect();
                 changes.extend(
                     wrote[f]
                         .iter()
                         .filter(|w| !had.contains(w))
-                        .map(|&w| (w, true)),
+                        .map(|w| (w.clone(), true)),
                 );
                 changes.extend(
                     old.into_iter()
@@ -264,15 +264,10 @@ pub fn walk(
                 seen[f] = Some(reads);
             }
             for ((k, from, e), add) in changes {
-                let n = store.owners.entry((k, from, e)).or_default();
-                if add {
-                    *n += 1;
-                    store.link(k, from, e);
-                } else {
-                    *n = n.saturating_sub(1);
-                    if *n == 0 {
-                        store.unlink(k, from, e);
-                    }
+                let n = store.owners.entry((k, from, e.clone())).or_default();
+                *n = if add { *n + 1 } else { n.saturating_sub(1) };
+                if add || *n == 0 {
+                    store.link(k, from, e, add);
                 }
             }
         }
