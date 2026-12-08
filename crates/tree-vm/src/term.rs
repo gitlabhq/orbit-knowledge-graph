@@ -402,16 +402,16 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
     for it in items {
         match &it.elem {
             Elem::Text(t) => {
-                let s = match t {
-                    Text::Lit(s) => resolve(*s).to_owned(),
+                let sym = match t {
+                    Text::Lit(s) => *s,
                     Text::Hole(x) => {
-                        let vs = cx.eval(x, env);
-                        text_of(cx, vs)
+                        let vs = cx.eval(x, env).into_iter().filter(|v| *v != Val::Stop);
+                        intern(&vs.map(|v| cx.text(v).into_owned()).collect::<String>())
                     }
                     _ => continue,
                 };
                 let spec = &mut tree(cx, b).nodes[id as usize].spec;
-                spec.sym = intern(&s);
+                spec.sym = sym;
                 spec.flags |= SYNTH;
             }
             Elem::Tag(k, v) => {
@@ -450,12 +450,4 @@ fn fill(cx: &mut Cx<'_>, b: Build, id: u32, items: &[Item], env: &Env) {
             }
         }
     }
-}
-
-fn text_of(cx: &mut Cx<'_>, vs: Vals) -> String {
-    vs.into_iter()
-        .filter(|v| *v != Val::Stop)
-        .map(|v| cx.text(v).into_owned())
-        .collect::<Vec<_>>()
-        .join("")
 }
