@@ -95,13 +95,12 @@ enum GitSetup {
 
 impl Case {
     fn skip_reason(&self) -> Option<String> {
-        if let Some(gap) = &self.known_gap {
-            return Some(gap.clone());
-        }
-        self.os
-            .as_ref()
-            .filter(|os| *os != std::env::consts::OS)
-            .map(|os| format!("runs on {os} only"))
+        self.known_gap.clone().or_else(|| {
+            self.os
+                .as_ref()
+                .filter(|os| *os != std::env::consts::OS)
+                .map(|os| format!("runs on {os} only"))
+        })
     }
 }
 
@@ -147,73 +146,66 @@ struct Step {
     retry: Option<Dur>,
 }
 
-#[derive(Default, Clone)]
+#[derive(Deserialize, Default, Clone)]
+#[serde(from = "String")]
 struct Bytes(Vec<u8>);
 
-impl<'de> Deserialize<'de> for Bytes {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
+impl From<String> for Bytes {
+    fn from(text: String) -> Self {
         let Some(inner) = text.strip_prefix("b\"").and_then(|t| t.strip_suffix('"')) else {
-            return Ok(Self(text.into_bytes()));
+            return Self(text.into_bytes());
         };
         let mut out = Vec::new();
         let mut rest = inner.as_bytes();
         while let Some((&byte, tail)) = rest.split_first() {
-            match tail {
-                [b'x', hi, lo, tail @ ..] if byte == b'\\' => {
-                    let hex = std::str::from_utf8(&[*hi, *lo]).unwrap().to_string();
-                    out.push(u8::from_str_radix(&hex, 16).map_err(serde::de::Error::custom)?);
-                    rest = tail;
-                }
-                _ => {
-                    out.push(byte);
-                    rest = tail;
-                }
-            }
+            let hex = match tail {
+                [b'x', hi, lo, ..] if byte == b'\\' => std::str::from_utf8(&[*hi, *lo])
+                    .ok()
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok()),
+                _ => None,
+            };
+            out.push(hex.unwrap_or(byte));
+            rest = if hex.is_some() { &tail[3..] } else { tail };
         }
-        Ok(Self(out))
+        Self(out)
     }
 }
 
-impl Bytes {
-    fn path(&self, base: &Path) -> PathBuf {
-        base.join(OsStr::from_bytes(&self.0))
-    }
-}
-
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
 struct Dur(Duration);
 
-impl<'de> Deserialize<'de> for Dur {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
+impl TryFrom<String> for Dur {
+    type Error = std::num::ParseFloatError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
         let text = text.trim_start_matches('+');
         let (number, scale) = match text.strip_suffix("ms") {
             Some(ms) => (ms, 0.001),
             None => (text.strip_suffix('s').unwrap_or(text), 1.0),
         };
-        let seconds: f64 = number.parse().map_err(serde::de::Error::custom)?;
-        Ok(Self(Duration::from_secs_f64(seconds * scale)))
+        Ok(Self(Duration::from_secs_f64(
+            number.parse::<f64>()? * scale,
+        )))
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged)]
 enum Exit {
-    #[default]
-    Success,
-    Nonzero,
     Code(i32),
+    Any(Nonzero),
 }
 
-impl<'de> Deserialize<'de> for Exit {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        match Value::deserialize(d)? {
-            Value::Number(n) if n.as_i64() == Some(0) => Ok(Self::Success),
-            Value::Number(n) => Ok(Self::Code(n.as_i64().unwrap() as i32)),
-            Value::String(s) if s == "nonzero" => Ok(Self::Nonzero),
-            other => Err(serde::de::Error::custom(format!(
-                "exit must be a code or nonzero, got {other}"
-            ))),
-        }
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Nonzero {
+    Nonzero,
+}
+
+impl Default for Exit {
+    fn default() -> Self {
+        Self::Code(0)
     }
 }
 
@@ -225,23 +217,24 @@ struct Outcome {
     elapsed: Duration,
 }
 
+impl<T: Into<Vec<u8>>, E: std::fmt::Display> From<Result<T, E>> for Outcome {
+    fn from(result: Result<T, E>) -> Self {
+        match result {
+            Ok(stdout) => Self {
+                code: Some(0),
+                stdout: stdout.into(),
+                ..Self::default()
+            },
+            Err(error) => Self {
+                code: Some(1),
+                stderr: error.to_string().into_bytes(),
+                ..Self::default()
+            },
+        }
+    }
+}
+
 impl Outcome {
-    fn ok(stdout: impl Into<Vec<u8>>) -> Self {
-        Self {
-            code: Some(0),
-            stdout: stdout.into(),
-            ..Self::default()
-        }
-    }
-
-    fn failed(error: impl std::fmt::Display) -> Self {
-        Self {
-            code: Some(1),
-            stderr: error.to_string().into_bytes(),
-            ..Self::default()
-        }
-    }
-
     fn stream(&self, name: &str) -> Option<Vec<u8>> {
         match name {
             "stdout" => Some(self.stdout.clone()),
@@ -258,8 +251,10 @@ impl Outcome {
 
     fn describe(&self) -> String {
         let clip = |bytes: &[u8]| {
-            let text = String::from_utf8_lossy(bytes);
-            text.chars().take(6000).collect::<String>()
+            String::from_utf8_lossy(bytes)
+                .chars()
+                .take(6000)
+                .collect::<String>()
         };
         format!(
             "exit: {:?}\nstdout:\n{}\nstderr:\n{}",
@@ -279,12 +274,13 @@ struct Proc {
 
 impl Proc {
     fn start(mut command: Command, stdin: Option<&Bytes>) -> Result<Self, String> {
+        let input = if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
         command
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let began = Instant::now();
@@ -292,12 +288,8 @@ impl Proc {
             .spawn()
             .map_err(|e| format!("spawn {command:?}: {e}"))?;
         if let Some(input) = stdin {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(&input.0)
-                .map_err(|e| e.to_string())?;
+            let mut pipe = child.stdin.take().unwrap();
+            pipe.write_all(&input.0).map_err(|e| e.to_string())?;
         }
         let drain = |mut pipe: Box<dyn Read + Send>| {
             std::thread::spawn(move || {
@@ -342,7 +334,7 @@ enum Held {
 
 struct Run {
     _tmp: tempfile::TempDir,
-    vars: Vec<(&'static str, String)>,
+    vars: HashMap<&'static str, String>,
     env: BTreeMap<String, String>,
     outputs: HashMap<String, Outcome>,
     spawned: HashMap<String, Proc>,
@@ -365,19 +357,6 @@ impl Run {
     fn new(case: &Case) -> Result<Self, String> {
         let tmp = tempfile::TempDir::new().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
-        let dir = |name: &str| root.join(name).display().to_string();
-        let orbit = orbit_bin();
-        let bin_dir = orbit.parent().unwrap().to_path_buf();
-        let inherited_path = std::env::var("PATH").unwrap_or_default();
-        let vars = vec![
-            ("TMP", root.display().to_string()),
-            ("REPO", dir("repo")),
-            ("DATA", dir("data")),
-            ("HOME", dir("home")),
-            ("PID", std::process::id().to_string()),
-            ("ORBIT", orbit.display().to_string()),
-            ("PATH", format!("{}:{inherited_path}", bin_dir.display())),
-        ];
         for name in ["repo", "data", "home"] {
             std::fs::create_dir_all(root.join(name)).unwrap();
         }
@@ -386,8 +365,27 @@ impl Run {
             "[user]\n\tname = Test\n\temail = test@test.com\n[init]\n\tdefaultBranch = main\n",
         )
         .unwrap();
-        let deps = bin_dir.join("deps").display().to_string();
-        let mut env: BTreeMap<String, String> = [
+        let orbit = orbit_bin();
+        let bin_dir = orbit.parent().unwrap().to_path_buf();
+        let dir = |name: &str| root.join(name).display().to_string();
+        let vars = HashMap::from([
+            ("TMP", root.display().to_string()),
+            ("REPO", dir("repo")),
+            ("DATA", dir("data")),
+            ("HOME", dir("home")),
+            ("PID", std::process::id().to_string()),
+            ("ORBIT", orbit.display().to_string()),
+            (
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin_dir.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            ("DEPS", bin_dir.join("deps").display().to_string()),
+        ]);
+        let defaults = [
             ("PATH", "$PATH"),
             ("HOME", "$HOME"),
             ("TMPDIR", "$TMP"),
@@ -396,13 +394,10 @@ impl Run {
             ("XDG_CACHE_HOME", "$TMP/cache"),
             ("GIT_CEILING_DIRECTORIES", "$TMP"),
             ("GIT_CONFIG_NOSYSTEM", "1"),
-            ("DYLD_LIBRARY_PATH", &deps),
-            ("LD_LIBRARY_PATH", &deps),
+            ("DYLD_LIBRARY_PATH", "$DEPS"),
+            ("LD_LIBRARY_PATH", "$DEPS"),
         ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-        env.extend(case.env.clone());
+        .map(|(k, v)| (k.to_string(), v.to_string()));
         let mut run = Self {
             _tmp: tmp,
             vars,
@@ -412,40 +407,44 @@ impl Run {
             held: HashMap::new(),
             releases: Vec::new(),
         };
+        let env: BTreeMap<String, String> = defaults.into_iter().chain(case.env.clone()).collect();
         run.env = env
             .into_iter()
-            .map(|(k, v)| (k, run.expand_str(&v)))
-            .collect();
-        let repo = PathBuf::from(run.var("REPO"));
+            .map(|(k, v)| Ok((k, run.template(&v)?)))
+            .collect::<Result<_, String>>()?;
         for fixture in &case.fixtures {
-            let spec: FileSpec = run.decode(fixture)?;
-            write_file(&repo, &spec)?;
+            run.write(&run.decode(fixture)?)?;
         }
         if case.git.is_some() {
-            let init = "git init -q && git add -A && git commit -qm initial";
-            let outcome = Proc::start(run.shell(init, &repo), None)?.finish();
-            if outcome.code != Some(0) {
-                return Err(format!("git init failed\n{}", outcome.describe()));
-            }
+            let init = Step {
+                sh: Some("git init -q && git add -A && git commit -qm initial".into()),
+                cwd: Some(run.vars["REPO"].clone()),
+                ..Step::default()
+            };
+            run.steps_from(vec![init])?;
         }
         Ok(run)
     }
 
-    fn var(&self, name: &str) -> &str {
-        &self.vars.iter().find(|(k, _)| *k == name).unwrap().1
-    }
-
     fn steps(&mut self, case: &Case) -> Result<(), String> {
         for (index, raw) in case.steps.iter().enumerate() {
-            let fail = |error: String| {
-                let shown = serde_json::to_string(raw).unwrap_or_default();
-                format!("step {index} {shown}\n{error}")
-            };
-            let step: Step = self.decode(raw).map_err(fail)?;
+            let shown = serde_json::to_string(raw).unwrap_or_default();
+            let step = self
+                .decode(raw)
+                .map_err(|e| format!("step {index} {shown}\n{e}"))?;
+            self.steps_from(vec![step])
+                .map_err(|e| format!("step {index} {shown}\n{e}"))?;
+        }
+        Ok(())
+    }
+
+    fn steps_from(&mut self, steps: Vec<Step>) -> Result<(), String> {
+        for step in steps {
             let deadline = step.retry.as_ref().map(|d| Instant::now() + d.0);
             let outcome = loop {
-                let outcome = self.execute(&step).map_err(fail)?;
-                let Some(outcome) = outcome else { break None };
+                let Some(outcome) = self.execute(&step)? else {
+                    break None;
+                };
                 match self.check(&step, &outcome) {
                     Ok(()) => break Some(outcome),
                     Err(_) if deadline.is_some_and(|d| Instant::now() < d) => {
@@ -454,7 +453,7 @@ impl Run {
                         }
                         std::thread::sleep(Duration::from_millis(50));
                     }
-                    Err(error) => return Err(fail(format!("{error}\n{}", outcome.describe()))),
+                    Err(error) => return Err(format!("{error}\n{}", outcome.describe())),
                 }
             };
             if let (Some(outcome), Some(id)) = (outcome, step.id.as_ref().or(step.wait.as_ref())) {
@@ -470,7 +469,7 @@ impl Run {
 
     fn expand(&self, value: &Value) -> Result<Value, String> {
         Ok(match value {
-            Value::String(text) => Value::String(self.captures(&self.expand_str(text))?),
+            Value::String(text) => Value::String(self.template(text)?),
             Value::Array(items) => Value::Array(
                 items
                     .iter()
@@ -486,90 +485,106 @@ impl Run {
         })
     }
 
-    fn expand_str(&self, text: &str) -> String {
-        let mut out = text.to_string();
-        for (name, value) in &self.vars {
-            let token = format!("${name}");
-            let mut from = 0;
-            while let Some(at) = out[from..].find(&token).map(|i| i + from) {
-                let end = at + token.len();
-                let continues = out[end..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-                if continues {
-                    from = end;
-                    continue;
-                }
-                out.replace_range(at..end, value);
-                from = at + value.len();
-            }
-        }
-        out
-    }
-
-    fn captures(&self, text: &str) -> Result<String, String> {
+    fn template(&self, text: &str) -> Result<String, String> {
         let mut out = String::new();
         let mut rest = text;
-        while let Some(start) = rest.find("{{") {
-            let end = rest[start..].find("}}").ok_or("unclosed {{")? + start;
-            let (id, path) = rest[start + 2..end]
-                .split_once(':')
-                .unwrap_or((&rest[start + 2..end], ""));
-            let outcome = self
-                .outputs
-                .get(id)
-                .ok_or_else(|| format!("no output named {id}"))?;
-            out.push_str(&rest[..start]);
-            if path.is_empty() {
-                out.push_str(String::from_utf8_lossy(&outcome.stdout).trim_end_matches('\n'));
-            } else {
-                match json_at(&outcome.json()?, path)? {
-                    Value::String(s) => out.push_str(s),
-                    other => out.push_str(&other.to_string()),
+        while let Some(at) = rest.find(['$', '{']) {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if let Some(inner) = rest.strip_prefix("{{") {
+                let end = inner.find("}}").ok_or("unclosed {{")?;
+                let (id, path) = inner[..end].split_once(':').unwrap_or((&inner[..end], ""));
+                let outcome = self
+                    .outputs
+                    .get(id)
+                    .ok_or_else(|| format!("no output named {id}"))?;
+                match path {
+                    "" => out
+                        .push_str(String::from_utf8_lossy(&outcome.stdout).trim_end_matches('\n')),
+                    path => match json_at(&outcome.json()?, path)? {
+                        Value::String(s) => out.push_str(s),
+                        other => out.push_str(&other.to_string()),
+                    },
+                }
+                rest = &inner[end + 2..];
+                continue;
+            }
+            let name_len = rest[1..]
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len() - 1);
+            match self
+                .vars
+                .get(&rest[1..1 + name_len])
+                .filter(|_| rest.starts_with('$'))
+            {
+                Some(value) => {
+                    out.push_str(value);
+                    rest = &rest[1 + name_len..];
+                }
+                None => {
+                    out.push_str(&rest[..1]);
+                    rest = &rest[1..];
                 }
             }
-            rest = &rest[end + 2..];
         }
         out.push_str(rest);
         Ok(out)
     }
 
-    fn shell(&self, script: &str, cwd: &Path) -> Command {
-        let mut command = Command::new("sh");
-        command.args(["-ec", script]);
-        command.env_clear().envs(&self.env).current_dir(cwd);
-        command
-    }
-
     fn command(&self, step: &Step) -> Result<Option<Command>, String> {
-        let cwd = PathBuf::from(
-            step.cwd
-                .clone()
-                .unwrap_or_else(|| self.var("TMP").to_string()),
-        );
         let mut command = match (&step.run, &step.sh) {
             (Some(args), None) => {
-                let mut command = Command::new(orbit_bin());
-                command
-                    .args(args)
-                    .env_clear()
-                    .envs(&self.env)
-                    .current_dir(&cwd);
+                let mut command = Command::new(&self.vars["ORBIT"]);
+                command.args(args);
                 command
             }
-            (None, Some(script)) => self.shell(script, &cwd),
+            (None, Some(script)) => {
+                let mut command = Command::new("sh");
+                command.args(["-ec", script]);
+                command
+            }
             (None, None) => return Ok(None),
             _ => return Err("a step has either run or sh".into()),
         };
-        command.envs(&step.env);
+        let cwd = step.cwd.as_ref().unwrap_or(&self.vars["TMP"]);
+        command
+            .env_clear()
+            .envs(&self.env)
+            .envs(&step.env)
+            .current_dir(cwd);
         Ok(Some(command))
+    }
+
+    fn write(&self, spec: &FileSpec) -> Result<(), String> {
+        let path = Path::new(&self.vars["REPO"]).join(OsStr::from_bytes(&spec.path.0));
+        let error = |e: std::io::Error| format!("{}: {e}", path.display());
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(error)?;
+        std::fs::write(&path, &spec.content.0).map_err(error)?;
+        if let Some(offset) = &spec.mtime {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .map_err(error)?;
+            file.set_modified(SystemTime::now() + offset.0)
+                .map_err(error)?;
+        }
+        Ok(())
+    }
+
+    fn delete(&self, path: &Bytes) -> Result<(), String> {
+        let path = Path::new(&self.vars["REPO"]).join(OsStr::from_bytes(&path.0));
+        let error = |e: std::io::Error| format!("{}: {e}", path.display());
+        match std::fs::symlink_metadata(&path).map_err(error)?.is_dir() {
+            true => std::fs::remove_dir_all(&path),
+            false => std::fs::remove_file(&path),
+        }
+        .map_err(error)
     }
 
     fn execute(&mut self, step: &Step) -> Result<Option<Outcome>, String> {
         let began = Instant::now();
         let command = self.command(step)?;
-        let mut outcome = if let Some(name) = &step.spawn {
+        let mut outcome: Outcome = if let Some(name) = &step.spawn {
             let command = command.ok_or("spawn needs run or sh")?;
             let proc = Proc::start(command, step.stdin.as_ref())?;
             self.spawned.insert(name.clone(), proc);
@@ -581,67 +596,35 @@ impl Run {
                 .remove(name)
                 .ok_or_else(|| format!("nothing spawned as {name}"))?
                 .finish()
-        } else if let Some(files) = &step.modify {
-            let repo = PathBuf::from(self.var("REPO"));
-            for file in files {
-                write_file(&repo, file)?;
+        } else if step.modify.is_some() || step.delete.is_some() {
+            for file in step.modify.iter().flatten() {
+                self.write(file)?;
             }
-            Outcome::ok("")
-        } else if let Some(paths) = &step.delete {
-            let repo = PathBuf::from(self.var("REPO"));
-            for path in paths {
-                let path = path.path(&repo);
-                let meta = std::fs::symlink_metadata(&path)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                if meta.is_dir() {
-                    std::fs::remove_dir_all(&path)
-                } else {
-                    std::fs::remove_file(&path)
-                }
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            for path in step.delete.iter().flatten() {
+                self.delete(path)?;
             }
-            Outcome::ok("")
+            Ok::<_, String>("").into()
         } else if let Some(name) = &step.hold {
-            self.hold(name, step)
+            let held = self.acquire(step);
+            if let Ok(Held::Listen(listener)) = &held {
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                self.outputs
+                    .insert(name.clone(), Ok::<_, String>(url).into());
+            }
+            held.map(|held| {
+                self.held.insert(name.clone(), held);
+                ""
+            })
+            .into()
         } else if let Some(name) = &step.release {
-            if let Some(mut proc) = self.spawned.remove(name) {
-                let _ = proc.child.kill();
-                return Ok(Some(Outcome {
-                    code: Some(0),
-                    ..proc.finish()
-                }));
-            }
-            let held = self
-                .held
-                .remove(name)
-                .ok_or_else(|| format!("nothing held or spawned as {name}"))?;
-            match (held, &step.after) {
-                (Held::Listen(listener), _) => {
-                    let accepted = std::iter::from_fn(|| listener.accept().ok()).count();
-                    Outcome::ok(accepted.to_string())
-                }
-                (held, Some(delay)) => {
-                    let delay = delay.0;
-                    self.releases.push(std::thread::spawn(move || {
-                        std::thread::sleep(delay);
-                        drop(held);
-                    }));
-                    Outcome::ok("")
-                }
-                (held, None) => {
-                    drop(held);
-                    Outcome::ok("")
-                }
-            }
+            self.release(name, step)?
         } else if let Some(target) = &step.duckdb {
             match self.held.get(target) {
-                Some(Held::Db(client)) => duckdb_step(client, step),
+                Some(Held::Db(client)) => duckdb(client, step),
                 Some(_) => return Err(format!("{target} is not a database")),
-                None => match open_db(target, step.read_only) {
-                    Ok(client) => duckdb_step(&client, step),
-                    Err(error) => Outcome::failed(error),
-                },
+                None => open_db(target, step.read_only).and_then(|client| duckdb(&client, step)),
             }
+            .into()
         } else {
             return Err("step has no action".into());
         };
@@ -651,49 +634,67 @@ impl Run {
         Ok(Some(outcome))
     }
 
-    fn hold(&mut self, name: &str, step: &Step) -> Outcome {
-        let held = if let Some(path) = &step.lock {
-            let file = match std::fs::File::options().read(true).write(true).open(path) {
-                Ok(file) => file,
-                Err(error) => return Outcome::failed(format!("{path}: {error}")),
+    fn acquire(&self, step: &Step) -> Result<Held, String> {
+        if let Some(path) = &step.lock {
+            let file = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|e| format!("{path}: {e}"))?;
+            let locked = match step.shared {
+                true => file.try_lock_shared(),
+                false => file.try_lock(),
             };
-            let locked = if step.shared {
-                file.try_lock_shared()
-            } else {
-                file.try_lock()
-            };
-            match locked {
-                Ok(()) => Held::Lock(file),
-                Err(error) => return Outcome::failed(error),
-            }
+            locked.map(|()| Held::Lock(file)).map_err(|e| e.to_string())
         } else if let Some(path) = &step.duckdb {
-            match open_db(path, step.read_only) {
-                Ok(client) => Held::Db(client),
-                Err(error) => return Outcome::failed(error),
-            }
+            open_db(path, step.read_only).map(Held::Db)
         } else if step.listen == Some(true) {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            self.outputs.insert(name.to_string(), Outcome::ok(url));
-            Held::Listen(listener)
+            Ok(Held::Listen(listener))
         } else {
-            return Outcome::failed("hold needs lock, duckdb, or listen");
+            Err("hold needs lock, duckdb, or listen".into())
+        }
+    }
+
+    fn release(&mut self, name: &str, step: &Step) -> Result<Outcome, String> {
+        if let Some(mut proc) = self.spawned.remove(name) {
+            let _ = proc.child.kill();
+            return Ok(Outcome {
+                code: Some(0),
+                ..proc.finish()
+            });
+        }
+        let held = self
+            .held
+            .remove(name)
+            .ok_or_else(|| format!("nothing held or spawned as {name}"))?;
+        let stdout = match (held, &step.after) {
+            (Held::Listen(listener), _) => std::iter::from_fn(|| listener.accept().ok())
+                .count()
+                .to_string(),
+            (held, Some(delay)) => {
+                let delay = delay.0;
+                self.releases.push(std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    drop(held);
+                }));
+                String::new()
+            }
+            (_, None) => String::new(),
         };
-        self.held.insert(name.to_string(), held);
-        Outcome::ok("")
+        Ok(Ok::<_, String>(stdout).into())
     }
 
     fn check(&self, step: &Step, outcome: &Outcome) -> Result<(), String> {
         let exited = match step.exit {
-            Exit::Success => outcome.code == Some(0),
-            Exit::Nonzero => outcome.code != Some(0),
             Exit::Code(code) => outcome.code == Some(code),
+            Exit::Any(Nonzero::Nonzero) => outcome.code != Some(0),
         };
         if !exited {
             return Err("unexpected exit".into());
         }
-        let base = PathBuf::from(self.var("REPO"));
+        let base = PathBuf::from(&self.vars["REPO"]);
         for assertion in &step.assert {
             assertion
                 .check(outcome, &self.outputs, &base)
@@ -851,58 +852,34 @@ fn json_at<'a>(value: &'a Value, path: &str) -> Result<&'a Value, String> {
         })
 }
 
-fn write_file(base: &Path, spec: &FileSpec) -> Result<(), String> {
-    let path = spec.path.path(base);
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&path, &spec.content.0).map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Some(offset) = &spec.mtime {
-        let file = std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .map_err(|e| e.to_string())?;
-        file.set_modified(SystemTime::now() + offset.0)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 fn open_db(path: &str, read_only: bool) -> Result<duckdb_client::DuckDbClient, String> {
     let path = Path::new(path);
-    let mode = if read_only {
-        duckdb_client::OpenMode::ReadOnly(path)
-    } else {
-        duckdb_client::OpenMode::ReadWrite(path)
+    let mode = match read_only {
+        true => duckdb_client::OpenMode::ReadOnly(path),
+        false => duckdb_client::OpenMode::ReadWrite(path),
     };
     duckdb_client::DuckDbClient::open(mode).map_err(|e| e.to_string())
 }
 
-fn duckdb_step(client: &duckdb_client::DuckDbClient, step: &Step) -> Outcome {
-    if let Some(sql) = &step.sql
-        && let Err(error) = client.initialize_schema(sql)
-    {
-        return Outcome::failed(error);
+fn duckdb(client: &duckdb_client::DuckDbClient, step: &Step) -> Result<String, String> {
+    if let Some(sql) = &step.sql {
+        client.initialize_schema(sql).map_err(|e| e.to_string())?;
     }
     let Some(query) = &step.query else {
-        return Outcome::ok("");
+        return Ok(String::new());
     };
-    match client.query_arrow(query) {
-        Ok(batches) => {
-            let mut out = String::new();
-            for batch in &batches {
-                for row in 0..batch.num_rows() {
-                    let cells: Vec<String> = batch
-                        .columns()
-                        .iter()
-                        .map(|column| {
-                            arrow::util::display::array_value_to_string(column, row).unwrap()
-                        })
-                        .collect();
-                    out.push_str(&cells.join("\t"));
-                    out.push('\n');
-                }
-            }
-            Outcome::ok(out)
+    let batches = client.query_arrow(query).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    for batch in &batches {
+        for row in 0..batch.num_rows() {
+            let cells: Vec<String> = batch
+                .columns()
+                .iter()
+                .map(|column| arrow::util::display::array_value_to_string(column, row).unwrap())
+                .collect();
+            out.push_str(&cells.join("\t"));
+            out.push('\n');
         }
-        Err(error) => Outcome::failed(error),
     }
+    Ok(out)
 }
