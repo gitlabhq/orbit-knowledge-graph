@@ -264,13 +264,38 @@ impl NatsPoolProbe {
     }
 }
 
-struct NatsPoolWorker<const ID: u8> {
-    probe: Arc<NatsPoolProbe>,
+trait NatsWorkerSlot: Send + Sync + 'static {
+    const NAME: &'static str;
 }
 
-#[async_trait]
-impl Worker for NatsPoolWorker<1> {
+struct NatsSlotOne;
+struct NatsSlotTwo;
+
+impl NatsWorkerSlot for NatsSlotOne {
     const NAME: &'static str = "serve.pool_one";
+}
+
+impl NatsWorkerSlot for NatsSlotTwo {
+    const NAME: &'static str = "serve.pool_two";
+}
+
+struct NatsPoolWorker<S> {
+    probe: Arc<NatsPoolProbe>,
+    slot: std::marker::PhantomData<fn() -> S>,
+}
+
+impl<S> NatsPoolWorker<S> {
+    fn new(probe: &Arc<NatsPoolProbe>) -> Self {
+        Self {
+            probe: Arc::clone(probe),
+            slot: std::marker::PhantomData,
+        }
+    }
+}
+
+#[async_trait]
+impl<S: NatsWorkerSlot> Worker for NatsPoolWorker<S> {
+    const NAME: &'static str = S::NAME;
     type Access = Shared;
     type Input = u64;
     type Output = ();
@@ -288,24 +313,26 @@ impl Worker for NatsPoolWorker<1> {
     }
 }
 
-#[async_trait]
-impl Worker for NatsPoolWorker<2> {
-    const NAME: &'static str = "serve.pool_two";
-    type Access = Shared;
-    type Input = u64;
-    type Output = ();
-
-    fn key(input: &u64) -> Key {
-        Key::new("serve_pool", *input)
-    }
-
-    async fn run(&self, ctx: &TaskContext<Shared>, _input: u64) -> Result<Outcome<()>, TaskError> {
-        let _permit = ctx.pool("storage").key("shard-1").await?;
-        self.probe.enter();
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        self.probe.exit();
-        Ok(Outcome::done(()))
-    }
+fn build_nats_pool_engine<S: NatsWorkerSlot>(
+    backend: indexing_engine_next::backend::Backend,
+    pool: PoolConfig,
+    probe: &Arc<NatsPoolProbe>,
+) -> Engine {
+    let config = EngineConfig::default()
+        .with_lane(
+            LaneId::new(S::NAME, Lane::DEFAULT),
+            LaneConfig::new(NonZeroU32::MIN, Duration::from_secs(60)),
+        )
+        .with_pool("storage", pool);
+    Engine::builder()
+        .config(config)
+        .module(|module| {
+            module
+                .worker(NatsPoolWorker::<S>::new(probe))
+                .pool("storage");
+        })
+        .build(backend)
+        .expect("engine builds")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -325,60 +352,25 @@ async fn two_engines_sharing_a_cluster_pool_serialize_on_nats() {
         unknown_key: NonZeroU32::MIN,
         max_wait: Duration::from_secs(5),
     });
-
-    let config_a = EngineConfig::default()
-        .with_lane(
-            LaneId::new(NatsPoolWorker::<1>::NAME, Lane::DEFAULT),
-            LaneConfig::new(NonZeroU32::MIN, Duration::from_secs(60)),
-        )
-        .with_pool("storage", pool.clone());
-    let engine_a = Engine::builder()
-        .config(config_a)
-        .module(|module| {
-            module
-                .worker(NatsPoolWorker::<1> {
-                    probe: Arc::clone(&probe),
-                })
-                .pool("storage");
-        })
-        .build(backend_a)
-        .expect("engine a builds");
-
-    let config_b = EngineConfig::default()
-        .with_lane(
-            LaneId::new(NatsPoolWorker::<2>::NAME, Lane::DEFAULT),
-            LaneConfig::new(NonZeroU32::MIN, Duration::from_secs(60)),
-        )
-        .with_pool("storage", pool);
-    let engine_b = Engine::builder()
-        .config(config_b)
-        .module(|module| {
-            module
-                .worker(NatsPoolWorker::<2> {
-                    probe: Arc::clone(&probe),
-                })
-                .pool("storage");
-        })
-        .build(backend_b)
-        .expect("engine b builds");
+    let engine_a = build_nats_pool_engine::<NatsSlotOne>(backend_a, pool.clone(), &probe);
+    let engine_b = build_nats_pool_engine::<NatsSlotTwo>(backend_b, pool, &probe);
 
     engine_a
-        .submit::<NatsPoolWorker<1>>(Tenant::new("serve"), 1)
+        .submit::<NatsPoolWorker<NatsSlotOne>>(Tenant::new("serve"), 1)
         .await
         .expect("submit 1");
     engine_b
-        .submit::<NatsPoolWorker<2>>(Tenant::new("serve"), 2)
+        .submit::<NatsPoolWorker<NatsSlotTwo>>(Tenant::new("serve"), 2)
         .await
         .expect("submit 2");
 
-    let stop_a = Arc::new(Notify::new());
-    let stop_b = Arc::new(Notify::new());
+    let stop = Arc::new(Notify::new());
     let serve_a = tokio::spawn({
-        let stop = Arc::clone(&stop_a);
+        let stop = Arc::clone(&stop);
         async move { engine_a.serve(stop.notified()).await }
     });
     let serve_b = tokio::spawn({
-        let stop = Arc::clone(&stop_b);
+        let stop = Arc::clone(&stop);
         async move { engine_b.serve(stop.notified()).await }
     });
 
@@ -389,10 +381,8 @@ async fn two_engines_sharing_a_cluster_pool_serialize_on_nats() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    stop_a.notify_one();
-    stop_b.notify_one();
-    let _ = serve_a.await;
-    let _ = serve_b.await;
+    stop.notify_waiters();
+    let _ = tokio::join!(serve_a, serve_b);
 
     assert_eq!(probe.completed.load(Ordering::SeqCst), 2);
     assert_eq!(

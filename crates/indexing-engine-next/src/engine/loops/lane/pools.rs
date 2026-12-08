@@ -7,20 +7,21 @@ use std::time::{Duration, SystemTime};
 use anyhow::anyhow;
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use uuid::Uuid;
 
 use crate::api::TaskId;
 use crate::api::config::{ClusterPoolConfig, PoolConfig};
 use crate::api::worker::{Permit, PoolAccess, TaskError};
+use crate::engine::schedule::{elapsed_since, remaining_until, time_until};
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
 use crate::ports::observer::{EngineEvent, Observer, PoolEvent, PoolStep};
 use crate::ports::store::{PoolPermitKey, VersionedStore, WriteOutcome};
 use crate::protocol::lease::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
 
-const CLUSTER_POLL_INTERVAL: Duration = Duration::from_millis(200);
-const CLUSTER_RENEW_RETRY: Duration = Duration::from_secs(1);
+const SHARED_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const SHARED_RENEW_RETRY: Duration = Duration::from_secs(1);
 
 pub(super) struct Pools {
     registered: BTreeSet<&'static str>,
@@ -31,7 +32,12 @@ pub(super) struct Pools {
     holder: HolderId,
     lease_rules: LeaseRules,
     semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
-    next_slot: AtomicU32,
+    next_seat: AtomicU32,
+}
+
+struct ClaimedSeat {
+    key: PoolPermitKey,
+    hold: Hold,
 }
 
 enum PermitRenewal {
@@ -57,91 +63,83 @@ impl Pools {
             holder,
             lease_rules: backend.lease_rules,
             semaphores: Mutex::new(HashMap::new()),
-            next_slot: AtomicU32::new(0),
+            next_seat: AtomicU32::new(0),
         }
     }
 
-    fn find_or_create_semaphore(&self, name: String, limit: NonZeroU32) -> Arc<Semaphore> {
-        let mut semaphores = self.semaphores.lock();
-        let semaphore = semaphores
-            .entry(name)
-            .or_insert_with(|| Arc::new(Semaphore::new(limit.get() as usize)));
-        Arc::clone(semaphore)
-    }
-
-    async fn acquire_local(&self, name: String, limit: NonZeroU32) -> Result<Permit, TaskError> {
+    async fn acquire_local_permit(
+        &self,
+        pool: String,
+        limit: NonZeroU32,
+    ) -> Result<Permit, TaskError> {
         let started = self.clock.now().await;
-        let semaphore = self.find_or_create_semaphore(name.clone(), limit);
+        let semaphore = self.find_or_create_semaphore(pool.clone(), limit);
         let held = semaphore
             .acquire_owned()
             .await
             .map_err(TaskError::permanent)?;
-        let waited = self
-            .clock
-            .now()
-            .await
-            .duration_since(started)
-            .unwrap_or_default();
-        Ok(self.observe_local_permit(name, held, waited))
+        let waited = elapsed_since(started, self.clock.now().await);
+        Ok(self.hold_local_permit(pool, held, waited))
     }
 
-    async fn acquire_cluster(
+    async fn acquire_shared_permit(
         &self,
-        name: String,
+        pool: String,
         key: Option<String>,
-        cluster: &ClusterPoolConfig,
+        config: &ClusterPoolConfig,
     ) -> Result<Permit, TaskError> {
-        let limit = if key.is_some() {
-            cluster.per_key.get()
-        } else {
-            cluster.unknown_key.get()
-        };
+        let seats = config.limit_for(key.as_deref());
         let started = self.clock.now().await;
+        let deadline = started + config.max_wait;
+
         loop {
             let now = self.clock.now().await;
-            if let Some((permit_key, hold)) =
-                self.try_claim_any_slot(&name, &key, limit, now).await?
-            {
-                let waited = now.duration_since(started).unwrap_or_default();
-                return Ok(self.spawn_cluster_permit(permit_key, hold, now, waited));
+            if let Some(seat) = self.claim_free_seat(&pool, &key, seats, now).await? {
+                return Ok(self.hold_shared_permit(seat, now, elapsed_since(started, now)));
             }
             let now = self.clock.now().await;
-            let waited = now.duration_since(started).unwrap_or_default();
-            if waited >= cluster.max_wait {
-                let timed_out = PoolEvent {
-                    pool: name,
-                    step: PoolStep::TimedOut { waited },
-                };
-                self.observer.observe(&EngineEvent::Pool(timed_out));
-                return Err(TaskError::defer(cluster.max_wait, "pool_wait"));
-            }
-            let remaining = cluster.max_wait.saturating_sub(waited);
-            self.clock.sleep(CLUSTER_POLL_INTERVAL.min(remaining)).await;
+            let Some(remaining) = remaining_until(deadline, now) else {
+                let waited = elapsed_since(started, now);
+                observe_pool_step(&self.observer, pool, PoolStep::TimedOut { waited });
+                return Err(TaskError::defer(config.max_wait, "pool_wait"));
+            };
+            self.clock.sleep(SHARED_POLL_INTERVAL.min(remaining)).await;
         }
     }
 
-    async fn try_claim_any_slot(
+    fn find_or_create_semaphore(&self, pool: String, limit: NonZeroU32) -> Arc<Semaphore> {
+        let mut semaphores = self.semaphores.lock();
+        let semaphore = semaphores
+            .entry(pool)
+            .or_insert_with(|| Arc::new(Semaphore::new(limit.get() as usize)));
+        Arc::clone(semaphore)
+    }
+
+    async fn claim_free_seat(
         &self,
         pool: &str,
         key: &Option<String>,
-        limit: u32,
+        seats: u32,
         now: SystemTime,
-    ) -> Result<Option<(PoolPermitKey, Hold)>, TaskError> {
-        let start = self.next_slot.fetch_add(1, Ordering::Relaxed) % limit;
-        for offset in 0..limit {
-            let permit_key = PoolPermitKey {
+    ) -> Result<Option<ClaimedSeat>, TaskError> {
+        let start = self.next_seat.fetch_add(1, Ordering::Relaxed) % seats;
+        for offset in 0..seats {
+            let seat_key = PoolPermitKey {
                 pool: pool.to_owned(),
                 key: key.clone(),
-                slot: (start + offset) % limit,
+                seat: (start + offset) % seats,
             };
-            if let Some(hold) = self.try_claim_slot(&permit_key, now).await? {
-                return Ok(Some((permit_key, hold)));
+            if let Some(hold) = self.try_claim_seat(&seat_key, now).await? {
+                return Ok(Some(ClaimedSeat {
+                    key: seat_key,
+                    hold,
+                }));
             }
         }
         Ok(None)
     }
 
-    async fn try_claim_slot(
+    async fn try_claim_seat(
         &self,
         key: &PoolPermitKey,
         now: SystemTime,
@@ -166,48 +164,34 @@ impl Pools {
         )))
     }
 
-    fn observe_local_permit(
+    fn hold_local_permit(
         &self,
         pool: String,
-        held: tokio::sync::OwnedSemaphorePermit,
+        held: OwnedSemaphorePermit,
         waited: Duration,
     ) -> Permit {
-        let acquired = PoolEvent {
-            pool: pool.clone(),
-            step: PoolStep::Acquired { waited },
-        };
-        self.observer.observe(&EngineEvent::Pool(acquired));
+        observe_pool_step(&self.observer, pool.clone(), PoolStep::Acquired { waited });
         let observer = Arc::clone(&self.observer);
         Permit::with_release(held, move || {
-            let released = PoolEvent {
-                pool,
-                step: PoolStep::Released,
-            };
-            observer.observe(&EngineEvent::Pool(released));
+            observe_pool_step(&observer, pool, PoolStep::Released);
         })
     }
 
-    fn spawn_cluster_permit(
+    fn hold_shared_permit(
         &self,
-        key: PoolPermitKey,
-        hold: Hold,
+        seat: ClaimedSeat,
         acquired_at: SystemTime,
         waited: Duration,
     ) -> Permit {
-        let pool = key.pool.clone();
-        let acquired = PoolEvent {
-            pool: pool.clone(),
-            step: PoolStep::Acquired { waited },
-        };
-        self.observer.observe(&EngineEvent::Pool(acquired));
+        let pool = seat.key.pool.clone();
+        observe_pool_step(&self.observer, pool.clone(), PoolStep::Acquired { waited });
 
         let (release_tx, release_rx) = oneshot::channel();
-        tokio::spawn(keep_cluster_permit(
+        tokio::spawn(keep_shared_permit(
             Arc::clone(&self.store),
             Arc::clone(&self.clock),
             self.lease_rules,
-            key,
-            hold,
+            seat,
             acquired_at,
             release_rx,
         ));
@@ -215,11 +199,7 @@ impl Pools {
         let observer = Arc::clone(&self.observer);
         Permit::from_release(move || {
             let _ = release_tx.send(());
-            let released = PoolEvent {
-                pool,
-                step: PoolStep::Released,
-            };
-            observer.observe(&EngineEvent::Pool(released));
+            observe_pool_step(&observer, pool, PoolStep::Released);
         })
     }
 }
@@ -238,110 +218,116 @@ impl PoolAccess for Pools {
             )));
         };
         match size {
-            PoolConfig::Local(limit) => self.acquire_local(name, *limit).await,
-            PoolConfig::Cluster(cluster) => self.acquire_cluster(name, key, cluster).await,
+            PoolConfig::Local(limit) => self.acquire_local_permit(name, *limit).await,
+            PoolConfig::Cluster(config) => self.acquire_shared_permit(name, key, config).await,
         }
     }
 }
 
-async fn keep_cluster_permit(
+fn observe_pool_step(observer: &Arc<dyn Observer>, pool: String, step: PoolStep) {
+    observer.observe(&EngineEvent::Pool(PoolEvent { pool, step }));
+}
+
+async fn keep_shared_permit(
     store: Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
     clock: Arc<dyn Clock>,
     rules: LeaseRules,
-    key: PoolPermitKey,
-    mut hold: Hold,
+    mut seat: ClaimedSeat,
     mut now: SystemTime,
     mut release: oneshot::Receiver<()>,
 ) {
-    let mut next_renew = hold.renew_at();
+    let mut next_renew = seat.hold.renew_at();
     loop {
-        let wait = next_renew.duration_since(now).unwrap_or_default();
+        let wait = time_until(next_renew, now);
         tokio::select! {
             biased;
             _ = &mut release => break,
             () = clock.sleep(wait) => {}
         }
         now = clock.now().await;
-        match renew_cluster_permit(&store, &rules, &key, &mut hold, now).await {
-            PermitRenewal::Extended => next_renew = hold.renew_at(),
+        match renew_shared_permit(&store, &rules, &mut seat, now).await {
+            PermitRenewal::Extended => next_renew = seat.hold.renew_at(),
             PermitRenewal::RetryAt(at) => next_renew = at,
             PermitRenewal::Lost => return,
         }
     }
-    if let Err(error) = release_cluster_permit(&store, &key, &hold).await {
+    if let Err(error) = release_shared_permit(&store, &seat).await {
         orbit_log_fields::warn!(
-            safe(POOL) = key.pool.as_str(),
+            safe(POOL) = seat.key.pool.as_str(),
             safe(ERROR_TYPE) = "pool_permit_release_failed",
             expanded(ERROR_MESSAGE) = %error,
-            "a cluster pool permit release failed"
+            "a shared pool permit release failed"
         );
     }
 }
 
-async fn renew_cluster_permit(
+async fn renew_shared_permit(
     store: &Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
     rules: &LeaseRules,
-    key: &PoolPermitKey,
-    hold: &mut Hold,
+    seat: &mut ClaimedSeat,
     now: SystemTime,
 ) -> PermitRenewal {
-    match extend_cluster_permit(store, rules, key, hold, now).await {
+    match extend_shared_permit(store, rules, seat, now).await {
         Ok(true) => PermitRenewal::Extended,
         Ok(false) => {
             orbit_log_fields::warn!(
-                safe(POOL) = key.pool.as_str(),
-                "a cluster pool permit lost its lease during renewal"
+                safe(POOL) = seat.key.pool.as_str(),
+                "a shared pool permit lost its lease during renewal"
             );
             PermitRenewal::Lost
         }
         Err(error) => {
             orbit_log_fields::warn!(
-                safe(POOL) = key.pool.as_str(),
+                safe(POOL) = seat.key.pool.as_str(),
                 safe(ERROR_TYPE) = "pool_permit_renewal_failed",
                 expanded(ERROR_MESSAGE) = %error,
-                "a cluster pool permit renewal failed"
+                "a shared pool permit renewal failed"
             );
-            if now >= hold.expires_at() {
+            if now >= seat.hold.expires_at() {
                 PermitRenewal::Lost
             } else {
-                PermitRenewal::RetryAt(now + CLUSTER_RENEW_RETRY)
+                PermitRenewal::RetryAt(now + SHARED_RENEW_RETRY)
             }
         }
     }
 }
 
-async fn extend_cluster_permit(
+async fn extend_shared_permit(
     store: &Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
     rules: &LeaseRules,
-    key: &PoolPermitKey,
-    hold: &mut Hold,
+    seat: &mut ClaimedSeat,
     now: SystemTime,
 ) -> anyhow::Result<bool> {
-    let entry = store.read(key).await?;
-    let lease = match hold.build_renewal(rules, &entry, now) {
+    let entry = store.read(&seat.key).await?;
+    let lease = match seat.hold.build_renewal(rules, &entry, now) {
         Renewal::Extend(lease) => lease,
         Renewal::Lost => return Ok(false),
     };
     let written = store
-        .write(key, hold.seen_revision(), &Lease::Held(lease.clone()))
+        .write(
+            &seat.key,
+            seat.hold.seen_revision(),
+            &Lease::Held(lease.clone()),
+        )
         .await?;
     let WriteOutcome::Written(written) = written else {
         return Ok(false);
     };
-    hold.record_renewal(rules, &lease, written, now);
+    seat.hold.record_renewal(rules, &lease, written, now);
     Ok(true)
 }
 
-async fn release_cluster_permit(
+async fn release_shared_permit(
     store: &Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
-    key: &PoolPermitKey,
-    hold: &Hold,
+    seat: &ClaimedSeat,
 ) -> anyhow::Result<()> {
-    let entry = store.read(key).await?;
-    if !hold.still_holds(&entry) {
+    let entry = store.read(&seat.key).await?;
+    if !seat.hold.still_holds(&entry) {
         return Ok(());
     }
-    let released = hold.build_release();
-    let _ = store.write(key, hold.seen_revision(), &released).await?;
+    let released = seat.hold.build_release();
+    let _ = store
+        .write(&seat.key, seat.hold.seen_revision(), &released)
+        .await?;
     Ok(())
 }

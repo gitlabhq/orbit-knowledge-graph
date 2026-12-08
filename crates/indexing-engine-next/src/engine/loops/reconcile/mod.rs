@@ -11,7 +11,7 @@ use crate::api::Failure;
 use crate::api::payload::{Key, Tenant};
 use crate::api::reconciler::{JobSummary, ReconcileContext, ReconcileHost, TICK_LIMIT};
 use crate::api::trigger::Fired;
-use crate::engine::schedule::{Schedule, Tick};
+use crate::engine::schedule::{Schedule, Tick, elapsed_since};
 use crate::engine::{Engine, ReconcilerEntry, describe_panic};
 use crate::ports::observer::{
     EngineEvent, ReconcileEvent, ReconcileStep, TriggerKind, TriggerStep,
@@ -57,8 +57,9 @@ async fn reconcile_once(engine: &Engine, entry: &ReconcilerEntry) {
         {
             Ok(Ok(())) => {
                 let now = engine.backend.clock.now().await;
-                let duration = now.duration_since(started).unwrap_or_default();
-                ReconcileStep::Completed { duration }
+                ReconcileStep::Completed {
+                    duration: elapsed_since(started, now),
+                }
             }
             Ok(Err(error)) => ReconcileStep::Failed(Failure::new("reconcile_failed", error)),
             Err(payload) => ReconcileStep::Failed(Failure::new(

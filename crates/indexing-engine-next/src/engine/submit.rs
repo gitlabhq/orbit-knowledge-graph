@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail};
 use futures::FutureExt;
 use tracing::Instrument;
 
+use super::schedule::elapsed_since;
 use super::{Engine, ErasedPlanner, describe_panic};
 use crate::api::lane::Lane;
 use crate::api::payload::{TaskInput, Tenant};
@@ -93,7 +94,7 @@ impl Engine {
         let now = self.backend.clock.now().await;
         let step = TriggerStep::Planned {
             kind,
-            duration: now.duration_since(started).unwrap_or_default(),
+            duration: elapsed_since(started, now),
             tasks,
             events,
         };

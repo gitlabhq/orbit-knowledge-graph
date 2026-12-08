@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::api::Failure;
+use crate::engine::schedule::time_until;
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
 use crate::ports::observer::{EngineEvent, Observer, TaskStep};
@@ -82,7 +83,7 @@ impl Leases {
         let key = message.worker_key();
         let mut now = started_at;
         loop {
-            let wait = hold.renew_at().duration_since(now).unwrap_or_default();
+            let wait = time_until(hold.renew_at(), now);
             self.clock.sleep(wait).await;
             now = self.clock.now().await;
             match self.extend_if_ours(hold, &key, now).await {

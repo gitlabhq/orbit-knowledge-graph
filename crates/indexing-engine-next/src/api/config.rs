@@ -59,6 +59,15 @@ pub struct ClusterPoolConfig {
     pub max_wait: Duration,
 }
 
+impl ClusterPoolConfig {
+    pub fn limit_for(&self, key: Option<&str>) -> u32 {
+        match key {
+            Some(_) => self.per_key.get(),
+            None => self.unknown_key.get(),
+        }
+    }
+}
+
 impl EngineConfig {
     pub fn with_lane(mut self, lane: LaneId, config: LaneConfig) -> Self {
         self.lanes.insert(lane, config);

@@ -19,6 +19,7 @@ use crate::api::worker::{
     Access, Completion, EncodedOutcome, Exclusive, Permit, Shared, TaskContext, TaskError,
 };
 use crate::engine::describe_panic;
+use crate::engine::schedule::elapsed_since;
 use crate::engine::submit::clear_if_still_pending;
 use crate::engine::{ErasedWorker, RegisteredWorker};
 use crate::ports::clock::Clock;
@@ -124,11 +125,7 @@ impl Runner {
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
-        let duration = clock
-            .now()
-            .await
-            .duration_since(attempt_started)
-            .unwrap_or_default();
+        let duration = elapsed_since(attempt_started, clock.now().await);
 
         self.settle(&delivery, Some(&hold), &run, attempt, duration, lane)
             .await;
@@ -156,11 +153,7 @@ impl Runner {
             never = self.keep_in_flight(&delivery) => match never {},
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
-        let duration = clock
-            .now()
-            .await
-            .duration_since(attempt_started)
-            .unwrap_or_default();
+        let duration = elapsed_since(attempt_started, clock.now().await);
 
         self.settle(&delivery, None, &run, attempt, duration, lane)
             .await;

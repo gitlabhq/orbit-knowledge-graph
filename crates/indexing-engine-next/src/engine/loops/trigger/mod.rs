@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use futures::future::join_all;
 use tokio::sync::watch;
@@ -10,7 +10,9 @@ use crate::api::config::EngineConfig;
 use crate::api::lane::Lane;
 use crate::api::planner::PlanError;
 use crate::api::trigger::{EventBatch, Fired, StreamEvent, Trigger, done_subject};
-use crate::engine::schedule::{Schedule, Tick, wait_for_stop};
+use crate::engine::schedule::{
+    Schedule, Tick, WaitOutcome, remaining_until, sleep_or_stop, wait_for_stop,
+};
 use crate::engine::{Engine, ErasedPlanner, Registry};
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy};
 use crate::ports::observer::{TriggerKind, TriggerStep};
@@ -150,10 +152,10 @@ async fn serve_event_source(
                 engine
                     .observe_trigger_step(source.planner_name, failed)
                     .await;
-                tokio::select! {
-                    biased;
-                    () = wait_for_stop(&mut stop) => break,
-                    () = engine.backend.clock.sleep(PULL_RETRY) => {}
+                if sleep_or_stop(engine.backend.clock.as_ref(), &mut stop, PULL_RETRY).await
+                    == WaitOutcome::Stopped
+                {
+                    break;
                 }
             }
         }
@@ -259,13 +261,6 @@ async fn linger_for_more(
         }
     }
     Ok(Linger::Ready)
-}
-
-fn remaining_until(deadline: SystemTime, now: SystemTime) -> Option<Duration> {
-    deadline
-        .duration_since(now)
-        .ok()
-        .filter(|duration| !duration.is_zero())
 }
 
 async fn serve_timer(engine: &Engine, source: &TimerSource, mut stop: watch::Receiver<bool>) {

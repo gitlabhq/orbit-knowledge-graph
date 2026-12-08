@@ -12,7 +12,7 @@ pub enum TimerKey {
 pub struct PoolPermitKey {
     pub pool: String,
     pub key: Option<String>,
-    pub slot: u32,
+    pub seat: u32,
 }
 
 #[async_trait]

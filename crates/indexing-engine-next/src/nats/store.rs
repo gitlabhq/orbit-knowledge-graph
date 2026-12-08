@@ -74,7 +74,7 @@ impl EntryName for PoolPermitKey {
             }
             None => name.push_str("unknown"),
         }
-        let _ = write!(name, ".{}", self.slot);
+        let _ = write!(name, ".{}", self.seat);
         name
     }
 }
