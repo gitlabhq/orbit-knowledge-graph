@@ -5,7 +5,6 @@ skipped:
   - { path: latin1_name.py, label: fault_file_read }
   - { path: string_bad.py, label: fault_file_read }
   - { path: truncated.py, label: fault_file_read }
-  - { path: utf16.py, label: skip_binary }
 
 fixtures:
   - path: ok.py
@@ -129,7 +128,6 @@ steps:
       - { path: ok.py, label: fault_file_read }
       - { path: string_bad.py, label: fault_file_read }
       - { path: truncated.py, label: fault_file_read }
-      - { path: utf16.py, label: skip_binary }
     tests:
       - name: "The file is listed as unreadable and its definition is gone"
         query: |
@@ -166,7 +164,6 @@ steps:
       - { path: latin1_name.py, label: fault_file_read }
       - { path: string_bad.py, label: fault_file_read }
       - { path: truncated.py, label: fault_file_read }
-      - { path: utf16.py, label: skip_binary }
     tests:
       - name: "Its definitions and calls return"
         query: |

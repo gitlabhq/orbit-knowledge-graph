@@ -373,7 +373,7 @@ impl Engine {
             };
             match (text, skipped) {
                 (_, Some(r)) => {
-                    if !r.is_empty() {
+                    if *r == label("unread") {
                         self.kill(&Stop {
                             label: r.clone(),
                             ..Stop::new(r, name, Axis::Fail, 0, 0)
