@@ -1271,6 +1271,32 @@ container_scanning:
       variables:
         CS_IMAGE: ${CI_REGISTRY_IMAGE}/gkg:${DEV_PREFIX}-${CI_COMMIT_SHORT_SHA}
 
+deploy-staging:
+  extends: .automation-bot
+  stage: publish
+  needs:
+    - docker-manifest
+    - e2e
+  resource_group: deploy-staging
+  environment:
+    name: orbit-stg
+    deployment_tier: staging
+  variables:
+    GIT_DEPTH: "0"
+    HELM_VERSION: "3.20.0"
+  rules:
+    - !reference [.skip-on-solo-schedule, rules]
+    - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - test -n "${AUTOMATION_BOT_TOKEN}" || (echo "Missing AUTOMATION_BOT_TOKEN from Vault" && exit 1)
+    - apk add --no-cache bash curl git yq
+    - curl -sSfL "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" | tar xz -C /tmp
+    - mv /tmp/linux-amd64/helm /usr/local/bin/helm
+  script:
+    - bash scripts/ci/deploy-staging.sh
+
 docker-build-mr:
   extends: .docker-build-mr
   rules:
