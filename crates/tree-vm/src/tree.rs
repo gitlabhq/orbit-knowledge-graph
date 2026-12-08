@@ -36,7 +36,7 @@ pub struct Tree {
     pub trim: bool,
     pub root: u32,
     pub nodes: Vec<N>,
-    pub tags: FxHashMap<u32, Vec<(u32, Val)>>,
+    pub tags: FxHashMap<u32, smallvec::SmallVec<[(u32, Val); 1]>>,
     pub mounts: Vec<(u32, u32)>,
 }
 

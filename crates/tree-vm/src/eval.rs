@@ -340,19 +340,20 @@ impl Cx<'_> {
         self.busy.pop();
         self.store.derived.remove(&key);
         let mut sizes = [size, deps.reads.len(), vals.len(), iterations, 0];
-        let mut id = u32::MAX;
-        if self.cyclic >= depth && !self.cut {
+        let current = deps.reads.iter().all(|(b, v)| self.store.version(*b) == *v);
+        let id = if self.cyclic >= depth && !self.cut && current {
             self.cyclic = usize::MAX;
             sizes[4] = self.merged - merged;
-            let row;
-            (id, row) = self.store.insert(key, vals.clone(), &mut deps);
+            let (id, row) = self.store.insert(key, vals.clone(), &mut deps);
             (row.wrote, row.out) = (self.wrote[wrote..].into(), self.out[out..].into());
-            self.depend(id);
             self.spare.push(deps);
+            self.depend(id);
+            id
         } else {
             self.merged += 1;
             self.merge(deps);
-        }
+            u32::MAX
+        };
         self.cyclic = self.cyclic.min(saved);
         self.observe(timer, &d.name, sizes, Outcome::Miss, id);
         vals

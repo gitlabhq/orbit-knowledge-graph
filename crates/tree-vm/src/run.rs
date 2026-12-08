@@ -306,19 +306,15 @@ pub fn walk(
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
                 store.files[f].memo = FxHashMap::default();
-                let new: FxHashSet<_> = wrote[f].iter().cloned().collect();
-                let had: FxHashSet<_> = old.iter().cloned().collect();
-                changes.extend(
-                    wrote[f]
-                        .iter()
-                        .filter(|w| !had.contains(w))
-                        .map(|w| (w.clone(), true)),
-                );
-                changes.extend(
-                    old.into_iter()
-                        .filter(|w| !new.contains(w))
-                        .map(|w| (w, false)),
-                );
+                store.files[f].tree.nodes.shrink_to_fit();
+                for (a, b, add) in [(&wrote[f], &old, true), (&old, &wrote[f], false)] {
+                    let b: FxHashSet<_> = b.iter().collect();
+                    changes.extend(
+                        a.iter()
+                            .filter(|w| !b.contains(w))
+                            .map(|w| (w.clone(), add)),
+                    );
+                }
                 seen[f] = Some(reads);
                 if let Some(t) = tick
                     .as_mut()
