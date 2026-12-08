@@ -49,6 +49,7 @@ pub struct Row {
     pub reads: Box<[(Block, u32)]>,
     pub rows: Box<[u32]>,
     pub extra: Option<Box<Extra>>,
+    pub local: bool,
     epoch: u32,
     prio: u32,
     bytes: u32,
@@ -68,6 +69,7 @@ pub struct Cache {
     pub rows: Vec<Option<Box<Row>>>,
     index: hashbrown::HashTable<u32>,
     pub floor: u32,
+    pub file: u32,
     clock: u32,
     bytes: u64,
     pub budget: u64,
@@ -123,14 +125,26 @@ impl Cache {
             self.clock.saturating_add(cost as u32),
         );
         self.bytes += bytes as u64;
-        let (reads, rows) = (deps.reads.drain().collect(), deps.rows.drain().collect());
+        let (reads, rows): (Box<[_]>, Box<[u32]>) =
+            (deps.reads.drain().collect(), deps.rows.drain().collect());
         let (epoch, cost, vals) = (self.epoch, cost as u32, vals.into_iter().collect());
+        let own = |b: &Block| matches!(*b, Block::Tree(t) | Block::Edge(t, ..) if t == self.file);
+        let local = reads.iter().all(|(b, _)| own(b))
+            && (rows.iter()).all(|&d| self.rows[d as usize].as_ref().is_some_and(|r| r.local));
+        let mut todo: Vec<u32> = if local { Vec::new() } else { rows.to_vec() };
+        while let Some(d) = todo.pop() {
+            if let Some(r) = self.rows[d as usize].as_mut().filter(|r| r.local) {
+                r.local = false;
+                todo.extend(&r.rows);
+            }
+        }
         let row = Row {
             key,
             vals,
             reads,
             rows,
             extra,
+            local,
             epoch,
             prio,
             bytes,
@@ -199,6 +213,9 @@ impl Store {
             }
             Block::Set(s) => self.sets.get(&s).copied().unwrap_or(0),
         }
+    }
+    pub fn get(&mut self, key: &Key) -> Option<u32> {
+        (self.cache.get(key.0, &key.1)).filter(|&id| self.valid(id))
     }
     pub fn valid(&mut self, id: u32) -> bool {
         let Some(r) = self.cache.rows.get(id as usize).and_then(|r| r.as_deref()) else {

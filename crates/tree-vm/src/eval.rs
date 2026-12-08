@@ -288,12 +288,7 @@ impl Cx<'_> {
             self.observe(timer, &d.name, sizes, Outcome::Cycle, u32::MAX);
             return vals;
         }
-        if let Some(id) = self
-            .store
-            .cache
-            .get(key.0, &key.1)
-            .filter(|&id| self.store.valid(id))
-        {
+        if let Some(id) = self.store.get(&key) {
             self.depend(id);
             let row = &self.store.cache.rows[id as usize].as_deref().expect("row");
             if let Some(x) = &row.extra {
