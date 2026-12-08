@@ -1,4 +1,4 @@
-name: Multiple neighbor FK arms keep per-arm predicates and disable fusion
+name: Neighbor FK keys on one holder share one holder read
 
 query:
   json: |
@@ -15,9 +15,8 @@ physical:
       expect: ["(Neighbors center=mr direction=outgoing directional ... (_))"]
     emitted:
       expect:
-        - (Union ALL AS _orbit_neighbor_edge (_) (_))
-        - (Filter _orbit_neighbor_edge_arm.source_kind = 'MergeRequest', _orbit_neighbor_edge_arm.source_id = 1, _orbit_neighbor_edge_arm.relationship_kind IN ['IN_PROJECT', 'HAS_HEAD_PIPELINE'], ... (_))
+        - (Filter _orbit_neighbor_edge.source_kind = 'MergeRequest', _orbit_neighbor_edge.source_id = 1, _orbit_neighbor_edge.relationship_kind IN ['IN_PROJECT', 'HAS_HEAD_PIPELINE'], ... (_))
       occurrences:
-        - pattern: (Scan Table(gl_merge_request) AS _orbit_neighbor_edge_arm_arm)
-          count: 2
+        - pattern: (Scan Table(gl_merge_request) AS _orbit_neighbor_edge_arm)
+          count: 1
       reject: ["(Bind _orbit_fused (_))"]

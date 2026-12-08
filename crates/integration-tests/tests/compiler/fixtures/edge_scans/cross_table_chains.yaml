@@ -74,7 +74,7 @@ cases:
           expect: ["(Neighbors center=mr direction=outgoing directional ... (_))"]
         emitted:
           expect:
-            - (Union ALL AS _orbit_neighbor_edge (_) (_) (_))
+            - (Union ALL AS _orbit_neighbor_edge (_) (_))
             - (Scan Table(gl_merge_request) AS _orbit_neighbor_edge_arm_arm)
             - (Scan Table(gl_merge_request_diff) AS _orbit_neighbor_edge_arm_arm)
 

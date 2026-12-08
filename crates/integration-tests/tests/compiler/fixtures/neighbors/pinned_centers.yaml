@@ -52,7 +52,7 @@ cases:
       clickhouse:
         planned:
           exact: |
-            (Neighbors center=w direction=both directional outgoing=[gl_edge, gl_note.noteable_id, gl_work_item.milestone_id, gl_work_item.namespace_id, gl_work_item.project_id] incoming=[gl_edge, gl_work_item.author_id, gl_work_item.closed_by_id] center_filter=false relationships=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, HAS_LABEL, HAS_NOTE, IN_GROUP, IN_MILESTONE, IN_PROJECT, MENTIONS, RELATED_TO, REOPENED] incoming_scoped=[] incoming_cross_scope=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, MENTIONS, RELATED_TO, REOPENED]
+            (Neighbors center=w direction=both directional outgoing=[gl_edge, gl_note.noteable_id, gl_work_item.milestone_id|namespace_id|project_id] incoming=[gl_edge, gl_work_item.author_id|closed_by_id] center_filter=false relationships=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, HAS_LABEL, HAS_NOTE, IN_GROUP, IN_MILESTONE, IN_PROJECT, MENTIONS, RELATED_TO, REOPENED] incoming_scoped=[] incoming_cross_scope=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, MENTIONS, RELATED_TO, REOPENED]
               (Filter w.id = 7, w._deleted = false
                 (NodeScan WorkItem AS w)))
 

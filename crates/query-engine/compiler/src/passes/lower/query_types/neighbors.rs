@@ -190,8 +190,14 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
             wp
         };
 
+        let tagged = match dir {
+            Direction::Outgoing => &edge.outgoing_sources,
+            _ => &edge.incoming_sources,
+        }
+        .iter()
+        .all(|source| source.table().is_some());
         let mut where_parts: Vec<Expr> = Vec::new();
-        for (_, filter) in &center_filters {
+        for (_, filter) in center_filters.iter().filter(|_| tagged) {
             let Some(property) = filter.property else {
                 continue;
             };

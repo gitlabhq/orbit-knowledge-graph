@@ -12,12 +12,17 @@ pub enum EdgeSource {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FkEdges {
     pub holder_table: String,
-    pub holder_is_source: bool,
+    pub holder_has_traversal_path: bool,
+    pub keys: Vec<FkKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FkKey {
     pub fk_column: String,
+    pub holder_is_source: bool,
     pub relationship: String,
     pub source_kind: String,
     pub target_kind: String,
-    pub holder_has_traversal_path: bool,
     pub discriminator: Option<(String, Vec<String>)>,
 }
 
@@ -54,7 +59,8 @@ impl std::fmt::Display for EdgeSource {
 
 impl std::fmt::Display for FkEdges {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}", self.holder_table, self.fk_column)
+        let columns: Vec<&str> = self.keys.iter().map(|key| key.fk_column.as_str()).collect();
+        write!(f, "{}.{}", self.holder_table, columns.join("|"))
     }
 }
 
@@ -74,7 +80,18 @@ pub fn edge_sources(
         .collect();
     sources.sort();
     sources.dedup();
-    sources
+    let mut grouped: Vec<EdgeSource> = Vec::new();
+    for source in sources {
+        match (grouped.last_mut(), source) {
+            (Some(EdgeSource::Fk(holder)), EdgeSource::Fk(next))
+                if holder.holder_table == next.holder_table =>
+            {
+                holder.keys.extend(next.keys);
+            }
+            (_, source) => grouped.push(source),
+        }
+    }
+    grouped
 }
 
 pub fn variant_between(
@@ -121,12 +138,14 @@ fn fk_edges(
     };
     Some(FkEdges {
         holder_table: model.entity_table(&holder.name)?.to_string(),
-        holder_is_source,
-        fk_column: model.property_column(foreign_key.property)?.to_string(),
-        relationship: graph.relationship(variant.relationship).name.clone(),
-        source_kind: graph.entity(variant.source).name.clone(),
-        target_kind: graph.entity(variant.target).name.clone(),
         holder_has_traversal_path: model.entity_has_traversal_path(&holder.name),
-        discriminator,
+        keys: vec![FkKey {
+            fk_column: model.property_column(foreign_key.property)?.to_string(),
+            holder_is_source,
+            relationship: graph.relationship(variant.relationship).name.clone(),
+            source_kind: graph.entity(variant.source).name.clone(),
+            target_kind: graph.entity(variant.target).name.clone(),
+            discriminator,
+        }],
     })
 }
