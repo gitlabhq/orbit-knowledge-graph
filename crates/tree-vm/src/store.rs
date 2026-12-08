@@ -26,7 +26,7 @@ pub struct Adjacency {
 pub struct File {
     pub tree: Tree,
     pub version: u64,
-    pub edges: Vec<Vec<Adjacency>>,
+    pub edges: std::collections::BTreeMap<(u16, usize), Adjacency>,
     pub set: u32,
     pub scope: u32,
 }
@@ -59,8 +59,6 @@ pub struct Row {
 #[derive(Clone, Default)]
 pub struct Store {
     pub files: Vec<File>,
-    pub kinds: usize,
-    pub attrs: usize,
     pub derived: FxHashMap<Key, u32>,
     pub rows: Vec<Option<Box<Row>>>,
     pub epoch: u64,
@@ -76,7 +74,7 @@ impl Store {
         self.files.push(File {
             tree,
             version: 0,
-            edges: vec![vec![Adjacency::default(); 1 + self.attrs]; self.kinds],
+            edges: Default::default(),
             set,
             scope,
         });
@@ -92,7 +90,9 @@ impl Store {
     pub fn version(&self, b: Block) -> u64 {
         match b {
             Block::Tree(f) => self.files[f as usize].version,
-            Block::Edge(f, k, d) => self.files[f as usize].edges[k as usize][d].version,
+            Block::Edge(f, k, d) => {
+                (self.files[f as usize].edges.get(&(k, d))).map_or(0, |a| a.version)
+            }
             Block::Set(s) => self.sets.get(&s).copied().unwrap_or(0),
         }
     }
@@ -159,7 +159,8 @@ impl Store {
                 .filter_map(|(i, v)| Some((v.loc()?, i + 1))),
         );
         for (l, slot) in at {
-            let a = &mut self.files[l.tree as usize].edges[kind as usize][slot];
+            let edges = &mut self.files[l.tree as usize].edges;
+            let a = edges.entry((kind, slot)).or_default();
             let list = a.out.entry(l.node).or_default();
             match (add, if slot == 0 { !add } else { list.contains(&e) }) {
                 (true, false) => list.push(e.clone()),
@@ -171,7 +172,8 @@ impl Store {
         }
     }
     pub fn edges(&self, kind: u16, at: Loc, slot: usize) -> &[Edge] {
-        let a = &self.files[at.tree as usize].edges[kind as usize][slot];
-        a.out.get(&at.node).map_or(&[], |v| v.as_slice())
+        let a = self.files[at.tree as usize].edges.get(&(kind, slot));
+        a.and_then(|a| a.out.get(&at.node))
+            .map_or(&[], Vec::as_slice)
     }
 }

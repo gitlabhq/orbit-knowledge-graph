@@ -220,20 +220,23 @@ impl Session {
     }
     pub fn links(&self) -> impl Iterator<Item = Link<'_>> {
         self.store.files.iter().enumerate().flat_map(move |(i, f)| {
-            f.edges.iter().enumerate().flat_map(move |(k, a)| {
-                let mut from: Vec<&u32> = a[0].out.keys().collect();
-                from.sort();
-                from.into_iter().flat_map(move |n| {
-                    a[0].out[n].iter().map(move |e| Link {
-                        kind: EdgeKind(k as u16),
-                        from: self.store.node(Loc {
-                            tree: i as u32,
-                            node: *n,
-                        }),
-                        to: self.store.node(e.other),
+            f.edges
+                .iter()
+                .filter(|e| e.0.1 == 0)
+                .flat_map(move |(&(k, _), a)| {
+                    let mut from: Vec<&u32> = a.out.keys().collect();
+                    from.sort();
+                    from.into_iter().flat_map(move |n| {
+                        a.out[n].iter().map(move |e| Link {
+                            kind: EdgeKind(k),
+                            from: self.store.node(Loc {
+                                tree: i as u32,
+                                node: *n,
+                            }),
+                            to: self.store.node(e.other),
+                        })
                     })
                 })
-            })
         })
     }
     pub fn save(&self, path: &Path, _: &Engine) -> ::std::io::Result<()> {
@@ -309,11 +312,7 @@ impl Engine {
     ) -> Result<(Session, Report), Stop> {
         meter.spend()?;
         let started = Instant::now();
-        let mut store = Store {
-            kinds: self.plan.program.edges.len(),
-            attrs: self.plan.program.attrs.len(),
-            ..Store::default()
-        };
+        let mut store = Store::default();
         let mut failures = Vec::new();
         let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
         let (files, failed) = (set("per_input"), set("failures"));
