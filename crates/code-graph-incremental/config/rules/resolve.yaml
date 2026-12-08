@@ -112,7 +112,7 @@ phases:
     rules:
     - '(__callee $ROOT:(__member))': 'none'
       '(__member (__object $ROOT:(__member)))': 'none'
-      '(__member /./ $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))': 'edge(calls, $ROOT, $ROOT | reach(type_flow.site, 1) | producing | member(text($ROOT), site_role($ROOT)) | elsewhere(file($ROOT)), resolution: reference)'
+      '(__member /./ $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))': 'edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | producing | member(text($ROOT), site_role($ROOT)) | elsewhere(file($ROOT)), resolution: reference)'
   - name: imported_receiver
     rules:
     - '(__call (__callee (__member $O:(__object))))': 'if(receiver_imports($ROOT), edge(calls, reach($ROOT, scope, 1), receiver_imports($ROOT) | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT))'
