@@ -223,9 +223,12 @@ fn edge_sweep(edge_table: &str, checkpoint_table: &str) -> String {
     format!(
         r#"
         INSERT INTO {edge_table}
-            (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted)
+            (traversal_path, source_table, origin_id, origin_sub_id, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted)
         SELECT
             s.traversal_path,
+            s.source_table,
+            s.origin_id,
+            s.origin_sub_id,
             s.source_id,
             s.source_kind,
             s.relationship_kind,
