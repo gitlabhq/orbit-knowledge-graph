@@ -345,6 +345,22 @@ async fn reconcile_tombstones_old_path_rows_left_by_a_move() {
 }
 
 #[tokio::test]
+async fn reconcile_retires_the_old_path_edge_in_every_copy() {
+    let context = TestContext::new(&[*GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL]).await;
+    let ontology = ontology::Ontology::load_embedded().expect("ontology must load");
+
+    seed_moved_and_live_graph_rows(&context).await;
+    seed_current_routes(&context).await;
+
+    reconcile_root(&context, &ontology, ROOT_PATH).await;
+
+    for table in ["gl_edge", "gl_edge_by_source", "gl_edge_by_target"] {
+        assert_active_row_count(&context, &t(table), MOVED_OLD_PATH, 0).await;
+        assert_active_row_count(&context, &t(table), LIVE_CURRENT_PATH, 1).await;
+    }
+}
+
+#[tokio::test]
 async fn reconcile_is_a_noop_when_root_has_no_current_routes() {
     let context = TestContext::new(&[*GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL]).await;
     let ontology = ontology::Ontology::load_embedded().expect("ontology must load");

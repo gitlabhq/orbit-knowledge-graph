@@ -1,3 +1,4 @@
+use ontology::constants::RELATIONSHIP_KIND_COLUMN;
 use ontology::{DELETED_COLUMN, TRAVERSAL_PATH_COLUMN, VERSION_COLUMN};
 
 use orbit_migrations::version::{SCHEMA_VERSION, prefixed_table_name};
@@ -67,11 +68,10 @@ fn build_statements(
             .edge_table_config(edge_table)
             .expect("edge_tables() only returns keys present in edge_table_configs");
         let prefixed = prefixed_table_name(edge_table, *SCHEMA_VERSION);
-        statements.push(build_deletion_insert(
+        statements.push(build_edge_deletion_insert(
             edge_table,
             &prefixed,
             &config.sort_key,
-            &[],
             extra_predicate,
         ));
     }
@@ -102,6 +102,32 @@ fn build_deletion_insert(
          FROM {prefixed_table} FINAL \
          WHERE (startsWith({TRAVERSAL_PATH_COLUMN}, {{{TRAVERSAL_PATH_COLUMN}:String}}) \
          AND ({DELETED_COLUMN} = false){extra})"
+    );
+    DeletionStatement {
+        table: unprefixed_table.to_string(),
+        sql,
+    }
+}
+
+fn build_edge_deletion_insert(
+    unprefixed_table: &str,
+    prefixed_table: &str,
+    sort_key: &[String],
+    extra_predicate: Option<&str>,
+) -> DeletionStatement {
+    let mut row_key: Vec<&str> = sort_key.iter().map(String::as_str).collect();
+    if !row_key.contains(&RELATIONSHIP_KIND_COLUMN) {
+        row_key.push(RELATIONSHIP_KIND_COLUMN);
+    }
+    let row_key = row_key.join(", ");
+    let extra = extra_predicate.map(|p| format!(" {p}")).unwrap_or_default();
+    let sql = format!(
+        "INSERT INTO {prefixed_table} \
+         SELECT * REPLACE (now64(6) AS {VERSION_COLUMN}, true AS {DELETED_COLUMN}) \
+         FROM (SELECT * FROM (SELECT * FROM {prefixed_table} \
+           WHERE startsWith({TRAVERSAL_PATH_COLUMN}, {{{TRAVERSAL_PATH_COLUMN}:String}}){extra} \
+           ORDER BY {row_key}, {VERSION_COLUMN} DESC LIMIT 1 BY {row_key}) \
+         WHERE {DELETED_COLUMN} = false)"
     );
     DeletionStatement {
         table: unprefixed_table.to_string(),
@@ -188,6 +214,7 @@ mod tests {
     fn every_statement_has_required_sql_structure() {
         let ontology = load_ontology();
         let statements = build_deletion_statements(&ontology);
+        let edge_tables = ontology.edge_tables();
 
         for statement in &statements {
             let sql = &statement.sql;
@@ -195,25 +222,28 @@ mod tests {
 
             let prefixed = prefixed_table_name(table, *SCHEMA_VERSION);
             assert!(
-                sql.starts_with(&format!("INSERT INTO {prefixed} (")),
+                sql.starts_with(&format!("INSERT INTO {prefixed} ")),
                 "{table}: should start with INSERT INTO prefixed table: {sql}"
-            );
-            assert!(
-                sql.contains(&format!("FROM {prefixed} FINAL ")),
-                "{table}: should read the latest rows of the same prefixed table: {sql}"
-            );
-            assert!(
-                sql.contains(", true, now64(6)"),
-                "{table}: should select true (deleted) and now64(6) (version): {sql}"
             );
             assert!(
                 sql.contains("startsWith(traversal_path, {traversal_path:String})"),
                 "{table}: should filter by traversal_path: {sql}"
             );
-            assert!(
-                sql.contains("(_deleted = false)"),
-                "{table}: should only delete non-deleted rows: {sql}"
-            );
+            if edge_tables.contains(&table.as_str()) {
+                assert!(
+                    sql.contains("SELECT * REPLACE (now64(6) AS _version, true AS _deleted)")
+                        && sql.contains("_version DESC LIMIT 1 BY")
+                        && sql.ends_with("WHERE _deleted = false)"),
+                    "{table}: should retire the latest live rows with every column: {sql}"
+                );
+            } else {
+                assert!(
+                    sql.contains(&format!("FROM {prefixed} FINAL "))
+                        && sql.contains(", true, now64(6)")
+                        && sql.contains("(_deleted = false)"),
+                    "{table}: should tombstone the latest live keys: {sql}"
+                );
+            }
         }
     }
 
