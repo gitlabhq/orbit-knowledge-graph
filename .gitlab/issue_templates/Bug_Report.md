@@ -89,6 +89,17 @@ Common errors and fixes: https://docs.gitlab.com/orbit/troubleshooting/
 <!-- Hypotheses, related changes, or links that might help triage. Keep this
 to a few lines. Full analysis goes in the Agent context block below. -->
 
+### Acceptance criteria
+
+<!--
+List the checkable outcomes that confirm the bug is fixed (for example, the
+reproduction steps pass and regression tests cover the failure). For Software
+Factory issues, finish these before sending the issue with Send to Software
+Factory; editing the description after planning invalidates the plan check.
+-->
+
+- [ ]
+
 ### Checklist
 
 - [ ] Reproduced on the latest available version.

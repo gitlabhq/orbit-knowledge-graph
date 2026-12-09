@@ -35,6 +35,16 @@ best solution. Sketch, diagram, or 3-5 bullets is ideal. Exhaustive
 alternatives and full design exploration go in the Agent context block.
 -->
 
+### Acceptance Criteria
+
+<!--
+List 2-5 checkable outcomes that define done. For Software Factory issues,
+finish these before sending the issue with Send to Software Factory; editing
+the description after planning invalidates the plan check.
+-->
+
+- [ ]
+
 <details>
 <summary><b>Agent context</b>: extended analysis, alternatives considered, related-code dumps</summary>
 
