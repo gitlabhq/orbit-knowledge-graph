@@ -15,7 +15,7 @@
 /config/default.yaml
 /.gitlab/CODEOWNERS
 
-# Risk tiers for agent-authored changes: see "Risk tiers" in AGENTS.md.
+# Risk tiers for agent-authored changes: see docs/pages/engineering/development/agent-risk-tiers.md.
 # Sections add up: a file matching multiple sections requires approvals from each.
 
 [Agent control plane] @gitlab-org/orbit/team
@@ -37,8 +37,14 @@
 /scripts/ci/
 /scripts/release/
 /scripts/checks/
+/scripts/hooks/
 /scripts/linting/
-!/scripts/linting/comments/
+!/scripts/linting/comments/ledger/
+/sgconfig.yml
+/crates/indexer/clippy.toml
+/crates/indexing-engine-next/clippy.toml
+/.config/nextest.toml
+/rust-toolchain.toml
 /mise.toml
 /lefthook.yml
 /.lefthook/
@@ -67,6 +73,7 @@
 /crates/orbit-server/src/active_schema.rs
 
 [High risk: authorization and customer data][2] @gitlab-org/orbit/team
+/crates/gitlab-client/src/client.rs
 /crates/orbit-server/src/redaction/
 /crates/orbit-server/src/tls.rs
 /crates/orbit-server/src/fips.rs

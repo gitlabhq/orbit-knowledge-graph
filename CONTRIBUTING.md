@@ -64,7 +64,7 @@ For test layers and CI jobs, see [Testing](docs/pages/engineering/testing/README
 - Rewrite or remove stale text. Do not keep history.
 - Keep `README.md` a front page. Put each list only in the page that owns it,
   and link to that page with a relative path.
-- When you add, move, or remove an owning guide, update `AGENTS.md`.
+- When you add, move, or remove an owning guide, update `AGENTS.md` (agents propose the `AGENTS.md` update on the issue instead of editing it directly).
 - Do not add a `CLAUDE.md` or `CLAUDE.local.md`. Either one stops Claude Code
   from reading `AGENTS.md`.
 - Use the terms in [CONTEXT.md](CONTEXT.md). Add a term only when a new concept
