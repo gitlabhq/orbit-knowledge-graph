@@ -476,7 +476,7 @@ mv "$jar.tmp" "$jar"
 
 [tasks."spec:engine:compile"]
 description = "Compile the Quint spec of the indexing engine to TLA+, with the root modules that TLC runs"
-tools = { java = "temurin-21.0.13+9.0.LTS", bun = "1.4.4", node = "24.22.2" }
+tools = { java = "temurin-21.0.13+9.0.LTS", bun = "1.4.4", node = "24.24.0" }
 depends = ["spec:engine:tools"]
 shell = "bash -c"
 run = '''
@@ -607,7 +607,7 @@ done
 
 [tasks."spec:engine:trace"]
 description = "Check with Quint that every step of the simulated runner is a step of the spec"
-tools = { bun = "1.4.4", node = "24.22.2" }
+tools = { bun = "1.4.4", node = "24.24.0" }
 shell = "bash -c"
 run = """
 set -euo pipefail
