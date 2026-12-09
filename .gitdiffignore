@@ -1,2 +1,13 @@
 :(exclude)Cargo.lock
 :(exclude)bun.lock
+:(exclude)CHANGELOG.md
+:(exclude)docs-locale/**
+:(exclude)clients/gkgpb/*.pb.go
+:(exclude)clients/orbitpb/*.pb.go
+:(exclude)config/graph*.sql
+:(exclude)crates/gitaly-protos/src/proto/*.rs
+:(exclude)crates/orbit-cli/graphql/schema/gitlab.graphql
+:(exclude)crates/orbit-observability/orbit-dashboards/gkg-metrics.json
+:(exclude)crates/orbit-server-config/src/proto/orbit.config.v1.rs
+:(exclude)crates/orbit-server/src/proto/orbit.v1.rs
+:(exclude)dashboards/**/*.dashboard.json

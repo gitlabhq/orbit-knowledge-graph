@@ -1,3 +1,11 @@
 crates/duckdb-client/third_party/duckdb-fts-sources.tar.gz binary
+CHANGELOG.md gitlab-generated
+clients/gkgpb/*.pb.go gitlab-generated
+clients/orbitpb/*.pb.go gitlab-generated
+config/graph*.sql gitlab-generated
+crates/gitaly-protos/src/proto/*.rs gitlab-generated
 crates/orbit-cli/graphql/schema/gitlab.graphql gitlab-generated
+crates/orbit-observability/orbit-dashboards/gkg-metrics.json gitlab-generated
 crates/orbit-server-config/src/proto/orbit.config.v1.rs gitlab-generated
+crates/orbit-server/src/proto/orbit.v1.rs gitlab-generated
+dashboards/**/*.dashboard.json gitlab-generated
