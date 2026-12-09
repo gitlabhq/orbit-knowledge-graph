@@ -6,12 +6,12 @@ pub mod traversal;
 
 use std::collections::BTreeSet;
 
+use ontology::constants::{SOURCE_ID_COLUMN, TARGET_ID_COLUMN};
 use query_data_model::OrbitQueryModel;
 
-use super::edges::{EdgeSource, edge_sources};
+use super::edges::{EdgeSource, edge_sources, select_edge_layouts};
 
 pub struct EdgeTableConfig {
-    pub sources: Vec<EdgeSource>,
     pub rel_type_filter: Option<Vec<String>>,
     pub source_kinds: Vec<String>,
     pub target_kinds: Vec<String>,
@@ -46,9 +46,17 @@ impl EdgeTableConfig {
             },
             source_kinds: source_kinds.into_iter().collect(),
             target_kinds: target_kinds.into_iter().collect(),
-            outgoing_sources: sources.clone(),
-            incoming_sources: sources.clone(),
-            sources,
+            outgoing_sources: endpoint_layouts(model, sources.clone(), SOURCE_ID_COLUMN),
+            incoming_sources: endpoint_layouts(model, sources, TARGET_ID_COLUMN),
         }
     }
+}
+
+pub fn endpoint_layouts(
+    model: &(impl OrbitQueryModel + ?Sized),
+    mut sources: Vec<EdgeSource>,
+    endpoint: &str,
+) -> Vec<EdgeSource> {
+    select_edge_layouts(model, &mut sources, &[endpoint]);
+    sources
 }

@@ -152,3 +152,32 @@ fn fk_edges(
         }],
     })
 }
+
+pub fn select_edge_layouts(
+    model: &(impl OrbitQueryModel + ?Sized),
+    sources: &mut [EdgeSource],
+    endpoints: &[&str],
+) {
+    for table in sources.iter_mut().filter_map(|source| match source {
+        EdgeSource::Table(table) => Some(table),
+        EdgeSource::Fk(_) => None,
+    }) {
+        let selected = std::iter::once(table.as_str())
+            .chain(model.equivalent_layouts(table))
+            .min_by_key(|layout| {
+                let key = model.table_sort_key(layout).unwrap_or_default();
+                let position = |column: &str| {
+                    key.iter()
+                        .position(|key| key == column)
+                        .unwrap_or(usize::MAX)
+                };
+                (
+                    endpoints.iter().map(|endpoint| position(endpoint)).min(),
+                    position(ontology::constants::RELATIONSHIP_KIND_COLUMN),
+                )
+            });
+        if let Some(selected) = selected {
+            *table = selected.to_string();
+        }
+    }
+}

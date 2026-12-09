@@ -137,10 +137,22 @@ impl RelationalMapping for ClickHouseBindings {
         self.variant_route(variant)
     }
     fn equivalent_layouts(&self, table: &str) -> Vec<&str> {
-        self.reordered_layouts
+        let Some(source) = self
+            .reordered_layouts
             .iter()
-            .filter(|copy| copy.source == table)
-            .map(|copy| copy.table.as_str())
+            .find(|copy| copy.table == table || copy.source == table)
+            .map(|copy| copy.source.as_str())
+        else {
+            return Vec::new();
+        };
+        std::iter::once(source)
+            .chain(
+                self.reordered_layouts
+                    .iter()
+                    .filter(|copy| copy.source == source)
+                    .map(|copy| copy.table.as_str()),
+            )
+            .filter(|layout| *layout != table)
             .collect()
     }
     fn materialized_joins(&self) -> &[MaterializedJoin] {

@@ -7,7 +7,7 @@ use super::{EdgeRelation, Fk, NodePlan};
 use crate::constants::{EDGE_PATH_NODES_SUFFIX, edge_column_prefix, edge_relation_alias};
 use crate::error::{QueryError, Result};
 use crate::input::*;
-use crate::passes::plan::edges::{EdgeSource, FkEdges, relationship_sources};
+use crate::passes::plan::edges::{EdgeSource, FkEdges, relationship_sources, select_edge_layouts};
 use crate::passes::plan::filters::{FilterOwner, ordered_filters};
 
 impl EdgeRelation {
@@ -144,35 +144,6 @@ where
             }
         })
         .collect()
-}
-
-pub(super) fn select_edge_layouts(
-    model: &(impl OrbitQueryModel + ?Sized),
-    sources: &mut [EdgeSource],
-    endpoints: &[&str],
-) {
-    if endpoints.is_empty() {
-        return;
-    }
-    for table in sources.iter_mut().filter_map(|source| match source {
-        EdgeSource::Table(table) => Some(table),
-        EdgeSource::Fk(_) => None,
-    }) {
-        let selected = std::iter::once(table.as_str())
-            .chain(model.equivalent_layouts(table))
-            .min_by_key(|layout| {
-                model.table_sort_key(layout).map_or(usize::MAX, |key| {
-                    endpoints
-                        .iter()
-                        .filter_map(|endpoint| key.iter().position(|column| column == endpoint))
-                        .min()
-                        .unwrap_or(usize::MAX)
-                })
-            });
-        if let Some(selected) = selected {
-            *table = selected.to_string();
-        }
-    }
 }
 
 pub(super) fn linearize_relations(

@@ -221,10 +221,10 @@ pub(crate) fn plan<M: OrbitQueryModel + ?Sized>(
     let outgoing = sources_for(true);
     let incoming = sources_for(false);
     if !outgoing.is_empty() {
-        edge.outgoing_sources = outgoing;
+        edge.outgoing_sources = super::endpoint_layouts(model, outgoing, SOURCE_ID_COLUMN);
     }
     if !incoming.is_empty() {
-        edge.incoming_sources = incoming;
+        edge.incoming_sources = super::endpoint_layouts(model, incoming, TARGET_ID_COLUMN);
     }
     let mut sources = edge.outgoing_sources.clone();
     sources.extend(edge.incoming_sources.iter().cloned());

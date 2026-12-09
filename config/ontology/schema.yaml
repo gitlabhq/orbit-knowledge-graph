@@ -15,10 +15,10 @@ settings:
   reordered_tables:
     - name: gl_edge_by_source
       source: gl_edge
-      sort_key: [traversal_path, relationship_kind, source_id, source_table, origin_id, origin_sub_id]
+      sort_key: [traversal_path, relationship_kind, source_id, target_id, source_kind, target_kind, source_table, origin_id, origin_sub_id]
     - name: gl_edge_by_target
       source: gl_edge
-      sort_key: [traversal_path, relationship_kind, target_id, source_table, origin_id, origin_sub_id]
+      sort_key: [traversal_path, relationship_kind, target_id, source_id, source_kind, target_kind, source_table, origin_id, origin_sub_id]
   default_entity_sort_key: [traversal_path, id]
   edge_tables:
     gl_edge:

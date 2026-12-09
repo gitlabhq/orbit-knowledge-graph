@@ -63,7 +63,8 @@ fn emit_pathfinding(plan: &Plan<PathFinding>, input: &Input) -> Result<Node> {
     let frontier_opts = FrontierOpts {
         rel_type_filter: &pf.edge.rel_type_filter,
         anchor_entity: Some(start_entity),
-        edge_sources: &pf.edge.sources,
+        forward_sources: &pf.edge.outgoing_sources,
+        backward_sources: &pf.edge.incoming_sources,
         scope_cte: path_scope.as_ref().map(|c| c.name.as_str()),
         include_tp: pf.scoped_by_tp,
         anchor_denorm_tags: start_denorm,
@@ -424,7 +425,8 @@ enum FDir {
 struct FrontierOpts<'a> {
     rel_type_filter: &'a Option<Vec<String>>,
     anchor_entity: Option<&'a str>,
-    edge_sources: &'a [EdgeSource],
+    forward_sources: &'a [EdgeSource],
+    backward_sources: &'a [EdgeSource],
     scope_cte: Option<&'a str>,
     include_tp: bool,
     anchor_denorm_tags: Vec<Expr>,
@@ -462,15 +464,19 @@ fn build_frontier_arm(
         FDir::Backward => (TARGET_ID_COLUMN, SOURCE_ID_COLUMN, SOURCE_KIND_COLUMN),
     };
 
+    let edge_sources = match direction {
+        FDir::Forward => opts.forward_sources,
+        FDir::Backward => opts.backward_sources,
+    };
     let first = hop_alias(1);
     let last = hop_alias(depth);
 
-    let mut from = final_edge_table_scan(opts.edge_sources, &first);
+    let mut from = final_edge_table_scan(edge_sources, &first);
     let mut first_type_cond = type_cond_for(&first, opts.rel_type_filter);
     for i in 2..=depth {
         let prev = hop_alias(i - 1);
         let curr = hop_alias(i);
-        let edge_tbl = final_edge_table_scan(opts.edge_sources, &curr);
+        let edge_tbl = final_edge_table_scan(edge_sources, &curr);
         let mut join_cond = Expr::eq(Expr::col(&prev, next_col), Expr::col(&curr, anchor_col));
         join_cond = Expr::and(
             join_cond,

@@ -3,8 +3,8 @@ migrations:
 - version: 139
   scope: "*"
   note: >-
-    gl_edge reordered copies by source and target replace the
-    p_by_source/p_by_target projections
+    gl_edge copies by source and by target replace the p_by_source/p_by_target
+    projections
 - version: 138
   scope: sdlc
   entities:

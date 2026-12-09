@@ -1,12 +1,12 @@
 use ontology::constants::*;
 use query_data_model::OrbitQueryModel;
 
-use super::super::relations::select_edge_layouts;
 use super::super::{EdgeRelation, Pattern};
 use super::{IdSet, RelationBuilder};
 use crate::constants::*;
 use crate::error::{QueryError, Result};
 use crate::passes::plan::EdgeSource;
+use crate::passes::plan::edges::select_edge_layouts;
 use crate::passes::plan::graph::{ReadOwner, ReadScope, RelationGraph, RelationId};
 use crate::passes::plan::predicates::*;
 use crate::passes::plan::sort_key;

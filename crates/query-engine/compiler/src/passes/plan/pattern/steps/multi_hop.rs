@@ -1,13 +1,13 @@
 use ontology::constants::*;
 use query_data_model::OrbitQueryModel;
 
-use super::super::relations::select_edge_layouts;
 use super::super::{EdgeRelation, Pattern};
 use super::edge::current_edge_rows;
 use super::{IdSet, RelationBuilder};
 use crate::constants::*;
 use crate::error::Result;
 use crate::input::Direction;
+use crate::passes::plan::edges::select_edge_layouts;
 use crate::passes::plan::graph::{RelationGraph, RelationId};
 use crate::passes::plan::predicates::*;
 

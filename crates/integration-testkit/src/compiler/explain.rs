@@ -353,9 +353,12 @@ pub fn planned(plan: &QueryPlan) -> Tree {
                     operation.scoped_by_tp,
                     operation
                         .edge
-                        .sources
+                        .outgoing_sources
                         .iter()
+                        .chain(&operation.edge.incoming_sources)
                         .map(ToString::to_string)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
                         .collect::<Vec<_>>()
                         .join(", "),
                     operation
