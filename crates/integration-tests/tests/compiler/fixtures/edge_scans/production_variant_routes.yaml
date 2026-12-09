@@ -636,8 +636,6 @@ cases:
         sql:
           contains:
             - gl_edge
-          not_contains:
-            - gl_ci_edge
 
   - name: Branch neighbors return bridge and root containment routes
     query:

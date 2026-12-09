@@ -968,7 +968,7 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
         }
         let types: Vec<_> = sources
             .iter()
-            .map(|source| source.column_type(model, prop))
+            .map(|source| model.table_column_type(source.schema_table(model), prop))
             .collect();
         let kinds = relationship.types.join("|");
         let Some(data_type) = types.iter().find_map(|data_type| *data_type) else {

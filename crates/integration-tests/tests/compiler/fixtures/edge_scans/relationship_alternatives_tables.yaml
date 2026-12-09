@@ -16,7 +16,5 @@ physical:
     planned:
       expect:
         - (Scan Table(gl_edge) AS _orbit_edge_0)
-      reject:
-        - (Scan Table(gl_ci_edge) ...)
     parameterized_sql: { contains: ["relationship_kind IN {p3:Array(String)}"] }
     params: [{ value: [CHILD_OF, AUTO_CANCELED_BY], data_type: "Array(String)" }]

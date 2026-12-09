@@ -94,6 +94,24 @@ where
                         || relationship.direction == Direction::Both && backward(variant)
                 })
             };
+            let fk = match sources.as_slice() {
+                [EdgeSource::Fk(fk)]
+                    if relationship.hops.max == 1
+                        && !crate::passes::normalize::is_wildcard(&relationship.types)
+                        && relationship.filters.is_empty()
+                        && !input.references(&PredicateTarget::Relationship(input_index))
+                        && relationship.direction != Direction::Both =>
+                {
+                    fk.shared_key().map(|key| Fk {
+                        node: match key.holder_is_source {
+                            true => source_node.clone(),
+                            false => target_node.clone(),
+                        },
+                        column: key.fk_column.clone(),
+                    })
+                }
+                _ => None,
+            };
             if sources.is_empty() {
                 sources = edge_sources(model, &relationship.types, |_| true);
             }
@@ -110,24 +128,6 @@ where
                 .map(|(_, column)| column)
                 .collect();
             select_edge_layouts(model, &mut sources, &pinned);
-            let fk = (relationship.hops.max == 1
-                && relationship.filters.is_empty()
-                && !input.references(&PredicateTarget::Relationship(input_index))
-                && relationship.direction != Direction::Both)
-                .then(|| {
-                    let foreign_key = model
-                        .foreign_key(&relationship.types, source, target)
-                        .filter(|foreign_key| foreign_key.type_discriminator.is_none())?;
-                    let column = model.property_column(foreign_key.property)?.to_string();
-                    model.property_column(foreign_key.referenced_key)?;
-                    let node = match foreign_key.holder {
-                        query_data_model::Endpoint::Source => source_node.clone(),
-                        query_data_model::Endpoint::Target => target_node.clone(),
-                    };
-                    model.entity_table(input.entity_of(&node)?)?;
-                    Some(Fk { node, column })
-                })
-                .flatten();
             let filters =
                 ordered_filters(&relationship.filters, FilterOwner::Tables(&sources), model);
             EdgeRelation {

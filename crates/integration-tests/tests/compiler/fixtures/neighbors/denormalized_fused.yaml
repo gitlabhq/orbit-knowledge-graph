@@ -19,5 +19,4 @@ physical:
       reject: ["(Bind _orbit_fused (_))"]
     sql:
       not_contains:
-        - source_tags
-        - target_tags
+        - "'state:"

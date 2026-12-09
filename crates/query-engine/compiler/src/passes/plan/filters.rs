@@ -147,7 +147,9 @@ pub fn bind_filter(
             )
         }
         FilterOwner::Tables(sources) => {
-            let column_type = |source: &super::EdgeSource| source.column_type(model, property);
+            let column_type = |source: &super::EdgeSource| {
+                model.table_column_type(source.schema_table(model), property)
+            };
             let data_type = sources.first().and_then(column_type).filter(|data_type| {
                 sources
                     .iter()

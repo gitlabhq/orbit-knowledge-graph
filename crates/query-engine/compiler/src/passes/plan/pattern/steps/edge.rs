@@ -267,17 +267,12 @@ fn edge_union(
     route_alias: &str,
     mut route: impl FnMut(&mut RelationGraph, &EdgeSource) -> Result<RelationId>,
 ) -> Result<RelationId> {
-    let tags: &[&str] = match sources.iter().all(|source| source.table().is_some()) {
-        true => &[SOURCE_TAGS_COLUMN, TARGET_TAGS_COLUMN],
-        false => &[],
-    };
     let mut routes = Vec::new();
     for source in sources {
         let rows = route(graph, source)?;
         let outputs = EDGE_RESERVED_COLUMNS
             .iter()
-            .chain(tags)
-            .chain([&DELETED_COLUMN])
+            .chain([&SOURCE_TAGS_COLUMN, &TARGET_TAGS_COLUMN, &DELETED_COLUMN])
             .map(|column| Projection::col(route_alias, column))
             .collect();
         routes.push(graph.project(rows, outputs).into());

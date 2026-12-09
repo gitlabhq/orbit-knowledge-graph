@@ -1,4 +1,3 @@
-use ontology::constants::EDGE_RESERVED_COLUMNS;
 use query_data_model::{
     Endpoint, EntityId, ForeignKey, OrbitQueryModel, RelationshipVariant, RelationshipVariantId,
 };
@@ -34,17 +33,25 @@ impl EdgeSource {
         }
     }
 
-    pub fn column_type(
-        &self,
-        model: &(impl OrbitQueryModel + ?Sized),
-        column: &str,
-    ) -> Option<ontology::DataType> {
-        let table = match self {
+    pub fn schema_table<'a>(&'a self, model: &'a (impl OrbitQueryModel + ?Sized)) -> &'a str {
+        match self {
             Self::Table(table) => table,
-            Self::Fk(_) if EDGE_RESERVED_COLUMNS.contains(&column) => model.default_edge_table(),
-            Self::Fk(_) => return None,
-        };
-        model.table_column_type(table, column)
+            Self::Fk(_) => model.default_edge_table(),
+        }
+    }
+}
+
+impl FkEdges {
+    pub fn shared_key(&self) -> Option<&FkKey> {
+        let (first, _) = self.keys.split_first()?;
+        self.keys
+            .iter()
+            .all(|key| {
+                key.discriminator.is_none()
+                    && key.fk_column == first.fk_column
+                    && key.holder_is_source == first.holder_is_source
+            })
+            .then_some(first)
     }
 }
 

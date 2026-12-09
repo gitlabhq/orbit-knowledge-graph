@@ -381,6 +381,9 @@ pub fn fk_edge_rows(source: &FkEdges, alias: &str) -> TableRef {
             }));
         }
     }
+    for tags in [SOURCE_TAGS_COLUMN, TARGET_TAGS_COLUMN] {
+        select.push(SelectExpr::new(Expr::func(Function::Array, vec![]), tags));
+    }
     select.push(SelectExpr::col(&holder, DELETED_COLUMN));
     let query = Query {
         select,

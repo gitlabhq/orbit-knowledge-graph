@@ -1,5 +1,6 @@
 use crate::error::{QueryError, Result};
 use crate::input::{ColumnSelection, Direction, Input, InputFilter, PredicateTarget, QueryType};
+use crate::passes::plan::edges::{EdgeSource, edge_sources, variant_between};
 use ontology::EnumType;
 use query_data_model::ClickHouseDataModel;
 use query_data_model::EntityAuthConfig;
@@ -118,7 +119,14 @@ fn check_shared_foreign_keys(
         if rel.types.len() > 1
             && input.relationship_return.uses(index)
             && let (Some(from), Some(to)) = (input.entity_of(&rel.from), input.entity_of(&rel.to))
-            && model.foreign_key(&rel.types, from, to).is_some()
+            && let [EdgeSource::Fk(fk)] = edge_sources(
+                model,
+                &rel.types,
+                variant_between(model.graph().entity_id(from), model.graph().entity_id(to)),
+            )
+            .as_slice()
+            && fk.keys.len() > 1
+            && fk.shared_key().is_some()
         {
             return Err(QueryError::Validation(format!(
                 "{} share one foreign key between {from} and {to}, so type() and a returned relationship cannot tell them apart; match one relationship type, such as -[r:{}]->",
