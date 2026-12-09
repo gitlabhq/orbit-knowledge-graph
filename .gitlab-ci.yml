@@ -1262,6 +1262,7 @@ container_scanning:
       optional: true
   variables:
     CS_DEFAULT_BRANCH_IMAGE: ${CI_REGISTRY_IMAGE}/gkg:latest
+    CS_DISABLE_LANGUAGE_VULNERABILITY_SCAN: "false"
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "container_scanning"
       variables:
