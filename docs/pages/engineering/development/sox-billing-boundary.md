@@ -107,10 +107,10 @@ silently break it. Stop and surface the conflict to the human owner of
 the task. The right answer is almost always one of:
 
 - Move the change into `billing_adapter.rs`.
-- A new file may touch billing and be unable to live in
-  `billing_adapter.rs`. In that case, add the new path to the
-  `[SOX Billing]` section in `.gitlab/CODEOWNERS` in the same MR. It then
-  falls under the existing hard gate from the start.
+- A new or moved file may touch billing and be unable to live in
+  `billing_adapter.rs`. Do not edit `.gitlab/CODEOWNERS`. Stop and name
+  the path on the issue so a person updates `[SOX Billing]` in
+  `.gitlab/CODEOWNERS`.
 - Surface the concern and ask for explicit approval from someone on the
   SOX-billing CODEOWNERS group.
 

@@ -20,10 +20,10 @@ requires approvals from each matching section.
 
 | Tier | Scope | Agent MRs | Required review |
 | --- | --- | --- | --- |
-| Excluded | Billing and auth paths in `[SOX Billing]`, all `[Agent control plane]` paths, `.gitlab/CODEOWNERS`, `docs/pages/engineering/adr/`, `docs/pages/engineering/development/sox-billing-boundary.md`, and `docs-locale/`. | Do not edit. Stop, comment on the issue with the paths and why, and leave the edit to a human. | A human writes the change. SOX approvers approve SOX paths. |
+| Excluded | Billing and auth paths in `[SOX Billing]`, all `[Agent control plane]` paths, `.gitlab/CODEOWNERS`, `docs/pages/engineering/adr/`, `docs/pages/engineering/development/sox-billing-boundary.md`, and `docs-locale/`. | Do not edit. Stop, comment on the issue with the paths and why, and leave the edit to a human. | A human writes the change. Requires independent human review (same independence rule as High): currently 1 CODEOWNERS approval under `[SOX Billing]` or `[Agent control plane]` (`[2]` gate under Compliance review on !3730); SOX approvers approve SOX paths. |
 | High | Remaining `[SOX Billing]` runtime and config paths and every `[High risk: ...]` section in `.gitlab/CODEOWNERS`. | Only when a named human explicitly assigns the task (never in pilot or autonomous runs). Otherwise open no MR and comment on the issue with the paths and why. | Two approvals from independent humans who neither wrote the change nor directed the agent that did. |
 | Medium | Any other path. | Allowed. | One approval from an independent human who neither wrote the change nor directed the agent that did. |
-| Low | `docs/` (excluding `docs/AGENTS.md`, `docs/pages/engineering/development/agent-risk-tiers.md`, `docs/pages/engineering/adr/`, and `docs/pages/engineering/development/sox-billing-boundary.md`), `fixtures/`, `bench/`, and test-only MRs outside Excluded and High paths. | Allowed. | Same as Medium while a human merges every MR. |
+| Low | `docs/` (excluding any `AGENTS.md`, `docs/pages/engineering/development/agent-risk-tiers.md`, `docs/pages/engineering/adr/`, and `docs/pages/engineering/development/sox-billing-boundary.md`), `fixtures/`, `bench/`, and test-only MRs outside Excluded and High paths. | Allowed. | Same as Medium while a human merges every MR. |
 
 ## Excluded paths
 
@@ -38,13 +38,14 @@ Comment on the issue with the paths and why, and leave the edit to a human.
   See [SOX billing boundary](sox-billing-boundary.md) and
   [ADR 020](../adr/020_billing_sox_scope.md).
 - **Agent control plane (`[Agent control plane]`):**
-  - Agent instructions and tool configs: `AGENTS.md`, `docs/AGENTS.md`,
+  - Agent instructions and tool configs: `AGENTS.md` (at any depth),
     `docs/pages/engineering/development/agent-risk-tiers.md`,
-    `crates/*/AGENTS.md`, `.agents/`, `.ai/`, `.claude/`, `.opencode/`,
-    `.gitlab/duo/`, `.gitlab/merge_request_templates/`, `.gitlab-dap-factory.yml`.
+    `.agents/`, `.ai/`, `.claude/`, `.opencode/`,
+    `.gitlab/duo/`, `.gitlab/issue_templates/`,
+    `.gitlab/merge_request_templates/`, `.gitlab-dap-factory.yml`.
   - CI, release, and security rulesets: `.gitlab/ci/`, `.gitlab-ci.yml`,
     `.gitlab/sast-ruleset.toml`, `.gitlab/secret-detection-ruleset.toml`,
-    `.gitlab/gitleaks-rules.toml`, `.releaserc.json`.
+    `.gitlab/gitleaks-rules.toml`, `.cargo/audit.toml`, `.releaserc.json`.
   - Scripts, linters, and toolchain: `scripts/ci/`, `scripts/release/`,
     `scripts/checks/`, `scripts/hooks/`, `scripts/linting/` (except
     `scripts/linting/comments/ledger/`), `sgconfig.yml`,
@@ -69,8 +70,8 @@ comment on the issue with the paths and why, and leave the decision to a human.
     `config/schema-migrations.fingerprint.yaml`, `config/versions.yaml`,
     `crates/orbit-migrations/`, `crates/orbit-versions/`,
     `crates/ontology/src/migrations/`, `crates/ontology/src/archive.rs`.
-  - DDL and setup: `config/graph.sql`, `config/graph_local.sql`,
-    `config/graph_persistent.sql`, `config/clickhouse-setup.sql`, `config/setup/`.
+  - ClickHouse DDL: `config/graph.sql`, `config/graph_local.sql`,
+    `config/graph_persistent.sql`, `config/clickhouse-setup.sql`.
   - Storage and indexer writes: `crates/query-data-model/`,
     `crates/indexer/src/schema/`, `crates/indexer/src/clickhouse/`,
     `crates/indexer/src/orchestrator/scheduled/`,
@@ -89,9 +90,11 @@ comment on the issue with the paths and why, and leave the decision to a human.
   - Query compiler and output: `crates/query-engine/compiler/src/passes/frontend/`,
     `crates/query-engine/compiler/src/passes/codegen/`,
     `crates/query-engine/formatters/`, `crates/query-engine/types/`.
-  - Schemas, events, and skills: `config/schemas/graph_query.schema.json`,
+  - Schemas, events, setup assets, and skills:
+    `config/schemas/graph_query.schema.json`,
     `config/schemas/query_response.json`, `config/schemas/iglu/`,
-    `config/events/`, `skills/`, `crates/orbit-server/src/skills/`.
+    `config/events/`, `config/setup/`, `skills/`,
+    `crates/orbit-server/src/skills/`.
 - **Server runtime and configuration (`[High risk: server runtime and configuration]` and `[SOX Billing]`):**
   `crates/orbit-server-config/`, `crates/orbit-server/src/pipeline/`,
   `crates/orbit-server/src/grpc/`, `crates/orbit-server/src/main.rs`,
@@ -101,8 +104,9 @@ comment on the issue with the paths and why, and leave the decision to a human.
 
 - Agents never approve or merge MRs, and never edit approval rules or
   `.gitlab/CODEOWNERS`.
-- A GitLab Duo review or approval never replaces required human review. Resolve
-  every Duo thread before marking an MR ready for review.
+- A GitLab Duo review or approval never replaces required human review. Before
+  marking an MR ready for review, fix or reply to every Duo thread, and leave
+  resolving it to a human.
 - **Reviewer independence:** for service-account-authored MRs, the reviewer must
   still be an independent human who did not start or direct the run.
 - **Test-only MRs:** a test-only MR is Low tier only when every touched file is
