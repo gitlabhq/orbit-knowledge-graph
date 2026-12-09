@@ -61,7 +61,6 @@ AGENTS.md
 /config/graph_local.sql
 /config/graph_persistent.sql
 /config/clickhouse-setup.sql
-/config/setup/
 /crates/orbit-migrations/
 /crates/orbit-versions/
 /crates/ontology/src/migrations/
@@ -98,6 +97,7 @@ AGENTS.md
 /config/events/
 /skills/
 /crates/orbit-server/src/skills/
+/config/setup/
 
 [High risk: server runtime and configuration][2] @gitlab-org/orbit/team
 # Also covered by [SOX Billing] (1 approval); listed here for the 2-approval High-risk gate.
