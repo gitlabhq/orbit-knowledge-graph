@@ -26,7 +26,7 @@ resolve:
 display:
   - name: fqn
     rules:
-      - match: '$M:__source_file'
+      - match: '$M:(__source_file "/\.(md|markdown)$/")'
         tag:
           entity: File
           fqn: '@$M|stem|split_last("/")|replace("\", "\\")|replace("#", "\#")'
