@@ -1,5 +1,3 @@
-use orbit_log_fields::warn;
-
 use super::parse::{Action, RefKind, Reference};
 use super::resolve::ResolvedTarget;
 
@@ -14,7 +12,7 @@ impl NoteableKind {
     pub fn from_siphon(noteable_type: &str) -> Option<Self> {
         Some(match noteable_type {
             "MergeRequest" => Self::MergeRequest,
-            "Issue" | "WorkItem" | "Task" => Self::WorkItem,
+            "Issue" | "WorkItem" | "Epic" | "Task" => Self::WorkItem,
             "Commit" => Self::Commit,
             _ => return None,
         })
@@ -41,13 +39,12 @@ impl From<RefKind> for NoteableKind {
 
 pub mod edge_kinds {
     pub const MENTIONS: &str = "MENTIONS";
-    pub const CLOSED: &str = "CLOSED";
-    pub const MERGED: &str = "MERGED";
     pub const REQUESTED_CHANGES: &str = "REQUESTED_CHANGES";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmittedEdge<'a> {
+    pub note_id: i64,
     pub traversal_path: &'a str,
     pub relationship_kind: &'static str,
     pub source_id: i64,
@@ -58,6 +55,7 @@ pub struct EmittedEdge<'a> {
 
 #[derive(Debug, Clone)]
 pub struct NoteRow<'a, 'p> {
+    pub note_id: i64,
     pub traversal_path: &'a str,
     pub default_project: &'p str,
     pub author_id: Option<i64>,
@@ -67,14 +65,6 @@ pub struct NoteRow<'a, 'p> {
     pub references: Vec<Reference>,
 }
 
-fn lifecycle_edge_kind(action: Action) -> Option<&'static str> {
-    match action {
-        Action::Closed => Some(edge_kinds::CLOSED),
-        Action::Merged => Some(edge_kinds::MERGED),
-        _ => None,
-    }
-}
-
 pub fn build_edges<'a, R>(rows: &[NoteRow<'a, '_>], mut resolve: R) -> Vec<EmittedEdge<'a>>
 where
     R: FnMut(&Reference, &str) -> Option<ResolvedTarget>,
@@ -82,37 +72,7 @@ where
     let mut edges = Vec::new();
     for row in rows {
         match row.action {
-            Action::Closed | Action::Merged => {
-                let Some(author_id) = row.author_id else {
-                    continue;
-                };
-                let declared_target = match row.action {
-                    Action::Merged => row.noteable_kind == NoteableKind::MergeRequest,
-                    _ => matches!(
-                        row.noteable_kind,
-                        NoteableKind::MergeRequest | NoteableKind::WorkItem
-                    ),
-                };
-                if !declared_target {
-                    continue;
-                }
-                let Some(kind) = lifecycle_edge_kind(row.action) else {
-                    warn!(
-                        safe(KIND) = row.action.as_str(),
-                        safe(NOTEABLE_ID) = row.noteable_id,
-                        "system_notes: unexpected action in lifecycle arm, skipping row"
-                    );
-                    continue;
-                };
-                edges.push(EmittedEdge {
-                    traversal_path: row.traversal_path,
-                    relationship_kind: kind,
-                    source_id: author_id,
-                    source_kind: "User",
-                    target_id: row.noteable_id,
-                    target_kind: row.noteable_kind.as_str(),
-                });
-            }
+            Action::Closed | Action::Merged | Action::Opened => {}
 
             Action::RequestedChanges => {
                 let Some(author_id) = row.author_id else {
@@ -122,6 +82,7 @@ where
                     continue;
                 }
                 edges.push(EmittedEdge {
+                    note_id: row.note_id,
                     traversal_path: row.traversal_path,
                     relationship_kind: edge_kinds::REQUESTED_CHANGES,
                     source_id: author_id,
@@ -130,8 +91,6 @@ where
                     target_kind: row.noteable_kind.as_str(),
                 });
             }
-
-            Action::Opened => {}
 
             Action::CrossReference
             | Action::Relate
@@ -154,6 +113,7 @@ where
                         continue;
                     }
                     edges.push(EmittedEdge {
+                        note_id: row.note_id,
                         traversal_path: row.traversal_path,
                         relationship_kind: edge_kinds::MENTIONS,
                         source_id: resolved.id,
@@ -181,6 +141,7 @@ mod tests {
         noteable_id: i64,
     ) -> NoteRow<'static, 'static> {
         NoteRow {
+            note_id: 1,
             traversal_path: "1/2/",
             default_project: "src/proj",
             author_id: Some(7),
@@ -243,29 +204,18 @@ mod tests {
     }
 
     #[test]
-    fn closed_lifecycle_emits_user_to_noteable_edge() {
-        let row = row_for(Action::Closed, "closed", NoteableKind::WorkItem, 555);
-        let edges = build_edges(&[row], always_resolve(0, "1/2/"));
-        assert_eq!(edges.len(), 1);
-        let e = &edges[0];
-        assert_eq!(e.relationship_kind, "CLOSED");
-        assert_eq!(e.source_id, 7);
-        assert_eq!(e.source_kind, "User");
-        assert_eq!(e.target_id, 555);
-        assert_eq!(e.target_kind, "WorkItem");
-    }
-
-    #[test]
-    fn lifecycle_edge_kind_maps_actions_and_skips_non_lifecycle() {
-        assert_eq!(
-            lifecycle_edge_kind(Action::Closed),
-            Some(edge_kinds::CLOSED)
-        );
-        assert_eq!(
-            lifecycle_edge_kind(Action::Merged),
-            Some(edge_kinds::MERGED)
-        );
-        assert_eq!(lifecycle_edge_kind(Action::CrossReference), None);
+    fn closed_and_merged_lifecycle_actions_emit_nothing() {
+        for (action, body, kind) in [
+            (Action::Closed, "closed", NoteableKind::WorkItem),
+            (Action::Merged, "merged", NoteableKind::MergeRequest),
+        ] {
+            let row = row_for(action, body, kind, 555);
+            let edges = build_edges(&[row], always_resolve(0, "1/2/"));
+            assert!(
+                edges.is_empty(),
+                "{action:?} is FK-backed and must not emit edges"
+            );
+        }
     }
 
     #[test]

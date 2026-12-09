@@ -12,7 +12,7 @@ logical:
 physical:
   clickhouse:
     planned:
-      expect: ["(Scan Table(gl_edge) ...)"]
+      expect: ["(Scan Table(gl_edge_by_source) ...)"]
   duckdb:
     planned:
       expect: ["(Scan Table(gl_edge) ...)"]

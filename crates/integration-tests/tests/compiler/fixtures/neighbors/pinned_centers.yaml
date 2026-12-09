@@ -1,5 +1,5 @@
 cases:
-  - name: A multi-id center keeps one fused edge scan
+  - name: A multi-id center scans each source directionally
     query:
       json: |
         {"query_type":"neighbors","nodes":[{"id":"g","entity":"Group","node_ids":[1,2]}],"neighbors":{"direction":"both","rel_types":["MEMBER_OF","CONTAINS"]},"limit":30}
@@ -10,9 +10,12 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Neighbors center=g direction=both fused table=gl_edge ... (_))"]
+          expect: ["(Neighbors center=g direction=both directional outgoing=[gl_group.parent_id, gl_project.namespace_id] incoming=[gl_edge_by_target, gl_group.parent_id] ... (_))"]
         emitted:
-          expect: ["(Bind _orbit_fused (_))"]
+          expect:
+            - (Filter _orbit_neighbor_edge_arm.source_kind = 'Group', _orbit_neighbor_edge_arm.source_id IN [1, 2], ... (_))
+            - (Filter _orbit_neighbor_edge_arm.target_kind = 'Group', _orbit_neighbor_edge_arm.target_id IN [1, 2], ... (_))
+          reject: ["(Bind _orbit_fused (_))"]
 
   - name: A single-id center scans each arm by its own id
     query:
@@ -49,7 +52,7 @@ cases:
       clickhouse:
         planned:
           exact: |
-            (Neighbors center=w direction=both directional outgoing=[gl_edge] incoming=[gl_edge] center_filter=false relationships=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, HAS_LABEL, HAS_NOTE, IN_GROUP, IN_MILESTONE, IN_PROJECT, MENTIONS, RELATED_TO, REOPENED] incoming_scoped=[] incoming_cross_scope=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, MENTIONS, RELATED_TO, REOPENED]
+            (Neighbors center=w direction=both directional outgoing=[gl_edge_by_source, gl_note.noteable_id, gl_work_item.milestone_id|namespace_id|project_id] incoming=[gl_edge_by_target, gl_work_item.author_id|closed_by_id] center_filter=false relationships=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, HAS_LABEL, HAS_NOTE, IN_GROUP, IN_MILESTONE, IN_PROJECT, MENTIONS, RELATED_TO, REOPENED] incoming_scoped=[] incoming_cross_scope=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, MENTIONS, RELATED_TO, REOPENED]
               (Filter w.id = 7, w._deleted = false
                 (NodeScan WorkItem AS w)))
 

@@ -27,6 +27,18 @@ pub const SOURCE_TAGS_COLUMN: &str = "source_tags";
 
 pub const TARGET_TAGS_COLUMN: &str = "target_tags";
 
+pub const EDGE_SOURCE_TABLE_COLUMN: &str = "source_table";
+
+pub const EDGE_ORIGIN_ID_COLUMN: &str = "origin_id";
+
+pub const EDGE_ORIGIN_SUB_ID_COLUMN: &str = "origin_sub_id";
+
+pub const EDGE_ORIGIN_COLUMNS: &[&str] = &[
+    EDGE_SOURCE_TABLE_COLUMN,
+    EDGE_ORIGIN_ID_COLUMN,
+    EDGE_ORIGIN_SUB_ID_COLUMN,
+];
+
 pub const TEXT_INDEX_TYPE: &str = "text";
 
 pub const GL_TABLE_PREFIX: &str = "gl_";
@@ -71,22 +83,6 @@ pub fn validate_ontology_constants(ontology: &crate::Ontology) {
         "EDGE_TABLE const (\"{EDGE_TABLE}\") doesn't match \
          embedded ontology (\"{}\") — update the const in constants.rs",
         ontology.edge_table(),
-    );
-
-    for (i, col) in ontology.edge_columns().iter().enumerate() {
-        assert_eq!(
-            col.name, EDGE_RESERVED_COLUMNS[i],
-            "edge_columns[{i}].name in YAML (\"{}\") doesn't match \
-             EDGE_RESERVED_COLUMNS[{i}] (\"{}\") — update YAML or constants.rs",
-            col.name, EDGE_RESERVED_COLUMNS[i],
-        );
-    }
-    assert_eq!(
-        ontology.edge_columns().len(),
-        EDGE_RESERVED_COLUMNS.len(),
-        "edge_columns count {} doesn't match EDGE_RESERVED_COLUMNS length {}",
-        ontology.edge_columns().len(),
-        EDGE_RESERVED_COLUMNS.len(),
     );
 }
 

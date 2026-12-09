@@ -6,11 +6,18 @@ use orbit_arrow::{ArrowUtils, ColumnValue};
 use super::DispatchedMessage;
 use super::format::{DispatchExpect, EdgeExpect, Expect, Matcher, NodeExpect, RowMatcher};
 use super::seed::prefix_graph_table;
-use crate::assertions::{
-    assert_edge_tags_by_source, assert_edge_tags_by_target, edge_table, edge_tables,
+use ontology::constants::{
+    EDGE_ORIGIN_COLUMNS, RELATIONSHIP_KIND_COLUMN, SOURCE_ID_COLUMN, SOURCE_KIND_COLUMN,
+    TARGET_ID_COLUMN, TARGET_KIND_COLUMN, TRAVERSAL_PATH_COLUMN,
 };
+use query_data_model::OrbitQueryModel;
+use query_engine::compiler::passes::lower::edge_source_scan;
+use query_engine::compiler::passes::plan::edges::{EdgeSource, edge_sources};
+use query_engine::compiler::{Expr, Node, OrderExpr, Query, SelectExpr, emit_simple_query};
+
+use crate::assertions::{assert_edge_tags_by_source, assert_edge_tags_by_target};
 use crate::context::TestContext;
-use crate::t;
+use crate::{derive_clickhouse_data_model, load_ontology, t};
 
 pub async fn check_expect(
     ctx: &TestContext,
@@ -55,27 +62,40 @@ async fn check_nodes(ctx: &TestContext, table: &str, expect: &NodeExpect, locati
 
 async fn check_edges(ctx: &TestContext, expect: &EdgeExpect, location: &str) {
     let kind = &expect.kind;
-    let mut conditions = vec![format!("relationship_kind = '{kind}'")];
-    let tables = match (&expect.from, &expect.to) {
-        (Some(from), Some(to)) => {
-            conditions.push(format!("source_kind = '{from}'"));
-            conditions.push(format!("target_kind = '{to}'"));
-            vec![edge_table(kind, from, to)]
-        }
-        (None, None) => edge_tables(kind),
-        _ => panic!("{location}: {kind} edges require both from: and to:, or neither"),
-    };
-    let mut rows = Vec::new();
-    for table in tables {
-        let batches = ctx
-            .query(&format!(
-                "SELECT * FROM {table} FINAL WHERE {}",
-                conditions.join(" AND ")
-            ))
-            .await;
-        rows.extend(extract_rows(&batches));
-    }
+    let model = derive_clickhouse_data_model(&load_ontology());
+    let graph = model.graph();
+    let sources = edge_sources(&*model, std::slice::from_ref(kind), |variant| {
+        let named = |id, name: &Option<String>| {
+            name.as_ref()
+                .is_none_or(|name| &graph.entity(id).name == name)
+        };
+        named(variant.source, &expect.from) && named(variant.target, &expect.to)
+    });
     let edge_location = format!("{location}: {kind} edges");
+    let mut rows = Vec::new();
+    for source in &sources {
+        let table_rows = query_edge_rows(ctx, expect, source).await;
+        for copy in source
+            .table()
+            .map_or(Vec::new(), |table| model.equivalent_layouts(table))
+        {
+            let copy_rows =
+                query_edge_rows(ctx, expect, &EdgeSource::Table(copy.to_string())).await;
+            assert_eq!(
+                copy_rows, table_rows,
+                "{edge_location}: copy {copy} disagrees with its source table"
+            );
+        }
+        if let EdgeSource::Fk(_) = source {
+            let edge_table = EdgeSource::Table(model.default_edge_table().to_string());
+            let leaked = query_edge_rows(ctx, expect, &edge_table).await.len();
+            assert_eq!(
+                leaked, 0,
+                "{edge_location}: FK-backed variant leaked {leaked} rows into the edge table"
+            );
+        }
+        rows.extend(table_rows);
+    }
 
     if let Some(expected) = expect.count {
         assert_eq!(
@@ -113,6 +133,44 @@ async fn check_edges(ctx: &TestContext, expect: &EdgeExpect, location: &str) {
         let expected_refs = tag_pair_refs(&expected);
         assert_edge_tags_by_target(ctx, kind, from, to, "target_tags", &expected_refs).await;
     }
+}
+
+async fn query_edge_rows(
+    ctx: &TestContext,
+    expect: &EdgeExpect,
+    source: &EdgeSource,
+) -> Vec<HashMap<String, ColumnValue>> {
+    let alias = "e";
+    let column = |name: &str| Expr::col(alias, name);
+    let matches = |name: &str, value: &Option<String>| {
+        value
+            .as_ref()
+            .map(|value| Expr::eq(column(name), Expr::string(value)))
+    };
+    let order_by = source
+        .table()
+        .map(|_| {
+            [TRAVERSAL_PATH_COLUMN, SOURCE_ID_COLUMN, TARGET_ID_COLUMN]
+                .iter()
+                .chain(EDGE_ORIGIN_COLUMNS)
+                .map(|name| OrderExpr::asc(column(name)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let query = Query {
+        select: vec![SelectExpr::star()],
+        from: edge_source_scan(source, alias, true),
+        where_clause: Expr::and_all([
+            matches(RELATIONSHIP_KIND_COLUMN, &Some(expect.kind.clone())),
+            matches(SOURCE_KIND_COLUMN, &expect.from),
+            matches(TARGET_KIND_COLUMN, &expect.to),
+        ]),
+        order_by,
+        ..Default::default()
+    };
+    let (sql, params) =
+        emit_simple_query(&Node::Query(Box::new(query))).expect("edge rows query should emit");
+    extract_rows(&ctx.query_with_params(&sql, &params).await)
 }
 
 fn expect_endpoint_kinds<'a>(expect: &'a EdgeExpect, edge_location: &str) -> (&'a str, &'a str) {

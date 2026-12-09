@@ -38,7 +38,7 @@ pub struct EdgeRelation {
     pub input_index: usize,
     pub rel_types: Vec<String>,
     pub relationships: Vec<query_data_model::RelationshipId>,
-    pub edge_tables: Vec<String>,
+    pub edge_sources: Vec<super::EdgeSource>,
     pub alias: String,
     pub source_entity: Option<query_data_model::EntityId>,
     pub target_entity: Option<query_data_model::EntityId>,

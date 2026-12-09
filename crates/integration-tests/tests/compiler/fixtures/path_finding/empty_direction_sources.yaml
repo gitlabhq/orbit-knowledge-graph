@@ -1,0 +1,16 @@
+name: A frontier direction with no edge source for the relationship kinds emits valid SQL
+
+query:
+  json: |
+    {"query_type":"path_finding","nodes":[{"id":"src","entity":"Project","node_ids":[1]},{"id":"dst","entity":"Project","node_ids":[2]}],"path":{"type":"shortest","from":"src","to":"dst","max_depth":2,"rel_types":["IN_PROJECT","AUTHORED"]}}
+  gql: |
+    MATCH p = ANY SHORTEST (src:Project {id: 1})-[:IN_PROJECT|AUTHORED*1..2]->(dst:Project {id: 2}) RETURN p
+
+logical:
+  expect: ["(Input path_finding (...))"]
+
+physical:
+  clickhouse:
+    codegen:
+      output:
+        sql: { contains: ["_orbit_e1_arm.source_kind = 'Project'"], not_contains: ["FROM ()"] }

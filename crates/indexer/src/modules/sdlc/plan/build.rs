@@ -84,8 +84,7 @@ fn build_node_plan(
     sizing: &Sizing<'_>,
 ) -> Result<Plan, PlanError> {
     let extract_declaration = ClickHouseExtractDeclaration::from_node_pipeline(node, pipeline);
-    let transform_declaration =
-        TransformDeclaration::from_node_entity_and_edge_mappings(node, pipeline.transform.edges());
+    let transform_declaration = TransformDeclaration::from_node_entity(node);
     let spec = compile_extract_spec(&extract_declaration)?;
     let transform = transform::compile_transform_spec(transform_declaration, ontology)?;
 
@@ -117,13 +116,19 @@ fn build_edge_plan(
             pipeline: pipeline.name.clone(),
         });
     };
+    let extract_declaration = ClickHouseExtractDeclaration::from_edge_pipeline(pipeline);
+    let source_table = if extract_declaration.table == "siphon_ci_sources_pipelines" {
+        format!("{}:{relationship_kind}", extract_declaration.table)
+    } else {
+        extract_declaration.table.clone()
+    };
     let transform_declaration = TransformDeclaration::Edge {
         relationship_kind: relationship_kind.to_string(),
         mapping: Box::new(mapping.clone()),
         scope: pipeline.scope,
+        source_table,
     };
 
-    let extract_declaration = ClickHouseExtractDeclaration::from_edge_pipeline(pipeline);
     let spec = compile_extract_spec(&extract_declaration)?;
     let transform = transform::compile_transform_spec(transform_declaration, ontology)?;
 
@@ -416,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn node_plan_includes_fk_edge_transforms() {
+    fn node_plan_writes_only_its_node_table_without_fk_edge_copies() {
         let ontology = test_ontology();
         let built = plans(&ontology, 1_000_000);
 
@@ -424,37 +429,32 @@ mod tests {
         let TransformSpec::DataFusion(transforms) = &note.transform else {
             panic!("Note should be a datafusion transform");
         };
-        assert!(transforms.len() >= 2);
+        assert_eq!(transforms.len(), 1);
         assert_eq!(
             transforms[0].destination_table,
             prefixed_table_name("gl_note", *SCHEMA_VERSION),
         );
-        assert_eq!(
-            transforms[1].destination_table,
-            prefixed_table_name(ontology.edge_table(), *SCHEMA_VERSION),
-        );
     }
 
     #[test]
-    fn note_has_note_edge_transform_applies_type_mapping() {
+    fn standalone_edge_transform_marks_filtered_rows_deleted() {
         let built = plans(&test_ontology(), 1_000_000);
-        let note = built.namespaced.iter().find(|p| p.name == "Note").unwrap();
-        let TransformSpec::DataFusion(transforms) = &note.transform else {
-            panic!("Note should be a datafusion transform");
-        };
-        let sql = transforms
+        let plan = built
+            .namespaced
             .iter()
-            .map(|t| t.sql.clone())
-            .find(|sql| sql.contains("'HAS_NOTE' AS relationship_kind"))
-            .expect("HAS_NOTE transform on Note plan");
-
+            .find(|p| p.name == "REVIEWER_siphon_merge_request_reviewers_MergeRequest")
+            .expect("REVIEWER standalone plan");
+        let TransformSpec::DataFusion(transforms) = &plan.transform else {
+            panic!("REVIEWER should be a datafusion transform");
+        };
+        let sql = &transforms[0].sql;
         assert!(
-            sql.contains(r#"WHEN "noteable_type" = 'Issue' THEN 'WorkItem'"#),
+            sql.contains("'siphon_merge_request_reviewers' AS source_table"),
             "sql: {sql}"
         );
-        assert!(!sql.contains("'Epic'"), "sql: {sql}");
-        assert!(sql.contains("'MergeRequest'"), "sql: {sql}");
-        assert!(sql.contains("'Vulnerability'"), "sql: {sql}");
+        assert!(sql.contains("AS origin_id"), "sql: {sql}");
+        assert!(sql.contains("AS origin_sub_id"), "sql: {sql}");
+        assert!(sql.contains(r#""_deleted" OR NOT ("#), "sql: {sql}");
     }
 
     #[test]

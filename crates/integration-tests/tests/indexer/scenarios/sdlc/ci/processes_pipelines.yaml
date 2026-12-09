@@ -26,7 +26,4 @@ expect:
       to: Project
       traversal_path: "1/100/1000/"
       count: 2
-      source_tags:
-        5001: ["failure_reason:null", "protected:null", "source:dependency_management_security_update", "status:success", "tag:false"]
-        5002: ["failure_reason:filtered_by_no_pipeline", "protected:null", "source:push", "status:failed", "tag:false"]
     - { kind: TRIGGERED, from: User, to: Pipeline, traversal_path: "1/100/1000/", count: 2 }

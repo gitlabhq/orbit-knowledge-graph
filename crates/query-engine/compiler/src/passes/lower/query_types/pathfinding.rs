@@ -10,10 +10,11 @@ use crate::input::*;
 
 use super::Emitted;
 use crate::passes::lower::sql::{
-    dedup_query, deleted_false, denorm_tag_expr, filter_to_expr, final_edge_table_scan,
-    id_list_predicate, id_range_predicate, rel_kind_filter,
+    dedup_query, deleted_false, denorm_tag_expr, edge_table_scan_filtered, filter_to_expr,
+    final_edge_table_scan, fk_sources_where, id_list_predicate, id_range_predicate,
+    rel_kind_filter,
 };
-use crate::passes::plan::{NodePlan, PathFinding, Plan};
+use crate::passes::plan::{EdgeSource, NodePlan, PathFinding, Plan};
 
 pub(crate) fn emit(plan: &Plan<PathFinding>, input: &Input) -> Result<Emitted> {
     let path_text = |column: &str| {
@@ -63,7 +64,8 @@ fn emit_pathfinding(plan: &Plan<PathFinding>, input: &Input) -> Result<Node> {
     let frontier_opts = FrontierOpts {
         rel_type_filter: &pf.edge.rel_type_filter,
         anchor_entity: Some(start_entity),
-        edge_tables: &pf.edge.tables,
+        forward_sources: &pf.edge.outgoing_sources,
+        backward_sources: &pf.edge.incoming_sources,
         scope_cte: path_scope.as_ref().map(|c| c.name.as_str()),
         include_tp: pf.scoped_by_tp,
         anchor_denorm_tags: start_denorm,
@@ -72,7 +74,7 @@ fn emit_pathfinding(plan: &Plan<PathFinding>, input: &Input) -> Result<Node> {
     let forward_frontier = Cte::new(
         forward_cte(),
         build_frontier(
-            start_anchor.edge_filter,
+            &start_anchor,
             pf.forward_depth,
             FDir::Forward,
             &frontier_opts,
@@ -82,7 +84,7 @@ fn emit_pathfinding(plan: &Plan<PathFinding>, input: &Input) -> Result<Node> {
         Some(Cte::new(
             backward_cte(),
             build_frontier(
-                end_anchor.edge_filter.clone(),
+                &end_anchor,
                 pf.backward_depth,
                 FDir::Backward,
                 &FrontierOpts {
@@ -281,9 +283,23 @@ fn emit_pathfinding(plan: &Plan<PathFinding>, input: &Input) -> Result<Node> {
 
 #[derive(Clone)]
 struct Anchor {
-    edge_filter: Option<Expr>,
+    edge_col: String,
+    ids: Vec<Value>,
     cte_name: Option<String>,
     has_tp: bool,
+}
+
+impl Anchor {
+    fn edge_filter(&self, alias: &str) -> Option<Expr> {
+        match &self.cte_name {
+            Some(cte_name) => Some(Expr::InSubquery {
+                expr: Box::new(Expr::col(alias, &self.edge_col)),
+                cte_name: cte_name.clone(),
+                columns: vec![DEFAULT_PRIMARY_KEY.into()],
+            }),
+            None => Expr::col_in(alias, &self.edge_col, SqlType::Int64, self.ids.clone()),
+        }
+    }
 }
 
 fn build_anchor(np: &NodePlan, edge_col: &str, ctes: &mut Vec<Cte>, force_cte: bool) -> Anchor {
@@ -293,12 +309,8 @@ fn build_anchor(np: &NodePlan, edge_col: &str, ctes: &mut Vec<Cte>, force_cte: b
 
     if !force_cte && np.is_id_pinned_only() {
         return Anchor {
-            edge_filter: Expr::col_in(
-                hop_alias(1),
-                edge_col,
-                SqlType::Int64,
-                np.node_ids.iter().map(|id| Value::from(*id)).collect(),
-            ),
+            edge_col: edge_col.to_string(),
+            ids: np.node_ids.iter().map(|id| Value::from(*id)).collect(),
             cte_name: None,
             has_tp: false,
         };
@@ -307,7 +319,8 @@ fn build_anchor(np: &NodePlan, edge_col: &str, ctes: &mut Vec<Cte>, force_cte: b
     let has_conds = !np.node_ids.is_empty() || !np.filters.is_empty() || np.id_range.is_some();
     if !has_conds {
         return Anchor {
-            edge_filter: None,
+            edge_col: edge_col.to_string(),
+            ids: Vec::new(),
             cte_name: None,
             has_tp: false,
         };
@@ -353,11 +366,8 @@ fn build_anchor(np: &NodePlan, edge_col: &str, ctes: &mut Vec<Cte>, force_cte: b
     ctes.push(Cte::new(&cte_name, cte_query));
 
     Anchor {
-        edge_filter: Some(Expr::InSubquery {
-            expr: Box::new(Expr::col(hop_alias(1), edge_col)),
-            cte_name: cte_name.clone(),
-            columns: vec![DEFAULT_PRIMARY_KEY.into()],
-        }),
+        edge_col: edge_col.to_string(),
+        ids: Vec::new(),
         cte_name: Some(cte_name),
         has_tp,
     }
@@ -424,20 +434,21 @@ enum FDir {
 struct FrontierOpts<'a> {
     rel_type_filter: &'a Option<Vec<String>>,
     anchor_entity: Option<&'a str>,
-    edge_tables: &'a [String],
+    forward_sources: &'a [EdgeSource],
+    backward_sources: &'a [EdgeSource],
     scope_cte: Option<&'a str>,
     include_tp: bool,
     anchor_denorm_tags: Vec<Expr>,
 }
 
 fn build_frontier(
-    anchor_cond: Option<Expr>,
+    anchor: &Anchor,
     max_depth: u32,
     direction: FDir,
     opts: &FrontierOpts<'_>,
 ) -> Query {
     let arms: Vec<Query> = (1..=max_depth)
-        .map(|depth| build_frontier_arm(anchor_cond.clone(), depth, direction, opts))
+        .map(|depth| build_frontier_arm(anchor, depth, direction, opts))
         .collect();
     if arms.len() == 1 {
         arms.into_iter().next().unwrap()
@@ -452,7 +463,7 @@ fn build_frontier(
 }
 
 fn build_frontier_arm(
-    anchor_cond: Option<Expr>,
+    anchor: &Anchor,
     depth: u32,
     direction: FDir,
     opts: &FrontierOpts<'_>,
@@ -462,15 +473,51 @@ fn build_frontier_arm(
         FDir::Backward => (TARGET_ID_COLUMN, SOURCE_ID_COLUMN, SOURCE_KIND_COLUMN),
     };
 
+    let edge_sources = match direction {
+        FDir::Forward => opts.forward_sources,
+        FDir::Backward => opts.backward_sources,
+    };
+    let edge_sources = fk_sources_where(edge_sources, |key| {
+        opts.rel_type_filter
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&key.relationship))
+    });
+    let first_sources = fk_sources_where(&edge_sources, |key| {
+        let anchor_kind = match direction {
+            FDir::Forward => &key.source_kind,
+            FDir::Backward => &key.target_kind,
+        };
+        opts.anchor_entity
+            .is_none_or(|entity| entity == anchor_kind)
+    });
+    let first_sources = match first_sources.is_empty() {
+        true => edge_sources.clone(),
+        false => first_sources,
+    };
+    let edge_sources = edge_sources.as_slice();
     let first = hop_alias(1);
     let last = hop_alias(depth);
 
-    let mut from = final_edge_table_scan(opts.edge_tables, &first);
-    let mut first_type_cond = type_cond_for(&first, opts.rel_type_filter);
+    let anchor_kind_col = match direction {
+        FDir::Forward => SOURCE_KIND_COLUMN,
+        FDir::Backward => TARGET_KIND_COLUMN,
+    };
+    let (mut from, first_conds) = edge_table_scan_filtered(&first_sources, &first, true, |alias| {
+        [
+            anchor.edge_filter(alias),
+            type_cond_for(alias, opts.rel_type_filter),
+            opts.anchor_entity
+                .map(|e| Expr::eq(Expr::col(alias, anchor_kind_col), Expr::string(e))),
+            opts.scope_cte.map(|sc| scope_filter(alias, sc)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    });
     for i in 2..=depth {
         let prev = hop_alias(i - 1);
         let curr = hop_alias(i);
-        let edge_tbl = final_edge_table_scan(opts.edge_tables, &curr);
+        let edge_tbl = final_edge_table_scan(edge_sources, &curr);
         let mut join_cond = Expr::eq(Expr::col(&prev, next_col), Expr::col(&curr, anchor_col));
         join_cond = Expr::and(
             join_cond,
@@ -529,15 +576,6 @@ fn build_frontier_arm(
             .collect(),
     );
 
-    let anchor_kind_col = match direction {
-        FDir::Forward => SOURCE_KIND_COLUMN,
-        FDir::Backward => TARGET_KIND_COLUMN,
-    };
-    let anchor_kind_cond = opts
-        .anchor_entity
-        .map(|e| Expr::eq(Expr::col(&first, anchor_kind_col), Expr::string(e)));
-    let scope_cond = opts.scope_cte.map(|sc| scope_filter(&first, sc));
-
     let mut select = vec![
         SelectExpr::new(Expr::col(&first, anchor_col), anchor_node_column()),
         SelectExpr::new(Expr::col(&last, next_col), end_node_column()),
@@ -550,12 +588,7 @@ fn build_frontier_arm(
         select.push(SelectExpr::col(&first, TRAVERSAL_PATH_COLUMN));
     }
 
-    let mut all_conds = vec![
-        anchor_cond,
-        first_type_cond.take(),
-        anchor_kind_cond,
-        scope_cond,
-    ];
+    let mut all_conds: Vec<Option<Expr>> = first_conds.into_iter().map(Some).collect();
     all_conds.extend(opts.anchor_denorm_tags.iter().cloned().map(Some));
 
     Query {

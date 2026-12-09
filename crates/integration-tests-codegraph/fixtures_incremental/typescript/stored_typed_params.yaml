@@ -1,0 +1,41 @@
+name: "TypeScript: a field assigned from a typed parameter takes the parameter's type"
+
+fixtures:
+  - path: src/probe.ts
+    content: |
+      class Client {
+        get() {}
+      }
+
+      class Other {
+        get() {}
+      }
+
+      class Holder {
+        private c;
+        private o: Other;
+
+        constructor(c: Client, o: Client) {
+          this.c = c;
+          this.o = o;
+        }
+
+        stored() {
+          this.c.get();
+        }
+
+        declared() {
+          this.o.get();
+        }
+      }
+
+tests:
+  - name: "an untyped field is typed from the parameter, and a declared type wins over it"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["stored", "declared"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: stored, owner: Client } }
+      - { row: { caller: declared, owner: Other } }

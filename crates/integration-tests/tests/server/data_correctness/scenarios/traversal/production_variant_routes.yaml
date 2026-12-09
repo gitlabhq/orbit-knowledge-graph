@@ -36,8 +36,8 @@ config:
       - { id: 1301, name: route-job, status: success, project_id: 1000, traversal_path: "1/100/1000/" }
       - { id: 3301, name: route-job, status: success, project_id: 3000, traversal_path: "2/200/3000/" }
     gl_vulnerability:
-      - { id: 1401, title: Route Vulnerability, state: detected, severity: critical, report_type: sast, project_id: 1000, traversal_path: "1/100/1000/" }
-      - { id: 3401, title: Route Vulnerability, state: detected, severity: critical, report_type: sast, project_id: 3000, traversal_path: "2/200/3000/" }
+      - { id: 1401, title: Route Vulnerability, state: detected, severity: critical, report_type: sast, project_id: 1000, traversal_path: "1/100/1000/", author_id: 1, confirmed_by_id: 1, resolved_by_id: 1, dismissed_by_id: 1 }
+      - { id: 3401, title: Route Vulnerability, state: detected, severity: critical, report_type: sast, project_id: 3000, traversal_path: "2/200/3000/", author_id: 1, confirmed_by_id: 1, resolved_by_id: 1, dismissed_by_id: 1 }
     gl_finding:
       - { id: 1501, uuid: route-finding, name: Route Finding, severity: critical, project_id: 1000, traversal_path: "1/100/1000/" }
       - { id: 4501, uuid: other-route-finding, name: Route Finding, severity: critical, project_id: 3000, traversal_path: "2/200/3000/" }
@@ -89,56 +89,6 @@ config:
       - { id: 2802, project_id: 1000, branch: main, path: src/nested.rs, name: nested.rs, traversal_path: "1/100/1000/" }
       - { id: 4801, project_id: 3000, branch: main, path: root.rs, name: root.rs, traversal_path: "2/200/3000/" }
       - { id: 4802, project_id: 3000, branch: main, path: src/nested.rs, name: nested.rs, traversal_path: "2/200/3000/" }
-    gl_ci_edge:
-      - { traversal_path: "1/100/1000/", source_id: 1101, source_kind: Pipeline, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1201, source_kind: Stage, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1301, source_kind: Job, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1801, source_kind: Deployment, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1901, source_kind: Environment, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1101, source_kind: Pipeline, relationship_kind: CHILD_OF, target_id: 1102, target_kind: Pipeline }
-      - { traversal_path: "1/100/1000/", source_id: 2301, source_kind: Package, relationship_kind: BUILT_BY, target_id: 1101, target_kind: Pipeline }
-      - { traversal_path: "1/100/1000/", source_id: 2401, source_kind: PackageFile, relationship_kind: BUILT_BY, target_id: 1101, target_kind: Pipeline }
-      - { traversal_path: "1/100/1000/", source_id: 2500, source_kind: MergeRequest, relationship_kind: HAS_HEAD_PIPELINE, target_id: 1101, target_kind: Pipeline }
-      - { traversal_path: "2/200/3000/", source_id: 3101, source_kind: Pipeline, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 3500, source_kind: MergeRequest, relationship_kind: HAS_HEAD_PIPELINE, target_id: 3101, target_kind: Pipeline }
-      - { traversal_path: "2/200/3000/", source_id: 3201, source_kind: Stage, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 3301, source_kind: Job, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 3801, source_kind: Deployment, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 3901, source_kind: Environment, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 3102, source_kind: Pipeline, relationship_kind: CHILD_OF, target_id: 3101, target_kind: Pipeline }
-      - { traversal_path: "2/200/3000/", source_id: 4301, source_kind: Package, relationship_kind: BUILT_BY, target_id: 3101, target_kind: Pipeline }
-      - { traversal_path: "2/200/3000/", source_id: 4401, source_kind: PackageFile, relationship_kind: BUILT_BY, target_id: 3101, target_kind: Pipeline }
-    gl_sec_edge:
-      - { traversal_path: "1/100/1000/", source_id: 1401, source_kind: Vulnerability, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1501, source_kind: Finding, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1601, source_kind: VulnerabilityIdentifier, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1701, source_kind: SecurityScan, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 2101, source_kind: VulnerabilityScanner, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 2201, source_kind: VulnerabilityOccurrence, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 1401, target_kind: Vulnerability }
-      - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: CONFIRMED_BY, target_id: 1401, target_kind: Vulnerability }
-      - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: RESOLVED_BY, target_id: 1401, target_kind: Vulnerability }
-      - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: DISMISSED_BY, target_id: 1401, target_kind: Vulnerability }
-      - { traversal_path: "1/100/1000/", source_id: 2501, source_kind: MergeRequest, relationship_kind: FIXES, target_id: 1401, target_kind: Vulnerability }
-      - { traversal_path: "1/100/1000/", source_id: 2301, source_kind: Package, relationship_kind: HAS_VULNERABILITY, target_id: 1401, target_kind: Vulnerability }
-      - { traversal_path: "2/200/3000/", source_id: 3701, source_kind: SecurityScan, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 3401, source_kind: Vulnerability, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 4501, source_kind: Finding, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 4601, source_kind: VulnerabilityIdentifier, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 4101, source_kind: VulnerabilityScanner, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 4201, source_kind: VulnerabilityOccurrence, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 3401, target_kind: Vulnerability }
-      - { traversal_path: "2/200/3000/", source_id: 1, source_kind: User, relationship_kind: CONFIRMED_BY, target_id: 3401, target_kind: Vulnerability }
-      - { traversal_path: "2/200/3000/", source_id: 1, source_kind: User, relationship_kind: RESOLVED_BY, target_id: 3401, target_kind: Vulnerability }
-      - { traversal_path: "2/200/3000/", source_id: 1, source_kind: User, relationship_kind: DISMISSED_BY, target_id: 3401, target_kind: Vulnerability }
-      - { traversal_path: "2/200/3000/", source_id: 4500, source_kind: MergeRequest, relationship_kind: FIXES, target_id: 3401, target_kind: Vulnerability }
-      - { traversal_path: "2/200/3000/", source_id: 4301, source_kind: Package, relationship_kind: HAS_VULNERABILITY, target_id: 3401, target_kind: Vulnerability }
-    gl_diff_edge:
-      - { traversal_path: "1/100/1000/", source_id: 2500, source_kind: MergeRequest, relationship_kind: HAS_DIFF, target_id: 20001, target_kind: MergeRequestDiff }
-      - { traversal_path: "1/100/1000/", source_id: 20001, source_kind: MergeRequestDiff, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "1/100/1000/", source_id: 20002, source_kind: MergeRequestDiffFile, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 40001, source_kind: MergeRequestDiff, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 40002, source_kind: MergeRequestDiffFile, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
     gl_code_edge:
       - { traversal_path: "1/100/1000/", project_id: 1000, branch: main, source_id: 2601, source_kind: Branch, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
       - { traversal_path: "1/100/1000/", project_id: 1000, branch: main, source_id: 1000, source_kind: Project, relationship_kind: CONTAINS, target_id: 2601, target_kind: Branch }
@@ -153,10 +103,16 @@ config:
       - { traversal_path: "2/200/3000/", project_id: 3000, branch: main, source_id: 4701, source_kind: Directory, relationship_kind: CONTAINS, target_id: 4702, target_kind: Directory }
       - { traversal_path: "2/200/3000/", project_id: 3000, branch: main, source_id: 4701, source_kind: Directory, relationship_kind: CONTAINS, target_id: 4802, target_kind: File }
     gl_edge:
-      - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 2500, target_kind: MergeRequest }
-      - { traversal_path: "1/100/1000/", source_id: 2500, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
-      - { traversal_path: "2/200/3000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 3500, target_kind: MergeRequest }
-      - { traversal_path: "2/200/3000/", source_id: 3500, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 3000, target_kind: Project }
+      - { traversal_path: "1/100/1000/", source_id: 1101, source_kind: Pipeline, relationship_kind: CHILD_OF, target_id: 1102, target_kind: Pipeline }
+      - { traversal_path: "1/100/1000/", source_id: 2301, source_kind: Package, relationship_kind: BUILT_BY, target_id: 1101, target_kind: Pipeline }
+      - { traversal_path: "1/100/1000/", source_id: 2401, source_kind: PackageFile, relationship_kind: BUILT_BY, target_id: 1101, target_kind: Pipeline }
+      - { traversal_path: "2/200/3000/", source_id: 3102, source_kind: Pipeline, relationship_kind: CHILD_OF, target_id: 3101, target_kind: Pipeline }
+      - { traversal_path: "2/200/3000/", source_id: 4301, source_kind: Package, relationship_kind: BUILT_BY, target_id: 3101, target_kind: Pipeline }
+      - { traversal_path: "2/200/3000/", source_id: 4401, source_kind: PackageFile, relationship_kind: BUILT_BY, target_id: 3101, target_kind: Pipeline }
+      - { traversal_path: "1/100/1000/", source_id: 2501, source_kind: MergeRequest, relationship_kind: FIXES, target_id: 1401, target_kind: Vulnerability }
+      - { traversal_path: "1/100/1000/", source_id: 2301, source_kind: Package, relationship_kind: HAS_VULNERABILITY, target_id: 1401, target_kind: Vulnerability }
+      - { traversal_path: "2/200/3000/", source_id: 4500, source_kind: MergeRequest, relationship_kind: FIXES, target_id: 3401, target_kind: Vulnerability }
+      - { traversal_path: "2/200/3000/", source_id: 4301, source_kind: Package, relationship_kind: HAS_VULNERABILITY, target_id: 3401, target_kind: Vulnerability }
 
 cases:
   - name: IN_PROJECT returns every specialized route
@@ -169,9 +125,9 @@ cases:
       gql: |
         MATCH (project:Project)<-[:IN_PROJECT]-(neighbor) WHERE project.id IN [1000, 3000] RETURN project, neighbor
     expect:
-      node_count: 16
+      node_count: 20
       nodes:
-        Pipeline: { ids: [1101] }
+        Pipeline: { ids: [1101, 1102] }
         Stage: { ids: [1201] }
         Job: { ids: [1301] }
         Vulnerability: { ids: [1401] }
@@ -182,15 +138,21 @@ cases:
         Environment: { ids: [1901] }
         VulnerabilityScanner: { ids: [2101] }
         VulnerabilityOccurrence: { ids: [2201] }
-        MergeRequest: { ids: [2500] }
+        MergeRequest: { ids: [2500, 2501] }
         MergeRequestDiff: { ids: [20001] }
         MergeRequestDiffFile: { ids: [20002] }
         Branch: { ids: [2601] }
+        Package: { ids: [2301] }
+        PackageFile: { ids: [2401] }
         Project: { ids: [1000] }
-      total_edge_count: 15
+      total_edge_count: 19
       edge_exists:
         IN_PROJECT:
           - { from: Pipeline, from_id: 1101, to: Project, to_id: 1000 }
+          - { from: Pipeline, from_id: 1102, to: Project, to_id: 1000 }
+          - { from: MergeRequest, from_id: 2501, to: Project, to_id: 1000 }
+          - { from: Package, from_id: 2301, to: Project, to_id: 1000 }
+          - { from: PackageFile, from_id: 2401, to: Project, to_id: 1000 }
           - { from: MergeRequestDiff, from_id: 20001, to: Project, to_id: 1000 }
           - { from: MergeRequestDiffFile, from_id: 20002, to: Project, to_id: 1000 }
           - { from: Stage, from_id: 1201, to: Project, to_id: 1000 }
@@ -208,7 +170,7 @@ cases:
       referential_integrity: true
 
   - name: MergeRequestDiff IN_PROJECT preserves indirect authorization and scope
-    description: Exact traversal routes through gl_diff_edge and excludes the same variant in another organization
+    description: Exact traversal routes through the diff FK and excludes the same variant in another organization
     config:
       security: { org_id: 1, paths: ["1/100/"], access_level: 50 }
     query:
@@ -229,7 +191,7 @@ cases:
       referential_integrity: true
 
   - name: MergeRequestDiffFile IN_PROJECT preserves indirect authorization and scope
-    description: Exact traversal routes through gl_diff_edge and excludes the same variant in another organization
+    description: Exact traversal routes through the diff FK and excludes the same variant in another organization
     config:
       security: { org_id: 1, paths: ["1/100/"], access_level: 50 }
     query:
@@ -249,7 +211,7 @@ cases:
       referential_integrity: true
 
   - name: Vulnerability neighbors return every security route
-    description: Vulnerability neighbors read every newly specialized security relationship from gl_sec_edge
+    description: Vulnerability neighbors read every newly specialized security relationship from its FK or edge row
     query:
       json: |
         {"query_type":"neighbors","nodes":[{"id":"vulnerability","entity":"Vulnerability","node_ids":[1401]}],"neighbors":{"direction":"both","rel_types":["AUTHORED","CONFIRMED_BY","RESOLVED_BY","DISMISSED_BY","FIXES","HAS_VULNERABILITY"]}}
@@ -327,7 +289,7 @@ cases:
       referential_integrity: true
 
   - name: Pipeline neighbors return every CI route
-    description: Pipeline neighbors read CHILD_OF and both BUILT_BY variants from gl_ci_edge
+    description: Pipeline neighbors read CHILD_OF and both BUILT_BY variants from gl_edge
     query:
       json: |
         {"query_type":"neighbors","nodes":[{"id":"pipeline","entity":"Pipeline","node_ids":[1101,3101]}],"neighbors":{"direction":"both","rel_types":["CHILD_OF","BUILT_BY"]}}

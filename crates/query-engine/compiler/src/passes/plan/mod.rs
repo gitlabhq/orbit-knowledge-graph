@@ -1,3 +1,4 @@
+pub mod edges;
 pub(crate) mod filters;
 pub mod graph;
 mod pattern;
@@ -13,6 +14,7 @@ pub use query_data_model::{DenormalizedDirection, DenormalizedKey, DenormalizedP
 use crate::error::{QueryError, Result};
 use crate::input::*;
 
+pub use edges::{EdgeSource, FkEdges, FkKey};
 pub use filters::BoundFilter;
 pub use pattern::{EdgeRelation, NodePlan};
 pub use query_types::{

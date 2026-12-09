@@ -137,6 +137,9 @@ impl ClickHouseStaleDataCleaner {
             r#"
             SELECT
                 traversal_path,
+                source_table,
+                origin_id,
+                origin_sub_id,
                 source_id,
                 source_kind,
                 relationship_kind,

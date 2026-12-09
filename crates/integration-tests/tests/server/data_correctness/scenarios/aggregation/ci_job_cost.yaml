@@ -23,19 +23,6 @@ config:
       - { id: 98104, name: build, status: success, project_id: 1000, pipeline_id: 98003, runner_id: 98201, duration: 600, created_at: "2024-01-15 09:01:00", traversal_path: "1/100/1000/" }
       - { id: 98105, name: lint, status: success, project_id: 1000, pipeline_id: 98001, runner_id: 98202, duration: 30, created_at: "2024-01-15 08:03:00", traversal_path: "1/100/1000/" }
       - { id: 98106, name: old, status: success, project_id: 1000, pipeline_id: 98001, runner_id: 98201, duration: 999, created_at: "2023-12-31 23:00:00", traversal_path: "1/100/1000/" }
-    gl_ci_edge:
-      - { traversal_path: "1/100/1000/", source_id: 98001, source_kind: Pipeline, relationship_kind: HAS_JOB, target_id: 98101, target_kind: Job }
-      - { traversal_path: "1/100/1000/", source_id: 98001, source_kind: Pipeline, relationship_kind: HAS_JOB, target_id: 98102, target_kind: Job }
-      - { traversal_path: "1/100/1000/", source_id: 98002, source_kind: Pipeline, relationship_kind: HAS_JOB, target_id: 98103, target_kind: Job }
-      - { traversal_path: "1/100/1000/", source_id: 98003, source_kind: Pipeline, relationship_kind: HAS_JOB, target_id: 98104, target_kind: Job }
-      - { traversal_path: "1/100/1000/", source_id: 98101, source_kind: Job, relationship_kind: RUNS_ON, target_id: 98201, target_kind: Runner }
-      - { traversal_path: "1/100/1000/", source_id: 98102, source_kind: Job, relationship_kind: RUNS_ON, target_id: 98202, target_kind: Runner }
-      - { traversal_path: "1/100/1000/", source_id: 98103, source_kind: Job, relationship_kind: RUNS_ON, target_id: 98201, target_kind: Runner }
-      - { traversal_path: "1/100/1000/", source_id: 98104, source_kind: Job, relationship_kind: RUNS_ON, target_id: 98201, target_kind: Runner }
-      - { traversal_path: "1/100/1000/", source_id: 98001, source_kind: Pipeline, relationship_kind: HAS_JOB, target_id: 98105, target_kind: Job }
-      - { traversal_path: "1/100/1000/", source_id: 98001, source_kind: Pipeline, relationship_kind: HAS_JOB, target_id: 98106, target_kind: Job }
-      - { traversal_path: "1/100/1000/", source_id: 98105, source_kind: Job, relationship_kind: RUNS_ON, target_id: 98202, target_kind: Runner }
-      - { traversal_path: "1/100/1000/", source_id: 98106, source_kind: Job, relationship_kind: RUNS_ON, target_id: 98201, target_kind: Runner }
 
 cases:
   - name: job_seconds_per_day_and_runner_type

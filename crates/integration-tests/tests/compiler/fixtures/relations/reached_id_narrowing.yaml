@@ -21,7 +21,7 @@ cases:
             - (Filter _orbit_edge_0.source_id >= 1, _orbit_edge_0.source_id <= 10, ... (_))
             - (Filter _orbit_edge_1.source_id IN ?.id, ... (Scan Table(gl_code_edge) AS _orbit_edge_1))
 
-  - name: A reached ID set on a later hop filters below its latest-row pick
+  - name: A reached ID set on a later typed key hop filters the holder above its latest-row pick
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1]},{"id":"g","entity":"Group"},{"id":"p","entity":"Project"}],"relationships":[{"type":"MEMBER_OF","from":"u","to":"g"},{"type":"CONTAINS","from":"g","to":"p"}]}
@@ -35,13 +35,13 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Bind _orbit_edge_1 (Filter _orbit_edge_1._deleted = false (Deduplicate LimitBy ... (Filter _orbit_edge_1.source_id IN ?.id, ... (Scan Table(gl_edge) AS _orbit_edge_1)))))
+            - (Join ON p.namespace_id = _orbit_edge_0.target_id (_) (_))
+            - (Filter p.namespace_id IN ?.id, p._deleted = false (Deduplicate Final (Scan Table(gl_project) AS p)))
           reject:
-            - (Filter _orbit_edge_1.source_id IN ?.id, ... (Filter _orbit_edge_1._deleted = false (_)))
-            - (Deduplicate Final (Scan Table(gl_edge) AS _orbit_edge_1))
+            - (Scan Table(gl_edge) AS _orbit_edge_1)
         emitted:
           expect:
-            - (Deduplicate LimitBy ... (Sort ... (Project * (Filter _orbit_edge_1.source_id IN ?.id, ... (Scan Table(gl_edge) AS _orbit_edge_1)))))
+            - (Filter p.namespace_id IN ?.id, ... (_))
 
   - name: A convergent filter-only aggregation reads each edge table once
     query:

@@ -7,9 +7,6 @@ config:
       - { id: 9730, merge_request_id: 2000, state: collected, head_commit_sha: sha9730, traversal_path: "1/100/1000/", _version: "2024-01-01 00:00:00" }
       - { id: 9730, traversal_path: "1/100/1000/", _version: "2024-06-01 00:00:00", _deleted: true }
       - { id: 9731, merge_request_id: 2000, state: collected, head_commit_sha: sha9731, traversal_path: "1/100/1000/", _version: "2024-01-01 00:00:00" }
-    gl_diff_edge:
-      - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_DIFF, target_id: 9730, target_kind: MergeRequestDiff, source_tags: ["state:opened"], target_tags: [] }
-      - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_DIFF, target_id: 9731, target_kind: MergeRequestDiff, source_tags: ["state:opened"], target_tags: [] }
 
 query:
   gql: |

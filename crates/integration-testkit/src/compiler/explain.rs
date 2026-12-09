@@ -294,12 +294,24 @@ pub fn planned(plan: &QueryPlan) -> Tree {
         }
         QueryPlan::Neighbors(plan) => {
             let operation = &plan.operation;
-            let access = operation.fused_table.as_ref().map_or_else(
+            let access = operation.fused_source.as_ref().map_or_else(
                 || {
                     format!(
                         "directional outgoing=[{}] incoming=[{}]",
-                        operation.edge.outgoing_tables.join(", "),
-                        operation.edge.incoming_tables.join(", ")
+                        operation
+                            .edge
+                            .outgoing_sources
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        operation
+                            .edge
+                            .incoming_sources
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )
                 },
                 |table| format!("fused table={table}"),
@@ -339,7 +351,16 @@ pub fn planned(plan: &QueryPlan) -> Tree {
                     operation.forward_depth,
                     operation.backward_depth,
                     operation.scoped_by_tp,
-                    operation.edge.tables.join(", "),
+                    operation
+                        .edge
+                        .outgoing_sources
+                        .iter()
+                        .chain(&operation.edge.incoming_sources)
+                        .map(ToString::to_string)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     operation
                         .edge
                         .rel_type_filter
@@ -518,6 +539,7 @@ fn relation_node(
             alias,
             final_,
         } => scan(table, alias, *final_),
+        RelationNode::FkEdges { source, alias } => scan(&source.to_string(), alias, true),
         RelationNode::Owned { input, alias, .. } => match graph.get(input.id) {
             RelationNode::Read { alias: source, .. } if source == alias => {
                 relation_node(input.id, graph, materialized, current)

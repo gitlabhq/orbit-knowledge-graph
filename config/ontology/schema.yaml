@@ -12,10 +12,17 @@ description: >
 settings:
   table_prefix: "gl_"
   default_edge_table: gl_edge
+  reordered_tables:
+    - name: gl_edge_by_source
+      source: gl_edge
+      sort_key: [traversal_path, relationship_kind, source_id, target_id, source_kind, target_kind, source_table, origin_id, origin_sub_id]
+    - name: gl_edge_by_target
+      source: gl_edge
+      sort_key: [traversal_path, relationship_kind, target_id, source_id, source_kind, target_kind, source_table, origin_id, origin_sub_id]
   default_entity_sort_key: [traversal_path, id]
   edge_tables:
     gl_edge:
-      sort_key: [traversal_path, relationship_kind, source_id, target_id, source_kind, target_kind]
+      sort_key: [traversal_path, source_table, origin_id, origin_sub_id]
       columns:
         - {name: traversal_path, type: string}
         - {name: relationship_kind, type: string}
@@ -23,11 +30,17 @@ settings:
         - {name: source_kind, type: string}
         - {name: target_id, type: int64}
         - {name: target_kind, type: string}
+        - {name: source_table, type: string}
+        - {name: origin_id, type: int64}
+        - {name: origin_sub_id, type: int64}
       storage:
         index_granularity: 1024
-        primary_key: [traversal_path, relationship_kind, source_id]
+        primary_key: [traversal_path, source_table, origin_id]
         columns:
           - {name: traversal_path, type: "String", default: "'0/'", codec: ["ZSTD(1)"]}
+          - {name: source_table, type: "LowCardinality(String)", default: "''", codec: ["LZ4"]}
+          - {name: origin_id, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
+          - {name: origin_sub_id, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
           - {name: source_id, type: "Int64", codec: ["Delta(8)", "ZSTD(1)"]}
           - {name: source_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
           - {name: relationship_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
@@ -67,75 +80,6 @@ settings:
           - {name: idx_target_id, column: target_id, type: "bloom_filter(0.0001)", granularity: 1}
           - {name: idx_project_id, column: project_id, type: "bloom_filter(0.0001)", granularity: 1}
           - {name: idx_branch, column: branch, type: "bloom_filter(0.0001)", granularity: 1}
-    gl_ci_edge:
-      sort_key: [traversal_path, relationship_kind, source_id, target_id, source_kind, target_kind]
-      columns:
-        - {name: traversal_path, type: string}
-        - {name: relationship_kind, type: string}
-        - {name: source_id, type: int64}
-        - {name: source_kind, type: string}
-        - {name: target_id, type: int64}
-        - {name: target_kind, type: string}
-      storage:
-        index_granularity: 1024
-        primary_key: [traversal_path, relationship_kind, source_id]
-        columns:
-          - {name: traversal_path, type: "String", default: "'0/'", codec: ["ZSTD(1)"]}
-          - {name: source_id, type: "Int64", codec: ["Delta(8)", "ZSTD(1)"]}
-          - {name: source_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-          - {name: relationship_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-          - {name: target_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
-          - {name: target_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-        indexes:
-          - {name: idx_deleted, column: _deleted, type: "minmax", granularity: 1}
-          - {name: idx_source_id, column: source_id, type: "bloom_filter(0.0001)", granularity: 1}
-          - {name: idx_target_id, column: target_id, type: "bloom_filter(0.0001)", granularity: 1}
-    gl_sec_edge:
-      sort_key: [traversal_path, relationship_kind, source_id, target_id, source_kind, target_kind]
-      columns:
-        - {name: traversal_path, type: string}
-        - {name: relationship_kind, type: string}
-        - {name: source_id, type: int64}
-        - {name: source_kind, type: string}
-        - {name: target_id, type: int64}
-        - {name: target_kind, type: string}
-      storage:
-        index_granularity: 1024
-        primary_key: [traversal_path, relationship_kind, source_id]
-        columns:
-          - {name: traversal_path, type: "String", default: "'0/'", codec: ["ZSTD(1)"]}
-          - {name: source_id, type: "Int64", codec: ["Delta(8)", "ZSTD(1)"]}
-          - {name: source_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-          - {name: relationship_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-          - {name: target_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
-          - {name: target_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-        indexes:
-          - {name: idx_deleted, column: _deleted, type: "minmax", granularity: 1}
-          - {name: idx_source_id, column: source_id, type: "bloom_filter(0.0001)", granularity: 1}
-          - {name: idx_target_id, column: target_id, type: "bloom_filter(0.0001)", granularity: 1}
-    gl_diff_edge:
-      sort_key: [traversal_path, relationship_kind, source_id, target_id, source_kind, target_kind]
-      columns:
-        - {name: traversal_path, type: string}
-        - {name: relationship_kind, type: string}
-        - {name: source_id, type: int64}
-        - {name: source_kind, type: string}
-        - {name: target_id, type: int64}
-        - {name: target_kind, type: string}
-      storage:
-        index_granularity: 1024
-        primary_key: [traversal_path, relationship_kind, source_id]
-        columns:
-          - {name: traversal_path, type: "String", default: "'0/'", codec: ["ZSTD(1)"]}
-          - {name: source_id, type: "Int64", codec: ["Delta(8)", "ZSTD(1)"]}
-          - {name: source_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-          - {name: relationship_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-          - {name: target_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
-          - {name: target_kind, type: "LowCardinality(String)", codec: ["LZ4"]}
-        indexes:
-          - {name: idx_deleted, column: _deleted, type: "minmax", granularity: 1}
-          - {name: idx_source_id, column: source_id, type: "bloom_filter(0.0001)", granularity: 1}
-          - {name: idx_target_id, column: target_id, type: "bloom_filter(0.0001)", granularity: 1}
   denormalization:
     - {node: Branch, property: is_default}
     - {node: Definition, property: definition_type}

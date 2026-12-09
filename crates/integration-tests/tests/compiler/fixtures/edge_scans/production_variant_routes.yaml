@@ -1,5 +1,5 @@
 cases:
-  - name: Pipeline IN_PROJECT scans the CI edge table
+  - name: Pipeline IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"pipeline","entity":"Pipeline","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"pipeline","to":"project","filters":{"target_id":1}}]}
@@ -12,16 +12,16 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_pipeline.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
         sql:
           contains:
-            - gl_ci_edge
+            - gl_pipeline
           not_contains:
             - gl_edge
 
-  - name: Stage IN_PROJECT scans the CI edge table
+  - name: Stage IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"stage","entity":"Stage","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"stage","to":"project","filters":{"target_id":1}}]}
@@ -34,11 +34,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_stage.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: Job IN_PROJECT scans the CI edge table
+  - name: Job IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"job","entity":"Job","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"job","to":"project","filters":{"target_id":1}}]}
@@ -51,11 +51,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_job.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: Deployment IN_PROJECT scans the CI edge table
+  - name: Deployment IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"deployment","entity":"Deployment","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"deployment","to":"project","filters":{"target_id":1}}]}
@@ -68,11 +68,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_deployment.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: Environment IN_PROJECT scans the CI edge table
+  - name: Environment IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"environment","entity":"Environment","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"environment","to":"project","filters":{"target_id":1}}]}
@@ -85,11 +85,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_environment.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: CHILD_OF scans the CI edge table
+  - name: CHILD_OF scans the default edge table
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"child","entity":"Pipeline","node_ids":[1]},{"id":"parent","entity":"Pipeline"}],"relationships":[{"type":"CHILD_OF","from":"child","to":"parent","filters":{"target_id":1}}]}
@@ -102,11 +102,9 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
-          reject:
-            - (Scan Table(gl_edge) ...)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
-  - name: Package BUILT_BY scans the CI edge table
+  - name: Package BUILT_BY scans the default edge table
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"package","entity":"Package","node_ids":[1]},{"id":"pipeline","entity":"Pipeline"}],"relationships":[{"type":"BUILT_BY","from":"package","to":"pipeline","filters":{"target_id":1}}]}
@@ -119,11 +117,9 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
-          reject:
-            - (Scan Table(gl_edge) ...)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
-  - name: PackageFile BUILT_BY scans the CI edge table
+  - name: PackageFile BUILT_BY scans the default edge table
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"file","entity":"PackageFile","node_ids":[1]},{"id":"pipeline","entity":"Pipeline"}],"relationships":[{"type":"BUILT_BY","from":"file","to":"pipeline","filters":{"target_id":1}}]}
@@ -136,11 +132,9 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
-          reject:
-            - (Scan Table(gl_edge) ...)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
-  - name: Vulnerability IN_PROJECT scans the security edge table
+  - name: Vulnerability IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"vulnerability","entity":"Vulnerability","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"vulnerability","to":"project","filters":{"target_id":1}}]}
@@ -157,14 +151,14 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
         sql:
           contains:
-            - gl_sec_edge
+            - gl_vulnerability
 
-  - name: Finding IN_PROJECT scans the security edge table
+  - name: Finding IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"finding","entity":"Finding","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"finding","to":"project","filters":{"target_id":1}}]}
@@ -179,11 +173,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_finding.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: VulnerabilityIdentifier IN_PROJECT scans the security edge table
+  - name: VulnerabilityIdentifier IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"identifier","entity":"VulnerabilityIdentifier","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"identifier","to":"project","filters":{"target_id":1}}]}
@@ -198,11 +192,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability_identifier.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: SecurityScan IN_PROJECT scans the security edge table
+  - name: SecurityScan IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"scan","entity":"SecurityScan","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"scan","to":"project","filters":{"target_id":1}}]}
@@ -217,11 +211,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_security_scan.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: VulnerabilityScanner IN_PROJECT scans the security edge table
+  - name: VulnerabilityScanner IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"scanner","entity":"VulnerabilityScanner","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"scanner","to":"project","filters":{"target_id":1}}]}
@@ -236,11 +230,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability_scanner.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: VulnerabilityOccurrence IN_PROJECT scans the security edge table
+  - name: VulnerabilityOccurrence IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"occurrence","entity":"VulnerabilityOccurrence","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"occurrence","to":"project","filters":{"target_id":1}}]}
@@ -255,11 +249,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability_occurrence.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: Vulnerability AUTHORED scans the security edge table
+  - name: Vulnerability AUTHORED reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"user","entity":"User","node_ids":[1]},{"id":"vulnerability","entity":"Vulnerability"}],"relationships":[{"type":"AUTHORED","from":"user","to":"vulnerability","filters":{"target_id":1}}]}
@@ -274,11 +268,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability.author_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: CONFIRMED_BY scans the security edge table
+  - name: CONFIRMED_BY reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"user","entity":"User","node_ids":[1]},{"id":"vulnerability","entity":"Vulnerability"}],"relationships":[{"type":"CONFIRMED_BY","from":"user","to":"vulnerability","filters":{"target_id":1}}]}
@@ -293,11 +287,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability.confirmed_by_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: RESOLVED_BY scans the security edge table
+  - name: RESOLVED_BY reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"user","entity":"User","node_ids":[1]},{"id":"vulnerability","entity":"Vulnerability"}],"relationships":[{"type":"RESOLVED_BY","from":"user","to":"vulnerability","filters":{"target_id":1}}]}
@@ -312,11 +306,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability.resolved_by_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: DISMISSED_BY scans the security edge table
+  - name: DISMISSED_BY reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"user","entity":"User","node_ids":[1]},{"id":"vulnerability","entity":"Vulnerability"}],"relationships":[{"type":"DISMISSED_BY","from":"user","to":"vulnerability","filters":{"target_id":1}}]}
@@ -331,11 +325,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_vulnerability.dismissed_by_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: FIXES scans the security edge table
+  - name: FIXES scans the default edge table
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"merge_request","entity":"MergeRequest","node_ids":[1]},{"id":"vulnerability","entity":"Vulnerability"}],"relationships":[{"type":"FIXES","from":"merge_request","to":"vulnerability","filters":{"target_id":1}}]}
@@ -350,11 +344,9 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
-          reject:
-            - (Scan Table(gl_edge) ...)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
-  - name: HAS_VULNERABILITY scans the security edge table
+  - name: HAS_VULNERABILITY scans the default edge table
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"package","entity":"Package","node_ids":[1]},{"id":"vulnerability","entity":"Vulnerability"}],"relationships":[{"type":"HAS_VULNERABILITY","from":"package","to":"vulnerability","filters":{"target_id":1}}]}
@@ -369,11 +361,9 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_sec_edge) AS _orbit_edge_0)
-          reject:
-            - (Scan Table(gl_edge) ...)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
-  - name: MergeRequestDiff IN_PROJECT scans the diff edge table
+  - name: MergeRequestDiff IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"diff","entity":"MergeRequestDiff","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"diff","to":"project","filters":{"target_id":1}}]}
@@ -386,14 +376,14 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_diff_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_merge_request_diff.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
         sql:
           contains:
-            - gl_diff_edge
+            - gl_merge_request_diff
 
-  - name: MergeRequestDiffFile IN_PROJECT scans the diff edge table
+  - name: MergeRequestDiffFile IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"file","entity":"MergeRequestDiffFile","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"file","to":"project","filters":{"target_id":1}}]}
@@ -406,11 +396,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_diff_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_merge_request_diff_file.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: Branch IN_PROJECT scans the code edge table
+  - name: Branch IN_PROJECT reads the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"branch","entity":"Branch","node_ids":[1]},{"id":"project","entity":"Project"}],"relationships":[{"type":"IN_PROJECT","from":"branch","to":"project","filters":{"target_id":1}}]}
@@ -423,12 +413,12 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_code_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_branch.project_id) AS _orbit_edge_0)
           reject:
             - (Scan Table(gl_edge) ...)
         sql:
           contains:
-            - gl_code_edge
+            - gl_branch
           not_contains:
             - gl_edge
 
@@ -517,7 +507,7 @@ cases:
           reject:
             - (Scan Table(gl_edge) ...)
 
-  - name: IN_PROJECT returns every specialized route
+  - name: IN_PROJECT returns every holder FK route
     query:
       json: |
         {"query_type":"neighbors","nodes":[{"id":"project","entity":"Project","node_ids":[1000,3000]}],"neighbors":{"direction":"incoming","rel_types":["IN_PROJECT"]}}
@@ -532,11 +522,12 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_ci_edge
-            - gl_code_edge
-            - gl_diff_edge
-            - gl_edge
-            - gl_sec_edge
+            - gl_agent_session
+            - gl_branch
+            - gl_job
+            - gl_pipeline
+            - gl_merge_request_diff
+            - gl_vulnerability
           not_contains: []
 
   - name: MergeRequestDiff IN_PROJECT preserves indirect authorization and scope
@@ -554,7 +545,7 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_diff_edge
+            - gl_merge_request_diff
           not_contains: []
 
   - name: MergeRequestDiffFile IN_PROJECT preserves indirect authorization and scope
@@ -572,7 +563,7 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_diff_edge
+            - gl_merge_request_diff_file
           not_contains: []
 
   - name: Vulnerability neighbors return every security route
@@ -588,7 +579,7 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_sec_edge
+            - gl_vulnerability
           not_contains: []
 
   - name: Global user lifecycle routes exclude another namespace
@@ -606,8 +597,10 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_edge
-            - gl_sec_edge
+            - gl_merge_request
+            - gl_note
+            - gl_vulnerability
+            - gl_work_item
           not_contains: []
 
   - name: FIXES excludes another namespace through endpoint authorization
@@ -625,10 +618,11 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_sec_edge
+            - gl_edge
+            - gl_vulnerability
           not_contains: []
 
-  - name: Pipeline neighbors return every CI route
+  - name: Pipeline neighbors read their non-FK routes from the default edge table
     query:
       json: |
         {"query_type":"neighbors","nodes":[{"id":"pipeline","entity":"Pipeline","node_ids":[1101,3101]}],"neighbors":{"direction":"both","rel_types":["CHILD_OF","BUILT_BY"]}}
@@ -641,8 +635,6 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_ci_edge
-          not_contains:
             - gl_edge
 
   - name: Branch neighbors return bridge and root containment routes
@@ -694,7 +686,8 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_sec_edge
+            - gl_edge
+            - gl_package
           not_contains: []
 
   - name: Merge request pipeline branch chain joins FK hops to a code edge
@@ -750,7 +743,7 @@ cases:
             - gl_code_edge
           not_contains: []
 
-  - name: Merge request alternatives union default CI and diff tables
+  - name: Merge request alternatives union holder FK arms
     query:
       json: |
         {"query_type":"neighbors","nodes":[{"id":"mr","entity":"MergeRequest","node_ids":[2500,3500]}],"neighbors":{"direction":"outgoing","rel_types":["IN_PROJECT","HAS_HEAD_PIPELINE","HAS_DIFF"]}}
@@ -765,9 +758,8 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_edge
-            - gl_ci_edge
-            - gl_diff_edge
+            - gl_merge_request
+            - gl_merge_request_diff
           not_contains: []
 
   - name: Cross-table chain excludes another namespace
@@ -824,12 +816,10 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_ci_edge
-            - gl_code_edge
-            - gl_diff_edge
             - gl_edge
-            - gl_sec_edge
-          not_contains: []
+            - gl_code_edge
+            - gl_pipeline
+          not_contains: [gl_job, gl_merge_request_diff, gl_vulnerability]
 
   - name: Variable traversal excludes another namespace
     query:
@@ -846,9 +836,9 @@ cases:
       clickhouse:
         sql:
           contains:
-            - gl_ci_edge
-            - gl_code_edge
             - gl_edge
+            - gl_code_edge
+            - gl_job
           not_contains: []
 
   - name: Mixed-table aggregation excludes another namespace

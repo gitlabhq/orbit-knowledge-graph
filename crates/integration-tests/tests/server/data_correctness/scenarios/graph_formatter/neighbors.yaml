@@ -22,7 +22,7 @@ cases:
     expect:
       edges:
         MEMBER_OF: [[1, 100], [1, 101]]
-        AUTHORED: [[1, 2000]]
+        AUTHORED: [[1, 2000], [1, 3000], [1, 3002], [1, 3003]]
       edge_exists:
         MEMBER_OF:
           - { from: User, from_id: 1, to: Group, to_id: 100 }
@@ -41,6 +41,7 @@ cases:
       edges:
         AUTHORED: [[1, 2000]]
         HAS_NOTE: [[2000, 3000], [2000, 3002], [2000, 3003]]
+        IN_PROJECT: [[2000, 1000]]
       edge_exists:
         AUTHORED:
           - { from: User, from_id: 1, to: MergeRequest, to_id: 2000 }
@@ -103,7 +104,7 @@ cases:
         MEMBER_OF: [[1, 100]]
 
   - name: neighbors_outgoing_exact
-    description: Outgoing neighbors of a user are its groups and authored MR, with no path metadata on edges
+    description: Outgoing neighbors of a user are its groups, authored MR, and authored notes, with no path metadata on edges
     query:
       json: |
         {
@@ -119,9 +120,11 @@ cases:
           ids: [100, 101]
         MergeRequest:
           ids: [2000]
+        Note:
+          ids: [3000, 3002, 3003]
       edges:
         MEMBER_OF: [[1, 100], [1, 101]]
-        AUTHORED: [[1, 2000]]
+        AUTHORED: [[1, 2000], [1, 3000], [1, 3002], [1, 3003]]
       edge_exists:
         MEMBER_OF:
           - { from: User, from_id: 1, to: Group, to_id: 100 }
@@ -183,7 +186,7 @@ cases:
       edge_prop_absent: [path_id, step]
 
   - name: neighbors_with_rel_types_filter
-    description: rel_types AUTHORED keeps only the authored MR and drops group neighbors
+    description: rel_types AUTHORED keeps only the authored MR and notes and drops group neighbors
     query:
       json: |
         {
@@ -192,14 +195,16 @@ cases:
           "neighbors": {"direction": "outgoing", "rel_types": ["AUTHORED"]}
         }
     expect:
-      node_count: 2
+      node_count: 5
       nodes:
         User:
           ids: [1]
         MergeRequest:
           ids: [2000]
+        Note:
+          ids: [3000, 3002, 3003]
       edges:
-        AUTHORED: [[1, 2000]]
+        AUTHORED: [[1, 2000], [1, 3000], [1, 3002], [1, 3003]]
       edge_exists:
         AUTHORED:
           - { from: User, from_id: 1, to: MergeRequest, to_id: 2000 }

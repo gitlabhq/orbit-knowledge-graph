@@ -57,41 +57,19 @@ fn campaign() -> indexer::campaign::CampaignState {
 }
 
 #[test]
-fn reordered_table_declarations_do_not_change_deployed_schema() {
-    let base = ontology::Ontology::load_embedded().unwrap();
+fn reordered_table_declarations_deploy_a_copy_fed_by_a_view() {
     let overlay = integration_testkit::load_ontology_overlay("reordered_edges");
-    let base_schema = test_schema(&base);
-    let overlay_schema = test_schema(&overlay);
-    assert_eq!(
-        base_schema
-            .tables
-            .iter()
-            .map(|table| table.name.as_str())
-            .collect::<Vec<_>>(),
-        overlay_schema
-            .tables
-            .iter()
-            .map(|table| table.name.as_str())
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        base_schema
-            .views
-            .iter()
-            .map(|view| view.name.as_str())
-            .collect::<Vec<_>>(),
-        overlay_schema
-            .views
-            .iter()
-            .map(|view| view.name.as_str())
-            .collect::<Vec<_>>()
-    );
+    let schema = test_schema(&overlay);
     assert!(
-        !overlay_schema
+        schema
             .tables
             .iter()
             .any(|table| table.name == "gl_code_edge_by_target")
     );
+    assert!(schema.views.iter().any(|view| {
+        view.name == "gl_code_edge_by_target_mv"
+            && view.to_table.as_deref() == Some("gl_code_edge_by_target")
+    }));
 }
 
 #[tokio::test]
@@ -121,7 +99,7 @@ async fn fresh_install_creates_tables_and_records_version() {
         .query(&format!(
             "SELECT toInt64(count()) AS cnt FROM system.tables \
                  WHERE database = '{}' AND name != 'gkg_schema_version' \
-                 AND engine != 'Dictionary'",
+                 AND engine NOT IN ('Dictionary', 'MaterializedView')",
             ctx.config.database
         ))
         .await;
@@ -194,7 +172,7 @@ async fn mismatch_creates_all_ontology_tables_and_marks_migrating() {
         .query(&format!(
             "SELECT name FROM system.tables \
                  WHERE database = '{}' AND name != 'gkg_schema_version' \
-                 AND engine != 'Dictionary' \
+                 AND engine NOT IN ('Dictionary', 'MaterializedView') \
                  ORDER BY name",
             ctx.config.database
         ))
@@ -509,7 +487,7 @@ async fn rollback_rebuilds_when_embedded_tables_are_gone() {
         .query(&format!(
             "SELECT name FROM system.tables \
                  WHERE database = '{}' AND name != 'gkg_schema_version' \
-                 AND engine != 'Dictionary' \
+                 AND engine NOT IN ('Dictionary', 'MaterializedView') \
                  ORDER BY name",
             ctx.config.database
         ))
@@ -1005,9 +983,9 @@ impl MigrationScenario {
         self.ctx
             .execute(&format!(
                 "INSERT INTO {prefix}gl_edge \
-                 (traversal_path, relationship_kind, source_id, source_kind, target_id, target_kind, _version) \
-                 VALUES ('1/100/', '{kind}', {}, '{}', {}, '{}', '{SEED_VERSION}')",
-                source.0, source.1, target.0, target.1
+                 (traversal_path, relationship_kind, source_id, source_kind, target_id, target_kind, _version, origin_id) \
+                 VALUES ('1/100/', '{kind}', {}, '{}', {}, '{}', '{SEED_VERSION}', {})",
+                source.0, source.1, target.0, target.1, source.0 * 1_000_000 + target.0
             ))
             .await;
     }

@@ -15,9 +15,6 @@ config:
     gl_merge_request:
       - { id: 9902, iid: 902, title: by first, state: opened, project_id: 1000, author_id: 9900, traversal_path: "1/100/1000/" }
       - { id: 9903, iid: 903, title: by second, state: opened, project_id: 1000, author_id: 9901, traversal_path: "1/100/1000/" }
-    gl_edge:
-      - { traversal_path: "1/100/1000/", source_id: 9900, source_kind: User, relationship_kind: AUTHORED, target_id: 9902, target_kind: MergeRequest, source_tags: [], target_tags: ["state:opened"] }
-      - { traversal_path: "1/100/1000/", source_id: 9901, source_kind: User, relationship_kind: AUTHORED, target_id: 9903, target_kind: MergeRequest, source_tags: [], target_tags: ["state:opened"] }
 
 cases:
   - name: search

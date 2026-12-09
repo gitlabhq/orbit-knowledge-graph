@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use ontology::{
     DataType, DenormDirection, EdgeMapping, EnumType, EtlScope, Field, NodeEntity, NodeRef,
     NodeRefKind, Ontology, StorageColumn,
-    constants::{DEFAULT_PRIMARY_KEY, DELETED_COLUMN, VERSION_COLUMN},
+    constants::{DELETED_COLUMN, VERSION_COLUMN},
 };
 
 use orbit_migrations::version::{SCHEMA_VERSION, prefixed_table_name};
@@ -17,17 +17,15 @@ pub(in crate::modules::sdlc) enum TransformDeclaration {
         relationship_kind: String,
         mapping: Box<EdgeMapping>,
         scope: EtlScope,
+        source_table: String,
     },
     Rust(String),
 }
 
 pub(in crate::modules::sdlc) struct NodeTransformDeclaration {
-    node_name: String,
     fields: Vec<Field>,
     storage_columns: Vec<StorageColumn>,
     destination_table: String,
-    global: bool,
-    edges: Vec<EdgeMapping>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,11 +71,6 @@ enum NodeColumn {
     },
 }
 
-enum EdgeId {
-    Column(String),
-    ArrayElement { column: String, field: String },
-}
-
 enum EdgeKind {
     Literal(String),
     Column {
@@ -89,7 +82,6 @@ enum EdgeKind {
 #[derive(Clone)]
 enum EdgeFilter {
     IsNotNull(String),
-    ArrayNotEmpty(String),
     TypeIn {
         column: String,
         types: Vec<String>,
@@ -102,17 +94,11 @@ enum EdgeFilter {
 }
 
 impl TransformDeclaration {
-    pub(in crate::modules::sdlc) fn from_node_entity_and_edge_mappings(
-        node: &NodeEntity,
-        edges: &[EdgeMapping],
-    ) -> TransformDeclaration {
+    pub(in crate::modules::sdlc) fn from_node_entity(node: &NodeEntity) -> TransformDeclaration {
         TransformDeclaration::Node(NodeTransformDeclaration {
-            node_name: node.name.clone(),
             fields: node.fields.clone(),
             storage_columns: node.storage.columns.clone(),
             destination_table: node.destination_table.clone(),
-            global: node.global,
-            edges: edges.to_vec(),
         })
     }
 }
@@ -122,47 +108,32 @@ pub(super) fn compile_transform_spec(
     ontology: &Ontology,
 ) -> Result<TransformSpec, ontology::OntologyError> {
     match transform_declaration {
-        TransformDeclaration::Node(node_transform) => {
-            build_node_transform(&node_transform, ontology)
-        }
+        TransformDeclaration::Node(node_transform) => Ok(build_node_transform(&node_transform)),
         TransformDeclaration::Edge {
             relationship_kind,
             mapping,
             scope,
-        } => edge_transform(&relationship_kind, &mapping, scope, ontology),
+            source_table,
+        } => edge_transform(&relationship_kind, &mapping, scope, &source_table, ontology),
         TransformDeclaration::Rust(name) => Ok(TransformSpec::Rust(name)),
     }
 }
 
-fn build_node_transform(
-    transform_declaration: &NodeTransformDeclaration,
-    ontology: &Ontology,
-) -> Result<TransformSpec, ontology::OntologyError> {
-    let namespaced = !transform_declaration.global;
+fn build_node_transform(transform_declaration: &NodeTransformDeclaration) -> TransformSpec {
     let node_destination =
         prefixed_table_name(&transform_declaration.destination_table, *SCHEMA_VERSION);
-    let mut transforms = vec![Transformation {
+    TransformSpec::DataFusion(vec![Transformation {
         sql: node_transform_sql(&node_columns(&transform_declaration.fields)),
         destination_table: node_destination,
         dict_encode_columns: low_cardinality_columns(&transform_declaration.storage_columns),
-    }];
-
-    for mapping in &transform_declaration.edges {
-        transforms.extend(fk_edge_transform(
-            mapping,
-            &transform_declaration.node_name,
-            namespaced,
-            ontology,
-        )?);
-    }
-
-    Ok(TransformSpec::DataFusion(transforms))
+    }])
 }
 
 fn edge_transform(
     relationship_kind: &str,
     mapping: &EdgeMapping,
     scope: EtlScope,
+    source_table: &str,
     ontology: &Ontology,
 ) -> Result<TransformSpec, ontology::OntologyError> {
     let denormalized = standalone_edge_denormalized_columns(relationship_kind, mapping, ontology);
@@ -176,36 +147,9 @@ fn edge_transform(
         scope == EtlScope::Namespaced,
         filters,
         denormalized,
+        source_table,
         ontology,
     )?))
-}
-
-fn fk_edge_transform(
-    mapping: &EdgeMapping,
-    node_name: &str,
-    namespaced: bool,
-    ontology: &Ontology,
-) -> Result<Vec<Transformation>, ontology::OntologyError> {
-    let mut filters = Vec::new();
-    for node_ref in [&mapping.source, &mapping.target] {
-        if node_ref.field == DEFAULT_PRIMARY_KEY {
-            continue;
-        }
-        filters.push(if mapping.array_field.is_some() {
-            EdgeFilter::ArrayNotEmpty(node_ref.field.clone())
-        } else {
-            EdgeFilter::IsNotNull(node_ref.field.clone())
-        });
-    }
-    let denormalized = fk_denormalized_columns(mapping, node_name, ontology);
-    edge_transformations(
-        &mapping.label,
-        mapping,
-        namespaced,
-        filters,
-        denormalized,
-        ontology,
-    )
 }
 
 fn edge_transformations(
@@ -214,6 +158,7 @@ fn edge_transformations(
     namespaced: bool,
     mut filters: Vec<EdgeFilter>,
     denormalized: Vec<DenormalizedColumnProjection>,
+    source_table: &str,
     ontology: &Ontology,
 ) -> Result<Vec<Transformation>, ontology::OntologyError> {
     let (source_kind, source_filter) = resolve_node_ref_kind(&mapping.source, || {
@@ -257,21 +202,16 @@ fn edge_transformations(
             let meta = edge_table_metadata(table, ontology);
             Ok(Transformation {
                 sql: build_edge_transform_sql(
-                    &edge_id_sql(&resolve_edge_id(
-                        &mapping.source,
-                        mapping.array_field.as_deref(),
-                    )),
+                    &quote_ident(&mapping.source.field),
                     &source_kind_sql,
                     relationship_kind,
-                    &edge_id_sql(&resolve_edge_id(
-                        &mapping.target,
-                        mapping.array_field.as_deref(),
-                    )),
+                    &quote_ident(&mapping.target.field),
                     &target_kind_sql,
                     namespaced,
                     &denormalized,
                     &filters,
                     &meta.sort_key,
+                    source_table,
                 ),
                 destination_table: prefixed_table_name(table, *SCHEMA_VERSION),
                 dict_encode_columns: meta.dict_columns,
@@ -310,61 +250,6 @@ fn standalone_edge_denormalized_columns(
         }
     }
     projections
-}
-
-fn fk_denormalized_columns(
-    mapping: &EdgeMapping,
-    node_name: &str,
-    ontology: &Ontology,
-) -> Vec<DenormalizedColumnProjection> {
-    ontology
-        .denormalized_properties()
-        .iter()
-        .filter(|dp| {
-            dp.relationship_kind == mapping.label
-                && dp.node_kind == node_name
-                && matches!(
-                    (&dp.direction, node_ref_direction(mapping, node_name)),
-                    (DenormDirection::Source, Some(DenormDirection::Source))
-                        | (DenormDirection::Target, Some(DenormDirection::Target))
-                )
-        })
-        .map(|dp| {
-            let field = ontology
-                .get_node(&dp.node_kind)
-                .and_then(|n| n.fields.iter().find(|f| f.name == dp.property_name));
-            let source_column = field
-                .and_then(|f| f.column_name())
-                .unwrap_or(&dp.property_name)
-                .to_string();
-            DenormalizedColumnProjection {
-                source_column,
-                edge_column: dp.edge_column.clone(),
-                tag_key: dp.tag_key.clone(),
-                enum_mapping: dp.enum_values.clone(),
-            }
-        })
-        .collect()
-}
-
-fn node_ref_direction(mapping: &EdgeMapping, node_name: &str) -> Option<DenormDirection> {
-    match (&mapping.source.kind, &mapping.target.kind) {
-        (NodeRefKind::Literal(kind), _) if kind == node_name => Some(DenormDirection::Source),
-        (_, NodeRefKind::Literal(kind)) if kind == node_name => Some(DenormDirection::Target),
-        _ => None,
-    }
-}
-
-fn resolve_edge_id(node_ref: &NodeRef, array_field: Option<&str>) -> EdgeId {
-    if let Some(field) = array_field
-        && node_ref.field != DEFAULT_PRIMARY_KEY
-    {
-        return EdgeId::ArrayElement {
-            column: node_ref.field.clone(),
-            field: field.to_string(),
-        };
-    }
-    EdgeId::Column(node_ref.field.clone())
 }
 
 fn resolve_node_ref_kind(
@@ -490,15 +375,6 @@ fn low_cardinality_columns(columns: &[ontology::StorageColumn]) -> HashSet<Strin
         .collect()
 }
 
-fn edge_id_sql(id: &EdgeId) -> String {
-    match id {
-        EdgeId::Column(column) => quote_ident(column),
-        EdgeId::ArrayElement { column, field } => {
-            format!("unnest({})['{field}']", quote_ident(column))
-        }
-    }
-}
-
 fn edge_kind_sql(kind: &EdgeKind) -> String {
     match kind {
         EdgeKind::Literal(value) => format!("'{value}'"),
@@ -517,7 +393,6 @@ fn edge_kind_sql(kind: &EdgeKind) -> String {
 fn edge_filter_sql(filter: &EdgeFilter) -> String {
     match filter {
         EdgeFilter::IsNotNull(column) => format!("({} IS NOT NULL)", quote_ident(column)),
-        EdgeFilter::ArrayNotEmpty(column) => format!("(cardinality({}) > 0)", quote_ident(column)),
         EdgeFilter::TypeIn { column, types } => {
             let types_list = types
                 .iter()
@@ -570,6 +445,7 @@ fn build_edge_transform_sql(
     denormalized: &[DenormalizedColumnProjection],
     filters: &[EdgeFilter],
     sort_key: &[String],
+    source_table: &str,
 ) -> String {
     let select_list = edge_select_list(
         source_id,
@@ -579,12 +455,10 @@ fn build_edge_transform_sql(
         target_kind,
         namespaced,
         denormalized,
+        filters,
+        source_table,
     );
     let mut sql = format!("SELECT {} FROM {SOURCE_DATA_TABLE}", select_list.join(", "));
-    if let Some(where_sql) = edge_filters_sql(filters) {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_sql);
-    }
     if !sort_key.is_empty() {
         sql.push_str(" ORDER BY ");
         let sort_key: Vec<String> = sort_key
@@ -597,6 +471,10 @@ fn build_edge_transform_sql(
     sql
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "edge select list takes each column expression explicitly"
+)]
 fn edge_select_list(
     source_id: &str,
     source_kind: &str,
@@ -605,6 +483,8 @@ fn edge_select_list(
     target_kind: &str,
     namespaced: bool,
     denormalized: &[DenormalizedColumnProjection],
+    filters: &[EdgeFilter],
+    source_table: &str,
 ) -> Vec<String> {
     let traversal_path = if namespaced {
         quote_ident("traversal_path")
@@ -612,15 +492,22 @@ fn edge_select_list(
         "'0/' AS traversal_path".to_string()
     };
 
+    let del = quote_ident(DELETED_COLUMN);
     let mut cols = vec![
         traversal_path,
-        format!("{source_id} AS source_id"),
+        format!("'{source_table}' AS source_table"),
+        r#"CAST("_origin_id" AS BIGINT) AS origin_id"#.to_string(),
+        "CAST(0 AS BIGINT) AS origin_sub_id".to_string(),
+        format!("CAST({source_id} AS BIGINT) AS source_id"),
         format!("{source_kind} AS source_kind"),
         format!("'{relationship_kind}' AS relationship_kind"),
-        format!("{target_id} AS target_id"),
+        format!("CAST({target_id} AS BIGINT) AS target_id"),
         format!("{target_kind} AS target_kind"),
         quote_ident(VERSION_COLUMN),
-        quote_ident(DELETED_COLUMN),
+        match edge_filters_sql(filters) {
+            Some(live) => format!("{del} OR NOT ({live}) AS {del}"),
+            None => del.clone(),
+        },
     ];
 
     let mut tag_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -790,6 +677,8 @@ mod tests {
             "'Pipeline'",
             true,
             &projections,
+            &[],
+            "siphon_ci_sources_pipelines",
         )
         .join(", ");
         assert!(!sql.contains(r#""job_when" = 0"#), "sql: {sql}");
@@ -800,117 +689,49 @@ mod tests {
     }
 
     #[test]
-    fn fk_edge_transform_outgoing_literal() {
-        let mapping = literal_mapping("owner_id", "User", "id", "Group", "OWNER");
-        let sql = fk_edge_transform(&mapping, "Group", true, &test_ontology())
-            .unwrap()
-            .pop()
-            .unwrap()
-            .sql;
-
-        assert!(sql.contains(r#""owner_id" AS source_id"#));
-        assert!(sql.contains("'User' AS source_kind"));
-        assert!(sql.contains(r#""id" AS target_id"#));
-        assert!(sql.contains("'Group' AS target_kind"));
-        assert!(sql.contains(r#"("owner_id" IS NOT NULL)"#));
-    }
-
-    #[test]
-    fn fk_edge_transform_type_mapping_collapses_raw_values() {
+    fn edge_transform_source_keyed_with_type_mapping() {
         let mut mapping = BTreeMap::new();
         mapping.insert("Issue".to_string(), "WorkItem".to_string());
         mapping.insert("Epic".to_string(), "WorkItem".to_string());
 
         let edge = EdgeMapping {
             source: NodeRef {
-                field: "noteable_id".to_string(),
+                field: "source_id".to_string(),
                 property_inputs: indexmap::IndexMap::new(),
                 enrich: false,
                 kind: NodeRefKind::Derived {
-                    column: "noteable_type".to_string(),
+                    column: "source_type".to_string(),
                     mapping,
                 },
             },
             target: NodeRef {
-                field: "id".to_string(),
-                kind: NodeRefKind::Literal("Note".to_string()),
+                field: "target_id".to_string(),
+                kind: NodeRefKind::Literal("Label".to_string()),
                 property_inputs: indexmap::IndexMap::new(),
                 enrich: false,
             },
-            label: "HAS_NOTE".to_string(),
-            array_field: None,
-            mutable: false,
+            label: "HAS_LABEL".to_string(),
         };
 
-        let sql = fk_edge_transform(&edge, "Note", true, &test_ontology())
-            .unwrap()
-            .pop()
-            .unwrap()
-            .sql;
-        assert!(
-            sql.contains(r#"WHEN "noteable_type" = 'Issue' THEN 'WorkItem'"#),
-            "sql: {sql}"
-        );
-        assert!(sql.contains(r#"ELSE "noteable_type" END"#), "sql: {sql}");
-    }
-
-    #[test]
-    fn fk_edge_transform_array_element() {
-        let edge = EdgeMapping {
-            source: NodeRef {
-                field: "assignees".to_string(),
-                kind: NodeRefKind::Literal("User".to_string()),
-                property_inputs: indexmap::IndexMap::new(),
-                enrich: false,
-            },
-            target: NodeRef {
-                field: "id".to_string(),
-                kind: NodeRefKind::Literal("MergeRequest".to_string()),
-                property_inputs: indexmap::IndexMap::new(),
-                enrich: false,
-            },
-            label: "ASSIGNED".to_string(),
-            array_field: Some("user_id".to_string()),
-            mutable: false,
+        let TransformSpec::DataFusion(mut transforms) = edge_transform(
+            "HAS_LABEL",
+            &edge,
+            EtlScope::Namespaced,
+            "siphon_label_links",
+            &test_ontology(),
+        )
+        .unwrap() else {
+            panic!("expected DataFusion transform");
         };
-        let sql = fk_edge_transform(&edge, "MergeRequest", true, &test_ontology())
-            .unwrap()
-            .pop()
-            .unwrap()
-            .sql;
+        let sql = transforms.pop().unwrap().sql;
         assert!(
-            sql.contains(r#"unnest("assignees")['user_id']"#),
+            sql.contains("'siphon_label_links' AS source_table"),
             "sql: {sql}"
         );
         assert!(
-            sql.contains(r#"(cardinality("assignees") > 0)"#),
+            sql.contains(r#"WHEN "source_type" = 'Issue' THEN 'WorkItem'"#),
             "sql: {sql}"
         );
-    }
-
-    fn literal_mapping(
-        from_field: &str,
-        from_kind: &str,
-        to_field: &str,
-        to_kind: &str,
-        label: &str,
-    ) -> EdgeMapping {
-        EdgeMapping {
-            source: NodeRef {
-                field: from_field.to_string(),
-                kind: NodeRefKind::Literal(from_kind.to_string()),
-                property_inputs: indexmap::IndexMap::new(),
-                enrich: false,
-            },
-            target: NodeRef {
-                field: to_field.to_string(),
-                kind: NodeRefKind::Literal(to_kind.to_string()),
-                property_inputs: indexmap::IndexMap::new(),
-                enrich: false,
-            },
-            label: label.to_string(),
-            array_field: None,
-            mutable: false,
-        }
+        assert!(sql.contains(r#"ELSE "source_type" END"#), "sql: {sql}");
     }
 }

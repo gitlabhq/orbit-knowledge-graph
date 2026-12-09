@@ -80,6 +80,13 @@ impl Testkit {
             Ok(engine) => engine,
             Err(error) => panic!("the testkit engine failed to build: {error}"),
         };
+        let consumers: Vec<EventConsumer> = list_event_sources(&engine.registry)
+            .into_iter()
+            .map(|source| source.consumer)
+            .collect();
+        for consumer in &consumers {
+            memory.events().register(consumer);
+        }
         let (stop, mut stopped) = watch::channel(false);
         let serving = engine.clone();
         tokio::spawn(async move {
@@ -91,10 +98,7 @@ impl Testkit {
         });
 
         let pod = KitPod {
-            consumers: list_event_sources(&engine.registry)
-                .into_iter()
-                .map(|source| source.consumer)
-                .collect(),
+            consumers,
             engine,
             backend,
             memory,

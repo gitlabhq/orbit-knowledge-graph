@@ -147,9 +147,9 @@ async fn seed_graph_data(context: &TestContext) {
 
     context
         .execute(&format!(
-            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted) VALUES \
-             ('1/100/', 1, 'Project', 'has_member', 10, 'User', '2024-01-01 00:00:00.000000', false), \
-             ('1/200/', 2, 'Project', 'has_member', 20, 'User', '2024-01-01 00:00:00.000000', false)",
+            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted, origin_id) VALUES \
+             ('1/100/', 1, 'Project', 'has_member', 10, 'User', '2024-01-01 00:00:00.000000', false, 1), \
+             ('1/200/', 2, 'Project', 'has_member', 20, 'User', '2024-01-01 00:00:00.000000', false, 2)",
             t("gl_edge")
         ))
         .await;
@@ -342,6 +342,22 @@ async fn reconcile_tombstones_old_path_rows_left_by_a_move() {
     assert_active_row_count(&context, &t("gl_edge"), MOVED_OLD_PATH, 0).await;
     assert_active_row_count(&context, &t("gl_project"), LIVE_CURRENT_PATH, 1).await;
     assert_active_row_count(&context, &t("gl_edge"), LIVE_CURRENT_PATH, 1).await;
+}
+
+#[tokio::test]
+async fn reconcile_retires_the_old_path_edge_in_every_copy() {
+    let context = TestContext::new(&[*GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL]).await;
+    let ontology = ontology::Ontology::load_embedded().expect("ontology must load");
+
+    seed_moved_and_live_graph_rows(&context).await;
+    seed_current_routes(&context).await;
+
+    reconcile_root(&context, &ontology, ROOT_PATH).await;
+
+    for table in ["gl_edge", "gl_edge_by_source", "gl_edge_by_target"] {
+        assert_active_row_count(&context, &t(table), MOVED_OLD_PATH, 0).await;
+        assert_active_row_count(&context, &t(table), LIVE_CURRENT_PATH, 1).await;
+    }
 }
 
 #[tokio::test]
@@ -566,10 +582,10 @@ async fn seed_duplicated_across_old_and_new_path(context: &TestContext) {
 
     context
         .execute(&format!(
-            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted) VALUES \
-             ('{TRANSFERRED_OLD_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-01-01 00:00:00.000000', false), \
-             ('{TRANSFERRED_NEW_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-02-01 00:00:00.000000', false), \
-             ('{TRANSFERRED_NEW_PATH}', {CONTROL_PROJECT_ID}, 'Project', 'has_member', 22, 'User', '2024-01-01 00:00:00.000000', false)",
+            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted, origin_id) VALUES \
+             ('{TRANSFERRED_OLD_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-01-01 00:00:00.000000', false, 1), \
+             ('{TRANSFERRED_NEW_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-02-01 00:00:00.000000', false, 2), \
+             ('{TRANSFERRED_NEW_PATH}', {CONTROL_PROJECT_ID}, 'Project', 'has_member', 22, 'User', '2024-01-01 00:00:00.000000', false, 3)",
             t("gl_edge")
         ))
         .await;
@@ -619,9 +635,9 @@ async fn seed_moved_and_live_graph_rows(context: &TestContext) {
 
     context
         .execute(&format!(
-            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted) VALUES \
-             ('{MOVED_OLD_PATH}', 9, 'Project', 'has_member', 90, 'User', '2024-01-01 00:00:00.000000', false), \
-             ('{LIVE_CURRENT_PATH}', 7, 'Project', 'has_member', 70, 'User', '2024-01-01 00:00:00.000000', false)",
+            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted, origin_id) VALUES \
+             ('{MOVED_OLD_PATH}', 9, 'Project', 'has_member', 90, 'User', '2024-01-01 00:00:00.000000', false, 1), \
+             ('{LIVE_CURRENT_PATH}', 7, 'Project', 'has_member', 70, 'User', '2024-01-01 00:00:00.000000', false, 2)",
             t("gl_edge")
         ))
         .await;

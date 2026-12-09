@@ -68,7 +68,7 @@ cases:
         final_ast:
           expect:
             - "(Aggregate COUNT() FILTER [(_orbit_edge_0.relationship_kind = 'MEMBER_OF') AND (_orbit_edge_0.source_kind = 'User') AND (_orbit_edge_0.target_kind = 'Group') AND (_orbit_edge_0._deleted = false) AND (_orbit_edge_0.target_id = 100)] AS n, ... (_))"
-            - "(Filter StartsWith(_orbit_edge_0.traversal_path, '1/'), StartsWith(_orbit_edge_0.traversal_path, scalar(gl_group AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 100))) OR (scalar(gl_group AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 100)) = '0/'), ... (Scan Table(gl_edge) AS _orbit_edge_0))"
+            - "(Filter StartsWith(_orbit_edge_0.traversal_path, '1/'), StartsWith(_orbit_edge_0.traversal_path, scalar(gl_group AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 100))) OR (scalar(gl_group AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 100)) = '0/'), ... (Scan Table(gl_edge_by_target) AS _orbit_edge_0))"
 
   - name: A full path shorthand bounds the reached node by the project's path
     query:

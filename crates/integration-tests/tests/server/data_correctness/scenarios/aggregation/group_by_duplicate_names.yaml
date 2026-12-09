@@ -8,11 +8,8 @@ config:
       project: [9760, 9761]
   extra_seed:
     gl_project:
-      - { id: 9760, name: dup, full_path: "public-group/dup-a", visibility_level: public, traversal_path: "1/100/9760/" }
-      - { id: 9761, name: dup, full_path: "public-group/dup-b", visibility_level: public, traversal_path: "1/100/9761/" }
-    gl_edge:
-      - { traversal_path: "1/100/9760/", source_id: 100, source_kind: Group, relationship_kind: CONTAINS, target_id: 9760, target_kind: Project, source_tags: [], target_tags: [] }
-      - { traversal_path: "1/100/9761/", source_id: 100, source_kind: Group, relationship_kind: CONTAINS, target_id: 9761, target_kind: Project, source_tags: [], target_tags: [] }
+      - { id: 9760, name: dup, full_path: "public-group/dup-a", visibility_level: public, traversal_path: "1/100/9760/", namespace_id: 100 }
+      - { id: 9761, name: dup, full_path: "public-group/dup-b", visibility_level: public, traversal_path: "1/100/9761/", namespace_id: 100 }
 
 query:
   gql: |

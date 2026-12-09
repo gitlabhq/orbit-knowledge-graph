@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::predicates::{column, predicate, projections};
-use super::sql::latest_row_dedup;
+use super::sql::{fk_edge_rows, latest_row_dedup};
 use super::{EmitOutput, NodeBinding};
 use crate::ast::{Cte, Expr, Query, SelectExpr, TableRef};
 use crate::constants::internal_column_prefix;
@@ -136,6 +136,7 @@ fn emit_ref(
 pub(super) fn exposed_alias(id: RelationId, graph: &RelationGraph) -> Option<String> {
     match graph.get(id) {
         RelationNode::Read { alias, .. }
+        | RelationNode::FkEdges { alias, .. }
         | RelationNode::Owned { alias, .. }
         | RelationNode::UnionAll { alias, .. }
         | RelationNode::Bind { alias, .. }
@@ -165,6 +166,10 @@ fn emit_node(id: RelationId, reads: &Reads<'_>, current: Option<RelationId>) -> 
                 final_: *final_,
                 relationship: None,
             },
+            predicates: vec![],
+        },
+        RelationNode::FkEdges { source, alias } => RelationOutput {
+            from: fk_edge_rows(source, alias),
             predicates: vec![],
         },
         RelationNode::Owned {

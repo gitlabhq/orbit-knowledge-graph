@@ -14,8 +14,9 @@ cases:
         sql:
           contains:
             - (_orbit_edge_1.relationship_kind = 'IN_PROJECT')
-            - NOT ((_orbit_edge_1.source_kind = 'MergeRequest') AND ((mr.state = 'opened') AND has(_orbit_edge_1.source_tags, 'state:opened')))
-          not_contains: []
+            - NOT ((_orbit_edge_1.source_kind = 'MergeRequest') AND (mr.state = 'opened'))
+          not_contains:
+            - "'state:"
     missing_frontends:
       json: The original query scenario supplies only GQL.
 
@@ -32,8 +33,9 @@ cases:
       clickhouse:
         sql:
           contains:
-            - NOT ((_orbit_edge_1.source_kind = 'MergeRequest') AND has(_orbit_edge_1.source_tags, 'state:opened'))
-          not_contains: []
+            - NOT ((_orbit_edge_1.source_kind = 'MergeRequest') AND (mr.state = 'opened'))
+          not_contains:
+            - "'state:"
     missing_frontends:
       json: The original query scenario supplies only GQL.
 

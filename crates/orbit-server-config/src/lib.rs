@@ -44,7 +44,7 @@ pub use engine::{
     GlobalDispatcherConfig, GraphStatsConfig, HandlersConfiguration, IndexerModule,
     MigrationCompletionConfig, NamespaceDeletionSchedulerConfig, NamespaceDispatcherConfig,
     NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
-    SiphonRouterConfig, StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
+    SiphonRouterConfig, SubscriptionConfig, TableCleanupConfig,
 };
 pub use engine_next::{EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer};
 pub use features::{Feature, FeatureScope, FeaturesConfig};

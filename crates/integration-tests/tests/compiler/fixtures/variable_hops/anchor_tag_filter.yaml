@@ -14,8 +14,8 @@ physical:
     planned:
       expect:
         - (Union ALL AS _orbit_edge_0 (_) (_))
-        - (Project _orbit_e1.source_tags AS source_tags, _orbit_e1.target_tags AS target_tags, 1 AS _orbit_depth, ... (Filter _orbit_e1._deleted = false, _orbit_e1.source_tags HAS ANY ['source:push'] (_)))
+        - (Project _orbit_e1.relationship_kind AS relationship_kind, _orbit_e1.source_id AS source_id, _orbit_e1.source_kind AS source_kind, _orbit_e1.source_tags AS source_tags, _orbit_e1.target_id AS target_id, _orbit_e1.target_kind AS target_kind, _orbit_e1.target_tags AS target_tags, ... (Filter _orbit_e1._deleted = false, _orbit_e1.source_tags HAS ANY ['source:push'] (Bind _orbit_e1 (Filter _orbit_e1.source_kind = 'Pipeline', _orbit_e1.relationship_kind = 'CHILD_OF' (Deduplicate Final (Scan Table(gl_edge_by_source) AS _orbit_e1))))))
         - (Project _orbit_depth_1.source_tags AS source_tags, _orbit_e2.target_tags AS target_tags, 2 AS _orbit_depth, ... (_))
     emitted:
       expect:
-        - (Filter _orbit_e1._deleted = false, ArrayContains(_orbit_e1.source_tags, 'source:push') (_))
+        - (Filter _orbit_e1._deleted = false, ArrayContains(_orbit_e1.source_tags, 'source:push') (Bind _orbit_e1 (Project * (Filter _orbit_e1.source_kind = 'Pipeline', ... (_)))))

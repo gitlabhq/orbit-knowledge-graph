@@ -37,6 +37,7 @@ pub(super) struct ClickHouseExtractDeclaration {
     pub deleted: String,
     pub query: ExtractQuery,
     pub lookup_joins: Vec<PointLookupJoin>,
+    pub is_edge: bool,
 }
 
 pub(super) struct SourceColumn {
@@ -122,6 +123,7 @@ impl ClickHouseExtractDeclaration {
             extract,
             SourceColumn::from_node(node),
             Vec::new(),
+            false,
         )
     }
 
@@ -129,12 +131,18 @@ impl ClickHouseExtractDeclaration {
         let Extract::ClickHouse(extract) = &pipeline.extract;
         let lookup_joins = PointLookupJoin::get_from_extract_declaration(extract, pipeline.scope);
         let source_columns = get_edge_source_columns(extract, lookup_joins.is_empty());
-        Self::from_pipeline_and_source_columns(pipeline, extract, source_columns, lookup_joins)
+        Self::from_pipeline_and_source_columns(
+            pipeline,
+            extract,
+            source_columns,
+            lookup_joins,
+            true,
+        )
     }
 
     pub(super) fn from_derived_pipeline(pipeline: &Pipeline) -> Self {
         let Extract::ClickHouse(extract) = &pipeline.extract;
-        Self::from_pipeline_and_source_columns(pipeline, extract, Vec::new(), Vec::new())
+        Self::from_pipeline_and_source_columns(pipeline, extract, Vec::new(), Vec::new(), false)
     }
 
     fn from_pipeline_and_source_columns(
@@ -142,6 +150,7 @@ impl ClickHouseExtractDeclaration {
         extract: &ClickHouseExtract,
         source_columns: Vec<SourceColumn>,
         lookup_joins: Vec<PointLookupJoin>,
+        is_edge: bool,
     ) -> Self {
         Self {
             entity: pipeline.name.clone(),
@@ -154,6 +163,7 @@ impl ClickHouseExtractDeclaration {
             order_by: extract.order_by.clone(),
             query: extract.query.clone(),
             lookup_joins,
+            is_edge,
         }
     }
 

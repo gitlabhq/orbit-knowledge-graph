@@ -1,3 +1,4 @@
+use crate::passes::plan::edges::relationship_sources;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -946,37 +947,19 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
             )));
         }
         let relationship = &input.relationships[index];
-        let from = input
-            .node(&relationship.from)
-            .and_then(|node| node.entity.as_deref());
-        let to = input
-            .node(&relationship.to)
-            .and_then(|node| node.entity.as_deref());
-        let mut edge_tables = Vec::new();
-        if relationship.hops.max == 1
-            && let Some((from, to)) = from.zip(to)
-        {
-            if relationship.direction != crate::input::Direction::Incoming {
-                edge_tables.extend(model.relationship_tables_between(
-                    &relationship.types,
-                    from,
-                    to,
-                ));
-            }
-            if relationship.direction != crate::input::Direction::Outgoing {
-                edge_tables.extend(model.relationship_tables_between(
-                    &relationship.types,
-                    to,
-                    from,
-                ));
-            }
-        }
-        if edge_tables.is_empty() {
-            edge_tables = model.relationship_tables(&relationship.types);
-        }
-        let types: Vec<_> = edge_tables
+        let (source, target) = relationship
+            .direction
+            .stored_order(&relationship.from, &relationship.to);
+        let entity = |node: &str| {
+            input
+                .node(node)
+                .and_then(|node| node.entity.as_deref())
+                .and_then(|entity| model.graph().entity_id(entity))
+        };
+        let sources = relationship_sources(model, relationship, entity(source), entity(target));
+        let types: Vec<_> = sources
             .iter()
-            .map(|table| model.table_column_type(table, prop))
+            .map(|source| model.table_column_type(source.schema_table(model), prop))
             .collect();
         let kinds = relationship.types.join("|");
         let Some(data_type) = types.iter().find_map(|data_type| *data_type) else {

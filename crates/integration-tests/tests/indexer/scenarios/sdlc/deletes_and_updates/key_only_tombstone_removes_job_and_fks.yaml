@@ -1,0 +1,31 @@
+description: Key-only tombstone on siphon_p_ci_builds removes the Job node and all its FK relationships immediately
+scope: { namespace: 100 }
+
+steps:
+  - seed:
+      namespaces:
+        - { id: 100, traversal_path: "1/100/" }
+      projects:
+        - { id: 1000, namespace_id: 100, traversal_path: "1/100/1000/" }
+      siphon_p_ci_builds:
+        - { id: 7001, partition_id: 1, stage_id: 6001, commit_id: 5001, project_id: 1000, runner_id: 9001, type: "Ci::Build", name: compile, status: success, ref: main, allow_failure: false, traversal_path: "1/100/1000/" }
+    expect:
+      nodes:
+        gl_job: { count: 1 }
+      edges:
+        - { kind: IN_PROJECT, from: Job, to: Project, traversal_path: "1/100/1000/", count: 1 }
+        - { kind: IN_PIPELINE, from: Job, to: Pipeline, traversal_path: "1/100/1000/", count: 1 }
+        - { kind: RUNS_ON, from: Job, to: Runner, traversal_path: "1/100/1000/", count: 1 }
+
+  - seed:
+      checkpoint:
+        - { key: ns.100.Job, watermark: "2024-01-20 12:00:00.000000", cursor_values: "null", indexed_at: "2024-01-20 12:00:00.000000" }
+      siphon_p_ci_builds:
+        - { id: 7001, partition_id: 1, stage_id: 0, commit_id: 0, project_id: 0, runner_id: null, type: "", name: "", status: "", ref: "", allow_failure: false, traversal_path: "1/100/1000/", _siphon_deleted: true, _siphon_replicated_at: "2024-01-20 18:00:00" }
+    expect:
+      nodes:
+        gl_job: { count: 0 }
+      edges:
+        - { kind: IN_PROJECT, from: Job, to: Project, traversal_path: "1/100/1000/", count: 0 }
+        - { kind: IN_PIPELINE, from: Job, to: Pipeline, traversal_path: "1/100/1000/", count: 0 }
+        - { kind: RUNS_ON, from: Job, to: Runner, traversal_path: "1/100/1000/", count: 0 }

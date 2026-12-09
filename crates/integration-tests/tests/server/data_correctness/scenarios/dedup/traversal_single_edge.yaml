@@ -8,8 +8,6 @@ config:
       - { id: 9003, username: dup_author_v2, name: New Author, state: active, user_type: human, _version: "2024-06-01 00:00:00", _deleted: false }
     gl_merge_request:
       - { id: 9101, iid: 98, title: "MR by dup author", state: opened, author_id: 9003, traversal_path: "1/100/1000/", _version: "2024-06-01 00:00:00", _deleted: false }
-    gl_edge:
-      - { traversal_path: "1/100/1000/", source_id: 9003, source_kind: User, relationship_kind: AUTHORED, target_id: 9101, target_kind: MergeRequest, source_tags: [], target_tags: ["state:opened"], _version: "1970-01-01 00:00:00", _deleted: false }
   redaction:
     allow:
       user: [1, 2, 3, 4, 5, 6, 7, 9003]

@@ -227,9 +227,9 @@ impl Runner {
 
         let result = match outcome.completion {
             Completion::Done(output) => {
-                if let Some(events) = &self.engine.backend.events {
+                if self.engine.registry.has_done_listener(&message.worker) {
                     let done = StreamEvent::done(&message.worker, output, message.lane.clone());
-                    if let Err(error) = events.publish(done).await {
+                    if let Err(error) = self.engine.backend.events.publish(done).await {
                         return self
                             .abandon_run(message, "done_publish_failed", error)
                             .await;
@@ -245,9 +245,9 @@ impl Runner {
                 .abandon_run(message, "ledger_write_failed", error)
                 .await;
         }
-        let released_lease = self.close_task(delivery, hold, &run.stored).await;
-
         let now = self.engine.backend.clock.now().await;
+        let released_lease = self.close_task(delivery, hold, &run.stored, now).await;
+
         let finished = TaskStep::Finished {
             released_lease,
             changed,
@@ -304,7 +304,7 @@ impl Runner {
                         .abandon_run(message, "ledger_write_failed", error)
                         .await;
                 }
-                self.close_task(delivery, hold, stored).await;
+                self.close_task(delivery, hold, stored, now).await;
             }
         }
 
@@ -372,9 +372,9 @@ impl Runner {
         delivery: &Delivery,
         hold: Option<&Hold>,
         stored: &Versioned<TaskProgress>,
+        now: SystemTime,
     ) -> bool {
         let message = &delivery.message;
-        let now = self.engine.backend.clock.now().await;
 
         if stored.value.is_some()
             && let Err(error) = self

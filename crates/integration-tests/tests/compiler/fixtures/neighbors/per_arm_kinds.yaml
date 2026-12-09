@@ -16,5 +16,6 @@ physical:
     emitted:
       expect:
         - (Union ALL (_) (_))
-        - (Filter _orbit_neighbor_edge.source_kind = 'MergeRequest', _orbit_neighbor_edge.source_id = 1, _orbit_neighbor_edge.relationship_kind = 'HAS_HEAD_PIPELINE', ... (Scan Table(gl_ci_edge) AS _orbit_neighbor_edge))
-        - (Filter _orbit_neighbor_edge.target_kind = 'MergeRequest', _orbit_neighbor_edge.target_id = 1, _orbit_neighbor_edge.relationship_kind = 'AUTHORED', ... (Scan Table(gl_edge) AS _orbit_neighbor_edge))
+        - (Filter _orbit_neighbor_edge.source_kind = 'MergeRequest', _orbit_neighbor_edge.source_id = 1, _orbit_neighbor_edge.relationship_kind = 'HAS_HEAD_PIPELINE', ... (_))
+        - (Filter _orbit_neighbor_edge.target_kind = 'MergeRequest', _orbit_neighbor_edge.target_id = 1, _orbit_neighbor_edge.relationship_kind = 'AUTHORED', ... (_))
+        - (Scan Table(gl_merge_request) AS _orbit_neighbor_edge_arm)

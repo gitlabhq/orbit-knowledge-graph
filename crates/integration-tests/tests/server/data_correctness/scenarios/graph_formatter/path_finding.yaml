@@ -116,8 +116,8 @@ cases:
     description: Two shortest paths between the same endpoints, through Group 100 or Group 101, come back as one path in the raw and gql formats
     config:
       extra_seed:
-        gl_edge:
-          - { traversal_path: "1/600/101/", source_id: 101, source_kind: Group, relationship_kind: CONTAINS, target_id: 1000, target_kind: Project, source_tags: [], target_tags: [] }
+        gl_project:
+          - { id: 1000, traversal_path: "1/600/101/", namespace_id: 101 }
     query:
       gql: |
         MATCH p = ANY SHORTEST (u:User {id: 1})-[:CONTAINS|MEMBER_OF*1..3]->(pr:Project)

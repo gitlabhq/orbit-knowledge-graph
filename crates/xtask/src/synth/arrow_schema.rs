@@ -164,36 +164,16 @@ mod tests {
     }
 
     #[test]
-    fn test_edge_schema() {
-        let ontology = ontology::Ontology::load_embedded().expect("must load");
-        let schema = edge_schema(&ontology);
-        assert_eq!(schema.fields().len(), 6);
-
-        let field_names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
-        assert_eq!(
-            field_names,
-            vec![
-                "traversal_path",
-                "relationship_kind",
-                "source_id",
-                "source_kind",
-                "target_id",
-                "target_kind"
-            ]
-        );
-    }
-
-    #[test]
     fn test_edge_schema_matches_ontology_constants() {
         let ontology = ontology::Ontology::load_embedded().expect("must load");
         let schema = edge_schema(&ontology);
         let field_names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
-
-        assert_eq!(
-            field_names,
-            ontology::constants::EDGE_RESERVED_COLUMNS,
-            "edge_schema() columns must match ontology::constants::EDGE_RESERVED_COLUMNS"
-        );
+        let expected: Vec<&str> = ontology::constants::EDGE_RESERVED_COLUMNS
+            .iter()
+            .chain(ontology::constants::EDGE_ORIGIN_COLUMNS)
+            .copied()
+            .collect();
+        assert_eq!(field_names, expected);
     }
 
     #[test]

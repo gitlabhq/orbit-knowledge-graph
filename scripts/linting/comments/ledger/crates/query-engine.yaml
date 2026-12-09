@@ -33,12 +33,6 @@
   preview: "/// Render a JSON Schema validation error into an actionable message."
   hash: d05e6fae12bcc0fc
   lines: 6
-"crates/query-engine/compiler/src/passes/lower/query_types/neighbors.rs":
-- category: invariant
-  reason: "ArrayFilter, not multiIf, keeps self-loop semantics when both arms match the same edge."
-  preview: "/// Direction::Both collapsed into a single edge scan (see `fused_both_…"
-  hash: c281d9db75052207
-  lines: 7
 "crates/query-engine/compiler/src/passes/lower/query_types/pathfinding.rs":
 - category: invariant
   reason: "Edges across namespace depths carry only the deeper path, so intersect yields an empty scope."

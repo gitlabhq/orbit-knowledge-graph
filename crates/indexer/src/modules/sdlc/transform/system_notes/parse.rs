@@ -60,27 +60,6 @@ impl Action {
         })
     }
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CrossReference => "cross_reference",
-            Self::Relate => "relate",
-            Self::Unrelate => "unrelate",
-            Self::RelateToParent => "relate_to_parent",
-            Self::RelateToChild => "relate_to_child",
-            Self::UnrelateFromParent => "unrelate_from_parent",
-            Self::UnrelateFromChild => "unrelate_from_child",
-            Self::Moved => "moved",
-            Self::Cloned => "cloned",
-            Self::Duplicate => "duplicate",
-            Self::Commit => "commit",
-            Self::Merge => "merge",
-            Self::Closed => "closed",
-            Self::Merged => "merged",
-            Self::Opened => "opened",
-            Self::RequestedChanges => "requested_changes",
-        }
-    }
-
     #[cfg(test)]
     pub fn is_lifecycle(self) -> bool {
         matches!(self, Self::Closed | Self::Merged | Self::Opened)
@@ -312,8 +291,7 @@ mod tests {
             "opened",
             "requested_changes",
         ] {
-            let a = Action::parse(s).unwrap_or_else(|| panic!("action {s} should parse"));
-            assert_eq!(a.as_str(), s);
+            assert!(Action::parse(s).is_some(), "action {s} should parse");
         }
     }
 

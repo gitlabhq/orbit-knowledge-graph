@@ -148,6 +148,7 @@ cases:
             max_ast_elements: "1000000"
             max_execution_time: "30"
             max_expanded_ast_elements: "10000000"
+            optimize_move_to_prewhere_if_final: "1"
             query_cache_nondeterministic_function_handling: "'ignore'"
             query_cache_system_table_handling: "'ignore'"
             query_cache_ttl: "10"

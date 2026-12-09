@@ -1,5 +1,6 @@
 use ontology::constants::{DEFAULT_PRIMARY_KEY, TRAVERSAL_PATH_COLUMN};
 
+use super::FkEdges;
 use super::predicates::{Column, Predicate, Projection};
 use super::reuse::RelationUsage;
 
@@ -91,6 +92,10 @@ pub enum RelationNode {
         alias: String,
         final_: bool,
     },
+    FkEdges {
+        source: FkEdges,
+        alias: String,
+    },
     Owned {
         input: RelationRef,
         owner: ReadOwner,
@@ -129,7 +134,7 @@ pub enum RelationNode {
 impl RelationNode {
     pub fn inputs(&self) -> Vec<&RelationRef> {
         match self {
-            Self::Read { .. } => vec![],
+            Self::Read { .. } | Self::FkEdges { .. } => vec![],
             Self::Owned { input, .. }
             | Self::Filter { input, .. }
             | Self::Project { input, .. }
@@ -155,7 +160,7 @@ impl RelationNode {
             }
         };
         match self {
-            Self::Read { .. } => {}
+            Self::Read { .. } | Self::FkEdges { .. } => {}
             Self::Owned { input, .. }
             | Self::Filter { input, .. }
             | Self::Project { input, .. }
@@ -259,6 +264,13 @@ impl RelationGraph {
             table: table.into(),
             alias: alias.into(),
             final_,
+        })
+    }
+
+    pub fn fk_edges(&mut self, source: &FkEdges, alias: impl Into<String>) -> RelationId {
+        self.add(RelationNode::FkEdges {
+            source: source.clone(),
+            alias: alias.into(),
         })
     }
 

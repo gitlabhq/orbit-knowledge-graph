@@ -11,10 +11,11 @@ config:
       - { id: 99002, username: audit_user }
     gl_group:
       - { id: 99003, traversal_path: "1/100/", name: audit_group }
+    gl_project:
+      - { id: 1000, traversal_path: "1/100/1000/", namespace_id: 99003 }
     gl_edge:
       - { traversal_path: "1/100/1000/", source_id: 99002, source_kind: User, relationship_kind: MEMBER_OF, target_id: 1000, target_kind: Project }
       - { traversal_path: "1/100/", source_id: 99002, source_kind: User, relationship_kind: MEMBER_OF, target_id: 99003, target_kind: Group }
-      - { traversal_path: "1/100/1000/", source_id: 99003, source_kind: Group, relationship_kind: CONTAINS, target_id: 1000, target_kind: Project }
 
 query:
   gql: |

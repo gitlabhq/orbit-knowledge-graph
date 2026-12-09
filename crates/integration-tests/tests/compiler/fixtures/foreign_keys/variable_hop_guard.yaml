@@ -14,4 +14,4 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (Scan Table(gl_edge) ...)
+        - (Scan Table(gl_merge_request.author_id) ...)

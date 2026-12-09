@@ -4,11 +4,14 @@ variants:
   - from_node: { type: Group, id: id }
     to_node: { type: Group, id: id }
     scope: same_namespace
+    fk_column: parent_id
+    fk_on: target
     description: "Group contains subgroup."
 
   - from_node: { type: Group, id: id }
     to_node: { type: Project, id: id }
     scope: same_namespace
+    fk_column: namespace_id
     description: "Group contains project."
 
   - from_node: { type: User, id: id }

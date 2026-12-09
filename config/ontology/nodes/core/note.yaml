@@ -149,33 +149,6 @@ pipelines:
       query: generated
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: author_id
-            kind: User
-          to:
-            field: id
-            kind: Note
-          label: AUTHORED
-          mutable: true
-        - from:
-            field: id
-            kind: Note
-          to:
-            field: project_id
-            kind: Project
-          label: IN_PROJECT
-        - from:
-            field: noteable_id
-            kind:
-              derive: noteable_type
-              mapping:
-                Issue: WorkItem
-          to:
-            field: id
-            kind: Note
-          label: HAS_NOTE
-          mutable: true
 storage:
   primary_key: [traversal_path, id]
   settings:

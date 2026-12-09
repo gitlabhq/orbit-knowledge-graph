@@ -13,11 +13,10 @@ config:
     gl_group:
       - { id: 99013, traversal_path: "1/100/", name: path_group }
     gl_project:
-      - { id: 99014, traversal_path: "1/100/99014/", name: path_project }
+      - { id: 99014, traversal_path: "1/100/99014/", name: path_project, namespace_id: 99013 }
     gl_edge:
       - { traversal_path: "1/100/", source_id: 99012, source_kind: User, relationship_kind: MEMBER_OF, target_id: 99013, target_kind: Group, _version: "2026-01-01 00:00:00", _deleted: false }
       - { traversal_path: "1/100/", source_id: 99012, source_kind: User, relationship_kind: MEMBER_OF, target_id: 99013, target_kind: Group, _version: "2026-01-02 00:00:00", _deleted: true }
-      - { traversal_path: "1/100/99014/", source_id: 99013, source_kind: Group, relationship_kind: CONTAINS, target_id: 99014, target_kind: Project }
 
 query:
   gql: |

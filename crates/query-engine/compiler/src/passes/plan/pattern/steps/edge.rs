@@ -1,11 +1,12 @@
 use ontology::constants::*;
 use query_data_model::OrbitQueryModel;
 
-use super::super::relations::select_edge_layouts;
 use super::super::{EdgeRelation, Pattern};
 use super::{IdSet, RelationBuilder};
 use crate::constants::*;
 use crate::error::{QueryError, Result};
+use crate::passes::plan::EdgeSource;
+use crate::passes::plan::edges::select_edge_layouts;
 use crate::passes::plan::graph::{ReadOwner, ReadScope, RelationGraph, RelationId};
 use crate::passes::plan::predicates::*;
 use crate::passes::plan::sort_key;
@@ -20,35 +21,34 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
                 self.node_ids(node)?;
             }
         }
-        let endpoint_ids: Vec<(&String, IdSet)> = endpoints
-            .into_iter()
-            .filter_map(|node| Some((node, self.ids(node)?.clone())))
-            .collect();
+        let mut bound: Vec<(&str, IdSet)> = Vec::new();
+        for node in endpoints {
+            let column = relation.endpoint_column(node).expect("relation endpoint");
+            let ids = match self.ids(node) {
+                Some(ids) => ids.clone(),
+                None if !pattern.nodes[node].joined
+                    && pattern.has_uncovered_filter(&pattern.nodes[node]) =>
+                {
+                    self.node_ids(node)?
+                }
+                None => continue,
+            };
+            bound.push((column, ids));
+        }
         let mut physical = relation.clone();
-        if relation.max_hops == 1 {
-            let narrowed: Vec<&str> = endpoint_ids
-                .iter()
-                .filter_map(|(node, _)| relation.endpoint_column(node))
-                .collect();
-            select_edge_layouts(pattern.model, &mut physical.edge_tables, &narrowed);
+        let pinned = endpoints
+            .into_iter()
+            .any(|node| pattern.nodes[node].is_pinned());
+        if relation.max_hops == 1 && !pinned && !bound.is_empty() {
+            let columns: Vec<&str> = bound.iter().map(|(column, _)| *column).collect();
+            select_edge_layouts(pattern.model, &mut physical.edge_sources, &columns);
         }
         let mut predicates = self.edge_predicates(&physical);
-        for (node, ids) in &endpoint_ids {
-            if let Some(column) = relation.endpoint_column(node) {
-                predicates.push(membership(Column::new(alias, column), ids.clone()));
-            }
-        }
-        for node in endpoints {
-            if pattern.nodes[node].joined
-                || !pattern.has_uncovered_filter(&pattern.nodes[node])
-                || endpoint_ids.iter().any(|(bound, _)| *bound == node)
-            {
-                continue;
-            }
-            let ids = self.node_ids(node)?;
-            let column = relation.endpoint_column(node).expect("relation endpoint");
-            predicates.push(membership(Column::new(alias, column), ids));
-        }
+        predicates.extend(
+            bound
+                .into_iter()
+                .map(|(column, ids)| membership(Column::new(alias, column), ids)),
+        );
         let mut source = if relation.max_hops > 1 {
             self.multi_hop_source(&physical)?
         } else {
@@ -213,32 +213,25 @@ pub(super) fn current_edge_rows<M: OrbitQueryModel + ?Sized>(
 ) -> Result<RelationId> {
     let model = pattern.model;
     let owner = ReadOwner::Relationship(relation.input_index);
-    if let Some(table) = relation.single_edge_table() {
-        return Ok(graph.current_rows(
+    let current = |graph: &mut RelationGraph, source: &EdgeSource| match source {
+        EdgeSource::Table(table) => Ok(graph.current_rows(
             table,
             alias,
-            owner,
+            owner.clone(),
             sort_key(model, table)?,
-            predicates,
+            predicates.clone(),
             ReadScope::Edge,
-        ));
+        )),
+        EdgeSource::Fk(fk) => {
+            let rows = graph.fk_edges(fk, alias);
+            let rows = graph.owned(rows, owner.clone(), alias);
+            Ok(graph.filter(rows, predicates.clone()))
+        }
+    };
+    match relation.edge_sources.as_slice() {
+        [source @ EdgeSource::Table(_)] => current(graph, source),
+        sources => edge_union(graph, sources, alias, alias, current),
     }
-    edge_union(
-        graph,
-        &relation.edge_tables,
-        alias,
-        alias,
-        |graph, table| {
-            Ok(graph.current_rows(
-                table,
-                alias,
-                owner.clone(),
-                sort_key(model, table)?,
-                predicates.clone(),
-                ReadScope::Edge,
-            ))
-        },
-    )
 }
 
 fn plain_edge_rows(
@@ -248,33 +241,34 @@ fn plain_edge_rows(
 ) -> Result<RelationId> {
     let alias = &relation.alias;
     let owner = ReadOwner::Relationship(relation.input_index);
-    if let Some(table) = relation.single_edge_table() {
-        let read = graph.read(table, alias, final_);
-        return Ok(graph.owned(read, owner, alias));
+    let rows = |graph: &mut RelationGraph, source: &EdgeSource, alias: &str| {
+        let read = match source {
+            EdgeSource::Table(table) => graph.read(table, alias, final_),
+            EdgeSource::Fk(fk) => graph.fk_edges(fk, alias),
+        };
+        Ok(graph.owned(read, owner.clone(), alias))
+    };
+    match relation.edge_sources.as_slice() {
+        [source @ EdgeSource::Table(_)] => rows(graph, source, alias),
+        sources => {
+            let route_alias = union_arm_alias(alias);
+            edge_union(graph, sources, alias, &route_alias, |graph, source| {
+                rows(graph, source, &route_alias)
+            })
+        }
     }
-    let route_alias = union_arm_alias(alias);
-    edge_union(
-        graph,
-        &relation.edge_tables,
-        alias,
-        &route_alias,
-        |graph, table| {
-            let read = graph.read(table, &route_alias, final_);
-            Ok(graph.owned(read, owner.clone(), &route_alias))
-        },
-    )
 }
 
 fn edge_union(
     graph: &mut RelationGraph,
-    tables: &[String],
+    sources: &[EdgeSource],
     alias: &str,
     route_alias: &str,
-    mut route: impl FnMut(&mut RelationGraph, &str) -> Result<RelationId>,
+    mut route: impl FnMut(&mut RelationGraph, &EdgeSource) -> Result<RelationId>,
 ) -> Result<RelationId> {
     let mut routes = Vec::new();
-    for table in tables {
-        let rows = route(graph, table)?;
+    for source in sources {
+        let rows = route(graph, source)?;
         let outputs = EDGE_RESERVED_COLUMNS
             .iter()
             .chain([&SOURCE_TAGS_COLUMN, &TARGET_TAGS_COLUMN, &DELETED_COLUMN])

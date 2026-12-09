@@ -8,7 +8,7 @@ pub struct VariantRoute {
     pub foreign_key: Option<ForeignKey>,
 }
 
-use crate::{EntityId, GraphCatalog, PropertyId, RelationshipId, RelationshipVariant};
+use crate::{EntityId, PropertyId, RelationshipId, RelationshipVariant};
 
 #[derive(Debug, Clone)]
 pub enum PropertyRealization {
@@ -22,11 +22,12 @@ pub enum Endpoint {
     Target,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignKey {
     pub holder: Endpoint,
     pub property: PropertyId,
     pub referenced_key: PropertyId,
+    pub type_discriminator: Option<(PropertyId, Vec<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,14 +142,6 @@ pub trait RelationalMapping: Send + Sync {
     fn table_path_columns(&self, table: &str) -> Option<&[PathColumn]>;
     fn default_edge_table(&self) -> &str;
     fn relationship_table(&self, relationship: RelationshipId) -> Option<&str>;
-    fn edge_tables(&self, relationships: &[RelationshipId]) -> Vec<String>;
-    fn foreign_key(
-        &self,
-        graph: &GraphCatalog,
-        relationships: &[RelationshipId],
-        source: EntityId,
-        target: EntityId,
-    ) -> Option<ForeignKey>;
     fn table_columns(&self, table: &str) -> Option<&HashSet<String>>;
     fn table_sort_key(&self, table: &str) -> Option<&[String]>;
     fn denormalized(&self) -> &DenormalizedCatalog;

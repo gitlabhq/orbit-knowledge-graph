@@ -103,7 +103,7 @@ cases:
     logical:
       expect:
         - (Project u.username (Filter u.id IN [1] (NodeScan User AS u)))
-        - (Project p.id, p.full_path, p.name, p.description, p.created_at, p.updated_at, p.visibility_level, p.archived, p.star_count, p.last_activity_at (NodeScan Project AS p))
+        - (Project p.id, p.full_path, p.name, p.description, p.created_at, p.updated_at, p.visibility_level, p.archived, p.star_count, p.last_activity_at, p.namespace_id, p.creator_id (NodeScan Project AS p))
     physical:
       clickhouse: {}
 

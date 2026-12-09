@@ -12,7 +12,9 @@ logical:
 physical:
   clickhouse:
     planned:
-      expect: ["(Filter _orbit_edge_0.relationship_kind = 'HAS_NOTE', _orbit_edge_0.source_kind = 'WorkItem', _orbit_edge_0.target_kind = 'Note', _orbit_edge_0.source_id = 7 (Scan Table(gl_edge) AS _orbit_edge_0))"]
+      expect:
+        - (Filter _orbit_edge_0.relationship_kind = 'HAS_NOTE', _orbit_edge_0.source_kind = 'WorkItem', _orbit_edge_0.target_kind = 'Note', _orbit_edge_0._deleted = false, _orbit_edge_0.source_id = 7 (_))
+        - (Scan Table(gl_note.noteable_id) AS _orbit_edge_0)
 
 cases:
   - name: An id equality filter compiles like a pinned id

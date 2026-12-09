@@ -93,8 +93,6 @@ pub struct EdgeMapping {
     pub label: String,
     pub source: NodeRef,
     pub target: NodeRef,
-    pub array_field: Option<String>,
-    pub mutable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,13 +11,11 @@ config:
     gl_group:
       - { id: 99317, traversal_path: "1/100/99317/", name: second_hop_group }
     gl_project:
-      - { id: 99318, traversal_path: "1/100/99317/99318/", name: dropped_project }
-      - { id: 99319, traversal_path: "1/100/99317/99319/", name: live_project }
+      - { id: 99318, traversal_path: "1/100/99317/99318/", name: dropped_project, namespace_id: 99317, _version: "2026-01-01 00:00:00" }
+      - { id: 99318, traversal_path: "1/100/99317/99318/", name: dropped_project, _version: "2026-01-02 00:00:00" }
+      - { id: 99319, traversal_path: "1/100/99317/99319/", name: live_project, namespace_id: 99317 }
     gl_edge:
       - { traversal_path: "1/100/99317/", source_id: 99316, source_kind: User, relationship_kind: MEMBER_OF, target_id: 99317, target_kind: Group, _version: "2026-01-01 00:00:00", _deleted: false }
-      - { traversal_path: "1/100/99317/99318/", source_id: 99317, source_kind: Group, relationship_kind: CONTAINS, target_id: 99318, target_kind: Project, _version: "2026-01-01 00:00:00", _deleted: false }
-      - { traversal_path: "1/100/99317/99318/", source_id: 99317, source_kind: Group, relationship_kind: CONTAINS, target_id: 99318, target_kind: Project, _version: "2026-01-02 00:00:00", _deleted: true }
-      - { traversal_path: "1/100/99317/99319/", source_id: 99317, source_kind: Group, relationship_kind: CONTAINS, target_id: 99319, target_kind: Project, _version: "2026-01-01 00:00:00", _deleted: false }
 
 cases:
   - name: tombstoned_second_hop_has_no_path

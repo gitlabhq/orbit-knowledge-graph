@@ -8,8 +8,6 @@ config:
   extra_seed:
     gl_note:
       - { id: 99370, note: Note under another project, noteable_type: MergeRequest, noteable_id: 2000, confidential: false, internal: false, traversal_path: "1/102/1004/" }
-    gl_edge:
-      - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 99370, target_kind: Note, source_tags: ["state:opened"], target_tags: [] }
 
 query:
   json: |

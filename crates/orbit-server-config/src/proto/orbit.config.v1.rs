@@ -701,25 +701,6 @@ impl ::prost::Name for MigrationCompletion {
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct StaleEdgeReconciliation {
-    #[prost(string, optional, tag = "1")]
-    pub cron: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(uint64, optional, tag = "2")]
-    pub lookback_secs: ::core::option::Option<u64>,
-    #[prost(uint64, optional, tag = "3")]
-    pub run_timeout_secs: ::core::option::Option<u64>,
-}
-impl ::prost::Name for StaleEdgeReconciliation {
-    const NAME: &'static str = "StaleEdgeReconciliation";
-    const PACKAGE: &'static str = "orbit.config.v1";
-    fn full_name() -> ::prost::alloc::string::String {
-        "orbit.config.v1.StaleEdgeReconciliation".into()
-    }
-    fn type_url() -> ::prost::alloc::string::String {
-        "/orbit.config.v1.StaleEdgeReconciliation".into()
-    }
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NamespaceFreshness {
     #[prost(string, optional, tag = "1")]
     pub cron: ::core::option::Option<::prost::alloc::string::String>,
@@ -769,8 +750,6 @@ pub struct ScheduledTasks {
     pub namespace_deletion: ::core::option::Option<NamespaceDeletionScheduler>,
     #[prost(message, optional, tag = "7")]
     pub migration_completion: ::core::option::Option<MigrationCompletion>,
-    #[prost(message, optional, tag = "8")]
-    pub stale_edge_reconciliation: ::core::option::Option<StaleEdgeReconciliation>,
     #[prost(message, optional, tag = "9")]
     pub namespace_freshness: ::core::option::Option<NamespaceFreshness>,
     #[prost(message, optional, tag = "10")]

@@ -15,10 +15,5 @@ run: namespace
 targets: [SystemNote]
 
 expect:
-  edges:
-    - kind: CLOSED
-      count: 1
-      rows:
-        - { target_kind: WorkItem }
   totals:
-    gl_edge: 1
+    gl_edge: 0

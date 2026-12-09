@@ -254,6 +254,9 @@ impl crate::Relational<ClickHouse> {
                 target: edge.target_kind.clone(),
                 table: edge.destination_table.clone(),
                 foreign_key: edge.fk_column.clone(),
+                fk_on: edge.fk_on,
+                fk_type_column: edge.fk_type_column.clone(),
+                fk_type_values: edge.fk_type_values.clone(),
             })
             .collect();
         let relationship_tables = ontology
@@ -267,6 +270,18 @@ impl crate::Relational<ClickHouse> {
                         .map(String::from)
                         .collect(),
                 )
+            })
+            .collect();
+        let copy_views: Vec<MaterializedView> = copies
+            .iter()
+            .map(|copy| MaterializedView {
+                name: format!("{}_mv", copy.table),
+                versioned: true,
+                to_table: Some(copy.table.clone()),
+                select_query: format!("SELECT * FROM {{{}}}", copy.source),
+                engine: None,
+                order_by: Vec::new(),
+                populate: false,
             })
             .collect();
         let writers = ontology.table_writers();
@@ -293,6 +308,7 @@ impl crate::Relational<ClickHouse> {
                     .materialized_views()
                     .iter()
                     .map(auxiliary::view)
+                    .chain(copy_views)
                     .collect(),
                 refreshable_views: ontology
                     .refreshable_materialized_views()

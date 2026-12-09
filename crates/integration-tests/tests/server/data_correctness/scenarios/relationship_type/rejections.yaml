@@ -108,16 +108,6 @@ cases:
         MATCH (u:User {id: 1})-[r:MEMBER_OF*1..2]->(g:Group) RETURN g, type(r) LIMIT 10
     expect: { compile_error: schema }
 
-  - name: shared_foreign_key
-    description: SCANS and IN_PROJECT both come from the scanner's project_id column, so a foreign-key row
-      cannot say which type it is. type(r) on that hop rejects instead of labeling every row with one of
-      the two types.
-    query:
-      gql: |
-        MATCH (s:VulnerabilityScanner)-[r:SCANS|IN_PROJECT]->(p:Project {id: 1000})
-        RETURN s, p, type(r) LIMIT 10
-    expect: { compile_error: schema }
-
   - name: variable_length_return
     description: RETURN r on a variable-length relationship rejects because r binds a list
     query:

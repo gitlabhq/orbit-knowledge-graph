@@ -10,7 +10,7 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Filter _orbit_edge_0.relationship_kind = 'MEMBER_OF', ... (Deduplicate Final (Scan Table(gl_edge) AS _orbit_edge_0)))"]
+          expect: ["(Filter _orbit_edge_0.relationship_kind = 'MEMBER_OF', ... (Deduplicate Final (Scan Table(gl_edge_by_source) AS _orbit_edge_0)))"]
           reject: ["(Scan Table(gl_code_edge) ...)", "(Union ... (...))"]
         emitted:
           expect: ["(Limit 26 (Sort ... (_)))"]
@@ -59,7 +59,7 @@ cases:
             - (Filter d._deleted = false (Deduplicate LimitBy ... (Filter d.id IN $ids.id (Scan Table(gl_definition) AS d))))
           reject: ["(Deduplicate Final (Scan Table(gl_definition) AS d))"]
 
-  - name: A single-hop wildcard keeps one default-table scan
+  - name: A single-hop wildcard unions the default table with the holder FK arm
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1]},{"id":"p","entity":"Project"}],"relationships":[{"type":"*","from":"u","to":"p"}],"limit":25}
@@ -70,8 +70,11 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Scan Table(gl_edge) AS _orbit_edge_0)"]
-          reject: ["(Union ... (...))"]
+          expect:
+            - (Union ALL AS _orbit_edge_0 (_) (_))
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
+            - (Scan Table(gl_project.creator_id) AS _orbit_edge_0)
+          reject: ["(Scan Table(gl_code_edge) ...)"]
 
   - name: A wildcard relationship reads only the kinds that connect its endpoint entities
     query:
@@ -84,11 +87,11 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Filter _orbit_edge_0.relationship_kind IN ['APPROVED', 'ASSIGNED', 'AUTHORED', 'CLOSED', 'LAST_EDITED_BY', 'MERGED', 'REOPENED', 'REQUESTED_CHANGES', 'REVIEWER', 'UPDATED_BY'], _orbit_edge_0.source_kind = 'User', _orbit_edge_0.target_kind = 'MergeRequest', ... (Scan Table(gl_edge) AS _orbit_edge_0))"]
+          expect: ["(Filter _orbit_edge_0.relationship_kind IN ['APPROVED', 'ASSIGNED', 'AUTHORED', 'CLOSED', 'LAST_EDITED_BY', 'MERGED', 'REOPENED', 'REQUESTED_CHANGES', 'REVIEWER', 'UPDATED_BY'], ... (Scan Table(gl_edge_by_source) AS _orbit_edge_0))"]
           reject: ["(Scan Table(gl_code_edge) ...)"]
         emitted:
           reject: ["(Scan Table(gl_code_edge) ...)"]
-          expect: ["(Scan Table(gl_edge) AS _orbit_edge_0)"]
+          expect: ["(Scan Table(gl_edge_by_source) AS _orbit_edge_0)"]
 
   - name: Relationship alternatives on two edge tables union one latest-row scan per table
     ontology_overlay: variant_routes
@@ -103,5 +106,5 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Union ALL AS _orbit_edge_0 (Project ... (Filter ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_code_edge) AS _orbit_edge_0))))) (Project ... (Filter ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_edge) AS _orbit_edge_0))))))
+            - (Union ALL AS _orbit_edge_0 (Project ... (Filter ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_code_edge) AS _orbit_edge_0))))) (Project ... (Filter ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_edge_by_source) AS _orbit_edge_0))))))
           reject: ["(Deduplicate Final (_))"]

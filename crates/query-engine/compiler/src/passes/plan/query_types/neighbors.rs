@@ -5,6 +5,7 @@ use super::EdgeTableConfig;
 use crate::constants::neighbor_edge_alias;
 use crate::error::{QueryError, Result};
 use crate::input::*;
+use crate::passes::plan::edges::{EdgeSource, edge_sources};
 use crate::passes::plan::filters::{BoundFilter, denormalized_facts, lowerable_denorm};
 use crate::passes::plan::{NodePlan, Plan};
 
@@ -13,7 +14,7 @@ pub struct Neighbors {
     pub direction: Direction,
     pub edge: EdgeTableConfig,
     pub has_non_denorm: bool,
-    pub fused_table: Option<String>,
+    pub fused_source: Option<EdgeSource>,
     pub outgoing_kinds: Vec<String>,
     pub incoming_kinds: Vec<String>,
     pub incoming_scope_preserving: Vec<String>,
@@ -211,45 +212,37 @@ pub(crate) fn plan<M: OrbitQueryModel + ?Sized>(
         });
 
     let mut edge = EdgeTableConfig::from_model(model, &config.rel_types);
-    let tables_for = |source: bool| -> Vec<String> {
-        let mut tables: Vec<String> = relationships
-            .iter()
-            .flat_map(|relationship| model.relationship_routes(relationship))
-            .filter(|route| match source {
-                true => route.has_source(center_entity_id),
-                false => route.has_target(center_entity_id),
-            })
-            .map(|route| route.table.to_string())
-            .collect();
-        tables.sort();
-        tables.dedup();
-        tables
+    let sources_for = |source: bool| {
+        edge_sources(model, &config.rel_types, |variant| match source {
+            true => variant.source == center_entity_id,
+            false => variant.target == center_entity_id,
+        })
     };
-    let outgoing = tables_for(true);
-    let incoming = tables_for(false);
+    let outgoing = sources_for(true);
+    let incoming = sources_for(false);
     if !outgoing.is_empty() {
-        edge.outgoing_tables = outgoing;
+        edge.outgoing_sources = super::endpoint_layouts(model, outgoing, SOURCE_ID_COLUMN);
     }
     if !incoming.is_empty() {
-        edge.incoming_tables = incoming;
+        edge.incoming_sources = super::endpoint_layouts(model, incoming, TARGET_ID_COLUMN);
     }
-    let mut tables = edge.outgoing_tables.clone();
-    tables.extend(edge.incoming_tables.iter().cloned());
-    tables.sort();
-    tables.dedup();
-    let fused_table = (direction == Direction::Both
+    let mut sources = edge.outgoing_sources.clone();
+    sources.extend(edge.incoming_sources.iter().cloned());
+    sources.sort();
+    sources.dedup();
+    let fused_source = (direction == Direction::Both
         && !has_non_denorm
         && center.node_ids.len() != 1
         && center.uses_default_pk()
-        && tables.len() == 1)
-        .then(|| tables.remove(0));
+        && sources.len() == 1)
+        .then(|| sources.remove(0));
 
     let mut plan = Plan::new(Neighbors {
         center: center.alias.clone(),
         direction,
         edge,
         has_non_denorm,
-        fused_table,
+        fused_source,
         outgoing_kinds: arm_kinds(true),
         incoming_kinds: arm_kinds(false),
         incoming_scope_preserving,

@@ -293,6 +293,36 @@ async fn insert_rows(
                 DEFAULT_REPLICATED_AT.into(),
             );
         }
+        if table_columns.contains("origin_id") && !row.contains_key("origin_id") {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for key in [
+                "relationship_kind",
+                "source_id",
+                "source_kind",
+                "target_id",
+                "target_kind",
+            ] {
+                if let Some(val) = row.get(key) {
+                    let s = serde_json::to_string(val).unwrap_or_default();
+                    for b in s.as_bytes() {
+                        h ^= u64::from(*b);
+                        h = h.wrapping_mul(0x100000001b3);
+                    }
+                    h ^= 0xff;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+            let origin_id = (h & 0x7fff_ffff_ffff_ffff) as i64;
+            row.insert("origin_id".to_string(), origin_id.into());
+            if table_columns.contains("source_table") && !row.contains_key("source_table") {
+                let rel = row
+                    .get("relationship_kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("seed")
+                    .to_string();
+                row.insert("source_table".to_string(), format!("seed:{rel}").into());
+            }
+        }
         row
     });
 

@@ -75,6 +75,24 @@ impl SelectColumn {
     }
 }
 
+fn origin_id_expr(order_by: &[String]) -> String {
+    let has_id = order_by.iter().any(|c| c == "id");
+    let has_partition = order_by.iter().any(|c| c == "partition_id");
+    if has_id && !has_partition {
+        "toInt64(id) AS _origin_id".to_string()
+    } else {
+        let pk_cols: Vec<&str> = order_by
+            .iter()
+            .filter(|c| c.as_str() != TRAVERSAL_PATH_COLUMN)
+            .map(String::as_str)
+            .collect();
+        format!(
+            "toInt64(bitAnd(sipHash64({}), toUInt64(9223372036854775807))) AS _origin_id",
+            pk_cols.join(", ")
+        )
+    }
+}
+
 fn render_single_table_sql(
     declaration: &ClickHouseExtractDeclaration,
     columns: &[SelectColumn],
@@ -92,8 +110,12 @@ fn render_single_table_sql(
             select_columns.push(column.clone());
         }
     }
+    if declaration.is_edge {
+        select_columns.push(origin_id_expr(&declaration.order_by));
+    }
     select_columns.push(format!("{} AS _version", declaration.version));
-    select_columns.push(format!("{} AS _deleted", declaration.deleted));
+    let (deleted, filter) = split_filter(declaration, filter);
+    select_columns.push(format!("{deleted} AS _deleted"));
 
     let mut where_clause =
         if declaration.scope == EtlScope::Namespaced && seen.contains(TRAVERSAL_PATH_COLUMN) {
@@ -111,6 +133,17 @@ fn render_single_table_sql(
         &where_clause,
         &declaration.order_by,
     )
+}
+
+fn split_filter<'a>(
+    declaration: &ClickHouseExtractDeclaration,
+    filter: Option<&'a str>,
+) -> (String, Option<&'a str>) {
+    let deleted = &declaration.deleted;
+    match filter {
+        Some(filter) if declaration.is_edge => (format!("({deleted} OR NOT ({filter}))"), None),
+        filter => (deleted.clone(), filter),
+    }
 }
 
 fn keyset_page(select: &str, table: &str, where_clause: &str, order_by: &[String]) -> String {
@@ -133,6 +166,7 @@ fn render_with_lookups(
     let version = &declaration.version;
     let deleted = &declaration.deleted;
     let source = &declaration.table;
+    let (deleted_select, filter) = split_filter(declaration, filter);
 
     let mut where_clause = "startsWith(traversal_path, {traversal_path:String})".to_string();
     if let Some(filter) = filter {
@@ -143,8 +177,11 @@ fn render_with_lookups(
         .iter()
         .map(|c| SelectColumn::typed(c).expression)
         .collect();
+    if declaration.is_edge {
+        batch_select.push(origin_id_expr(&declaration.order_by));
+    }
     batch_select.push(format!("{version} AS _version"));
-    batch_select.push(format!("{deleted} AS _deleted"));
+    batch_select.push(format!("{deleted_select} AS _deleted"));
 
     let mut ctes = vec![format!(
         "_batch AS ({})",
@@ -163,6 +200,9 @@ fn render_with_lookups(
             format!("_batch.{name} AS {name}")
         })
         .collect();
+    if declaration.is_edge {
+        final_cols.push("_batch._origin_id AS _origin_id".to_string());
+    }
     final_cols.push("_batch._version AS _version".to_string());
     final_cols.push("_batch._deleted AS _deleted".to_string());
 

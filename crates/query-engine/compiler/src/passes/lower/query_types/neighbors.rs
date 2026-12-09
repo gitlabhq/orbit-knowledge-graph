@@ -11,11 +11,12 @@ use crate::passes::lower::NodeBinding;
 use crate::passes::lower::predicates::output_value;
 
 use crate::passes::lower::sql::{
-    dedup_subquery, deleted_false, denorm_tag_expr, edge_table_scan_filtered, filter_to_expr,
-    id_list_predicate, id_range_predicate, latest_row_dedup, rel_kind_filter,
+    dedup_subquery, deleted_false, denorm_tag_expr, edge_source_scan, edge_table_scan_filtered,
+    filter_to_expr, fk_sources_where, id_list_predicate, id_range_predicate, latest_row_dedup,
+    rel_kind_filter,
 };
 use crate::passes::plan::predicates::Column;
-use crate::passes::plan::{EdgeTableConfig, Neighbors, Plan, property_value};
+use crate::passes::plan::{EdgeSource, EdgeTableConfig, Neighbors, Plan, property_value};
 
 pub(crate) fn emit(plan: &Plan<Neighbors>, input: &Input) -> Result<Emitted> {
     let (ast, binding) = emit_neighbors(plan, input)?;
@@ -57,7 +58,7 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
         direction,
         edge,
         has_non_denorm,
-        fused_table,
+        fused_source,
         outgoing_kinds,
         incoming_kinds,
         incoming_scope_preserving,
@@ -190,8 +191,14 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
             wp
         };
 
+        let tagged = match dir {
+            Direction::Outgoing => &edge.outgoing_sources,
+            _ => &edge.incoming_sources,
+        }
+        .iter()
+        .all(|source| source.table().is_some());
         let mut where_parts: Vec<Expr> = Vec::new();
-        for (_, filter) in &center_filters {
+        for (_, filter) in center_filters.iter().filter(|_| tagged) {
             let Some(property) = filter.property else {
                 continue;
             };
@@ -222,15 +229,17 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
         ];
 
         let (arm_tables, arm_neighbor_paths) = if dir == Direction::Outgoing {
-            (&edge.outgoing_tables, outgoing_neighbor_paths)
+            (&edge.outgoing_sources, outgoing_neighbor_paths)
         } else {
-            (&edge.incoming_tables, incoming_neighbor_paths)
+            (&edge.incoming_sources, incoming_neighbor_paths)
         };
         select.push(SelectExpr::new(
             neighbor_path(edge_alias, neighbor_type, arm_neighbor_paths),
             neighbor_traversal_path_column(),
         ));
-        let (mut from, outer_pushed) = edge_table_scan_filtered(arm_tables, edge_alias, arm_where);
+        let arm_tables = fk_sources_where(arm_tables, |key| arm_kinds.contains(&key.relationship));
+        let (mut from, outer_pushed) =
+            edge_table_scan_filtered(&arm_tables, edge_alias, false, arm_where);
         where_parts.extend(outer_pushed);
         let needs_center_table = !center_uses_default_pk;
 
@@ -309,7 +318,7 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
     };
 
     let mut uses_center = false;
-    let mut query = if let Some(table) = fused_table {
+    let mut query = if let Some(source) = fused_source {
         let mut q = build_fused_both_arm(
             &center_id,
             &center_entity,
@@ -318,7 +327,7 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
             &center_filters,
             plan,
             edge,
-            table,
+            source,
             edge_alias,
         );
         q.order_by = order_by;
@@ -435,13 +444,6 @@ fn neighbor_path(edge_alias: &str, neighbor_type: &str, owned: &[(String, String
     }
 }
 
-/// Direction::Both collapsed into a single edge scan (see `fused_both_eligible`).
-///
-/// Inner query: scan the edge once with `WHERE (source side) OR (target side)`,
-/// projecting `arrayJoin(arrayFilter(matched, [out_tuple, in_tuple]))` so each
-/// row yields one entry per matched arm. Outer query: project the `_orbit_*`
-/// columns out of the tuple. `arrayFilter` (not `multiIf`) keeps self-loop
-/// semantics: when both arms match the same edge, both rows are emitted.
 #[allow(clippy::too_many_arguments)]
 fn build_fused_both_arm(
     center_id: &str,
@@ -451,7 +453,7 @@ fn build_fused_both_arm(
     center_filters: &[(String, crate::passes::plan::BoundFilter)],
     plan: &Plan<Neighbors>,
     edge: &EdgeTableConfig,
-    edge_table: &str,
+    edge_source: &EdgeSource,
     edge_alias: &str,
 ) -> Query {
     let arm_predicate = |kind_col: &str,
@@ -557,7 +559,7 @@ fn build_fused_both_arm(
 
     let inner = Query {
         select: inner_select,
-        from: TableRef::scan(edge_table, edge_alias),
+        from: edge_source_scan(edge_source, edge_alias, false),
         where_clause: Expr::conjoin(where_parts),
         ..Default::default()
     };

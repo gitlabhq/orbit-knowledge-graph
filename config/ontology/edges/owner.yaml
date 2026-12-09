@@ -4,4 +4,5 @@ variants:
   - from_node: { type: User, id: id }
     to_node: { type: Group, id: id }
     scope: prune_to_target
+    fk_column: owner_id
     description: "User owns group."

@@ -1312,6 +1312,20 @@
           "type": "string",
           "description": "Foreign key column on one of the two node tables that encodes this relationship (e.g. 'project_id', 'author_id'). The loader resolves which node has the column. When present, the compiler can join node tables directly instead of scanning the edge table."
         },
+        "fk_on": {
+          "type": "string",
+          "enum": ["source", "target"],
+          "description": "Endpoint node table that holds fk_column. Required for self-loops, e.g. Group CONTAINS Group."
+        },
+        "fk_type_column": {
+          "type": "string",
+          "description": "Type column on the FK holder for polymorphic FKs (e.g. 'noteable_type' on Note)."
+        },
+        "fk_type_values": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Allowed values of fk_type_column that map to this variant."
+        },
         "scope": {
           "$ref": "#/definitions/edgeVariantScope",
           "description": "Namespace scope relationship between endpoints. See edgeVariantScope for values."
@@ -1688,15 +1702,6 @@
         "label": {
           "type": "string",
           "description": "Relationship kind."
-        },
-        "array_field": {
-          "type": "string",
-          "description": "Tuple field to extract from an array-valued endpoint column."
-        },
-        "mutable": {
-          "type": "boolean",
-          "default": false,
-          "description": "Whether the edge can change and needs stale-edge reconciliation."
         }
       },
       "required": [

@@ -119,28 +119,6 @@ pipelines:
       partition_count: 5
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: id
-            kind: Finding
-          to:
-            field: project_id
-            kind: Project
-          label: IN_PROJECT
-        - from:
-            field: id
-            kind: Finding
-          to:
-            field: scanner_id
-            kind: VulnerabilityScanner
-          label: DETECTED_BY
-        - from:
-            field: scan_id
-            kind: SecurityScan
-          to:
-            field: id
-            kind: Finding
-          label: HAS_FINDING
 storage:
   primary_key: [traversal_path, id]
   columns:

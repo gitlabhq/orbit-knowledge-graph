@@ -1,4 +1,5 @@
 mod datalake;
+mod edge_tombstones;
 mod error;
 mod handler;
 mod metrics;

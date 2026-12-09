@@ -10,10 +10,8 @@ config:
     gl_group:
       - { id: 700, name: g700, full_path: g700, visibility_level: public, traversal_path: "1/700/" }
     gl_project:
-      - { id: 7098, name: linked, full_path: "g700/linked", visibility_level: public, traversal_path: "1/700/7098/" }
+      - { id: 7098, name: linked, full_path: "g700/linked", visibility_level: public, traversal_path: "1/700/7098/", namespace_id: 700 }
       - { id: 7099, name: unlinked, full_path: "g700/unlinked", visibility_level: public, traversal_path: "1/700/7099/" }
-    gl_edge:
-      - { traversal_path: "1/700/7098/", source_id: 700, source_kind: Group, relationship_kind: CONTAINS, target_id: 7098, target_kind: Project, source_tags: [], target_tags: [] }
 
 cases:
   - name: count

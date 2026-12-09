@@ -16,7 +16,7 @@ use crate::engine::{
     GlobalDispatcherConfig, GraphStatsConfig, HandlersConfiguration, IndexerModule,
     MigrationCompletionConfig, NamespaceDeletionSchedulerConfig, NamespaceDispatcherConfig,
     NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
-    SiphonRouterConfig, StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
+    SiphonRouterConfig, SubscriptionConfig, TableCleanupConfig,
 };
 use crate::engine_next::{
     EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer,
@@ -355,7 +355,6 @@ fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
     let table_cleanup = present(tasks.table_cleanup);
     let namespace_deletion = present(tasks.namespace_deletion);
     let migration_completion = present(tasks.migration_completion);
-    let stale_edge = present(tasks.stale_edge_reconciliation);
     let namespace_freshness = present(tasks.namespace_freshness);
     let graph_stats = present(tasks.graph_stats);
 
@@ -409,14 +408,6 @@ fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
                     present(migration_completion.run_timeout_secs),
                     "migration-completion",
                 )?,
-            },
-            stale_edge_reconciliation: StaleEdgeReconciliationConfig {
-                schedule: cron(
-                    present(stale_edge.cron),
-                    present(stale_edge.run_timeout_secs),
-                    "stale-edge-reconciliation",
-                )?,
-                lookback_secs: present(stale_edge.lookback_secs),
             },
             namespace_freshness: NamespaceFreshnessConfig {
                 schedule: cron(

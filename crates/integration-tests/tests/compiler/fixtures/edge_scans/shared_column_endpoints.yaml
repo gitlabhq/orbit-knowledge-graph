@@ -101,7 +101,7 @@ cases:
       clickhouse:
         emitted:
           expect:
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
             - (Filter mr.project_id = 1, ... (_))
           reject:
             - (Filter _orbit_edge_0.project_id = 1, ... (_))

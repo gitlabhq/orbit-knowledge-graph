@@ -12,9 +12,6 @@ config:
       - { id: 9700, note: first old path, noteable_type: MergeRequest, noteable_id: 2000, traversal_path: "1/100/1000/" }
       - { id: 9700, note: first new path, noteable_type: MergeRequest, noteable_id: 2000, traversal_path: "1/102/1004/" }
       - { id: 9701, note: second note, noteable_type: MergeRequest, noteable_id: 2000, traversal_path: "1/100/1000/" }
-    gl_edge:
-      - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 9700, target_kind: Note }
-      - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 9701, target_kind: Note }
 
 query:
   gql: |

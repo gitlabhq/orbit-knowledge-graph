@@ -19,10 +19,11 @@ pub use entities::{
     AuxiliaryColumn, AuxiliaryDictionary, AuxiliaryTable, DataType, DenormDirection,
     DenormalizedProperty, DerivedEntity, DictionaryLayout, DictionaryLifetime, DomainInfo,
     EdgeColumn, EdgeEntity, EdgeTableStorage, EdgeVariantScope, EnumType, Field, FieldSelectivity,
-    FieldSource, MaterializedViewDefinition, NodeEntity, NodeStorage, NodeStyle, PartitionConfig,
-    PartitionStrategy, RedactionConfig, RefreshableMaterializedViewDefinition, RequiredRole,
-    StatisticsConfig, StatisticsExclude, StorageColumn, StorageIndex, StorageProjection,
-    TraversalPathKind, TraversalPathLookup, TraversalPathLookupSpec, VirtualSource,
+    FieldSource, FkOwner, MaterializedViewDefinition, NodeEntity, NodeStorage, NodeStyle,
+    PartitionConfig, PartitionStrategy, RedactionConfig, RefreshableMaterializedViewDefinition,
+    RequiredRole, StatisticsConfig, StatisticsExclude, StorageColumn, StorageIndex,
+    StorageProjection, TraversalPathKind, TraversalPathLookup, TraversalPathLookupSpec,
+    VirtualSource,
 };
 pub use etl::{
     ClickHouseExtract, ClickHouseExtractLookup, ClickHouseExtractLookupSource, DEFAULT_TRANSFORM,
@@ -1742,45 +1743,39 @@ mod tests {
     }
 
     #[test]
-    fn security_edges_route_to_gl_sec_edge() {
+    fn fk_edges_carry_fk_column_and_mn_edges_route_to_gl_edge() {
         let ontology = Ontology::load_embedded().expect("embedded ontology should load");
 
         for kind in [
             "HAS_FINDING",
             "DETECTED_BY",
-            "HAS_IDENTIFIER",
             "OCCURRENCE_OF",
             "SCANS",
+            "HAS_FILE",
+            "HAS_DIFF",
+            "HAS_LATEST_DIFF",
         ] {
             let entries = ontology
                 .get_edge(kind)
                 .unwrap_or_else(|| panic!("{kind} should be registered"));
             assert!(!entries.is_empty(), "{kind} should have variants");
             for entry in entries {
-                assert_eq!(
-                    entry.destination_table, "gl_sec_edge",
-                    "{kind} variant {:?} -> {:?} should route to gl_sec_edge",
-                    entry.source_kind, entry.target_kind,
+                assert!(
+                    entry.fk_column.is_some(),
+                    "{kind} variant {:?} -> {:?} should declare fk_column",
+                    entry.source_kind,
+                    entry.target_kind,
                 );
             }
         }
-    }
-
-    #[test]
-    fn diff_edges_route_to_gl_diff_edge() {
-        let ontology = Ontology::load_embedded().expect("embedded ontology should load");
-
-        for kind in ["HAS_FILE", "HAS_DIFF", "HAS_LATEST_DIFF"] {
+        for kind in ["HAS_IDENTIFIER", "REVIEWER", "APPROVED", "HAS_LABEL"] {
             let entries = ontology
                 .get_edge(kind)
                 .unwrap_or_else(|| panic!("{kind} should be registered"));
             assert!(!entries.is_empty(), "{kind} should have variants");
             for entry in entries {
-                assert_eq!(
-                    entry.destination_table, "gl_diff_edge",
-                    "{kind} variant {:?} -> {:?} should route to gl_diff_edge",
-                    entry.source_kind, entry.target_kind,
-                );
+                assert_eq!(entry.destination_table, "gl_edge");
+                assert!(entry.fk_column.is_none());
             }
         }
     }

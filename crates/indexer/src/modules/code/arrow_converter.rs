@@ -180,8 +180,22 @@ fn column_type_for(
 }
 
 pub(super) fn edge_specs(ontology: &Ontology) -> Vec<ColumnSpec> {
-    let dict_fields: HashSet<String> = ontology
-        .edge_tables()
+    let all_edge_tables = ontology.edge_tables();
+    let code_edge_tables: Vec<&str> = all_edge_tables
+        .iter()
+        .copied()
+        .filter(|t| {
+            ontology
+                .edge_table_config(t)
+                .is_some_and(|c| c.domains.iter().any(|d| d == "source_code"))
+        })
+        .collect();
+    let target_tables: &[&str] = if code_edge_tables.is_empty() {
+        &all_edge_tables
+    } else {
+        &code_edge_tables
+    };
+    let dict_fields: HashSet<String> = target_tables
         .iter()
         .filter_map(|t| ontology.edge_table_config(t))
         .flat_map(|c| &c.storage.columns)
@@ -191,7 +205,7 @@ pub(super) fn edge_specs(ontology: &Ontology) -> Vec<ColumnSpec> {
 
     let mut seen_cols = std::collections::HashSet::new();
     let mut specs: Vec<ColumnSpec> = Vec::new();
-    for table_name in ontology.edge_tables() {
+    for table_name in target_tables {
         if let Some(config) = ontology.edge_table_config(table_name) {
             for c in &config.columns {
                 if seen_cols.insert(c.name.clone()) {
@@ -206,7 +220,7 @@ pub(super) fn edge_specs(ontology: &Ontology) -> Vec<ColumnSpec> {
     }
 
     let mut seen = std::collections::HashSet::new();
-    for table_name in ontology.edge_tables() {
+    for table_name in target_tables {
         if let Some(config) = ontology.edge_table_config(table_name) {
             for col in &config.storage.denormalized_columns {
                 if seen.insert(col.name.clone()) {

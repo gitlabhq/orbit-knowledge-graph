@@ -7,6 +7,7 @@ use super::{EdgeRelation, Fk, NodePlan};
 use crate::constants::{EDGE_PATH_NODES_SUFFIX, edge_column_prefix, edge_relation_alias};
 use crate::error::{QueryError, Result};
 use crate::input::*;
+use crate::passes::plan::edges::{EdgeSource, FkEdges, relationship_sources, select_edge_layouts};
 use crate::passes::plan::filters::{FilterOwner, ordered_filters};
 
 impl EdgeRelation {
@@ -22,7 +23,7 @@ impl EdgeRelation {
     }
 
     pub fn single_edge_table(&self) -> Option<&str> {
-        let [table] = self.edge_tables.as_slice() else {
+        let [EdgeSource::Table(table)] = self.edge_sources.as_slice() else {
             return None;
         };
         Some(table)
@@ -79,27 +80,35 @@ where
                 .stored_order(&relationship.from, &relationship.to);
             let source = input.entity_of(source_node).unwrap_or_default();
             let target = input.entity_of(target_node).unwrap_or_default();
-            let mut edge_tables = if relationship.hops.max > 1 {
-                model.relationship_tables(&relationship.types)
-            } else {
-                let mut tables =
-                    model.relationship_tables_between(&relationship.types, source, target);
-                if relationship.direction == Direction::Both {
-                    tables.extend(model.relationship_tables_between(
-                        &relationship.types,
-                        target,
-                        source,
-                    ));
-                    tables.sort();
-                    tables.dedup();
+            let (source_id, target_id) = (
+                model.graph().entity_id(source),
+                model.graph().entity_id(target),
+            );
+            let mut sources = relationship_sources(model, relationship, source_id, target_id);
+            let fk = match sources.as_slice() {
+                [EdgeSource::Fk(FkEdges { keys, .. })]
+                    if let [key] = keys.as_slice()
+                        && key.discriminator.is_none()
+                        && (key.source_kind.as_str(), key.target_kind.as_str())
+                            == (source, target)
+                        && relationship.hops.max == 1
+                        && !crate::passes::normalize::is_wildcard(&relationship.types)
+                        && relationship.filters.is_empty()
+                        && !input.references(&PredicateTarget::Relationship(input_index))
+                        && relationship.direction != Direction::Both =>
+                {
+                    Some(Fk {
+                        node: match key.holder_is_source {
+                            true => source_node.clone(),
+                            false => target_node.clone(),
+                        },
+                        column: key.fk_column.clone(),
+                    })
                 }
-                tables
+                _ => None,
             };
-            if edge_tables.is_empty() {
-                edge_tables = model.relationship_tables(&relationship.types);
-            }
-            if edge_tables.is_empty() {
-                edge_tables.push(model.default_edge_table().to_string());
+            if sources.is_empty() {
+                sources.push(EdgeSource::Table(model.default_edge_table().to_string()));
             }
             let (start, end) = relationship.direction.edge_columns();
             let pinned: Vec<&str> = [(&relationship.from, start), (&relationship.to, end)]
@@ -110,28 +119,9 @@ where
                 })
                 .map(|(_, column)| column)
                 .collect();
-            select_edge_layouts(model, &mut edge_tables, &pinned);
-            let fk = (relationship.hops.max == 1
-                && relationship.filters.is_empty()
-                && !input.references(&PredicateTarget::Relationship(input_index))
-                && relationship.direction != Direction::Both)
-                .then(|| {
-                    let foreign_key = model.foreign_key(&relationship.types, source, target)?;
-                    let column = model.property_column(foreign_key.property)?.to_string();
-                    model.property_column(foreign_key.referenced_key)?;
-                    let node = match foreign_key.holder {
-                        query_data_model::Endpoint::Source => source_node.clone(),
-                        query_data_model::Endpoint::Target => target_node.clone(),
-                    };
-                    model.entity_table(input.entity_of(&node)?)?;
-                    Some(Fk { node, column })
-                })
-                .flatten();
-            let filters = ordered_filters(
-                &relationship.filters,
-                FilterOwner::Tables(&edge_tables),
-                model,
-            );
+            select_edge_layouts(model, &mut sources, &pinned);
+            let filters =
+                ordered_filters(&relationship.filters, FilterOwner::Tables(&sources), model);
             EdgeRelation {
                 input_index,
                 rel_types: relationship.types.clone(),
@@ -149,37 +139,11 @@ where
                 min_hops: relationship.hops.min,
                 max_hops: relationship.hops.max,
                 filters,
-                edge_tables,
+                edge_sources: sources,
                 fk,
             }
         })
         .collect()
-}
-
-pub(super) fn select_edge_layouts(
-    model: &(impl OrbitQueryModel + ?Sized),
-    tables: &mut [String],
-    endpoints: &[&str],
-) {
-    if endpoints.is_empty() {
-        return;
-    }
-    for table in tables {
-        let selected = std::iter::once(table.as_str())
-            .chain(model.equivalent_layouts(table))
-            .min_by_key(|layout| {
-                model.table_sort_key(layout).map_or(usize::MAX, |key| {
-                    endpoints
-                        .iter()
-                        .filter_map(|endpoint| key.iter().position(|column| column == endpoint))
-                        .min()
-                        .unwrap_or(usize::MAX)
-                })
-            });
-        if let Some(selected) = selected {
-            *table = selected.to_string();
-        }
-    }
 }
 
 pub(super) fn linearize_relations(

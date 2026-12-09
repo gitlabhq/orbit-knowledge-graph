@@ -37,6 +37,7 @@ use resolve::{
 };
 
 struct ExtractedNote<'a> {
+    id: i64,
     note: &'a str,
     noteable_id: i64,
     noteable_type: &'a str,
@@ -139,6 +140,7 @@ fn batch_to_notes(block: &RecordBatch) -> Result<Vec<ExtractedNote<'_>>, Handler
         return Ok(Vec::new());
     }
 
+    let id_col = col::<Int64Array>(block, "id").ok();
     let note_col = col::<StringArray>(block, "note")?;
     let noteable_id_col = col::<Int64Array>(block, "noteable_id")?;
     let noteable_type_col = col::<StringArray>(block, "noteable_type")?;
@@ -150,6 +152,7 @@ fn batch_to_notes(block: &RecordBatch) -> Result<Vec<ExtractedNote<'_>>, Handler
     let mut notes = Vec::with_capacity(num_rows);
     for i in 0..num_rows {
         notes.push(ExtractedNote {
+            id: id_col.map_or(i as i64, |c| c.value(i)),
             note: note_col.value(i),
             noteable_id: noteable_id_col.value(i),
             noteable_type: noteable_type_col.value(i),
@@ -214,6 +217,7 @@ where
             .map(String::as_str)
             .unwrap_or("");
         rows.push(NoteRow {
+            note_id: n.id,
             traversal_path: n.traversal_path,
             default_project,
             author_id: n.author_id,
@@ -424,9 +428,30 @@ async fn query_entities(
     Ok(rows)
 }
 
+fn system_note_sub_id(e: &EmittedEdge<'_>) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    feed(e.relationship_kind.as_bytes());
+    feed(b":");
+    feed(e.source_kind.as_bytes());
+    feed(&e.source_id.to_le_bytes());
+    feed(b":");
+    feed(e.target_kind.as_bytes());
+    feed(&e.target_id.to_le_bytes());
+    (h & i64::MAX as u64) as i64
+}
+
 fn edges_to_record_batch(edges: &[EmittedEdge<'_>]) -> Result<RecordBatch, HandlerError> {
     let len = edges.len();
     let mut traversal_paths = Vec::with_capacity(len);
+    let mut source_tables = Vec::with_capacity(len);
+    let mut origin_ids = Vec::with_capacity(len);
+    let mut origin_sub_ids = Vec::with_capacity(len);
     let mut relationship_kinds = Vec::with_capacity(len);
     let mut source_ids = Vec::with_capacity(len);
     let mut source_kinds = Vec::with_capacity(len);
@@ -441,6 +466,9 @@ fn edges_to_record_batch(edges: &[EmittedEdge<'_>]) -> Result<RecordBatch, Handl
 
     for e in edges {
         traversal_paths.push(e.traversal_path);
+        source_tables.push("system_notes");
+        origin_ids.push(system_note_sub_id(e));
+        origin_sub_ids.push(0);
         relationship_kinds.push(e.relationship_kind);
         source_ids.push(e.source_id);
         source_kinds.push(e.source_kind);
@@ -458,6 +486,9 @@ fn edges_to_record_batch(edges: &[EmittedEdge<'_>]) -> Result<RecordBatch, Handl
 
     let schema = Arc::new(Schema::new(vec![
         Field::new("traversal_path", DataType::Utf8, false),
+        Field::new("source_table", DataType::Utf8, false),
+        Field::new("origin_id", DataType::Int64, false),
+        Field::new("origin_sub_id", DataType::Int64, false),
         Field::new("relationship_kind", DataType::Utf8, false),
         Field::new("source_id", DataType::Int64, false),
         Field::new("source_kind", DataType::Utf8, false),
@@ -473,6 +504,9 @@ fn edges_to_record_batch(edges: &[EmittedEdge<'_>]) -> Result<RecordBatch, Handl
         schema,
         vec![
             Arc::new(StringArray::from(traversal_paths)),
+            Arc::new(StringArray::from(source_tables)),
+            Arc::new(Int64Array::from(origin_ids)),
+            Arc::new(Int64Array::from(origin_sub_ids)),
             Arc::new(StringArray::from(relationship_kinds)),
             Arc::new(Int64Array::from(source_ids)),
             Arc::new(StringArray::from(source_kinds)),
@@ -509,6 +543,7 @@ mod tests {
         noteable_id: i64,
     ) -> ExtractedNote<'a> {
         ExtractedNote {
+            id: 1,
             note: body,
             noteable_id,
             noteable_type,
@@ -693,13 +728,10 @@ mod tests {
     }
 
     #[test]
-    fn process_batch_emits_user_closed_edge_for_lifecycle_action() {
+    fn process_batch_skips_fk_backed_lifecycle_actions() {
         let notes = vec![make_note("closed", "closed", "Issue", 999)];
         let edges = process_batch(&notes, &DefaultProjectLookup::new(), |_, _| None);
-        assert_eq!(edges.len(), 1);
-        assert_eq!(edges[0].relationship_kind, "CLOSED");
-        assert_eq!(edges[0].target_kind, "WorkItem");
-        assert_eq!(edges[0].source_id, 7);
+        assert!(edges.is_empty());
     }
 
     #[test]

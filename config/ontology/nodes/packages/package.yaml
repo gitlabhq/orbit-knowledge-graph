@@ -109,14 +109,6 @@ pipelines:
       query: generated
     transform:
       type: datafusion
-      edges:
-        - from:
-            field: id
-            kind: Package
-          to:
-            field: project_id
-            kind: Project
-          label: IN_PROJECT
 storage:
   primary_key: [traversal_path, id]
   settings:

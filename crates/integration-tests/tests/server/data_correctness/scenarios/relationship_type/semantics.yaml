@@ -103,7 +103,7 @@ cases:
 
   - name: foreign_key_single_type
     description: type(r) on a one-type hop that the scanner's project_id answers labels the row with that
-      type. Two types that share the column reject instead, as in the shared_foreign_key case in rejections.yaml.
+      type. Two types that share the column return one row per type, as in the shared_foreign_key case.
     config:
       security: admin
       redaction:
@@ -131,6 +131,34 @@ cases:
           value:
             columns:
               type(r): ['"SCANS"']
+
+  - name: shared_foreign_key
+    description: SCANS and IN_PROJECT both come from the scanner's project_id column, so the hop returns
+      one row for each type and type(r) labels each row with its own type
+    config:
+      security: admin
+      redaction:
+        allow:
+          vulnerability_scanner: [8500]
+          project: [1000]
+      extra_seed:
+        gl_vulnerability_scanner:
+          - { id: 8500, external_id: gemnasium, name: Gemnasium, vendor: GitLab, project_id: 1000, traversal_path: 1/100/1000/ }
+    query:
+      gql: |
+        MATCH (s:VulnerabilityScanner)-[r:SCANS|IN_PROJECT]->(p:Project {id: 1000})
+        RETURN s, p, type(r) LIMIT 10
+    expect:
+      node_count: 2
+      referential_integrity: true
+      nodes:
+        VulnerabilityScanner:
+          ids: [8500]
+      edges:
+        SCANS:
+          - [8500, 1000]
+        IN_PROJECT:
+          - [8500, 1000]
 
   - name: gql_column_ordered
     description: RETURN type(r) with ORDER BY type(r) adds a type(r) column to the gql table, sorted by
