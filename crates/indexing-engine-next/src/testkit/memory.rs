@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -8,16 +7,13 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::api::TaskId;
 use crate::api::config::MAX_TASK_AGE;
 use crate::api::lane::LaneId;
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
-use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue};
-use crate::ports::store::{
-    DeleteOutcome, PoolPermitKey, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
-};
-use crate::protocol::lease::{Lease, LeaseRules};
+use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskQueue};
+use crate::ports::store::{DeleteOutcome, KeyValueStore, Revision, Versioned, WriteOutcome};
+use crate::protocol::lease::LeaseRules;
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
 
@@ -30,29 +26,31 @@ const LEASE_RULES: LeaseRules = LeaseRules {
 
 pub struct MemoryBackend {
     backend: Backend,
-    progress: Arc<MemoryStore<TaskId, TaskProgress>>,
+    state: Arc<MemoryKeyValueStore>,
+    expiring: Arc<MemoryKeyValueStore>,
     ledger: Arc<MemoryLedger>,
     events: MemoryEventStream,
     queue: Arc<QueueState>,
-    stores: Vec<Arc<dyn Wipe>>,
 }
 
 struct MemoryClock {
     started_at: Instant,
 }
 
-struct MemoryStore<K, V> {
-    entries: Mutex<StoreState<K, V>>,
+#[derive(Default)]
+pub(crate) struct MemoryKeyValueStore {
+    entries: Mutex<StoreState>,
     expire_after: Option<Duration>,
 }
 
-struct StoreState<K, V> {
+#[derive(Default)]
+struct StoreState {
     last_revision: u64,
-    entries: HashMap<K, StoredEntry<V>>,
+    entries: HashMap<String, StoredEntry>,
 }
 
-struct StoredEntry<V> {
-    versioned: Versioned<V>,
+struct StoredEntry {
+    versioned: Versioned<Vec<u8>>,
     expires_at: Option<Instant>,
 }
 
@@ -85,17 +83,10 @@ struct MemoryInFlight {
     message: usize,
 }
 
-trait Wipe: Send + Sync {
-    fn wipe(&self);
-}
-
 impl Default for MemoryBackend {
     fn default() -> Self {
-        let leases = Arc::new(MemoryStore::default());
-        let pool_permits = Arc::new(MemoryStore::default());
-        let timers = Arc::new(MemoryStore::default());
-        let pending = Arc::new(MemoryStore::default());
-        let progress = Arc::new(MemoryStore::expiring_after(MAX_TASK_AGE));
+        let state = Arc::new(MemoryKeyValueStore::default());
+        let expiring = Arc::new(MemoryKeyValueStore::expiring_after(MAX_TASK_AGE));
         let queue = Arc::new(QueueState::default());
         let ledger = Arc::new(MemoryLedger::default());
         let events = MemoryEventStream::default();
@@ -104,23 +95,20 @@ impl Default for MemoryBackend {
                 started_at: Instant::now(),
             }),
             queue: Arc::new(MemoryQueue {
-                state: queue.clone(),
+                state: Arc::clone(&queue),
             }),
-            leases: leases.clone(),
-            pool_permits: pool_permits.clone(),
-            pending: pending.clone(),
-            progress: progress.clone(),
+            state: Arc::clone(&state) as Arc<dyn KeyValueStore>,
+            expiring: Arc::clone(&expiring) as Arc<dyn KeyValueStore>,
             events: Arc::new(events.clone()),
-            timers: timers.clone(),
             lease_rules: LEASE_RULES,
         };
         Self {
             backend,
-            progress: progress.clone(),
+            state,
+            expiring,
             ledger,
             events,
             queue,
-            stores: vec![leases, pool_permits, pending, progress, timers],
         }
     }
 }
@@ -143,20 +131,13 @@ impl MemoryBackend {
     }
 
     pub fn wipe(&self) {
-        for store in &self.stores {
-            store.wipe();
-        }
+        self.state.wipe();
+        self.expiring.wipe();
         self.queue.messages.lock().clear();
     }
 
     pub fn count_progress_entries(&self) -> usize {
-        let state = self.progress.entries.lock();
-        let now = Instant::now();
-        state
-            .entries
-            .values()
-            .filter(|entry| entry.read_at(now).value.is_some())
-            .count()
+        self.expiring.count_live_with_prefix("progress.")
     }
 
     pub fn is_idle(&self) -> bool {
@@ -178,29 +159,33 @@ impl Clock for MemoryClock {
     }
 }
 
-impl<K, V> Default for MemoryStore<K, V> {
-    fn default() -> Self {
-        Self {
-            entries: Mutex::new(StoreState {
-                last_revision: 0,
-                entries: HashMap::new(),
-            }),
-            expire_after: None,
-        }
-    }
-}
-
-impl<K, V> MemoryStore<K, V> {
+impl MemoryKeyValueStore {
     fn expiring_after(expire_after: Duration) -> Self {
         Self {
             expire_after: Some(expire_after),
             ..Self::default()
         }
     }
+
+    pub(crate) fn wipe(&self) {
+        let mut state = self.entries.lock();
+        state.last_revision = 0;
+        state.entries.clear();
+    }
+
+    fn count_live_with_prefix(&self, prefix: &str) -> usize {
+        let state = self.entries.lock();
+        let now = Instant::now();
+        state
+            .entries
+            .iter()
+            .filter(|(key, entry)| key.starts_with(prefix) && entry.read_at(now).value.is_some())
+            .count()
+    }
 }
 
-impl<V: Clone> StoredEntry<V> {
-    fn read_at(&self, now: Instant) -> Versioned<V> {
+impl StoredEntry {
+    fn read_at(&self, now: Instant) -> Versioned<Vec<u8>> {
         match self.expires_at {
             Some(expires_at) if expires_at <= now => Versioned::absent(),
             _ => self.versioned.clone(),
@@ -208,16 +193,8 @@ impl<V: Clone> StoredEntry<V> {
     }
 }
 
-impl<K: Send, V: Send> Wipe for MemoryStore<K, V> {
-    fn wipe(&self) {
-        let mut state = self.entries.lock();
-        state.last_revision = 0;
-        state.entries.clear();
-    }
-}
-
-impl<K: Eq + Hash + Clone, V: Clone> StoreState<K, V> {
-    fn read(&self, key: &K) -> Versioned<V> {
+impl StoreState {
+    fn read(&self, key: &str) -> Versioned<Vec<u8>> {
         match self.entries.get(key) {
             Some(entry) => entry.read_at(Instant::now()),
             None => Versioned::absent(),
@@ -226,9 +203,9 @@ impl<K: Eq + Hash + Clone, V: Clone> StoreState<K, V> {
 
     fn replace_if_current(
         &mut self,
-        key: &K,
+        key: &str,
         expected: Revision,
-        value: Option<V>,
+        value: Option<Vec<u8>>,
         expire_after: Option<Duration>,
     ) -> Option<Revision> {
         if self.read(key).revision != expected {
@@ -241,26 +218,27 @@ impl<K: Eq + Hash + Clone, V: Clone> StoreState<K, V> {
             versioned: Versioned { value, revision },
             expires_at: expire_after.map(|after| Instant::now() + after),
         };
-        self.entries.insert(key.clone(), entry);
+        self.entries.insert(key.to_owned(), entry);
         Some(revision)
     }
 }
 
 #[async_trait]
-impl<K, V> VersionedStore<K, V> for MemoryStore<K, V>
-where
-    K: Eq + Hash + Clone + Send + Sync,
-    V: Clone + Send + Sync,
-{
-    async fn read(&self, key: &K) -> anyhow::Result<Versioned<V>> {
+impl KeyValueStore for MemoryKeyValueStore {
+    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Vec<u8>>> {
         Ok(self.entries.lock().read(key))
     }
 
-    async fn write(&self, key: &K, expected: Revision, value: &V) -> anyhow::Result<WriteOutcome> {
+    async fn write(
+        &self,
+        key: &str,
+        expected: Revision,
+        value: &[u8],
+    ) -> anyhow::Result<WriteOutcome> {
         let written = self.entries.lock().replace_if_current(
             key,
             expected,
-            Some(value.clone()),
+            Some(value.to_vec()),
             self.expire_after,
         );
         Ok(match written {
@@ -269,7 +247,7 @@ where
         })
     }
 
-    async fn delete(&self, key: &K, expected: Revision) -> anyhow::Result<DeleteOutcome> {
+    async fn delete(&self, key: &str, expected: Revision) -> anyhow::Result<DeleteOutcome> {
         let deleted = self
             .entries
             .lock()
@@ -322,7 +300,7 @@ impl TaskQueue for MemoryQueue {
             deliveries.push(Delivery {
                 message: queued.message.clone(),
                 in_flight: Box::new(MemoryInFlight {
-                    queue: self.state.clone(),
+                    queue: Arc::clone(&self.state),
                     message: index,
                 }),
                 delivery_count: queued.deliveries,
@@ -411,12 +389,4 @@ impl InFlight for MemoryInFlight {
         });
         Ok(())
     }
-}
-
-pub(crate) fn build_timer_store() -> Arc<dyn VersionedStore<TimerKey, u64>> {
-    Arc::new(MemoryStore::default())
-}
-
-pub(crate) fn build_pool_permit_store() -> Arc<dyn VersionedStore<PoolPermitKey, Lease>> {
-    Arc::new(MemoryStore::default())
 }

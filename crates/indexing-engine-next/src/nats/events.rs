@@ -4,14 +4,12 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use async_nats::HeaderMap;
 use async_nats::jetstream::consumer::{AckPolicy, DeliverPolicy, PullConsumer, pull};
-use async_nats::jetstream::{self, AckKind, Message};
+use async_nats::jetstream::{self, Message};
 use async_trait::async_trait;
-use futures::StreamExt;
-use futures::future::join_all;
 use parking_lot::Mutex;
 
 use super::NatsSettings;
-use super::queue::NatsInFlight;
+use super::pull::pull_batch;
 use super::resources::event_consumer_name;
 use crate::api::lane::Lane;
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy, StreamEvent};
@@ -110,60 +108,30 @@ impl EventStream for NatsEventStream {
         consumer: &EventConsumer,
         max: usize,
     ) -> anyhow::Result<Vec<EventDelivery>> {
-        if max == 0 {
-            return Ok(Vec::new());
-        }
         let pull_consumer = self.find_or_open_consumer(consumer).await?;
-        let batch = pull_consumer
-            .fetch()
-            .max_messages(max)
-            .expires(self.fetch_expires)
-            .messages()
-            .await;
-        let mut batch = match batch {
-            Ok(batch) => batch,
-            Err(error) => {
-                self.consumers.lock().remove(&consumer.name);
-                return Err(anyhow!(error));
-            }
-        };
-
-        let mut deliveries = Vec::new();
-        while let Some(message) = batch.next().await {
-            let message = match message {
-                Ok(message) => message,
-                Err(error) => {
-                    self.consumers.lock().remove(&consumer.name);
-                    release_pulled(&deliveries).await;
-                    return Err(anyhow!(error));
-                }
-            };
-            let (event, delivery_count) = match decode_event(&message) {
-                Ok(decoded) => decoded,
-                Err(error) => {
-                    drop_undecodable_event(&consumer.name, &message, &error).await;
-                    continue;
-                }
-            };
-            deliveries.push(EventDelivery {
-                event,
-                delivery_count,
-                in_flight: Box::new(NatsInFlight::new(message)),
-            });
-        }
-        Ok(deliveries)
+        let pulled = pull_batch(
+            &self.consumers,
+            &consumer.name,
+            pull_consumer,
+            max,
+            self.fetch_expires,
+            decode_event,
+            |error| log_undecodable_event(&consumer.name, error),
+        )
+        .await?;
+        Ok(pulled
+            .into_iter()
+            .map(|item| EventDelivery {
+                event: item.value,
+                delivery_count: item.delivery_count,
+                in_flight: item.in_flight,
+            })
+            .collect())
     }
 
     async fn wait_for_ready(&self, _consumer: &EventConsumer) {
         tokio::time::sleep(self.idle_poll).await;
     }
-}
-
-async fn release_pulled(deliveries: &[EventDelivery]) {
-    let nacks = deliveries
-        .iter()
-        .map(|delivery| delivery.in_flight.nack(Duration::ZERO));
-    let _ = join_all(nacks).await;
 }
 
 fn decode_event(message: &Message) -> anyhow::Result<(StreamEvent, u64)> {
@@ -186,7 +154,7 @@ fn decode_event(message: &Message) -> anyhow::Result<(StreamEvent, u64)> {
     Ok((event, info.delivered.unsigned_abs()))
 }
 
-async fn drop_undecodable_event(consumer: &str, message: &Message, error: &anyhow::Error) {
+fn log_undecodable_event(consumer: &str, error: &anyhow::Error) {
     let error_message = format!("the event consumer {consumer} read an undecodable event: {error}");
     orbit_log_fields::warn!(
         safe(TRIGGER) = consumer,
@@ -194,15 +162,6 @@ async fn drop_undecodable_event(consumer: &str, message: &Message, error: &anyho
         expanded(ERROR_MESSAGE) = error_message.as_str(),
         "the event stream dropped an undecodable event"
     );
-    if let Err(error) = message.ack_with(AckKind::Term).await {
-        let error_message = format!("{error}");
-        orbit_log_fields::warn!(
-            safe(TRIGGER) = consumer,
-            safe(ERROR_TYPE) = "term_failed",
-            expanded(ERROR_MESSAGE) = error_message.as_str(),
-            "the event stream could not end an undecodable event"
-        );
-    }
 }
 
 fn deliver_policy(start_from: StartPolicy) -> DeliverPolicy {

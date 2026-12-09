@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::fmt::Display;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -12,20 +11,16 @@ use tracing::Instrument;
 
 use super::Runner;
 use super::leases::Acquisition;
-use crate::api::Failure;
 use crate::api::config::LaneConfig;
 use crate::api::lane::Lane;
 use crate::api::trigger::StreamEvent;
-use crate::api::worker::{
-    Access, Completion, EncodedOutcome, Exclusive, Permit, Shared, TaskContext, TaskError,
-};
-use crate::engine::describe_panic;
+use crate::api::worker::{Completion, EncodedOutcome, Permit, PoolAccess, TaskError};
+use crate::api::{Failure, Fence};
 use crate::engine::schedule::elapsed_since;
 use crate::engine::submit::clear_if_still_pending;
-use crate::engine::{ErasedWorker, RegisteredWorker};
+use crate::engine::{ErasedWorker, describe_panic};
 use crate::ports::clock::Clock;
 use crate::ports::ledger::{LedgerEntry, TaskEnd, TaskResult};
-use crate::ports::observer::{EngineEvent, TaskStep};
 use crate::ports::queue::{Delivery, TaskMessage, TaskProgress};
 use crate::ports::store::{Revision, Versioned, WriteOutcome};
 use crate::protocol::lease::Hold;
@@ -50,20 +45,10 @@ impl Runner {
             Ok(worker) => worker,
             Err(refused) => return self.refuse_delivery(&delivery, refused, &lane).await,
         };
-
-        match worker {
-            RegisteredWorker::Exclusive(worker) => {
-                self.run_with_lease(worker.as_ref(), delivery, &lane, slot)
-                    .await;
-            }
-            RegisteredWorker::Shared(worker) => {
-                self.run_without_lease(worker.as_ref(), delivery, &lane, slot)
-                    .await;
-            }
-        }
+        self.run_task(worker.as_ref(), delivery, &lane, slot).await;
     }
 
-    fn accept_delivery(&self, delivery: &Delivery) -> Result<RegisteredWorker, FailedRun> {
+    fn accept_delivery(&self, delivery: &Delivery) -> Result<Arc<dyn ErasedWorker>, FailedRun> {
         if delivery.delivery_count > MAX_DELIVERIES {
             return Err(FailedRun::DeliveredTooOften {
                 delivery_count: delivery.delivery_count,
@@ -71,7 +56,7 @@ impl Runner {
         }
 
         match self.engine.registry.find_worker(&delivery.message.worker) {
-            Some(worker) => Ok(worker.clone()),
+            Some(worker) => Ok(Arc::clone(worker)),
             None => Err(FailedRun::Error(TaskError::incompatible(
                 "worker_not_registered",
             ))),
@@ -81,12 +66,10 @@ impl Runner {
     async fn refuse_delivery(&self, delivery: &Delivery, refused: FailedRun, lane: &LaneConfig) {
         let message = &delivery.message;
         let now = self.engine.backend.clock.now().await;
+        let pending = self.engine.backend.pending();
 
-        if let Err(error) =
-            clear_if_still_pending(self.engine.backend.pending.as_ref(), message).await
-        {
-            let failure = Failure::new("pending_clear_failed", error);
-            self.observe_port_call_failure(message, now, failure);
+        if let Err(error) = clear_if_still_pending(&pending, message).await {
+            self.report_port_error(message, "pending_clear_failed", error);
         }
 
         let run = self.load_run_progress(delivery, now).await;
@@ -94,92 +77,74 @@ impl Runner {
             .await;
     }
 
-    async fn run_with_lease(
+    async fn run_task(
         &self,
-        worker: &dyn ErasedWorker<Exclusive>,
+        worker: &dyn ErasedWorker,
         delivery: Delivery,
         lane: &LaneConfig,
         slot: Permit,
     ) {
         let message = &delivery.message;
         let in_flight = delivery.in_flight.as_ref();
-
-        let acquired = self.leases.acquire_or_give_back(message, in_flight).await;
-        let mut hold = match acquired {
-            Ok(Acquisition::Held(hold)) => hold,
-            Ok(Acquisition::GivenBack) => return,
-            Err(error) => return self.abandon_run(message, "lease_failed", error).await,
+        let mut hold = if worker.needs_lease() {
+            match self.leases.acquire_or_give_back(message, in_flight).await {
+                Ok(Acquisition::Held(hold)) => Some(hold),
+                Ok(Acquisition::GivenBack) => return,
+                Err(error) => return self.abandon_run(message, "lease_failed", error).await,
+            }
+        } else {
+            None
         };
         let run = match self.start_task(&delivery).await {
             Ok(run) => run,
             Err(error) => return self.abandon_run(message, "start_failed", error).await,
         };
 
-        let access = Exclusive::new(hold.fence());
+        let fence = hold.as_ref().map_or_else(Fence::default, Hold::fence);
         let permit_lost = Arc::new(Notify::new());
-        let ctx = TaskContext::new(self.pools.for_task(Arc::clone(&permit_lost)), access, slot);
-        let started_at = run.started_at;
+        let pools = self.pools.for_task(Arc::clone(&permit_lost));
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
         let defer_after = self.engine.backend.lease_rules.renew_every;
         let attempt = tokio::select! {
             biased;
-            () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
+            () = self.heartbeat(&mut hold, &delivery, run.started_at) => return,
             () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::defer(
                 defer_after,
                 "pool_lease_lost",
             ))),
-            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
+            attempt = run_attempt(clock, worker, pools, slot, fence, &message.input, lane.timeout)
+                .instrument(span) => attempt,
         };
         let duration = elapsed_since(attempt_started, clock.now().await);
 
-        self.settle(&delivery, Some(&hold), &run, attempt, duration, lane)
+        self.settle(&delivery, hold.as_ref(), &run, attempt, duration, lane)
             .await;
     }
 
-    async fn run_without_lease(
+    async fn heartbeat(
         &self,
-        worker: &dyn ErasedWorker<Shared>,
-        delivery: Delivery,
-        lane: &LaneConfig,
-        slot: Permit,
+        hold: &mut Option<Hold>,
+        delivery: &Delivery,
+        started_at: SystemTime,
     ) {
-        let message = &delivery.message;
-        let run = match self.start_task(&delivery).await {
-            Ok(run) => run,
-            Err(error) => return self.abandon_run(message, "start_failed", error).await,
-        };
-
-        let permit_lost = Arc::new(Notify::new());
-        let ctx = TaskContext::new(self.pools.for_task(Arc::clone(&permit_lost)), Shared, slot);
-        let clock = self.engine.backend.clock.as_ref();
-        let attempt_started = clock.now().await;
-        let span = open_task_span(message, run.progress.attempts_used + 1);
-        let defer_after = self.engine.backend.lease_rules.renew_every;
-        let attempt = tokio::select! {
-            biased;
-            never = self.keep_in_flight(&delivery) => match never {},
-            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::defer(
-                defer_after,
-                "pool_lease_lost",
-            ))),
-            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
-        };
-        let duration = elapsed_since(attempt_started, clock.now().await);
-
-        self.settle(&delivery, None, &run, attempt, duration, lane)
-            .await;
-    }
-
-    async fn keep_in_flight(&self, delivery: &Delivery) -> Infallible {
+        if let Some(hold) = hold {
+            self.leases
+                .renew_while_running(
+                    hold,
+                    &delivery.message,
+                    delivery.in_flight.as_ref(),
+                    started_at,
+                )
+                .await;
+            return;
+        }
         let every = self.engine.backend.lease_rules.renew_every;
         loop {
             self.engine.backend.clock.sleep(every).await;
             if let Err(error) = delivery.in_flight.ack_progress().await {
-                let now = self.engine.backend.clock.now().await;
-                let failure = Failure::new("ack_progress_failed", error);
-                self.observe_port_call_failure(&delivery.message, now, failure);
+                self.report_port_error(&delivery.message, "ack_progress_failed", error);
             }
         }
     }
@@ -188,17 +153,15 @@ impl Runner {
         let message = &delivery.message;
         let now = self.engine.backend.clock.now().await;
         let run = self.load_run_progress(delivery, now).await;
-        let cleared_pending =
-            clear_if_still_pending(self.engine.backend.pending.as_ref(), message).await?;
+        let pending = self.engine.backend.pending();
+        let _ = clear_if_still_pending(&pending, message).await?;
 
-        let started = TaskStep::Started {
-            cleared_pending,
-            waited: message.waited_until(now),
-            attempt: run.progress.attempts_used + 1,
-        };
-        self.engine
-            .observer
-            .observe(&EngineEvent::of_task(message, now, started));
+        self.engine.telemetry.record_task_started(
+            message,
+            now,
+            message.waited_until(now),
+            run.progress.attempts_used + 1,
+        );
         Ok(run)
     }
 
@@ -280,17 +243,10 @@ impl Runner {
                 .await;
         }
         let now = self.engine.backend.clock.now().await;
-        let released_lease = self.close_task(delivery, hold, &run.stored, now).await;
-
-        let finished = TaskStep::Finished {
-            released_lease,
-            changed,
-            duration,
-            rows,
-        };
+        self.close_task(delivery, hold, &run.stored).await;
         self.engine
-            .observer
-            .observe(&EngineEvent::of_task(message, now, finished));
+            .telemetry
+            .record_task_finished(message, now, changed, duration, rows);
     }
 
     async fn fail_task(
@@ -341,18 +297,13 @@ impl Runner {
                         .abandon_run(message, "ledger_write_failed", error)
                         .await;
                 }
-                self.close_task(delivery, hold, stored, now).await;
+                self.close_task(delivery, hold, stored).await;
             }
         }
 
-        let failed = TaskStep::Failed {
-            failure,
-            next,
-            duration,
-        };
         self.engine
-            .observer
-            .observe(&EngineEvent::of_task(message, now, failed));
+            .telemetry
+            .record_task_failed(message, now, &failure, &next, duration);
     }
 
     async fn redeliver(
@@ -364,16 +315,15 @@ impl Runner {
         after: Duration,
     ) {
         let message = &delivery.message;
-        let now = self.engine.backend.clock.now().await;
 
         if stored.value != Some(progress) {
-            self.record_progress(message, stored.revision, progress, now)
+            self.record_progress(message, stored.revision, progress)
                 .await;
         }
-        self.release_lease(message, hold, now).await;
+        self.release_lease(message, hold).await;
 
         if let Err(error) = delivery.in_flight.nack(after).await {
-            self.observe_port_call_failure(message, now, Failure::new("nack_failed", error));
+            self.report_port_error(message, "nack_failed", error);
         }
     }
 
@@ -386,12 +336,11 @@ impl Runner {
         to: &Lane,
     ) -> anyhow::Result<()> {
         let message = &delivery.message;
-        let now = self.engine.backend.clock.now().await;
 
         let written = self
             .engine
             .backend
-            .progress
+            .progress()
             .write(&message.task, stored.revision, &progress)
             .await?;
         if let WriteOutcome::Conflict = written {
@@ -402,9 +351,9 @@ impl Runner {
         self.engine.backend.queue.publish(moved).await?;
 
         if let Err(error) = delivery.in_flight.ack().await {
-            self.observe_port_call_failure(message, now, Failure::new("ack_failed", error));
+            self.report_port_error(message, "ack_failed", error);
         }
-        self.release_lease(message, hold, now).await;
+        self.release_lease(message, hold).await;
         Ok(())
     }
 
@@ -413,27 +362,25 @@ impl Runner {
         delivery: &Delivery,
         hold: Option<&Hold>,
         stored: &Versioned<TaskProgress>,
-        now: SystemTime,
-    ) -> bool {
+    ) {
         let message = &delivery.message;
 
         if stored.value.is_some()
             && let Err(error) = self
                 .engine
                 .backend
-                .progress
+                .progress()
                 .delete(&message.task, stored.revision)
                 .await
         {
-            let failure = Failure::new("progress_delete_failed", error);
-            self.observe_port_call_failure(message, now, failure);
+            self.report_port_error(message, "progress_delete_failed", error);
         }
 
         if let Err(error) = delivery.in_flight.ack().await {
-            self.observe_port_call_failure(message, now, Failure::new("ack_failed", error));
+            self.report_port_error(message, "ack_failed", error);
         }
 
-        self.release_lease(message, hold, now).await
+        self.release_lease(message, hold).await;
     }
 
     async fn record_end(
@@ -461,41 +408,30 @@ impl Runner {
         message: &TaskMessage,
         expected: Revision,
         progress: TaskProgress,
-        now: SystemTime,
     ) {
         let written = self
             .engine
             .backend
-            .progress
+            .progress()
             .write(&message.task, expected, &progress)
             .await;
-        let failure = match written {
-            Ok(WriteOutcome::Written(_)) => return,
-            Ok(WriteOutcome::Conflict) => Failure::new(
+        match written {
+            Ok(WriteOutcome::Written(_)) => {}
+            Ok(WriteOutcome::Conflict) => self.report_port_error(
+                message,
                 "progress_conflict",
                 "another delivery of the task changed its progress",
             ),
-            Err(error) => Failure::new("progress_write_failed", error),
-        };
-        self.observe_port_call_failure(message, now, failure);
+            Err(error) => self.report_port_error(message, "progress_write_failed", error),
+        }
     }
 
-    async fn release_lease(
-        &self,
-        message: &TaskMessage,
-        hold: Option<&Hold>,
-        now: SystemTime,
-    ) -> bool {
+    async fn release_lease(&self, message: &TaskMessage, hold: Option<&Hold>) {
         let Some(hold) = hold else {
-            return false;
+            return;
         };
-        match self.leases.release(hold, &message.worker_key()).await {
-            Ok(released) => released,
-            Err(error) => {
-                let failure = Failure::new("lease_release_failed", error);
-                self.observe_port_call_failure(message, now, failure);
-                false
-            }
+        if let Err(error) = self.leases.release(hold, &message.worker_key()).await {
+            self.report_port_error(message, "lease_release_failed", error);
         }
     }
 
@@ -505,30 +441,27 @@ impl Runner {
         }
 
         let message = &delivery.message;
-        match self.engine.backend.progress.read(&message.task).await {
+        match self.engine.backend.progress().read(&message.task).await {
             Ok(stored) => stored,
             Err(error) => {
-                let now = self.engine.backend.clock.now().await;
-                let failure = Failure::new("progress_read_failed", error);
-                self.observe_port_call_failure(message, now, failure);
+                self.report_port_error(message, "progress_read_failed", error);
                 Versioned::absent()
             }
         }
     }
 
     async fn abandon_run(&self, message: &TaskMessage, kind: &'static str, error: impl Display) {
-        let now = self.engine.backend.clock.now().await;
-        let abandoned = TaskStep::Abandoned(Failure::new(kind, error));
+        let failure = Failure::new(kind, error);
         self.engine
-            .observer
-            .observe(&EngineEvent::of_task(message, now, abandoned));
+            .telemetry
+            .record_task_error(message, "abandoned", &failure, true);
     }
 
-    fn observe_port_call_failure(&self, message: &TaskMessage, at: SystemTime, failure: Failure) {
-        let failed = TaskStep::PortCallFailed(failure);
+    fn report_port_error(&self, message: &TaskMessage, kind: &'static str, error: impl Display) {
+        let failure = Failure::new(kind, error);
         self.engine
-            .observer
-            .observe(&EngineEvent::of_task(message, at, failed));
+            .telemetry
+            .record_task_error(message, "port_call_failed", &failure, false);
     }
 }
 
@@ -545,16 +478,18 @@ fn open_task_span(message: &TaskMessage, attempt: u16) -> tracing::Span {
     )
 }
 
-async fn run_attempt<A: Access>(
+async fn run_attempt(
     clock: &dyn Clock,
-    worker: &dyn ErasedWorker<A>,
-    ctx: &TaskContext<A>,
+    worker: &dyn ErasedWorker,
+    pools: Arc<dyn PoolAccess>,
+    slot: Permit,
+    fence: Fence,
     input: &[u8],
     timeout: Duration,
 ) -> Attempt {
     tokio::select! {
         biased;
-        ran = AssertUnwindSafe(worker.run(ctx, input)).catch_unwind() => match ran {
+        ran = AssertUnwindSafe(worker.run(pools, slot, fence, input)).catch_unwind() => match ran {
             Ok(Ok(outcome)) => Attempt::Finished(outcome),
             Ok(Err(error)) => Attempt::Failed(FailedRun::Error(error)),
             Err(payload) => Attempt::Failed(FailedRun::Panicked {

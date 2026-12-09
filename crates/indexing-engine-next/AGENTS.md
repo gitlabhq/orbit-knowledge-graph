@@ -14,8 +14,8 @@ Register any new top-level `src/` module in `tests/architecture.rs` and `scripts
 | --- | --- | --- | --- |
 | 1 | `src/api/` | Flow traits, config types, IDs, errors | `protocol`, `ports`, `engine`, `nats`, `testkit` |
 | 2 | `src/protocol/` | Pure sync sans-IO rules (`lease`, `retry`, `tick`, `versioned`) | `ports`, `engine`, `nats`, `testkit`, `tokio`, `async_trait` |
-| 3 | `src/ports/` | Backend contracts (`Backend`, `Clock`, `TaskQueue`, `EventStream`, `VersionedStore`, `Ledger`, `Observer`) | `engine`, `nats`, `testkit` |
-| 4 | `src/engine/` | Runtime orchestration (`Engine`, `validate`, `submit`, `schedule`, `loops/{lane,trigger,reconcile}`) | `nats`, `testkit`, `tokio::time`, wall clocks |
+| 3 | `src/ports/` | Backend contracts (`Backend`, `Clock`, `TaskQueue`, `EventStream`, `KeyValueStore`, `Ledger`) | `engine`, `nats`, `testkit` |
+| 4 | `src/engine/` | Runtime orchestration (`Engine`, `validate`, `submit`, `schedule`, `telemetry`, `loops/{lane,trigger,reconcile}`) | `nats`, `testkit`, `tokio::time`, wall clocks |
 | 5 | `src/nats/`, `src/testkit/` | Edge transport and test adapters | `nats/` cannot import `engine` or `testkit` |
 
 ## Patterns

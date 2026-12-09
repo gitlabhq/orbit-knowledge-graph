@@ -127,6 +127,7 @@ impl NextStep {
         }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::Retry { after } => format!("retry in {}", format_duration(*after)),

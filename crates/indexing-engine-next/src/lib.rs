@@ -14,6 +14,7 @@ pub mod nats;
 mod ports;
 pub mod prelude;
 mod protocol;
+#[cfg(any(test, feature = "testkit"))]
 #[expect(clippy::panic, reason = "testkit fails tests by panicking")]
 pub mod testkit;
 
@@ -24,7 +25,7 @@ pub use api::config::{
 pub use api::lane::{InvalidLane, InvalidLaneId, Lane, LaneId};
 pub use api::payload::{Key, Payload, Tenant};
 pub use api::planner::{PlanContext, PlanError, Planner, Submit};
-pub use api::reconciler::{ReconcileContext, ReconcileError, Reconciler};
+pub use api::reconciler::{JobSummary, ReconcileContext, ReconcileError, Reconciler};
 pub use api::trigger::{DoneTrigger, EventBatch, Fired, Trigger};
 pub use api::worker::{
     Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
@@ -35,16 +36,9 @@ pub use engine::{BuildError, Engine, EngineBuilder, Module, SubmitTask};
 pub mod backend {
     pub use crate::ports::{
         Backend, Clock, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream,
-        InFlight, PoolPermitKey, Revision, StartPolicy, StreamEvent, SystemClock, TaskMessage,
-        TaskProgress, TaskQueue, TimerKey, Versioned, VersionedStore, WorkerKey, WriteOutcome,
-    };
-}
-
-pub mod event {
-    pub use crate::ports::observer::{
-        EngineEvent, Failure, LaneEvent, LaneStep, MetricsObserver, NextStep, Observer, PoolEvent,
-        PoolStep, ReconcileEvent, ReconcileStep, SlotEvent, SlotStep, TaskEvent, TaskIdentity,
-        TaskStep, TriggerEvent, TriggerKind, TriggerStep,
+        InFlight, KeyValueStore, PoolPermitKey, Revision, StartPolicy, StoreKey, StreamEvent,
+        SystemClock, TaskMessage, TaskProgress, TaskQueue, TimerKey, TypedStore, Versioned,
+        WorkerKey, WriteOutcome,
     };
 }
 

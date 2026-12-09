@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::server::connect_to_empty_nats;
-use indexing_engine_next::event::{EngineEvent, Observer, TaskStep};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::{
     ClusterPoolConfig, Engine, EngineBuilder, EngineConfig, Exclusive, Fired, Key, Lane,
@@ -29,16 +28,16 @@ const SETTINGS: NatsSettings = NatsSettings {
 #[derive(Serialize, Deserialize)]
 struct LongInput;
 
-#[derive(Clone)]
-struct LongRun;
+#[derive(Clone, Default)]
+struct LongRun {
+    started: Arc<AtomicUsize>,
+    finished: Arc<AtomicUsize>,
+}
 
 #[derive(Clone, Default)]
 struct AfterLongRun {
     outputs: Arc<Mutex<usize>>,
 }
-
-#[derive(Clone, Default)]
-struct TaskSteps(Arc<Mutex<Vec<TaskStep>>>);
 
 #[async_trait]
 impl Worker for LongRun {
@@ -56,7 +55,9 @@ impl Worker for LongRun {
         _ctx: &TaskContext<Exclusive>,
         _input: LongInput,
     ) -> Result<Outcome<()>, TaskError> {
+        self.started.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(3 * SETTINGS.ack_wait.get()).await;
+        self.finished.fetch_add(1, Ordering::SeqCst);
         Ok(Outcome::done(()))
     }
 }
@@ -77,39 +78,16 @@ impl Planner for AfterLongRun {
     }
 }
 
-impl Observer for TaskSteps {
-    fn observe(&self, event: &EngineEvent) {
-        if let EngineEvent::Task(task) = event {
-            self.0.lock().push(task.step.clone());
-        }
-    }
-}
-
-impl TaskSteps {
-    fn count_delivered(&self) -> usize {
-        let steps = self.0.lock();
-        steps
-            .iter()
-            .filter(|step| matches!(step, TaskStep::Delivered))
-            .count()
-    }
-
-    fn has_finished(&self) -> bool {
-        let steps = self.0.lock();
-        steps
-            .iter()
-            .any(|step| matches!(step, TaskStep::Finished { .. }))
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_run_longer_than_the_ack_wait_is_delivered_once() {
     let (client, _container) = connect_to_empty_nats().await;
-    let steps = TaskSteps::default();
+    let worker = LongRun::default();
+    let started = Arc::clone(&worker.started);
+    let finished = Arc::clone(&worker.finished);
     let backend = open_backend(client, SETTINGS)
         .await
         .expect("the pod opens the NATS resources");
-    let engine = build_engine_builder(steps.clone(), false, |_module| {})
+    let engine = build_engine_builder(worker, false, |_module| {})
         .build(backend)
         .expect("the engine builds on NATS");
 
@@ -123,12 +101,12 @@ async fn a_run_longer_than_the_ack_wait_is_delivered_once() {
         let shutdown = Arc::clone(&shutdown);
         async move { engine.serve(shutdown.notified()).await }
     });
-    wait_until_finished(&steps).await;
+    wait_until_finished(&finished).await;
     shutdown.notify_one();
     let _ = serving.await;
 
     assert_eq!(
-        steps.count_delivered(),
+        started.load(Ordering::SeqCst),
         1,
         "the run renews its NATS delivery before the ack wait ends"
     );
@@ -137,13 +115,12 @@ async fn a_run_longer_than_the_ack_wait_is_delivered_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_done_trigger_fires_its_planner_on_nats() {
     let (client, _container) = connect_to_empty_nats().await;
-    let steps = TaskSteps::default();
     let planner = AfterLongRun::default();
     let outputs = Arc::clone(&planner.outputs);
     let backend = open_backend(client, SETTINGS)
         .await
         .expect("the pod opens the NATS resources");
-    let engine = build_engine_builder(steps.clone(), true, move |module| {
+    let engine = build_engine_builder(LongRun::default(), true, move |module| {
         module.planner(planner);
     })
     .build(backend)
@@ -206,13 +183,12 @@ async fn a_linger_longer_than_the_ack_wait_delivers_each_event_once_on_nats() {
         .await
         .expect("the foreign stream is created");
 
-    let steps = TaskSteps::default();
     let planner = LongLingerNatsPlanner::default();
     let payloads = Arc::clone(&planner.payloads);
     let backend = open_backend(client, SETTINGS)
         .await
         .expect("the pod opens the NATS resources");
-    let engine = build_engine_builder(steps, true, move |module| {
+    let engine = build_engine_builder(LongRun::default(), true, move |module| {
         module.planner(planner);
     })
     .build(backend)
@@ -393,7 +369,7 @@ async fn two_engines_sharing_a_cluster_pool_serialize_on_nats() {
 }
 
 fn build_engine_builder(
-    steps: TaskSteps,
+    worker: LongRun,
     planner: bool,
     register: impl FnOnce(&mut Module),
 ) -> EngineBuilder {
@@ -404,23 +380,20 @@ fn build_engine_builder(
         ..EngineConfig::default()
     }
     .with_lane(lane, LaneConfig::new(slots, Duration::from_secs(60)));
-    Engine::builder()
-        .config(config)
-        .observer(steps)
-        .module(|module| {
-            module.worker(LongRun);
-            register(module);
-        })
+    Engine::builder().config(config).module(|module| {
+        module.worker(worker);
+        register(module);
+    })
 }
 
-async fn wait_until_finished(steps: &TaskSteps) {
+async fn wait_until_finished(finished: &AtomicUsize) {
     for _ in 0..100 {
-        if steps.has_finished() {
+        if finished.load(Ordering::SeqCst) >= 1 {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("the long run did not finish: {:?}", steps.0.lock());
+    panic!("the long run did not finish");
 }
 
 async fn wait_until_outputs(outputs: &Mutex<usize>) {

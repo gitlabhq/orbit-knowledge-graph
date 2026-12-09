@@ -84,6 +84,7 @@ impl ReconcileContext {
 }
 
 impl JobSummary {
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn new(status: JobStatus, tasks: u32, rows: BTreeMap<&'static str, u64>) -> Self {
         Self {
             status,

@@ -581,54 +581,6 @@ ENGINE_SPEC_TLC_GRAPHS="$graphs" cargo test -q --release -p indexing-engine-next
 rm -f "$graphs"/*.dot
 """
 
-[tasks."spec:engine:nats-trace"]
-description = "Run real pods on NATS through a crash and a wipe, then check with TLC that a behavior of the spec explains the steps of each key (ENGINE_TEST_NATS_URL reuses a running server)"
-tools = { java = "temurin-21.0.13+9.0.LTS" }
-depends = ["spec:engine:compile"]
-shell = "bash -c"
-run = '''
-set -uo pipefail
-root=$PWD
-build="$root/target/indexing-engine-spec"
-check="$root/specs/indexing-engine-next/nats-trace"
-traces="$root/${CARGO_TARGET_DIR:-target}/tmp/indexing-engine-next-spec/nats-traces"
-rm -rf "$traces"
-ENGINE_SPEC_NATS_TRACES="$traces" cargo test -q -p indexing-engine-next --test nats_containers every_job_ends_done_after_a_pod_crash_and_after_a_nats_wipe || exit 1
-for folder in "$traces"/key*; do
-  name=$(basename "$folder")
-  cp "$build"/leaseDedupeProtocol.tla "$build"/Apalache.tla "$build"/Variants.tla "$check"/NatsTraceCheck.tla "$check"/NatsTraceCheck.cfg "$folder"
-  out=$(cd "$folder" && java -XX:+UseParallelGC -cp "$root/target/tla2tools-1.7.4.jar" tlc2.TLC -workers auto -cleanup -metadir "$folder/states" -config NatsTraceCheck.cfg NatsTraceCheck.tla 2>&1); status=$?
-  if [ "$status" -ne 12 ] || ! grep -q "Invariant NotEverySeen is violated" <<< "$out"; then
-    tail -40 <<< "$out"; echo "$name: no behavior of the spec explains these steps, TLC exit $status"; exit 1
-  fi
-  echo "$name: a behavior of the spec explains every step"
-done
-'''
-
-[tasks."spec:engine:trace"]
-description = "Check with Quint that every step of the simulated runner is a step of the spec"
-tools = { bun = "1.4.4", node = "24.24.0" }
-shell = "bash -c"
-run = """
-set -euo pipefail
-traces="$PWD/${CARGO_TARGET_DIR:-target}/tmp/indexing-engine-next-spec/traces"
-rm -rf "$traces" && mkdir -p "$traces"
-ENGINE_SPEC_TRACES="$traces" cargo test -q -p indexing-engine-next --test simulation \\
-  every_step_of_the_simulated_lane_loop_is_a_step_of_the_spec -- --include-ignored
-check_trace() {
-  folder="$1"
-  name=$(basename "$folder")
-  cp specs/indexing-engine-next/quint/leaseDedupeProtocol.qnt "$folder"
-  if (cd "$folder" && bunx @informalsystems/quint@0.34.0 test traces.qnt --main=traces --backend=typescript --max-samples=1 > quint.log 2>&1); then
-    echo "$name: $(grep -oE "[0-9]+ passing" "$folder/quint.log") runs follow the spec step by step"
-  else
-    tail -60 "$folder/quint.log"; echo "$name: a step of the runner is not a step of the spec"; return 1
-  fi
-}
-export -f check_trace
-printf '%s\\0' "$traces"/*/ | xargs -0 -n 1 -P "$(getconf _NPROCESSORS_ONLN)" bash -c 'check_trace "$1"' _
-"""
-
 [tasks."schema:bump"]
 run = "cargo xtask migration-ledger bump"
 description = "Bump the schema pin in config/versions.yaml, append a migration ledger entry, and re-snapshot fingerprints"

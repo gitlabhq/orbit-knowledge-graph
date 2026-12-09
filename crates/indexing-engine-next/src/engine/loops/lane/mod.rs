@@ -17,10 +17,7 @@ use crate::api::config::LaneConfig;
 use crate::api::lane::LaneId;
 use crate::api::worker::Permit;
 use crate::engine::schedule::{elapsed_since, remaining_until, wait_for_stop};
-use crate::engine::{Engine, describe_panic};
-use crate::ports::observer::{
-    EngineEvent, LaneEvent, LaneStep, Observer, SlotEvent, SlotStep, TaskStep,
-};
+use crate::engine::{Engine, Telemetry, describe_panic};
 use crate::ports::queue::TaskMessage;
 
 use leases::Leases;
@@ -41,12 +38,12 @@ pub(super) async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
         engine.registry.list_registered_pools().clone(),
         engine.config.pools.clone(),
         &engine.backend,
-        Arc::clone(&engine.observer),
+        engine.telemetry.clone(),
         engine.holder.clone(),
     );
     let leases = Leases::new(
         &engine.backend,
-        Arc::clone(&engine.observer),
+        engine.telemetry.clone(),
         engine.holder.clone(),
         engine.backend.lease_rules,
     );
@@ -97,12 +94,11 @@ async fn run_lane_until_stopped(
             restart_delay = PULL_RETRY;
         }
         let message = describe_panic(payload);
-        let panicked = LaneEvent {
-            at: now,
-            lane: lane.clone(),
-            step: LaneStep::Panicked(Failure::new("lane_panicked", message)),
-        };
-        runner.engine.observer.observe(&EngineEvent::Lane(panicked));
+        let failure = Failure::new("lane_panicked", message);
+        runner
+            .engine
+            .telemetry
+            .record_lane_panicked(&lane, &failure);
         tokio::select! {
             biased;
             () = wait_for_stop(&mut stop) => return,
@@ -156,15 +152,11 @@ async fn serve_lane(
         let deliveries = match runner.engine.backend.queue.pull(&lane, free.len()).await {
             Ok(deliveries) => deliveries,
             Err(error) => {
-                let pull_failed = LaneEvent {
-                    at: now,
-                    lane: lane.clone(),
-                    step: LaneStep::PullFailed(Failure::new("pull_failed", error)),
-                };
+                let failure = Failure::new("pull_failed", error);
                 runner
                     .engine
-                    .observer
-                    .observe(&EngineEvent::Lane(pull_failed));
+                    .telemetry
+                    .record_lane_pull_failed(&lane, &failure);
                 tokio::select! {
                     biased;
                     () = wait_for_stop(&mut stop) => break,
@@ -185,9 +177,11 @@ async fn serve_lane(
         }
 
         for (delivery, slot) in deliveries.into_iter().zip(free) {
-            let delivered = EngineEvent::of_task(&delivery.message, now, TaskStep::Delivered);
-            runner.engine.observer.observe(&delivered);
-            let slot = observe_lane_slot(slot, &lane, &runner.engine.observer);
+            runner
+                .engine
+                .telemetry
+                .record_task_delivered(&delivery.message);
+            let slot = observe_lane_slot(slot, &lane, &runner.engine.telemetry);
             let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
             runs.spawn(run);
         }
@@ -206,24 +200,13 @@ async fn serve_lane(
     }
 }
 
-fn observe_lane_slot(
-    slot: OwnedSemaphorePermit,
-    lane: &LaneId,
-    observer: &Arc<dyn Observer>,
-) -> Permit {
-    let acquired = SlotEvent {
-        lane: lane.clone(),
-        step: SlotStep::Acquired,
-    };
-    observer.observe(&EngineEvent::Slot(acquired));
+fn observe_lane_slot(slot: OwnedSemaphorePermit, lane: &LaneId, telemetry: &Telemetry) -> Permit {
+    telemetry.record_slot_delta(lane, 1);
     let lane = lane.clone();
-    let observer = Arc::clone(observer);
-    Permit::with_release(slot, move || {
-        let released = SlotEvent {
-            lane,
-            step: SlotStep::Released,
-        };
-        observer.observe(&EngineEvent::Slot(released));
+    let telemetry = telemetry.clone();
+    Permit::from_release(move || {
+        drop(slot);
+        telemetry.record_slot_delta(&lane, -1);
     })
 }
 

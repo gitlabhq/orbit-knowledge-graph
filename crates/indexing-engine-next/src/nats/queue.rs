@@ -5,15 +5,15 @@ use anyhow::anyhow;
 use async_nats::jetstream::consumer::{AckPolicy, PullConsumer, pull};
 use async_nats::jetstream::message::PublishMessage;
 use async_nats::jetstream::stream::Stream;
-use async_nats::jetstream::{self, AckKind, Message};
+use async_nats::jetstream::{self, Message};
 use async_trait::async_trait;
-use futures::StreamExt;
 use parking_lot::Mutex;
 
 use super::NatsSettings;
+use super::pull::pull_batch;
 use super::resources::{OpenedStreams, consumer_name, lane_subject, wait_until_streams_change};
 use crate::api::lane::LaneId;
-use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskQueue};
+use crate::ports::queue::{Delivery, TaskMessage, TaskQueue};
 
 pub(super) struct NatsTaskQueue {
     jetstream: jetstream::Context,
@@ -24,16 +24,6 @@ pub(super) struct NatsTaskQueue {
     fetch_expires: Duration,
     stream_check: Duration,
     consumers: Mutex<HashMap<LaneId, PullConsumer>>,
-}
-
-pub(super) struct NatsInFlight {
-    message: Message,
-}
-
-impl NatsInFlight {
-    pub(super) fn new(message: Message) -> Self {
-        Self { message }
-    }
 }
 
 impl NatsTaskQueue {
@@ -61,7 +51,7 @@ impl NatsTaskQueue {
         }
         let durable = consumer_name(lane);
         let config = pull::Config {
-            durable_name: Some(durable.clone()),
+            durable_name: Some(durable),
             filter_subject: lane_subject(lane),
             ack_policy: AckPolicy::Explicit,
             ack_wait: self.ack_wait,
@@ -90,30 +80,24 @@ impl TaskQueue for NatsTaskQueue {
 
     async fn pull(&self, lane: &LaneId, max: usize) -> anyhow::Result<Vec<Delivery>> {
         let consumer = self.find_or_create_consumer(lane).await?;
-        let mut batch = consumer
-            .fetch()
-            .max_messages(max)
-            .expires(self.fetch_expires)
-            .messages()
-            .await
-            .map_err(|error| anyhow!(error))?;
-        let mut deliveries = Vec::new();
-        while let Some(message) = batch.next().await {
-            let message = message.map_err(|error| anyhow!(error))?;
-            let (task, delivery_count) = match decode_delivery(&message) {
-                Ok(decoded) => decoded,
-                Err(error) => {
-                    drop_undecodable_message(lane, &message, &error).await;
-                    continue;
-                }
-            };
-            deliveries.push(Delivery {
-                message: task,
-                in_flight: Box::new(NatsInFlight::new(message)),
-                delivery_count,
-            });
-        }
-        Ok(deliveries)
+        let pulled = pull_batch(
+            &self.consumers,
+            lane,
+            consumer,
+            max,
+            self.fetch_expires,
+            decode_delivery,
+            |error| log_undecodable_task(lane, error),
+        )
+        .await?;
+        Ok(pulled
+            .into_iter()
+            .map(|item| Delivery {
+                message: item.value,
+                in_flight: item.in_flight,
+                delivery_count: item.delivery_count,
+            })
+            .collect())
     }
 
     async fn wait_for_ready(&self, _lane: &LaneId) {
@@ -125,37 +109,13 @@ impl TaskQueue for NatsTaskQueue {
     }
 }
 
-#[async_trait]
-impl InFlight for NatsInFlight {
-    async fn ack(&self) -> anyhow::Result<()> {
-        self.message
-            .double_ack()
-            .await
-            .map_err(|error| anyhow!(error))
-    }
-
-    async fn ack_progress(&self) -> anyhow::Result<()> {
-        self.message
-            .ack_with(AckKind::Progress)
-            .await
-            .map_err(|error| anyhow!(error))
-    }
-
-    async fn nack(&self, delay: Duration) -> anyhow::Result<()> {
-        self.message
-            .ack_with(AckKind::Nak(Some(delay)))
-            .await
-            .map_err(|error| anyhow!(error))
-    }
-}
-
 fn decode_delivery(message: &Message) -> anyhow::Result<(TaskMessage, u64)> {
     let task = serde_json::from_slice::<TaskMessage>(&message.payload)?;
     let info = message.info().map_err(|error| anyhow!(error))?;
     Ok((task, info.delivered.unsigned_abs()))
 }
 
-async fn drop_undecodable_message(lane: &LaneId, message: &Message, error: &anyhow::Error) {
+fn log_undecodable_task(lane: &LaneId, error: &anyhow::Error) {
     let error_message = format!("the lane {lane} held a message that is no task: {error}");
     orbit_log_fields::warn!(
         safe(TASK) = lane.worker(),
@@ -163,13 +123,4 @@ async fn drop_undecodable_message(lane: &LaneId, message: &Message, error: &anyh
         expanded(ERROR_MESSAGE) = error_message.as_str(),
         "the task queue dropped a message that is no task"
     );
-    if let Err(error) = message.ack_with(AckKind::Term).await {
-        let error_message = format!("{error}");
-        orbit_log_fields::warn!(
-            safe(TASK) = lane.worker(),
-            safe(ERROR_TYPE) = "term_failed",
-            expanded(ERROR_MESSAGE) = error_message.as_str(),
-            "the task queue could not end a message that is no task"
-        );
-    }
 }

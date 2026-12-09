@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) use trigger::list_event_sources;
 
 use super::Engine;

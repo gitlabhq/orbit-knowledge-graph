@@ -22,6 +22,8 @@ const STATE_STREAM: &str = "KV_orbit_engine_state";
 const PROGRESS_BUCKET: &str = "orbit_engine_progress";
 const PROGRESS_STREAM: &str = "KV_orbit_engine_progress";
 
+const WATCHED_STREAMS: [&str; 4] = [TASK_STREAM, EVENT_STREAM, STATE_STREAM, PROGRESS_STREAM];
+
 pub(super) struct OpenResources {
     pub(super) stream: Stream,
     pub(super) bucket: kv::Store,
@@ -30,12 +32,7 @@ pub(super) struct OpenResources {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct OpenedStreams {
-    tasks_created_at: i128,
-    events_created_at: i128,
-    state_created_at: i128,
-    progress_created_at: i128,
-}
+pub(super) struct OpenedStreams([i128; WATCHED_STREAMS.len()]);
 
 pub(super) async fn open_resources(
     jetstream: &jetstream::Context,
@@ -80,16 +77,16 @@ pub(super) async fn open_resources(
             ..Default::default()
         })
         .await?;
-    let opened = OpenedStreams {
-        tasks_created_at: stream.cached_info().created.unix_timestamp_nanos(),
-        events_created_at: events.created.unix_timestamp_nanos(),
-        state_created_at: bucket.stream.cached_info().created.unix_timestamp_nanos(),
-        progress_created_at: progress_bucket
+    let opened = OpenedStreams([
+        stream.cached_info().created.unix_timestamp_nanos(),
+        events.created.unix_timestamp_nanos(),
+        bucket.stream.cached_info().created.unix_timestamp_nanos(),
+        progress_bucket
             .stream
             .cached_info()
             .created
             .unix_timestamp_nanos(),
-    };
+    ]);
     Ok(OpenResources {
         stream,
         bucket,
@@ -132,24 +129,14 @@ pub(super) async fn wait_until_streams_change(
 async fn read_opened_streams(
     jetstream: &jetstream::Context,
 ) -> anyhow::Result<Option<OpenedStreams>> {
-    let Some(tasks) = find_stream(jetstream, TASK_STREAM).await? else {
-        return Ok(None);
-    };
-    let Some(events) = find_stream(jetstream, EVENT_STREAM).await? else {
-        return Ok(None);
-    };
-    let Some(state) = find_stream(jetstream, STATE_STREAM).await? else {
-        return Ok(None);
-    };
-    let Some(progress) = find_stream(jetstream, PROGRESS_STREAM).await? else {
-        return Ok(None);
-    };
-    Ok(Some(OpenedStreams {
-        tasks_created_at: tasks.cached_info().created.unix_timestamp_nanos(),
-        events_created_at: events.cached_info().created.unix_timestamp_nanos(),
-        state_created_at: state.cached_info().created.unix_timestamp_nanos(),
-        progress_created_at: progress.cached_info().created.unix_timestamp_nanos(),
-    }))
+    let mut created_at = [0i128; WATCHED_STREAMS.len()];
+    for (slot, name) in created_at.iter_mut().zip(WATCHED_STREAMS) {
+        let Some(stream) = find_stream(jetstream, name).await? else {
+            return Ok(None);
+        };
+        *slot = stream.cached_info().created.unix_timestamp_nanos();
+    }
+    Ok(Some(OpenedStreams(created_at)))
 }
 
 async fn find_stream(jetstream: &jetstream::Context, name: &str) -> anyhow::Result<Option<Stream>> {
