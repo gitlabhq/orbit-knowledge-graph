@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rustc_hash::FxHashMap;
 use tree_vm::{Event, Observer, Outcome, intern, resolve};
 
-const STREAMS: [(&str, &str); 6] = [
+const STREAMS: [(&str, &str); 7] = [
     (
         "rows",
         "phase\tfile\tname\tid\tkey\treads\tsize\titerations\tmembers\tself_ns\tkids",
@@ -20,14 +20,15 @@ const STREAMS: [(&str, &str); 6] = [
     ("reruns", "phase\tfile\tcause\tedge"),
     (
         "names",
-        "phase\tname\toutcome\tcalls\tself_ns\tkey\treads\tsize",
+        "phase\tcaller\tname\toutcome\tcalls\tself_ns\tkey\treads\tsize\tns",
     ),
+    ("spans", "phase\tlabel\tns\tcount"),
 ];
 
-type Totals = FxHashMap<(u32, u32, &'static str), [u64; 5]>;
+type Totals = FxHashMap<(u32, u32, u32, &'static str), [u64; 6]>;
 
 /// Writes one line per memo miss to `rows.tsv` (the row graph: `kids` are child row ids, `id` is empty for rows not stored), and per rule, rerun, phase and kill. Every call is summed per (phase, name, outcome) in memory and drained to `names.tsv` on every phase event, so a killed run keeps its data up to the last second.
-pub struct Tsv(Mutex<([BufWriter<File>; 6], Totals)>);
+pub struct Tsv(Mutex<([BufWriter<File>; 7], Totals)>);
 
 impl Tsv {
     pub fn new(dir: &Path) -> std::io::Result<Arc<Self>> {
@@ -37,8 +38,8 @@ impl Tsv {
             writeln!(w, "{header}")?;
             Ok(w)
         };
-        let [a, b, c, d, e, f] = STREAMS.map(open);
-        let files = [a?, b?, c?, d?, e?, f?];
+        let [a, b, c, d, e, f, g] = STREAMS.map(open);
+        let files = [a?, b?, c?, d?, e?, f?, g?];
         Ok(Arc::new(Tsv(Mutex::new((files, Totals::default())))))
     }
 
@@ -49,12 +50,12 @@ impl Tsv {
     }
 }
 
-fn drain(files: &mut [BufWriter<File>; 6], totals: &mut Totals) -> std::io::Result<()> {
-    for ((phase, name, outcome), [calls, ns, key, reads, size]) in totals.drain() {
-        let (phase, name) = (resolve(phase), resolve(name));
+fn drain(files: &mut [BufWriter<File>; 7], totals: &mut Totals) -> std::io::Result<()> {
+    for ((phase, caller, name, outcome), [calls, ns, key, reads, size, all]) in totals.drain() {
+        let (phase, caller, name) = (resolve(phase), resolve(caller), resolve(name));
         writeln!(
             files[5],
-            "{phase}\t{name}\t{outcome}\t{calls}\t{ns}\t{key}\t{reads}\t{size}"
+            "{phase}\t{caller}\t{name}\t{outcome}\t{calls}\t{ns}\t{key}\t{reads}\t{size}\t{all}"
         )?;
     }
     files.iter_mut().try_for_each(|f| f.flush())
@@ -69,8 +70,9 @@ impl Observer for Tsv {
                 phase,
                 file,
                 name,
+                caller,
                 sizes: [key, reads, size, iterations, members],
-                ns,
+                ns: [ns, all],
                 outcome,
                 id,
                 kids,
@@ -80,8 +82,9 @@ impl Observer for Tsv {
                     Outcome::Miss => "miss",
                     Outcome::Cycle => "cycle",
                 };
-                let t = (totals.entry((intern(phase), intern(name), outcome))).or_default();
-                let add = [1, ns, key as u64, reads as u64, size as u64];
+                let k = (intern(phase), intern(caller), intern(name), outcome);
+                let add = [1, ns, key as u64, reads as u64, size as u64, all];
+                let t = totals.entry(k).or_default();
                 t.iter_mut().zip(add).for_each(|(a, b)| *a += b);
                 if outcome != "miss" {
                     return;
@@ -125,6 +128,9 @@ impl Observer for Tsv {
                 "{phase}\t{file}\t{pass}\t{}\t{attempts}\t{matches}\t{builds}\t{matched}\t{built}",
                 rule.escape_debug()
             ),
+            Event::Span([phase, label], ns, count) => {
+                writeln!(files[6], "{phase}\t{label}\t{ns}\t{count}")
+            }
             Event::Rerun([phase, file, cause, edge]) => {
                 writeln!(files[4], "{phase}\t{file}\t{cause}\t{edge}")
             }

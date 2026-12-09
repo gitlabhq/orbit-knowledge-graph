@@ -68,6 +68,7 @@ pub struct Cache {
     pub file: u32,
     clock: u32,
     bytes: u64,
+    pub evicted: u64,
     pub budget: u64,
     pub epoch: u32,
 }
@@ -113,6 +114,7 @@ impl Cache {
                 }
                 self.clock = prio;
                 self.remove(id);
+                self.evicted += 1;
             }
             if self.bytes + bytes as u64 > self.budget {
                 self.drained = Some(self.floor);
@@ -235,6 +237,13 @@ impl Store {
             self.cache.rows[id as usize].as_mut().expect("row").epoch = self.cache.epoch;
         }
         ok
+    }
+    pub fn bytes(&self) -> [u64; 4] {
+        let e =
+            self.edges.len() * size_of::<EdgeRec>() + self.index.len() * 40 + self.find.len() * 4;
+        let tree = |t: &Tree| t.nodes.len() * size_of::<crate::tree::N>() + t.tags.len() * 40;
+        let t: usize = self.files.iter().map(|f| tree(&f.tree)).sum();
+        [self.cache.bytes, e as u64, t as u64, self.cache.evicted]
     }
     pub fn reset(&mut self) {
         self.cache.clear();

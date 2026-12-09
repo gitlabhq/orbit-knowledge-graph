@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::{Loc, Val};
+use crate::base::{Loc, Val, intern};
 use crate::eval::Cx;
 use crate::load::{Pass, Phase, Plan};
 use crate::store::{Block, Deps, Store};
@@ -118,8 +118,9 @@ pub enum Event<'a> {
         phase: &'a str,
         file: &'a str,
         name: &'a str,
+        caller: &'a str,
         sizes: [usize; 5],
-        ns: u64,
+        ns: [u64; 2],
         outcome: Outcome,
         id: u32,
         kids: &'a [u32],
@@ -133,6 +134,7 @@ pub enum Event<'a> {
         ns: [u64; 2],
     },
     Rerun([&'a str; 4]),
+    Span([&'a str; 2], u64, u64),
     Phase {
         phase: &'a str,
         file: &'a str,
@@ -178,6 +180,7 @@ fn cx<'a>(
         holders: Vec::new(),
         wrote: Vec::new(),
         steps: 0,
+        caller: 0,
         deadline: None,
         cut: false,
     }
@@ -236,6 +239,7 @@ pub fn walk(
             }
         };
         let (mut items, mut reruns, mut edges) = (0, 0, 0);
+        let (mut clock, at) = (started, |l| [phase.name.as_str(), l]);
         loop {
             let stale: Vec<usize> = (0..n)
                 .filter(|&f| {
@@ -246,6 +250,7 @@ pub fn walk(
                         })
                 })
                 .collect();
+            lap(&mut clock, observer, at("stale"), 0);
             if stale.is_empty() {
                 break;
             }
@@ -307,6 +312,7 @@ pub fn walk(
                     }
                     i += 1;
                 }
+                lap(&mut clock, observer, at("items"), 0);
                 let (cut, mut reads, mut written) =
                     (cx.cut, cx.reads.pop().unwrap_or_default(), cx.wrote);
                 reads.reads.retain(|b, _| matches!(b, Block::Edge(..)));
@@ -332,6 +338,7 @@ pub fn walk(
                         store.cache.remove(id);
                     }
                 }
+                lap(&mut clock, observer, at("release"), 0);
                 let mut held = FxHashSet::default();
                 wrote[f] = (written.iter())
                     .map(|(k, from, e)| store.intern(*k, *from, e))
@@ -350,6 +357,7 @@ pub fn walk(
                         .map(|&i| (i, false)),
                 );
                 seen[f] = Some(reads);
+                lap(&mut clock, observer, at("edges"), 0);
             }
             if changes.is_empty() {
                 break;
@@ -358,8 +366,16 @@ pub fn walk(
             for (id, add) in changes {
                 store.hold(id, add);
             }
+            lap(&mut clock, observer, at("edges"), edges as u64);
         }
         out.extend(chunks.concat());
+        lap(&mut clock, observer, at("output"), 0);
+        for (l, n) in ["cache", "edge", "tree", "evicted"]
+            .into_iter()
+            .zip(store.bytes())
+        {
+            lap(&mut clock, observer, at(l), n);
+        }
         report(store, "", [items, reruns, edges]);
         store.reset();
     }
@@ -375,11 +391,11 @@ fn run_pass(
     phase: &Phase,
 ) -> bool {
     let (f, start, observer, scope) = (at.tree, at.node, cx.observer, cx.scope);
+    let (timer, mut visited) = (cx.timer(), 0);
     let tree = &cx.store.files[f as usize].tree;
     let kinds = |n: &crate::tree::N| pass.by_kind.contains_key(&n.spec.kind);
-    if pass.any_kind.is_empty() && !tree.nodes.iter().any(kinds) {
-        return false;
-    }
+    let none = pass.any_kind.is_empty() && !tree.nodes.iter().any(kinds);
+    cx.caller = observer.map_or(0, |_| intern(&pass.name));
     let start = if start == NONE { tree.root } else { start };
     let mut n = tree.begin(start, !phase.bottom_up);
     let mut changed = false;
@@ -389,7 +405,8 @@ fn run_pass(
     let mut stats: Vec<Vec<[u64; 5]>> = (observer.iter())
         .flat_map(|_| pass.groups.iter().map(|g| vec![[0; 5]; g.len()]))
         .collect();
-    while n != NONE {
+    while n != NONE && !none {
+        visited += 1;
         let tree = &cx.store.files[f as usize].tree;
         let kind = tree.nodes[n as usize].spec.kind;
         let skip = (tree.born.get(n as usize / 64)).is_none_or(|w| w >> (n % 64) & 1 == 1)
@@ -434,6 +451,8 @@ fn run_pass(
             None => tree.step(n, start, !phase.bottom_up),
         };
     }
+    let ns = cx.spent(timer);
+    observer.map(|o| o.on(Event::Span([&phase.name, &pass.name], ns, visited)));
     let cases = pass
         .groups
         .iter()
@@ -453,4 +472,11 @@ fn run_pass(
         }
     }
     changed
+}
+
+fn lap(clock: &mut Option<Instant>, o: Option<&dyn Observer>, at: [&str; 2], n: u64) {
+    if let (Some(t), Some(o)) = (clock, o) {
+        o.on(Event::Span(at, t.elapsed().as_nanos() as u64, n));
+        *t = Instant::now();
+    }
 }

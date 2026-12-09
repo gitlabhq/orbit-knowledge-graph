@@ -78,6 +78,7 @@ pub struct Cx<'a> {
     pub holders: Vec<u32>,
     pub wrote: Vec<(u16, Loc, Edge)>,
     pub steps: u64,
+    pub caller: u32,
     pub deadline: Option<std::time::Instant>,
     pub cut: bool,
 }
@@ -122,7 +123,8 @@ impl Cx<'_> {
         let Some(o) = self.observer else {
             return;
         };
-        let ns = self.spent(timer);
+        let total = timer.map_or(0, |t| t.0.elapsed().as_nanos() as u64);
+        let ns = [self.spent(timer), total];
         let (phase, file) = (
             self.phase,
             &self.store.files[self.anchor.tree as usize].tree.name,
@@ -138,6 +140,7 @@ impl Cx<'_> {
             phase,
             file,
             name,
+            caller: resolve(self.caller),
             sizes,
             ns,
             outcome,
@@ -308,6 +311,8 @@ impl Cx<'_> {
         self.busy.push((Vals::new(), false));
         let mut env: Env = d.params.iter().copied().zip(args.iter().cloned()).collect();
         let (mut iterations, merged) = (0, self.merged);
+        let caller = self.caller;
+        self.caller = self.observer.map_or(0, |_| intern(&d.name));
         let (vals, mut deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
                 iterations += 1;
@@ -327,6 +332,7 @@ impl Cx<'_> {
         });
         self.busy.pop();
         self.calls.remove(&key);
+        self.caller = caller;
         let mut sizes = [size, deps.reads.len(), vals.len(), iterations, 0];
         let current = deps.reads.iter().all(|(b, v)| self.store.version(*b) == *v);
         let id = if self.cyclic >= depth && !self.cut && current {
@@ -364,7 +370,7 @@ impl Cx<'_> {
         let mark = env.len();
         for (i, c) in cases {
             env.truncate(mark);
-            let timer = self.timer();
+            let timer = n.as_ref().and_then(|_| self.timer());
             let ok = match at.and_then(Val::loc) {
                 Some(l) => {
                     (self.up(l, c.depth)).is_some_and(|a| term::matches(self, &c.term, a, env))
@@ -372,20 +378,15 @@ impl Cx<'_> {
                 _ => matches!(c.term, Elem::Any),
             };
             let matched = self.spent(timer);
-            let timer = ok.then(|| self.timer()).flatten();
+            let timer = n.as_ref().filter(|_| ok).and_then(|_| self.timer());
             let v = if ok {
                 self.eval(&c.body, env)
             } else {
                 Vals::new()
             };
+            let built = self.spent(timer);
             if let Some(s) = n.as_deref_mut() {
-                let d = [
-                    1,
-                    ok as u64,
-                    !v.is_empty() as u64,
-                    matched,
-                    self.spent(timer),
-                ];
+                let d = [1, ok as u64, !v.is_empty() as u64, matched, built];
                 s[i].iter_mut().zip(d).for_each(|(a, b)| *a += b);
             }
             if !v.is_empty() {
