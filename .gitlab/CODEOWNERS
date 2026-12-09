@@ -22,6 +22,7 @@
 /AGENTS.md
 /docs/AGENTS.md
 /crates/*/AGENTS.md
+/docs/pages/engineering/development/agent-risk-tiers.md
 /.agents/
 /.ai/
 /.claude/
