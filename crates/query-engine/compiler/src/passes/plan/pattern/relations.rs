@@ -7,7 +7,7 @@ use super::{EdgeRelation, Fk, NodePlan};
 use crate::constants::{EDGE_PATH_NODES_SUFFIX, edge_column_prefix, edge_relation_alias};
 use crate::error::{QueryError, Result};
 use crate::input::*;
-use crate::passes::plan::edges::{EdgeSource, edge_sources, variant_between};
+use crate::passes::plan::edges::{EdgeSource, FkEdges, relationship_sources};
 use crate::passes::plan::filters::{FilterOwner, ordered_filters};
 
 impl EdgeRelation {
@@ -84,25 +84,20 @@ where
                 model.graph().entity_id(source),
                 model.graph().entity_id(target),
             );
-            let mut sources = if relationship.hops.max > 1 {
-                edge_sources(model, &relationship.types, |_| true)
-            } else {
-                let forward = variant_between(source_id, target_id);
-                let backward = variant_between(target_id, source_id);
-                edge_sources(model, &relationship.types, |variant| {
-                    forward(variant)
-                        || relationship.direction == Direction::Both && backward(variant)
-                })
-            };
+            let mut sources = relationship_sources(model, relationship, source_id, target_id);
             let fk = match sources.as_slice() {
-                [EdgeSource::Fk(fk)]
-                    if relationship.hops.max == 1
+                [EdgeSource::Fk(FkEdges { keys, .. })]
+                    if let [key] = keys.as_slice()
+                        && key.discriminator.is_none()
+                        && (key.source_kind.as_str(), key.target_kind.as_str())
+                            == (source, target)
+                        && relationship.hops.max == 1
                         && !crate::passes::normalize::is_wildcard(&relationship.types)
                         && relationship.filters.is_empty()
                         && !input.references(&PredicateTarget::Relationship(input_index))
                         && relationship.direction != Direction::Both =>
                 {
-                    fk.shared_key().map(|key| Fk {
+                    Some(Fk {
                         node: match key.holder_is_source {
                             true => source_node.clone(),
                             false => target_node.clone(),
@@ -112,9 +107,6 @@ where
                 }
                 _ => None,
             };
-            if sources.is_empty() {
-                sources = edge_sources(model, &relationship.types, |_| true);
-            }
             if sources.is_empty() {
                 sources.push(EdgeSource::Table(model.default_edge_table().to_string()));
             }

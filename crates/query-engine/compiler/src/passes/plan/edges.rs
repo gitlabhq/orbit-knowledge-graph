@@ -1,3 +1,4 @@
+use crate::input::{Direction, InputRelationship};
 use query_data_model::{
     Endpoint, EntityId, ForeignKey, OrbitQueryModel, RelationshipVariant, RelationshipVariantId,
 };
@@ -38,20 +39,6 @@ impl EdgeSource {
             Self::Table(table) => table,
             Self::Fk(_) => model.default_edge_table(),
         }
-    }
-}
-
-impl FkEdges {
-    pub fn shared_key(&self) -> Option<&FkKey> {
-        let (first, _) = self.keys.split_first()?;
-        self.keys
-            .iter()
-            .all(|key| {
-                key.discriminator.is_none()
-                    && key.fk_column == first.fk_column
-                    && key.holder_is_source == first.holder_is_source
-            })
-            .then_some(first)
     }
 }
 
@@ -101,11 +88,26 @@ pub fn edge_sources(
     grouped
 }
 
-pub fn variant_between(
+pub fn relationship_sources(
+    model: &(impl OrbitQueryModel + ?Sized),
+    relationship: &InputRelationship,
     source: Option<EntityId>,
     target: Option<EntityId>,
-) -> impl Fn(&RelationshipVariant) -> bool {
-    move |variant| Some(variant.source) == source && Some(variant.target) == target
+) -> Vec<EdgeSource> {
+    let between = |from, to, variant: &RelationshipVariant| {
+        Some(variant.source) == from && Some(variant.target) == to
+    };
+    let sources = match relationship.hops.max {
+        1 => edge_sources(model, &relationship.types, |variant| {
+            between(source, target, variant)
+                || relationship.direction == Direction::Both && between(target, source, variant)
+        }),
+        _ => Vec::new(),
+    };
+    match sources.is_empty() {
+        true => edge_sources(model, &relationship.types, |_| true),
+        false => sources,
+    }
 }
 
 pub fn is_fk_variant(model: &(impl OrbitQueryModel + ?Sized), id: RelationshipVariantId) -> bool {

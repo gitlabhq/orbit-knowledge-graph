@@ -1,4 +1,4 @@
-use crate::passes::plan::edges::{edge_sources, variant_between};
+use crate::passes::plan::edges::relationship_sources;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -947,25 +947,16 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
             )));
         }
         let relationship = &input.relationships[index];
+        let (source, target) = relationship
+            .direction
+            .stored_order(&relationship.from, &relationship.to);
         let entity = |node: &str| {
             input
                 .node(node)
                 .and_then(|node| node.entity.as_deref())
                 .and_then(|entity| model.graph().entity_id(entity))
         };
-        let (from, to) = (entity(&relationship.from), entity(&relationship.to));
-        let mut sources = Vec::new();
-        if relationship.hops.max == 1 && from.is_some() && to.is_some() {
-            let (forward, backward) = (variant_between(from, to), variant_between(to, from));
-            sources = edge_sources(model, &relationship.types, |variant| {
-                relationship.direction != crate::input::Direction::Incoming && forward(variant)
-                    || relationship.direction != crate::input::Direction::Outgoing
-                        && backward(variant)
-            });
-        }
-        if sources.is_empty() {
-            sources = edge_sources(model, &relationship.types, |_| true);
-        }
+        let sources = relationship_sources(model, relationship, entity(source), entity(target));
         let types: Vec<_> = sources
             .iter()
             .map(|source| model.table_column_type(source.schema_table(model), prop))
