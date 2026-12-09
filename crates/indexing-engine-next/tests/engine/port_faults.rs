@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::anyhow;
-use indexing_engine_next::backend::Backend;
+use async_trait::async_trait;
+use indexing_engine_next::backend::{Backend, DeadLetter, DeadLetterQueue};
 use indexing_engine_next::ledger::{Ledger, LedgerEntry};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::memory::MemoryBackend;
@@ -17,6 +18,20 @@ use crate::support::{
     task_key, tenant,
 };
 
+struct FailFirstDeadLetter {
+    dead_letters: Arc<dyn DeadLetterQueue>,
+    failed: AtomicBool,
+}
+
+#[async_trait]
+impl DeadLetterQueue for FailFirstDeadLetter {
+    async fn publish(&self, letter: DeadLetter) -> anyhow::Result<()> {
+        if !self.failed.swap(true, Ordering::SeqCst) {
+            return Err(anyhow!("the dead-letter stream is unreachable"));
+        }
+        self.dead_letters.publish(letter).await
+    }
+}
 fn store_did_not_answer() -> Run {
     Run::Error(anyhow!("the store did not answer").into())
 }
@@ -58,6 +73,29 @@ fn fail_the_first_submit_record(ledger: Arc<dyn Ledger>) -> Arc<dyn Ledger> {
             inner.record(entry).await
         }
     }))
+}
+
+fn fail_the_first_end_record(ledger: Arc<dyn Ledger>) -> Arc<dyn Ledger> {
+    let failed = Arc::new(AtomicBool::new(false));
+    Arc::new(InterceptLedger::on_record(ledger, move |entry, inner| {
+        let failed = Arc::clone(&failed);
+        async move {
+            if let LedgerEntry::TaskEnded(_) = entry
+                && !failed.swap(true, Ordering::SeqCst)
+            {
+                return Err(anyhow!("the ledger is unreachable"));
+            }
+            inner.record(entry).await
+        }
+    }))
+}
+
+fn fail_the_first_dead_letter(backend: Backend) -> Backend {
+    let dead_letters = Arc::new(FailFirstDeadLetter {
+        dead_letters: Arc::clone(&backend.dead_letters),
+        failed: AtomicBool::new(false),
+    });
+    backend.with_dead_letters(dead_letters)
 }
 
 #[tokio::test(start_paused = true)]
@@ -169,4 +207,57 @@ async fn a_submit_retried_after_a_failed_ledger_write_records_its_job() {
     let job = job.expect("the ledger holds the job of the retried submit");
     assert!(job.is_done(), "{job:?}");
     assert_eq!(job.count_tasks(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_dead_letter_publish_redelivers_and_publishes_on_the_next_delivery() {
+    let permanent = || Run::Error(TaskError::permanent(anyhow!("bad input")));
+    let worker = TestWorker::default().runs(1, [permanent(), permanent()]);
+    let builder = Engine::builder().module(|engine| {
+        engine.worker(worker).planner(TestPlanner::default());
+    });
+    let memory = MemoryBackend::default();
+    let backend = fail_the_first_dead_letter(memory.backend());
+    let kit = Testkit::start_on(builder, memory, backend);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s test.worker/default task:1 submitted",
+            "0s test.worker/default task:1 started attempt 1",
+            "30s test.worker/default task:1 started attempt 1",
+            "30s test.worker/default task:1 permanent, dead-letter as permanent: bad input",
+        ]
+    );
+    let letters = kit.find_dead_letters::<TestWorker>();
+    assert_eq!(letters.len(), 1);
+    assert_eq!(letters[0].class, "permanent");
+    assert_eq!(letters[0].reason, "bad input");
+    let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
+    assert!(job.is_failed(), "{job:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ledger_failure_after_dead_letter_publish_deduplicates_the_dead_letter() {
+    let permanent = || Run::Error(TaskError::permanent(anyhow!("bad input")));
+    let worker = TestWorker::default().runs(1, [permanent(), permanent()]);
+    let memory = MemoryBackend::default();
+    let ledger = fail_the_first_end_record(memory.ledger());
+    let backend = memory.backend();
+    let builder = Engine::builder().ledger(ledger).module(|engine| {
+        engine.worker(worker).planner(TestPlanner::default());
+    });
+    let kit = Testkit::start_on(builder, memory, backend);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    let letters = kit.find_dead_letters::<TestWorker>();
+    assert_eq!(letters.len(), 1);
+    assert_eq!(letters[0].reason, "bad input");
+    let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
+    assert!(job.is_failed(), "{job:?}");
 }

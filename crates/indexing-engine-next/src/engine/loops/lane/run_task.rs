@@ -21,6 +21,7 @@ use crate::engine::schedule::elapsed_since;
 use crate::engine::submit::clear_if_still_pending;
 use crate::engine::{ErasedWorker, describe_panic};
 use crate::ports::clock::Clock;
+use crate::ports::dead_letter::DeadLetter;
 use crate::ports::ledger::{LedgerEntry, TaskEnd, TaskResult};
 use crate::ports::queue::{Delivery, TaskMessage, TaskProgress};
 use crate::ports::store::{Revision, Versioned, WriteOutcome};
@@ -297,6 +298,18 @@ impl Runner {
                 }
             }
             NextStep::DeadLetter { class, reason } => {
+                let letter = DeadLetter::from_task(
+                    message,
+                    run.progress.attempts_used + 1,
+                    class,
+                    reason.clone(),
+                    now,
+                );
+                if let Err(error) = self.engine.backend.dead_letters.publish(letter).await {
+                    return self
+                        .abandon_run(message, "dead_letter_publish_failed", error)
+                        .await;
+                }
                 let result = TaskResult::DeadLetter {
                     class,
                     reason: reason.clone(),

@@ -125,20 +125,18 @@ impl TaskProgress {
     }
 }
 
-mod embedded_json {
+pub(super) mod embedded_json {
     use serde::de::Error as _;
     use serde::ser::Error as _;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use serde_json::Value;
 
-    pub(super) fn serialize<S: Serializer>(input: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(input: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         let value: Value = serde_json::from_slice(input).map_err(S::Error::custom)?;
         value.serialize(serializer)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<u8>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
         let value = Value::deserialize(deserializer)?;
         serde_json::to_vec(&value).map_err(D::Error::custom)
     }

@@ -9,9 +9,9 @@ use uuid::Uuid;
 use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::TaskId;
 use indexing_engine_next::backend::{
-    Backend, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream, PoolPermitKey,
-    Revision, StartPolicy, StoreKey, StreamEvent, TaskMessage, TaskProgress, TimerKey, TypedStore,
-    Versioned, WorkerKey, WriteOutcome,
+    Backend, DeadLetter, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream,
+    PoolPermitKey, Revision, StartPolicy, StoreKey, StreamEvent, TaskMessage, TaskProgress,
+    TimerKey, TypedStore, Versioned, WorkerKey, WriteOutcome,
 };
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
@@ -29,7 +29,7 @@ const SETTINGS: NatsSettings = NatsSettings {
 };
 
 enum Harness {
-    Memory(MemoryBackend),
+    Memory(Box<MemoryBackend>),
     Nats(Box<NatsHarness>),
 }
 
@@ -97,7 +97,7 @@ impl Harness {
 
 #[tokio::test(start_paused = true)]
 async fn the_memory_backend_keeps_every_contract() {
-    check_every_contract(Harness::Memory(MemoryBackend::default())).await;
+    check_every_contract(Harness::Memory(Box::default())).await;
 }
 
 #[tokio::test]
@@ -148,6 +148,73 @@ async fn the_nats_progress_bucket_expires_each_entry_after_the_max_task_age() {
         .expect("NATS describes the progress bucket");
 
     assert_eq!(info.config.max_age, MAX_TASK_AGE);
+}
+
+#[tokio::test]
+async fn the_nats_dead_letter_stream_keeps_failed_tasks_and_deduplicates_by_task_id() {
+    let nats = NatsHarness::start().await;
+    let jetstream = async_nats::jetstream::new(nats.client.clone());
+    let mut stream = jetstream
+        .get_stream("ORBIT_ENGINE_DEAD_LETTERS")
+        .await
+        .expect("the dead-letter stream exists");
+    let info = stream
+        .info()
+        .await
+        .expect("NATS describes the dead-letter stream");
+    assert_eq!(
+        info.config.retention,
+        async_nats::jetstream::stream::RetentionPolicy::Limits
+    );
+    assert_eq!(info.config.max_age, Duration::from_secs(30 * 24 * 60 * 60));
+    assert_eq!(info.config.max_bytes, 256 * 1024 * 1024);
+
+    let letter = DeadLetter {
+        task: TaskId::new(Uuid::from_u128(77)),
+        job: JobId::new(Uuid::from_u128(78)),
+        tenant: Tenant::new("contract"),
+        worker: WORKER.to_owned(),
+        key: Key::new("contract", 77),
+        lane: Lane::DEFAULT,
+        submitted_at: UNIX_EPOCH + Duration::from_secs(1),
+        failed_at: UNIX_EPOCH + Duration::from_secs(5),
+        attempts: 5,
+        moves: 0,
+        class: "failed".to_owned(),
+        reason: "the store did not answer".to_owned(),
+        input: br#"{"id":77}"#.to_vec(),
+    };
+    nats.backend
+        .dead_letters
+        .publish(letter.clone())
+        .await
+        .expect("the dead-letter stream takes the letter");
+    nats.backend
+        .dead_letters
+        .publish(letter.clone())
+        .await
+        .expect("the dead-letter stream deduplicates the retry");
+
+    let info = stream
+        .info()
+        .await
+        .expect("NATS reports the dead-letter count");
+    assert_eq!(info.state.messages, 1);
+
+    let raw = stream
+        .get_raw_message(1)
+        .await
+        .expect("NATS returns the stored dead letter");
+    assert_eq!(
+        raw.subject.as_str(),
+        format!("orbit.engine.dlq.{WORKER}.default")
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&raw.payload).expect("the dead letter is valid JSON");
+    assert_eq!(json["input"], serde_json::json!({ "id": 77 }));
+    let decoded: DeadLetter =
+        serde_json::from_slice(&raw.payload).expect("the dead letter decodes");
+    assert_eq!(decoded, letter);
 }
 
 async fn check_every_contract(mut harness: Harness) {
@@ -498,7 +565,7 @@ const SIPHON_SUBJECT: &str = "siphon.contract.projects";
 
 #[tokio::test(start_paused = true)]
 async fn the_memory_event_stream_keeps_every_contract() {
-    check_every_event_contract(&Harness::Memory(MemoryBackend::default())).await;
+    check_every_event_contract(&Harness::Memory(Box::default())).await;
 }
 
 #[tokio::test]

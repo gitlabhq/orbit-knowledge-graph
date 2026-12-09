@@ -1,4 +1,5 @@
 pub mod clock;
+pub mod dead_letter;
 pub mod events;
 pub mod ledger;
 pub mod queue;
@@ -7,6 +8,7 @@ pub mod store;
 use std::sync::Arc;
 
 pub use clock::{Clock, SystemClock};
+pub use dead_letter::{DeadLetter, DeadLetterQueue};
 pub use events::{EventConsumer, EventDelivery, EventStream, StartPolicy, StreamEvent};
 pub use queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
 pub use store::{
@@ -21,6 +23,7 @@ use crate::protocol::lease::{Lease, LeaseRules};
 pub struct Backend {
     pub clock: Arc<dyn Clock>,
     pub queue: Arc<dyn TaskQueue>,
+    pub dead_letters: Arc<dyn DeadLetterQueue>,
     pub state: Arc<dyn KeyValueStore>,
     pub expiring: Arc<dyn KeyValueStore>,
     pub events: Arc<dyn EventStream>,
@@ -55,6 +58,11 @@ impl Backend {
 
     pub fn with_queue(mut self, queue: Arc<dyn TaskQueue>) -> Self {
         self.queue = queue;
+        self
+    }
+
+    pub fn with_dead_letters(mut self, dead_letters: Arc<dyn DeadLetterQueue>) -> Self {
+        self.dead_letters = dead_letters;
         self
     }
 

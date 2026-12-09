@@ -3,8 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use indexing_engine_next::backend::{
-    Backend, Clock, Delivery, EventConsumer, EventDelivery, EventStream, InFlight, KeyValueStore,
-    TaskMessage, TaskProgress, TaskQueue, TimerKey, TypedStore, WorkerKey,
+    Backend, Clock, DeadLetter, DeadLetterQueue, Delivery, EventConsumer, EventDelivery,
+    EventStream, InFlight, KeyValueStore, TaskMessage, TaskProgress, TaskQueue, TimerKey,
+    TypedStore, WorkerKey,
 };
 use indexing_engine_next::lease::{
     Claim, Fence, HeldLease, Hold, HolderId, Lease, LeaseRules, Renewal,
@@ -186,6 +187,7 @@ fn golden_architecture_spine_stays_exported_by_layer() {
         require_type::<Renewal>(),
         require_type::<HolderId>(),
         require_type::<Backend>(),
+        require_type::<DeadLetter>(),
         require_type::<Delivery>(),
         require_type::<EventConsumer>(),
         require_type::<EventDelivery>(),
@@ -208,6 +210,7 @@ fn golden_architecture_spine_stays_exported_by_layer() {
         require_type::<MemoryLedger>(),
         require_trait::<dyn Clock>(),
         require_trait::<dyn TaskQueue>(),
+        require_trait::<dyn DeadLetterQueue>(),
         require_trait::<dyn EventStream>(),
         require_trait::<dyn InFlight>(),
         require_trait::<dyn KeyValueStore>(),
@@ -215,5 +218,5 @@ fn golden_architecture_spine_stays_exported_by_layer() {
     ];
     let _builder_entrypoint: fn() -> EngineBuilder = Engine::builder;
     let _nats_entrypoint = open_backend;
-    assert_eq!(golden_types.len(), 54);
+    assert_eq!(golden_types.len(), 56);
 }

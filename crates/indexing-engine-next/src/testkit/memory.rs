@@ -12,6 +12,7 @@ use crate::api::config::MAX_TASK_AGE;
 use crate::api::lane::LaneId;
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
+use crate::ports::dead_letter::{DeadLetter, DeadLetterQueue};
 use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskQueue};
 use crate::ports::store::{DeleteOutcome, KeyValueStore, Revision, Versioned, WriteOutcome};
 use crate::protocol::lease::LeaseRules;
@@ -30,9 +31,15 @@ pub struct MemoryBackend {
     started_at: Instant,
     state: Arc<MemoryKeyValueStore>,
     expiring: Arc<MemoryKeyValueStore>,
+    dead_letters: Arc<MemoryDeadLetterQueue>,
     ledger: Arc<MemoryLedger>,
     events: MemoryEventStream,
     queue: Arc<QueueState>,
+}
+
+#[derive(Default)]
+pub(crate) struct MemoryDeadLetterQueue {
+    letters: Mutex<Vec<DeadLetter>>,
 }
 
 struct MemoryClock {
@@ -90,6 +97,7 @@ impl Default for MemoryBackend {
         let state = Arc::new(MemoryKeyValueStore::default());
         let expiring = Arc::new(MemoryKeyValueStore::expiring_after(MAX_TASK_AGE));
         let queue = Arc::new(QueueState::default());
+        let dead_letters = Arc::new(MemoryDeadLetterQueue::default());
         let ledger = Arc::new(MemoryLedger::default());
         let events = MemoryEventStream::default();
         let started_at = Instant::now();
@@ -98,6 +106,7 @@ impl Default for MemoryBackend {
             queue: Arc::new(MemoryQueue {
                 state: Arc::clone(&queue),
             }),
+            dead_letters: Arc::clone(&dead_letters) as Arc<dyn DeadLetterQueue>,
             state: Arc::clone(&state) as Arc<dyn KeyValueStore>,
             expiring: Arc::clone(&expiring) as Arc<dyn KeyValueStore>,
             events: Arc::new(events.clone()),
@@ -108,6 +117,7 @@ impl Default for MemoryBackend {
             started_at,
             state,
             expiring,
+            dead_letters,
             ledger,
             events,
             queue,
@@ -141,6 +151,11 @@ impl MemoryBackend {
         self.state.wipe();
         self.expiring.wipe();
         self.queue.messages.lock().clear();
+        self.dead_letters.clear();
+    }
+
+    pub fn list_dead_letters(&self) -> Vec<DeadLetter> {
+        self.dead_letters.list()
     }
 
     pub fn count_progress_entries(&self) -> usize {
@@ -392,6 +407,27 @@ impl InFlight for MemoryInFlight {
                 queued.state = MessageState::ReadyAt(Instant::now() + delay);
             }
         });
+        Ok(())
+    }
+}
+impl MemoryDeadLetterQueue {
+    pub(crate) fn list(&self) -> Vec<DeadLetter> {
+        self.letters.lock().clone()
+    }
+
+    pub(crate) fn clear(&self) {
+        self.letters.lock().clear();
+    }
+}
+
+#[async_trait]
+impl DeadLetterQueue for MemoryDeadLetterQueue {
+    async fn publish(&self, letter: DeadLetter) -> anyhow::Result<()> {
+        let mut letters = self.letters.lock();
+        if letters.iter().any(|stored| stored.task == letter.task) {
+            return Ok(());
+        }
+        letters.push(letter);
         Ok(())
     }
 }
