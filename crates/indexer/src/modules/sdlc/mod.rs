@@ -123,6 +123,7 @@ pub async fn register_handlers(
         metrics.clone(),
         config.engine.datalake_retry.clone(),
         Arc::clone(&transform_registry),
+        entity_handler_config.edge_tombstone_lookup_batch_size,
     ));
 
     let global_policy = sdlc_dispatch_topic_policy()

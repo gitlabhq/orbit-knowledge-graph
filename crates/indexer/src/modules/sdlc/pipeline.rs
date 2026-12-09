@@ -132,6 +132,7 @@ pub(in crate::modules::sdlc) struct Pipeline {
     metrics: SdlcMetrics,
     retry_config: DatalakeRetryConfig,
     registry: Arc<TransformRegistry>,
+    tombstone_lookup_batch_size: usize,
 }
 
 impl Pipeline {
@@ -141,6 +142,7 @@ impl Pipeline {
         metrics: SdlcMetrics,
         retry_config: DatalakeRetryConfig,
         registry: Arc<TransformRegistry>,
+        tombstone_lookup_batch_size: usize,
     ) -> Self {
         Self {
             datalake,
@@ -148,6 +150,7 @@ impl Pipeline {
             metrics,
             retry_config,
             registry,
+            tombstone_lookup_batch_size,
         }
     }
 
@@ -247,8 +250,9 @@ impl Pipeline {
                 let table = outputs[index].clone();
                 let w = Arc::clone(&context.writer);
                 let d = durability.data_writes;
+                let lookup = self.tombstone_lookup_batch_size;
                 write_futures.push(async move {
-                    super::edge_tombstones::write(&w, &table, batches, d, incremental).await
+                    super::edge_tombstones::write(&w, &table, batches, d, incremental, lookup).await
                 });
             }
 
@@ -715,6 +719,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
         let plan = simple_plan("Test");
 
@@ -745,6 +750,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
         let result = pipeline
             .run_plan(
@@ -793,6 +799,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
 
         pipeline
@@ -851,6 +858,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
         pipeline
             .run_plan(
@@ -879,6 +887,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
         let plan = simple_plan("Failing");
 
@@ -955,6 +964,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
 
         let plan = simple_plan("Missing");
@@ -984,6 +994,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
 
         let plan = simple_plan("Unavailable");
@@ -1019,6 +1030,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
 
         let plan = simple_plan("Test");
@@ -1058,6 +1070,7 @@ mod tests {
                 halving_min_block_size: 1024,
             },
             passthrough_registry(),
+            1_000,
         );
 
         let plan = simple_plan("Test");
@@ -1098,6 +1111,7 @@ mod tests {
                 halving_min_block_size: 2_048,
             },
             passthrough_registry(),
+            1_000,
         );
 
         let plan = simple_plan("Test");
@@ -1179,6 +1193,7 @@ mod tests {
                 halving_min_block_size: 1_024,
             },
             passthrough_registry(),
+            1_000,
         );
 
         let plan = simple_plan("Test");
@@ -1215,6 +1230,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
         let plan = simple_plan("Test");
 
@@ -1294,6 +1310,7 @@ mod tests {
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
             passthrough_registry(),
+            1_000,
         );
         let plan = simple_plan("Test");
 

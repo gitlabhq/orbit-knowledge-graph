@@ -18,9 +18,7 @@ const ORIGIN: [&str; 4] = [
 ];
 
 const TOMBSTONE_SQL: &str = "INSERT INTO {table} ({columns}, _version, _deleted) \
-     SELECT {old_columns}, fromUnixTimestamp64Micro(new.version - 1), true \
-     FROM {table} AS old FINAL \
-     INNER JOIN ( \
+     WITH new AS ( \
        SELECT tupleElement(row, 1) AS source_table, tupleElement(row, 2) AS origin_id, \
               tupleElement(row, 3) AS origin_sub_id, tupleElement(row, 4) AS relationship_kind, \
               tupleElement(row, 5) AS endpoints, tupleElement(row, 6) AS dead, tupleElement(row, 7) AS version \
@@ -29,7 +27,16 @@ const TOMBSTONE_SQL: &str = "INSERT INTO {table} ({columns}, _version, _deleted)
          arrayZip({paths:Array(String)}, {source_ids:Array(Int64)}, {target_ids:Array(Int64)}, \
            {source_kinds:Array(String)}, {target_kinds:Array(String)}), \
          {dead:Array(Bool)}, {versions:Array(Int64)})) AS row) \
-     ) AS new USING (source_table, origin_id, origin_sub_id, relationship_kind) \
+     ) \
+     SELECT {old_columns}, fromUnixTimestamp64Micro(new.version - 1), true \
+     FROM ( \
+       SELECT * FROM {table} \
+       WHERE (source_table, origin_id, origin_sub_id, relationship_kind) IN \
+         (SELECT source_table, origin_id, origin_sub_id, relationship_kind FROM new) \
+       ORDER BY source_table, origin_id, origin_sub_id, relationship_kind, _version DESC \
+       LIMIT 1 BY source_table, origin_id, origin_sub_id, relationship_kind \
+     ) AS old \
+     INNER JOIN new USING (source_table, origin_id, origin_sub_id, relationship_kind) \
      WHERE NOT old._deleted AND (new.dead OR (old.traversal_path, old.source_id, old.target_id, \
        old.source_kind, old.target_kind) != new.endpoints)";
 
@@ -39,6 +46,7 @@ pub(super) async fn write(
     batches: Vec<RecordBatch>,
     durability: Option<WriteDurability>,
     replace_existing: bool,
+    lookup_batch_size: usize,
 ) -> Result<WriteReport, HandlerError> {
     let Some(schema) = batches.first().map(RecordBatch::schema) else {
         return Ok(writer.write(table, batches, durability).await?);
@@ -65,33 +73,41 @@ pub(super) async fn write(
             .replace("{table}", table)
             .replace("{columns}", &columns.join(", "))
             .replace("{old_columns}", &old.join(", "));
-        let strings = |name| strings(&rows, name);
-        let ints = |name| ints(&rows, name);
-        let (tables, kinds, paths) = (
-            strings(ORIGIN[0])?,
-            strings(ORIGIN[3])?,
-            strings("traversal_path")?,
-        );
-        let (source_kinds, target_kinds) = (strings("source_kind")?, strings("target_kind")?);
-        let (ids, sub_ids, versions) = (ints(ORIGIN[1])?, ints(ORIGIN[2])?, ints(VERSION_COLUMN)?);
-        let (source_ids, target_ids) = (ints("source_id")?, ints("target_id")?);
-        let dead_values: Vec<bool> = dead.iter().map(|value| value.unwrap_or(true)).collect();
-        writer
-            .insert_select(&sql, |query| {
-                query
-                    .param("source_tables", tables)
-                    .param("origin_ids", ids)
-                    .param("origin_sub_ids", sub_ids)
-                    .param("kinds", kinds)
-                    .param("paths", paths)
-                    .param("source_ids", source_ids)
-                    .param("target_ids", target_ids)
-                    .param("source_kinds", source_kinds)
-                    .param("target_kinds", target_kinds)
-                    .param("dead", dead_values)
-                    .param("versions", versions)
-            })
-            .await?;
+        for offset in (0..rows.num_rows()).step_by(lookup_batch_size) {
+            let chunk = rows.slice(offset, lookup_batch_size.min(rows.num_rows() - offset));
+            let strings = |name| strings(&chunk, name);
+            let ints = |name| ints(&chunk, name);
+            let (tables, kinds, paths) = (
+                strings(ORIGIN[0])?,
+                strings(ORIGIN[3])?,
+                strings("traversal_path")?,
+            );
+            let (source_kinds, target_kinds) = (strings("source_kind")?, strings("target_kind")?);
+            let (ids, sub_ids, versions) =
+                (ints(ORIGIN[1])?, ints(ORIGIN[2])?, ints(VERSION_COLUMN)?);
+            let (source_ids, target_ids) = (ints("source_id")?, ints("target_id")?);
+            let dead_values: Vec<bool> = dead
+                .slice(offset, chunk.num_rows())
+                .iter()
+                .map(|value| value.unwrap_or(true))
+                .collect();
+            writer
+                .insert_select(&sql, |query| {
+                    query
+                        .param("source_tables", tables)
+                        .param("origin_ids", ids)
+                        .param("origin_sub_ids", sub_ids)
+                        .param("kinds", kinds)
+                        .param("paths", paths)
+                        .param("source_ids", source_ids)
+                        .param("target_ids", target_ids)
+                        .param("source_kinds", source_kinds)
+                        .param("target_kinds", target_kinds)
+                        .param("dead", dead_values)
+                        .param("versions", versions)
+                })
+                .await?;
+        }
     }
     let live = arrow::compute::not(&dead).map_err(arrow_error)?;
     let live = arrow::compute::filter_record_batch(&rows, &live).map_err(arrow_error)?;
