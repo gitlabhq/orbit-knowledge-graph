@@ -125,9 +125,9 @@ cases:
       gql: |
         MATCH (project:Project)<-[:IN_PROJECT]-(neighbor) WHERE project.id IN [1000, 3000] RETURN project, neighbor
     expect:
-      node_count: 16
+      node_count: 20
       nodes:
-        Pipeline: { ids: [1101] }
+        Pipeline: { ids: [1101, 1102] }
         Stage: { ids: [1201] }
         Job: { ids: [1301] }
         Vulnerability: { ids: [1401] }
@@ -138,15 +138,21 @@ cases:
         Environment: { ids: [1901] }
         VulnerabilityScanner: { ids: [2101] }
         VulnerabilityOccurrence: { ids: [2201] }
-        MergeRequest: { ids: [2500] }
+        MergeRequest: { ids: [2500, 2501] }
         MergeRequestDiff: { ids: [20001] }
         MergeRequestDiffFile: { ids: [20002] }
         Branch: { ids: [2601] }
+        Package: { ids: [2301] }
+        PackageFile: { ids: [2401] }
         Project: { ids: [1000] }
-      total_edge_count: 15
+      total_edge_count: 19
       edge_exists:
         IN_PROJECT:
           - { from: Pipeline, from_id: 1101, to: Project, to_id: 1000 }
+          - { from: Pipeline, from_id: 1102, to: Project, to_id: 1000 }
+          - { from: MergeRequest, from_id: 2501, to: Project, to_id: 1000 }
+          - { from: Package, from_id: 2301, to: Project, to_id: 1000 }
+          - { from: PackageFile, from_id: 2401, to: Project, to_id: 1000 }
           - { from: MergeRequestDiff, from_id: 20001, to: Project, to_id: 1000 }
           - { from: MergeRequestDiffFile, from_id: 20002, to: Project, to_id: 1000 }
           - { from: Stage, from_id: 1201, to: Project, to_id: 1000 }
