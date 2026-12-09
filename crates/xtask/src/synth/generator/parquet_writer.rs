@@ -2,9 +2,13 @@ use super::run::{EdgeRecord, OrganizationNodes};
 use crate::synth::arrow_schema::edge_schema;
 use crate::synth::constants::DEFAULT_EDGE_FLUSH_THRESHOLD;
 use anyhow::{Context, Result};
-use arrow::array::{Int64Array, RecordBatch, StringArray};
-use arrow::datatypes::Schema;
+use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+use arrow::datatypes::{DataType, Schema};
 use ontology::Ontology;
+use ontology::constants::{
+    RELATIONSHIP_KIND_COLUMN, SOURCE_ID_COLUMN, SOURCE_KIND_COLUMN, TARGET_ID_COLUMN,
+    TARGET_KIND_COLUMN, TRAVERSAL_PATH_COLUMN,
+};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
@@ -83,25 +87,28 @@ impl StreamingEdgeWriter {
     }
 
     fn edges_to_batch(&self, edges: &[EdgeRecord]) -> Result<RecordBatch> {
-        let traversal_path: StringArray = edges.iter().map(|e| Some(&*e.traversal_path)).collect();
-        let relationship_kind: StringArray =
-            edges.iter().map(|e| Some(&*e.relationship_kind)).collect();
-        let source: Int64Array = edges.iter().map(|e| Some(e.source)).collect();
-        let source_kind: StringArray = edges.iter().map(|e| Some(&*e.source_kind)).collect();
-        let target: Int64Array = edges.iter().map(|e| Some(e.target)).collect();
-        let target_kind: StringArray = edges.iter().map(|e| Some(&*e.target_kind)).collect();
-
-        Ok(RecordBatch::try_new(
-            self.schema.clone(),
-            vec![
-                Arc::new(traversal_path),
-                Arc::new(relationship_kind),
-                Arc::new(source),
-                Arc::new(source_kind),
-                Arc::new(target),
-                Arc::new(target_kind),
-            ],
-        )?)
+        let strings = |f: fn(&EdgeRecord) -> &str| -> ArrayRef {
+            Arc::new(edges.iter().map(|e| Some(f(e))).collect::<StringArray>())
+        };
+        let ints = |f: fn(&EdgeRecord) -> i64| -> ArrayRef {
+            Arc::new(edges.iter().map(|e| Some(f(e))).collect::<Int64Array>())
+        };
+        let columns = self
+            .schema
+            .fields()
+            .iter()
+            .map(|field| match field.name().as_str() {
+                TRAVERSAL_PATH_COLUMN => strings(|e| &e.traversal_path),
+                RELATIONSHIP_KIND_COLUMN => strings(|e| &e.relationship_kind),
+                SOURCE_ID_COLUMN => ints(|e| e.source),
+                SOURCE_KIND_COLUMN => strings(|e| &e.source_kind),
+                TARGET_ID_COLUMN => ints(|e| e.target),
+                TARGET_KIND_COLUMN => strings(|e| &e.target_kind),
+                _ if field.data_type() == &DataType::Int64 => ints(|_| 0),
+                _ => strings(|_| ""),
+            })
+            .collect();
+        Ok(RecordBatch::try_new(self.schema.clone(), columns)?)
     }
 }
 

@@ -1315,11 +1315,11 @@
         "fk_on": {
           "type": "string",
           "enum": ["source", "target"],
-          "description": "Explicitly identifies which endpoint node table holds fk_column (required for self-loops where target holds the FK, e.g. Group CONTAINS Group)."
+          "description": "Endpoint node table that holds fk_column. Required for self-loops, e.g. Group CONTAINS Group."
         },
         "fk_type_column": {
           "type": "string",
-          "description": "Optional discriminator column on the FK holder node table for polymorphic foreign keys (e.g. 'noteable_type' on Note)."
+          "description": "Type column on the FK holder for polymorphic FKs (e.g. 'noteable_type' on Note)."
         },
         "fk_type_values": {
           "type": "array",

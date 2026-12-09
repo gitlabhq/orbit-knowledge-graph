@@ -490,6 +490,10 @@ fn build_frontier_arm(
         opts.anchor_entity
             .is_none_or(|entity| entity == anchor_kind)
     });
+    let first_sources = match first_sources.is_empty() {
+        true => edge_sources.clone(),
+        false => first_sources,
+    };
     let edge_sources = edge_sources.as_slice();
     let first = hop_alias(1);
     let last = hop_alias(depth);
