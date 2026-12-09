@@ -15,6 +15,91 @@
 /config/default.yaml
 /.gitlab/CODEOWNERS
 
+# Risk tiers for agent-authored changes: see "Risk tiers" in AGENTS.md.
+# Sections add up: a file matching multiple sections requires approvals from each.
+
+[Agent control plane] @gitlab-org/orbit/team
+/AGENTS.md
+/docs/AGENTS.md
+/crates/*/AGENTS.md
+/.agents/
+/.ai/
+/.claude/
+/.opencode/
+/.gitlab/duo/
+/.gitlab/ci/
+/.gitlab-ci.yml
+/.gitlab/merge_request_templates/
+/.gitlab/sast-ruleset.toml
+/.gitlab/secret-detection-ruleset.toml
+/.gitlab/gitleaks-rules.toml
+/.releaserc.json
+/scripts/ci/
+/scripts/release/
+/scripts/checks/
+/scripts/linting/
+!/scripts/linting/comments/
+/mise.toml
+/lefthook.yml
+/.lefthook/
+/.gitlab-dap-factory.yml
+
+[High risk: schema and storage][2] @gitlab-org/orbit/team
+/config/ontology/
+/config/ontology-archives/
+/config/schema-migrations.yaml
+/config/schema-migrations.fingerprint.yaml
+/config/versions.yaml
+/config/graph.sql
+/config/graph_local.sql
+/config/graph_persistent.sql
+/config/clickhouse-setup.sql
+/config/setup/
+/crates/orbit-migrations/
+/crates/orbit-versions/
+/crates/ontology/src/migrations/
+/crates/ontology/src/archive.rs
+/crates/query-data-model/
+/crates/indexer/src/schema/
+/crates/indexer/src/clickhouse/
+/crates/indexer/src/orchestrator/scheduled/
+/crates/orbit-server/src/clickhouse_setup.rs
+/crates/orbit-server/src/active_schema.rs
+
+[High risk: authorization and customer data][2] @gitlab-org/orbit/team
+/crates/orbit-server/src/redaction/
+/crates/orbit-server/src/tls.rs
+/crates/orbit-server/src/fips.rs
+/crates/query-engine/compiler/src/passes/security.rs
+/crates/query-engine/compiler/src/passes/security_check.rs
+/crates/query-engine/compiler/src/passes/restrict.rs
+/crates/query-engine/compiler/src/passes/response_policy.rs
+/crates/indexer/src/modules/namespace_deletion/
+/crates/clickhouse-client/
+
+[High risk: public contracts][2] @gitlab-org/orbit/team
+/crates/orbit-server/proto/
+/crates/orbit-server/src/tools/
+/crates/query-engine/compiler/src/passes/frontend/
+/crates/query-engine/compiler/src/passes/codegen/
+/crates/query-engine/formatters/
+/crates/query-engine/types/
+/config/schemas/graph_query.schema.json
+/config/schemas/query_response.json
+/config/schemas/iglu/
+/config/events/
+/skills/
+/crates/orbit-server/src/skills/
+
+[High risk: server runtime and configuration][2] @gitlab-org/orbit/team
+# Also covered by [SOX Billing] (1 approval); listed here for the 2-approval High-risk gate.
+/crates/orbit-server-config/
+/crates/orbit-server/src/pipeline/
+/crates/orbit-server/src/grpc/
+/crates/orbit-server/src/main.rs
+/crates/query-engine/pipeline/
+/config/default.yaml
+
 [Comment ban] @gitlab-org/orbit/team
 /scripts/linting/comments/
 /.gitlab/ci/linting.yml

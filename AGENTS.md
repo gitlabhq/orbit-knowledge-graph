@@ -68,6 +68,34 @@ Agent-authored MRs follow these steps:
 Docs MRs that the docs-write flow opens (branches `docs-write/mr-*`) open as Draft
 but never carry `[skip ci]`. The flow waits for a green pipeline.
 
+## Risk tiers
+
+Find the tier of every file you change. The MR takes the highest tier of any
+file in it. `.gitlab/CODEOWNERS` gates the review: its `[Agent control plane]`
+and `[High risk: ...]` sections list the paths, and a file in two sections
+requires approvals from both. When you are unsure, use the higher tier.
+
+| Tier | Paths | Agent MRs | Review |
+| --- | --- | --- | --- |
+| Excluded | `crates/orbit-billing/`, `crates/orbit-server/src/auth/`, `billing_adapter.rs`, `billing_boundary.rs`, `cc_token.rs`; the `[Agent control plane]` paths (`CODEOWNERS`, agent instructions, `.gitlab/duo/`, CI, release and check scripts, `scripts/linting/` except `comments/`, `mise.toml`, git hooks); `docs/pages/engineering/adr/`, `docs/pages/engineering/development/sox-billing-boundary.md`, `docs-locale/` | Do not edit. Stop and say so on the issue. | A human writes it. SOX approvers approve SOX paths. |
+| High | Other `[SOX Billing]` paths and every `[High risk: ...]` section: ontology, schema migrations and system tables, the query compiler's security passes and DSL frontend, the gRPC proto and response schemas, redaction, `skills/`, indexer ClickHouse writes, namespace deletion | Only when a named human assigns it. Not in pilot runs. | Two approvals from people who neither wrote the change nor directed the agent that did. |
+| Medium | Any other code path | Yes | One human who neither wrote the change nor directed the agent that did. |
+| Low | `docs/` (except ADRs and the SOX boundary doc), `fixtures/`, `bench/`, and MRs that change only tests | Yes | Same as Medium while a human merges every MR. |
+
+Do not approve or merge an MR, and do not edit approval rules or `CODEOWNERS`.
+A GitLab Duo review or approval never replaces the human review above. Resolve
+every Duo thread before you set the MR ready for review. For
+service-account-authored MRs, the reviewer must still be an independent human
+who did not start or direct the run.
+
+If the issue's fix needs an excluded or high-risk path, open no MR. Comment on
+the issue with the paths and why, and leave the decision to a person.
+
+Orbit owners review the tier lists quarterly and after any revert or incident
+touching a Medium or Low path (moving it up immediately). A path moves down
+only with owner approval after at least 20 agent MRs on it merge with no revert
+or follow-up fix.
+
 ## Skills and docs
 
 - Before you create or edit a skill, follow the
