@@ -4,6 +4,8 @@ mod predicates;
 pub mod query_types;
 pub(crate) mod sql;
 
+pub use sql::edge_source_scan;
+
 use crate::ast::*;
 use crate::error::{QueryError, Result};
 use crate::input::*;

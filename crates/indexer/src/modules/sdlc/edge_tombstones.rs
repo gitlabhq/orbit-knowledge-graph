@@ -4,17 +4,20 @@ use arrow::array::{ArrayRef, AsArray, RecordBatch, UInt32Array};
 use arrow::compute::{cast, concat_batches, take_record_batch};
 use arrow::datatypes::{DataType, Int64Type};
 use arrow::row::{RowConverter, SortField};
-use ontology::constants::{DELETED_COLUMN, VERSION_COLUMN};
+use ontology::constants::{
+    DELETED_COLUMN, EDGE_ORIGIN_ID_COLUMN, EDGE_ORIGIN_SUB_ID_COLUMN, EDGE_SOURCE_TABLE_COLUMN,
+    RELATIONSHIP_KIND_COLUMN, VERSION_COLUMN,
+};
 
 use crate::clickhouse::{ClickHouseWriter, WriteReport};
 use crate::durability::WriteDurability;
 use crate::handler::HandlerError;
 
 const ORIGIN: [&str; 4] = [
-    "source_table",
-    "origin_id",
-    "origin_sub_id",
-    "relationship_kind",
+    EDGE_SOURCE_TABLE_COLUMN,
+    EDGE_ORIGIN_ID_COLUMN,
+    EDGE_ORIGIN_SUB_ID_COLUMN,
+    RELATIONSHIP_KIND_COLUMN,
 ];
 
 const TOMBSTONE_SQL: &str = "INSERT INTO {table} ({columns}, _version, _deleted) \

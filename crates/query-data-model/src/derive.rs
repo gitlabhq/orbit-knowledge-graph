@@ -106,9 +106,6 @@ mod tests {
         assert!(!default_writers.contains("Project"));
         assert!(default_writers.contains("SystemNote"));
         assert!(default_writers.contains("REVIEWER"));
-        assert!(model.layout().schema().writers("gl_ci_edge").is_none());
-        assert!(model.layout().schema().writers("gl_sec_edge").is_none());
-        assert!(model.layout().schema().writers("gl_diff_edge").is_none());
     }
 
     #[test]

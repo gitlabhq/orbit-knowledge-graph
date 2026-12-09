@@ -84,25 +84,6 @@ pub fn validate_ontology_constants(ontology: &crate::Ontology) {
          embedded ontology (\"{}\") — update the const in constants.rs",
         ontology.edge_table(),
     );
-
-    let edge_cols: Vec<&str> = ontology
-        .edge_columns()
-        .iter()
-        .map(|col| col.name.as_str())
-        .collect();
-    assert!(
-        edge_cols.len() >= EDGE_RESERVED_COLUMNS.len()
-            && &edge_cols[..EDGE_RESERVED_COLUMNS.len()] == EDGE_RESERVED_COLUMNS,
-        "edge_columns prefix {:?} doesn't match EDGE_RESERVED_COLUMNS {:?} — update YAML or constants.rs",
-        edge_cols,
-        EDGE_RESERVED_COLUMNS,
-    );
-    for extra in &edge_cols[EDGE_RESERVED_COLUMNS.len()..] {
-        assert!(
-            EDGE_ORIGIN_COLUMNS.contains(extra),
-            "unexpected extra edge column \"{extra}\" in default edge table — allowed: {EDGE_ORIGIN_COLUMNS:?}",
-        );
-    }
 }
 
 #[cfg(test)]

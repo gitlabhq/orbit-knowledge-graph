@@ -7,7 +7,7 @@ use arrow::record_batch::RecordBatch;
 use clickhouse_client::ArrowClickHouseClient;
 use futures::StreamExt;
 use orbit_server_config::{AppConfig, ClickHouseConfiguration};
-use query_engine::compiler::ParameterizedQuery;
+use query_engine::compiler::{ParamValue, ParameterizedQuery};
 use testcontainers::core::{ContainerPort, ImageExt};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage};
@@ -90,10 +90,28 @@ impl TestContext {
         &self,
         pq: &ParameterizedQuery,
     ) -> Result<Vec<RecordBatch>, String> {
-        let client = self.create_client();
-        let mut query = client.query(&pq.sql);
+        self.try_query_with_params(&pq.sql, &pq.params).await
+    }
 
-        for (name, param) in &pq.params {
+    pub async fn query_with_params(
+        &self,
+        sql: &str,
+        params: &HashMap<String, ParamValue>,
+    ) -> Vec<RecordBatch> {
+        self.try_query_with_params(sql, params)
+            .await
+            .expect("parameterized query failed")
+    }
+
+    async fn try_query_with_params(
+        &self,
+        sql: &str,
+        params: &HashMap<String, ParamValue>,
+    ) -> Result<Vec<RecordBatch>, String> {
+        let client = self.create_client();
+        let mut query = client.query(sql);
+
+        for (name, param) in params {
             query = ArrowClickHouseClient::bind_param(query, name, &param.value, &param.data_type);
         }
 
