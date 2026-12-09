@@ -16,4 +16,4 @@ physical:
       expect:
         - (Union ALL AS _orbit_neighbor_edge (_) (_))
         - (Scan Table(gl_code_edge) AS _orbit_neighbor_edge_arm)
-        - (Scan Table(gl_edge) AS _orbit_neighbor_edge_arm)
+        - (Scan Table(gl_edge_by_target) AS _orbit_neighbor_edge_arm)

@@ -15,4 +15,4 @@ physical:
   clickhouse:
     emitted:
       expect:
-        - (Filter ArrayContains(_orbit_neighbor_edge.source_tags, 'user_type:human'), ... (Scan Table(gl_edge) AS _orbit_neighbor_edge))
+        - (Filter ArrayContains(_orbit_neighbor_edge.source_tags, 'user_type:human'), ... (Scan Table(gl_edge_by_source) AS _orbit_neighbor_edge))

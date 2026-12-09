@@ -16,5 +16,5 @@ physical:
     emitted:
       ctes:
         defined: [_orbit_forward]
-      expect: ["(Filter _orbit_e1.source_id = 1, ... (Deduplicate Final (Scan Table(gl_edge) AS _orbit_e1)))"]
+      expect: ["(Filter _orbit_e1.source_id = 1, ... (Deduplicate Final (Scan Table(gl_edge_by_source) AS _orbit_e1)))"]
       reject: ["(Scan Table(gl_user) ...)", "(CTE _orbit_backward (_))"]

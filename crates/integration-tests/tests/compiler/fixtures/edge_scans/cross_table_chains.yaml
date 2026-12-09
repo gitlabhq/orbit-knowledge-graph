@@ -110,7 +110,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (PathFinding pipeline->branch depth=2 forward=1 backward=1 scoped=true tables=[gl_code_edge, gl_edge, gl_agent_session.project_id, gl_branch.project_id, gl_container_repository.project_id, gl_dependency.project_id, gl_deployment.project_id, gl_environment.project_id, gl_finding.project_id, gl_group.parent_id, gl_job.project_id, gl_label.project_id, gl_merge_request.project_id, gl_merge_request_diff.project_id, gl_merge_request_diff_file.project_id, gl_milestone.project_id, gl_note.project_id, gl_package.project_id, gl_package_file.project_id, gl_pipeline.project_id, gl_project.namespace_id, gl_security_scan.project_id, gl_stage.project_id, gl_vulnerability.project_id, gl_vulnerability_identifier.project_id, gl_vulnerability_occurrence.project_id, gl_vulnerability_scanner.project_id, gl_work_item.project_id] relationships=[IN_PROJECT, CONTAINS] ... (_) (_))
+            - (PathFinding pipeline->branch depth=2 forward=1 backward=1 scoped=true tables=[gl_agent_session.project_id, gl_branch.project_id, gl_code_edge, gl_container_repository.project_id, gl_dependency.project_id, gl_deployment.project_id, gl_edge_by_source, gl_edge_by_target, gl_environment.project_id, gl_finding.project_id, gl_group.parent_id, gl_job.project_id, gl_label.project_id, gl_merge_request.project_id, gl_merge_request_diff.project_id, gl_merge_request_diff_file.project_id, gl_milestone.project_id, gl_note.project_id, gl_package.project_id, gl_package_file.project_id, gl_pipeline.project_id, gl_project.namespace_id, gl_security_scan.project_id, gl_stage.project_id, gl_vulnerability.project_id, gl_vulnerability_identifier.project_id, gl_vulnerability_occurrence.project_id, gl_vulnerability_scanner.project_id, gl_work_item.project_id] relationships=[IN_PROJECT, CONTAINS] ... (_) (_))
         emitted:
           expect:
             - (CTE _orbit_path_scope (Union ALL (_) (_)))
@@ -118,5 +118,6 @@ cases:
             - (Scan Table(gl_pipeline) AS _orbit_e1_arm_arm)
             - (Scan Table(gl_code_edge) AS _orbit_e1_arm)
             - (Scan Table(gl_merge_request_diff) AS _orbit_e1_arm_arm)
-            - (Scan Table(gl_edge) AS _orbit_e1_arm)
+            - (Scan Table(gl_edge_by_source) AS _orbit_e1_arm)
+            - (Scan Table(gl_edge_by_target) AS _orbit_e1_arm)
             - (Scan Table(gl_vulnerability) AS _orbit_e1_arm_arm)

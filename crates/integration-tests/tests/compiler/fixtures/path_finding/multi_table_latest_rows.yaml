@@ -15,9 +15,9 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (PathFinding a->b depth=2 forward=1 backward=1 scoped=true tables=[gl_edge, gl_job.auto_canceled_by_id, gl_pipeline.auto_canceled_by_id] relationships=[CHILD_OF, AUTO_CANCELED_BY] ... (_) (_))
+        - (PathFinding a->b depth=2 forward=1 backward=1 scoped=true tables=[gl_edge_by_source, gl_edge_by_target, gl_job.auto_canceled_by_id, gl_pipeline.auto_canceled_by_id] relationships=[CHILD_OF, AUTO_CANCELED_BY] ... (_) (_))
     emitted:
       expect:
-        - (Deduplicate Final (Scan Table(gl_edge) AS _orbit_e1_arm))
+        - (Deduplicate Final (Scan Table(gl_edge_by_source) AS _orbit_e1_arm))
         - (Deduplicate Final (Scan Table(gl_job) AS _orbit_e1_arm_arm))
         - (Deduplicate Final (Scan Table(gl_pipeline) AS _orbit_e1_arm_arm))

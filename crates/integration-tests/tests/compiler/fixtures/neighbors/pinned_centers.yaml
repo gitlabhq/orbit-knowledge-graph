@@ -10,7 +10,7 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Neighbors center=g direction=both directional outgoing=[gl_group.parent_id, gl_project.namespace_id] incoming=[gl_edge, gl_group.parent_id] ... (_))"]
+          expect: ["(Neighbors center=g direction=both directional outgoing=[gl_group.parent_id, gl_project.namespace_id] incoming=[gl_edge_by_target, gl_group.parent_id] ... (_))"]
         emitted:
           expect:
             - (Filter _orbit_neighbor_edge_arm.source_kind = 'Group', _orbit_neighbor_edge_arm.source_id IN [1, 2], ... (_))
@@ -52,7 +52,7 @@ cases:
       clickhouse:
         planned:
           exact: |
-            (Neighbors center=w direction=both directional outgoing=[gl_edge, gl_note.noteable_id, gl_work_item.milestone_id|namespace_id|project_id] incoming=[gl_edge, gl_work_item.author_id|closed_by_id] center_filter=false relationships=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, HAS_LABEL, HAS_NOTE, IN_GROUP, IN_MILESTONE, IN_PROJECT, MENTIONS, RELATED_TO, REOPENED] incoming_scoped=[] incoming_cross_scope=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, MENTIONS, RELATED_TO, REOPENED]
+            (Neighbors center=w direction=both directional outgoing=[gl_edge_by_source, gl_note.noteable_id, gl_work_item.milestone_id|namespace_id|project_id] incoming=[gl_edge_by_target, gl_work_item.author_id|closed_by_id] center_filter=false relationships=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, HAS_LABEL, HAS_NOTE, IN_GROUP, IN_MILESTONE, IN_PROJECT, MENTIONS, RELATED_TO, REOPENED] incoming_scoped=[] incoming_cross_scope=[ASSIGNED, AUTHORED, BLOCKS, CLOSED, CLOSES, CONTAINS, MENTIONS, RELATED_TO, REOPENED]
               (Filter w.id = 7, w._deleted = false
                 (NodeScan WorkItem AS w)))
 

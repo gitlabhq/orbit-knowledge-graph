@@ -21,35 +21,34 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
                 self.node_ids(node)?;
             }
         }
-        let endpoint_ids: Vec<(&String, IdSet)> = endpoints
-            .into_iter()
-            .filter_map(|node| Some((node, self.ids(node)?.clone())))
-            .collect();
+        let mut bound: Vec<(&str, IdSet)> = Vec::new();
+        for node in endpoints {
+            let column = relation.endpoint_column(node).expect("relation endpoint");
+            let ids = match self.ids(node) {
+                Some(ids) => ids.clone(),
+                None if !pattern.nodes[node].joined
+                    && pattern.has_uncovered_filter(&pattern.nodes[node]) =>
+                {
+                    self.node_ids(node)?
+                }
+                None => continue,
+            };
+            bound.push((column, ids));
+        }
         let mut physical = relation.clone();
-        if relation.max_hops == 1 {
-            let narrowed: Vec<&str> = endpoint_ids
-                .iter()
-                .filter_map(|(node, _)| relation.endpoint_column(node))
-                .collect();
-            select_edge_layouts(pattern.model, &mut physical.edge_sources, &narrowed);
+        let pinned = endpoints
+            .into_iter()
+            .any(|node| pattern.nodes[node].is_pinned());
+        if relation.max_hops == 1 && !pinned && !bound.is_empty() {
+            let columns: Vec<&str> = bound.iter().map(|(column, _)| *column).collect();
+            select_edge_layouts(pattern.model, &mut physical.edge_sources, &columns);
         }
         let mut predicates = self.edge_predicates(&physical);
-        for (node, ids) in &endpoint_ids {
-            if let Some(column) = relation.endpoint_column(node) {
-                predicates.push(membership(Column::new(alias, column), ids.clone()));
-            }
-        }
-        for node in endpoints {
-            if pattern.nodes[node].joined
-                || !pattern.has_uncovered_filter(&pattern.nodes[node])
-                || endpoint_ids.iter().any(|(bound, _)| *bound == node)
-            {
-                continue;
-            }
-            let ids = self.node_ids(node)?;
-            let column = relation.endpoint_column(node).expect("relation endpoint");
-            predicates.push(membership(Column::new(alias, column), ids));
-        }
+        predicates.extend(
+            bound
+                .into_iter()
+                .map(|(column, ids)| membership(Column::new(alias, column), ids)),
+        );
         let mut source = if relation.max_hops > 1 {
             self.multi_hop_source(&physical)?
         } else {
