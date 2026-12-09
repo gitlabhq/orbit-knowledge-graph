@@ -19,9 +19,7 @@
 # Sections add up: a file matching multiple sections requires approvals from each.
 
 [Agent control plane] @gitlab-org/orbit/team
-/AGENTS.md
-/docs/AGENTS.md
-/crates/*/AGENTS.md
+AGENTS.md
 /docs/pages/engineering/development/agent-risk-tiers.md
 /.agents/
 /.ai/
@@ -30,10 +28,12 @@
 /.gitlab/duo/
 /.gitlab/ci/
 /.gitlab-ci.yml
+/.gitlab/issue_templates/
 /.gitlab/merge_request_templates/
 /.gitlab/sast-ruleset.toml
 /.gitlab/secret-detection-ruleset.toml
 /.gitlab/gitleaks-rules.toml
+/.cargo/audit.toml
 /.releaserc.json
 /scripts/ci/
 /scripts/release/

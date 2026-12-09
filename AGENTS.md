@@ -71,9 +71,10 @@ but never carry `[skip ci]`. The flow waits for a green pipeline.
 ## Risk tiers
 
 - Check `.gitlab/CODEOWNERS` and `docs/pages/engineering/development/agent-risk-tiers.md` before editing. The MR takes the highest tier of any file it changes.
-- Do not edit Excluded paths, or High-risk paths unless a named human assigned the task. Stop and comment on the issue with the paths instead.
+- Never edit Excluded paths. Edit High-risk paths only when a named human assigned the task.
+- When a fix needs a path you cannot edit, stop and comment on the issue with the paths instead.
 - Do not approve or merge an MR, and do not edit `.gitlab/CODEOWNERS` or approval rules.
-- GitLab Duo review or approval never replaces human review. Resolve every Duo thread before marking an MR ready for review.
+- GitLab Duo review or approval never replaces human review. Before marking an MR ready for review, fix or reply to every Duo thread, and leave resolving it to a human.
 
 ## Skills and docs
 
