@@ -3,8 +3,12 @@
 :(exclude)CHANGELOG.md
 :(exclude)docs-locale/**
 :(exclude)clients/gkgpb/*.pb.go
+:(exclude)clients/gkgpb/go.sum
 :(exclude)clients/orbitpb/*.pb.go
+:(exclude)clients/orbitpb/go.sum
 :(exclude)config/graph*.sql
+:(exclude)config/schemas/iglu/**
+:(exclude)config/vendored/**
 :(exclude)crates/gitaly-protos/src/proto/*.rs
 :(exclude)crates/orbit-cli/graphql/schema/gitlab.graphql
 :(exclude)crates/orbit-observability/orbit-dashboards/gkg-metrics.json
