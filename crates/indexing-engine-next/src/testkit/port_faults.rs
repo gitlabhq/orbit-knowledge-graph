@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use bytes::Bytes;
 
 use crate::api::lane::LaneId;
 use crate::api::payload::{Key, Tenant};
@@ -15,10 +16,10 @@ use crate::ports::queue::{Delivery, TaskMessage, TaskQueue};
 use crate::ports::store::{DeleteOutcome, KeyValueStore, Revision, Versioned, WriteOutcome};
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-type ReadHook = dyn Fn(String, Arc<dyn KeyValueStore>) -> BoxFuture<anyhow::Result<Versioned<Vec<u8>>>>
+type ReadHook = dyn Fn(String, Arc<dyn KeyValueStore>) -> BoxFuture<anyhow::Result<Versioned<Bytes>>>
     + Send
     + Sync;
-type WriteHook = dyn Fn(String, Revision, Vec<u8>, Arc<dyn KeyValueStore>) -> BoxFuture<anyhow::Result<WriteOutcome>>
+type WriteHook = dyn Fn(String, Revision, Bytes, Arc<dyn KeyValueStore>) -> BoxFuture<anyhow::Result<WriteOutcome>>
     + Send
     + Sync;
 type DeleteHook = dyn Fn(String, Revision, Arc<dyn KeyValueStore>) -> BoxFuture<anyhow::Result<DeleteOutcome>>
@@ -45,7 +46,7 @@ impl InterceptStore {
     pub fn on_read<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(String, Arc<dyn KeyValueStore>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = anyhow::Result<Versioned<Vec<u8>>>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Versioned<Bytes>>> + Send + 'static,
     {
         self.on_read = Some(Box::new(move |key, inner| Box::pin(hook(key, inner))));
         self
@@ -53,7 +54,7 @@ impl InterceptStore {
 
     pub fn on_write<F, Fut>(mut self, hook: F) -> Self
     where
-        F: Fn(String, Revision, Vec<u8>, Arc<dyn KeyValueStore>) -> Fut + Send + Sync + 'static,
+        F: Fn(String, Revision, Bytes, Arc<dyn KeyValueStore>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<WriteOutcome>> + Send + 'static,
     {
         self.on_write = Some(Box::new(move |key, expected, value, inner| {
@@ -76,7 +77,7 @@ impl InterceptStore {
 
 #[async_trait]
 impl KeyValueStore for InterceptStore {
-    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Vec<u8>>> {
+    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Bytes>> {
         if let Some(hook) = &self.on_read {
             return hook(key.to_owned(), Arc::clone(&self.inner)).await;
         }
@@ -87,16 +88,10 @@ impl KeyValueStore for InterceptStore {
         &self,
         key: &str,
         expected: Revision,
-        value: &[u8],
+        value: Bytes,
     ) -> anyhow::Result<WriteOutcome> {
         if let Some(hook) = &self.on_write {
-            return hook(
-                key.to_owned(),
-                expected,
-                value.to_vec(),
-                Arc::clone(&self.inner),
-            )
-            .await;
+            return hook(key.to_owned(), expected, value, Arc::clone(&self.inner)).await;
         }
         self.inner.write(key, expected, value).await
     }

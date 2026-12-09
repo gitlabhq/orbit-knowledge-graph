@@ -263,3 +263,37 @@ async fn a_lane_timeout_follows_the_backend_clock() {
         "the lane timeout must fire when the backend clock wakes"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_key_value_store_moves_bytes_without_copying() {
+    use bytes::Bytes;
+    use indexing_engine_next::backend::{KeyValueStore, Revision};
+    use indexing_engine_next::testkit::InterceptStore;
+
+    let memory = MemoryBackend::default();
+    let base = memory.backend();
+    let payload = Bytes::from(b"{\"task\":1}".to_vec());
+    let addr = payload.as_ptr() as usize;
+
+    let store = InterceptStore::new(Arc::clone(&base.state)).on_write(
+        move |key, expected, value, inner| async move {
+            assert_eq!(
+                value.as_ptr() as usize,
+                addr,
+                "write hook receives the same buffer"
+            );
+            inner.write(&key, expected, value).await
+        },
+    );
+    store
+        .write("test.zero_copy", Revision(0), payload)
+        .await
+        .expect("write succeeds");
+    let stored = store.read("test.zero_copy").await.expect("read succeeds");
+    let read_bytes = stored.value.expect("entry exists");
+    assert_eq!(
+        read_bytes.as_ptr() as usize,
+        addr,
+        "read returns the same Bytes buffer without copying"
+    );
+}

@@ -575,7 +575,7 @@ async fn a_shared_pool_permit_survives_a_transient_renewal_error() {
                         return Err(anyhow::anyhow!("transient store outage on renewal"));
                     }
                 }
-                inner.write(&key, expected, &value).await
+                inner.write(&key, expected, value).await
             }
         }
     });

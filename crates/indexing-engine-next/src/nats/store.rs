@@ -1,5 +1,6 @@
 use async_nats::jetstream::kv::{self, Operation, UpdateErrorKind};
 use async_trait::async_trait;
+use bytes::Bytes;
 
 use super::resources::DELETED_ENTRY_TTL;
 use crate::ports::store::{DeleteOutcome, KeyValueStore, Revision, Versioned, WriteOutcome};
@@ -16,12 +17,12 @@ impl NatsKeyValueStore {
 
 #[async_trait]
 impl KeyValueStore for NatsKeyValueStore {
-    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Vec<u8>>> {
+    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Bytes>> {
         let Some(entry) = self.bucket.entry(key).await? else {
             return Ok(Versioned::absent());
         };
         let value = match entry.operation {
-            Operation::Put => Some(entry.value.to_vec()),
+            Operation::Put => Some(entry.value),
             Operation::Delete | Operation::Purge => None,
         };
         Ok(Versioned {
@@ -34,12 +35,9 @@ impl KeyValueStore for NatsKeyValueStore {
         &self,
         key: &str,
         expected: Revision,
-        value: &[u8],
+        value: Bytes,
     ) -> anyhow::Result<WriteOutcome> {
-        let updated = self
-            .bucket
-            .update(key, value.to_vec().into(), expected.0)
-            .await;
+        let updated = self.bucket.update(key, value, expected.0).await;
         match updated {
             Ok(revision) => Ok(WriteOutcome::Written(Revision(revision))),
             Err(error) if error.kind() == UpdateErrorKind::WrongLastRevision => {

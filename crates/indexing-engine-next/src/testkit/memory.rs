@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -50,7 +51,7 @@ struct StoreState {
 }
 
 struct StoredEntry {
-    versioned: Versioned<Vec<u8>>,
+    versioned: Versioned<Bytes>,
     expires_at: Option<Instant>,
 }
 
@@ -185,7 +186,7 @@ impl MemoryKeyValueStore {
 }
 
 impl StoredEntry {
-    fn read_at(&self, now: Instant) -> Versioned<Vec<u8>> {
+    fn read_at(&self, now: Instant) -> Versioned<Bytes> {
         match self.expires_at {
             Some(expires_at) if expires_at <= now => Versioned::absent(),
             _ => self.versioned.clone(),
@@ -194,7 +195,7 @@ impl StoredEntry {
 }
 
 impl StoreState {
-    fn read(&self, key: &str) -> Versioned<Vec<u8>> {
+    fn read(&self, key: &str) -> Versioned<Bytes> {
         match self.entries.get(key) {
             Some(entry) => entry.read_at(Instant::now()),
             None => Versioned::absent(),
@@ -205,7 +206,7 @@ impl StoreState {
         &mut self,
         key: &str,
         expected: Revision,
-        value: Option<Vec<u8>>,
+        value: Option<Bytes>,
         expire_after: Option<Duration>,
     ) -> Option<Revision> {
         if self.read(key).revision != expected {
@@ -225,7 +226,7 @@ impl StoreState {
 
 #[async_trait]
 impl KeyValueStore for MemoryKeyValueStore {
-    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Vec<u8>>> {
+    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Bytes>> {
         Ok(self.entries.lock().read(key))
     }
 
@@ -233,14 +234,12 @@ impl KeyValueStore for MemoryKeyValueStore {
         &self,
         key: &str,
         expected: Revision,
-        value: &[u8],
+        value: Bytes,
     ) -> anyhow::Result<WriteOutcome> {
-        let written = self.entries.lock().replace_if_current(
-            key,
-            expected,
-            Some(value.to_vec()),
-            self.expire_after,
-        );
+        let written =
+            self.entries
+                .lock()
+                .replace_if_current(key, expected, Some(value), self.expire_after);
         Ok(match written {
             Some(revision) => WriteOutcome::Written(revision),
             None => WriteOutcome::Conflict,

@@ -3443,6 +3443,7 @@ dependencies = [
  "async-nats",
  "async-trait",
  "bolero",
+ "bytes",
  "futures",
  "indexing-engine-next",
  "opentelemetry",

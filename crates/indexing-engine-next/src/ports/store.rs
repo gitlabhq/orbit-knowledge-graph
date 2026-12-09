@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -26,12 +27,12 @@ pub struct PoolPermitKey {
 
 #[async_trait]
 pub trait KeyValueStore: Send + Sync {
-    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Vec<u8>>>;
+    async fn read(&self, key: &str) -> anyhow::Result<Versioned<Bytes>>;
     async fn write(
         &self,
         key: &str,
         expected: Revision,
-        value: &[u8],
+        value: Bytes,
     ) -> anyhow::Result<WriteOutcome>;
     async fn delete(&self, key: &str, expected: Revision) -> anyhow::Result<DeleteOutcome>;
 }
@@ -93,9 +94,9 @@ impl<K: StoreKey, V> TypedStore<K, V> {
     where
         V: Serialize,
     {
-        let bytes = serde_json::to_vec(value)?;
+        let bytes = Bytes::from(serde_json::to_vec(value)?);
         self.store
-            .write(&self.entry_name(key), expected, &bytes)
+            .write(&self.entry_name(key), expected, bytes)
             .await
     }
 
