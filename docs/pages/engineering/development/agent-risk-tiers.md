@@ -2,7 +2,10 @@
 
 This guide defines the risk tiers for agent-authored changes in this repository,
 the human review required for each tier, and how paths move between tiers.
-Mechanical approval gates live in `.gitlab/CODEOWNERS`.
+Mechanical approval gates live in `.gitlab/CODEOWNERS`, which takes precedence
+if the path lists below drift. Some Excluded paths (such as
+`docs/pages/engineering/development/sox-billing-boundary.md`) and reviewer
+independence for service-account runs are enforced by policy.
 
 ## How to classify an MR
 
@@ -17,10 +20,10 @@ requires approvals from each matching section.
 
 | Tier | Scope | Agent MRs | Required review |
 | --- | --- | --- | --- |
-| Excluded | Billing and auth paths in `[SOX Billing]`, all `[Agent control plane]` paths, `/.gitlab/CODEOWNERS`, `docs/pages/engineering/adr/`, `docs/pages/engineering/development/sox-billing-boundary.md`, and `docs-locale/`. | Do not edit. Stop, comment on the issue with the paths and why, and leave the edit to a human. | A human writes the change. SOX approvers approve SOX paths. |
+| Excluded | Billing and auth paths in `[SOX Billing]`, all `[Agent control plane]` paths, `.gitlab/CODEOWNERS`, `docs/pages/engineering/adr/`, `docs/pages/engineering/development/sox-billing-boundary.md`, and `docs-locale/`. | Do not edit. Stop, comment on the issue with the paths and why, and leave the edit to a human. | A human writes the change. SOX approvers approve SOX paths. |
 | High | Remaining `[SOX Billing]` runtime and config paths and every `[High risk: ...]` section in `.gitlab/CODEOWNERS`. | Only when a named human explicitly assigns the task (never in pilot or autonomous runs). Otherwise open no MR and comment on the issue with the paths and why. | Two approvals from independent humans who neither wrote the change nor directed the agent that did. |
-| Medium | Any other code path. | Allowed. | One approval from an independent human who neither wrote the change nor directed the agent that did. |
-| Low | `docs/` (excluding `docs/AGENTS.md`, `docs/pages/engineering/adr/`, and `docs/pages/engineering/development/sox-billing-boundary.md`), `fixtures/`, `bench/`, and test-only MRs outside Excluded and High paths. | Allowed. | Same as Medium while a human merges every MR. |
+| Medium | Any other path. | Allowed. | One approval from an independent human who neither wrote the change nor directed the agent that did. |
+| Low | `docs/` (excluding `docs/AGENTS.md`, `docs/pages/engineering/development/agent-risk-tiers.md`, `docs/pages/engineering/adr/`, and `docs/pages/engineering/development/sox-billing-boundary.md`), `fixtures/`, `bench/`, and test-only MRs outside Excluded and High paths. | Allowed. | Same as Medium while a human merges every MR. |
 
 ## Excluded paths
 
@@ -36,6 +39,7 @@ Comment on the issue with the paths and why, and leave the edit to a human.
   [ADR 020](../adr/020_billing_sox_scope.md).
 - **Agent control plane (`[Agent control plane]`):**
   - Agent instructions and tool configs: `AGENTS.md`, `docs/AGENTS.md`,
+    `docs/pages/engineering/development/agent-risk-tiers.md`,
     `crates/*/AGENTS.md`, `.agents/`, `.ai/`, `.claude/`, `.opencode/`,
     `.gitlab/duo/`, `.gitlab/merge_request_templates/`, `.gitlab-dap-factory.yml`.
   - CI, release, and security rulesets: `.gitlab/ci/`, `.gitlab-ci.yml`,
@@ -48,7 +52,7 @@ Comment on the issue with the paths and why, and leave the edit to a human.
     `.config/nextest.toml`, `rust-toolchain.toml`, `mise.toml`,
     `lefthook.yml`, `.lefthook/`.
 - **Ownership, architecture, and generated docs:**
-  `/.gitlab/CODEOWNERS` (in `[SOX Billing]`),
+  `.gitlab/CODEOWNERS` (in `[SOX Billing]`),
   `docs/pages/engineering/adr/` (in `[Architecture]`),
   `docs/pages/engineering/development/sox-billing-boundary.md`,
   and `docs-locale/`.
@@ -98,8 +102,7 @@ comment on the issue with the paths and why, and leave the decision to a human.
 - Agents never approve or merge MRs, and never edit approval rules or
   `.gitlab/CODEOWNERS`.
 - A GitLab Duo review or approval never replaces required human review. Resolve
-  or address Duo threads per repository rules before setting an MR ready for
-  review.
+  every Duo thread before marking an MR ready for review.
 - **Reviewer independence:** for service-account-authored MRs, the reviewer must
   still be an independent human who did not start or direct the run.
 - **Test-only MRs:** a test-only MR is Low tier only when every touched file is
@@ -109,8 +112,8 @@ comment on the issue with the paths and why, and leave the decision to a human.
 
 ## Review cadence and tier changes
 
-- Orbit owners review the tier lists quarterly and immediately after any revert
-  or incident touching a Medium or Low path. When an incident or revert affects
-  a Medium or Low path, move that path up immediately.
+- Orbit code owners (`@gitlab-org/orbit/team`) review the tier lists quarterly,
+  and immediately move a Medium or Low path up after any revert or incident
+  touching it.
 - A path moves down only with owner approval after at least 20 agent MRs on it
   merge with no revert or follow-up fix.
