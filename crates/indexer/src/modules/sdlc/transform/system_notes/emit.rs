@@ -12,7 +12,7 @@ impl NoteableKind {
     pub fn from_siphon(noteable_type: &str) -> Option<Self> {
         Some(match noteable_type {
             "MergeRequest" => Self::MergeRequest,
-            "Issue" | "WorkItem" | "Epic" | "Task" => Self::WorkItem,
+            "Issue" | "WorkItem" | "Task" => Self::WorkItem,
             "Commit" => Self::Commit,
             _ => return None,
         })

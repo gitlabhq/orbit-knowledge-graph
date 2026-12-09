@@ -1,5 +1,11 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
+- version: 140
+  scope: sdlc
+  entities:
+  - HAS_NOTE
+  - SystemNote
+  note: "Legacy Epic notes no longer resolve to WorkItem: their noteable_id is an epic id, not a work item id (#1437). SystemNote rebuilds to drop its dangling MENTIONS and CLOSED edges."
 - version: 139
   scope: "*"
   note: >-
