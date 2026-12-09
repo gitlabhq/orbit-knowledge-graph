@@ -48,7 +48,8 @@ Which GitLab Orbit surface are you using?
 
 **GitLab Orbit API**
 
-- GitLab.com group or project path (e.g. `gitlab-org/gitlab`):
+- Instance (GitLab.com, Self-Managed, or Dedicated) and GitLab version:
+- Group or project path (e.g. `gitlab-org/gitlab`):
 - Access method: <!-- glab orbit / MCP client / GitLab Duo / REST API -->
 - Approximate time of the failure (include timezone, or use UTC):
 
@@ -68,7 +69,7 @@ Sanitize secrets (tokens, private file paths) before pasting. Prefer full
 error output over a trimmed snippet.
 
 Local graph: re-run the failing command with `--verbose` and paste the
-stderr output (e.g. `glab orbit <command> --verbose`).
+stderr output (e.g. `glab orbit workspace index --verbose`).
 
 GitLab Orbit API: paste the exact command and its full output. Include
 `glab orbit status` and note the exit code. The codes are 2 (feature
