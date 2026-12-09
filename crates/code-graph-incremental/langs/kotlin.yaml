@@ -125,6 +125,8 @@ stages:
     rules:
       - match: '(parenthesized_expression ("(") $E (")"))'
         replace: '$E'
+      - match: '(property_declaration $K:binding_pattern_kind (variable_declaration $N:simple_identifier) (as_expression $E $T:type_identifier))'
+        replace: '(property_declaration $K (variable_declaration $N $T) $E)'
       - match: '(additive_expression $L:simple_identifier ("+") $R)'
         replace: '(__call (__callee (__member "plus" (__object @$L $L))) (__args $R))'
       - match: '(additive_expression $L ("+") $R)'
