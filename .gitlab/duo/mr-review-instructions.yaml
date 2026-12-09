@@ -1,13 +1,10 @@
 instructions:
   - name: Repository guidelines
     fileFilters:
-      - "**/*"
-      - ".*"
-      - ".*/**/*"
-      - "**/.*"
-      - "**/.*/**/*"
       - "!docs-locale/**/*"
       - "!docs-locale/**/.*"
+      - "!docs-locale/**/.*/**/*"
+      - "!docs-locale/**/.*/**/.*"
       - "!clients/gkgpb/*.pb.go"
       - "!clients/gkgpb/go.sum"
       - "!clients/orbitpb/*.pb.go"
@@ -39,6 +36,8 @@ instructions:
     fileFilters:
       - "docs-locale/**/*"
       - "docs-locale/**/.*"
+      - "docs-locale/**/.*/**/*"
+      - "docs-locale/**/.*/**/.*"
       - "clients/gkgpb/*.pb.go"
       - "clients/gkgpb/go.sum"
       - "clients/orbitpb/*.pb.go"
