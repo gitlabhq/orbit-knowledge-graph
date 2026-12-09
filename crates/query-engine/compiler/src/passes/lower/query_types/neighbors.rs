@@ -236,8 +236,19 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
             neighbor_path(edge_alias, neighbor_type, arm_neighbor_paths),
             neighbor_traversal_path_column(),
         ));
+        let arm_tables: Vec<EdgeSource> = arm_tables
+            .iter()
+            .filter_map(|source| match source {
+                EdgeSource::Fk(fk) => {
+                    let mut fk = fk.clone();
+                    fk.keys.retain(|key| arm_kinds.contains(&key.relationship));
+                    (!fk.keys.is_empty()).then_some(EdgeSource::Fk(fk))
+                }
+                table => Some(table.clone()),
+            })
+            .collect();
         let (mut from, outer_pushed) =
-            edge_table_scan_filtered(arm_tables, edge_alias, false, arm_where);
+            edge_table_scan_filtered(&arm_tables, edge_alias, false, arm_where);
         where_parts.extend(outer_pushed);
         let needs_center_table = !center_uses_default_pk;
 
