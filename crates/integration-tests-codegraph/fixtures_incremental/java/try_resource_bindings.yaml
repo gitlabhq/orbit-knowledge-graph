@@ -1,0 +1,67 @@
+name: "Java: a try-with-resources variable is bound like a local"
+
+fixtures:
+  - path: src/app/Probe.java
+    content: |
+      package app;
+
+      class Client implements AutoCloseable {
+          void get() {}
+          public void close() {}
+      }
+
+      class Probe {
+          Object make() { return null; }
+          <T> T lease() { return null; }
+
+          void varNew() throws Exception {
+              try (var c = new Client()) {
+                  c.get();
+              }
+          }
+
+          void typedCall() throws Exception {
+              try (Client c = lease()) {
+                  c.get();
+              }
+          }
+
+          void varName(Client existing) throws Exception {
+              try (var c = existing) {
+                  c.get();
+              }
+          }
+
+          void typedName(Client existing) throws Exception {
+              try (Client c = existing) {
+                  c.get();
+              }
+          }
+
+          void untyped() throws Exception {
+              try (var c = (AutoCloseable) make()) {
+                  c.close();
+              }
+          }
+      }
+
+tests:
+  - name: "a resource variable is typed like a local"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["varNew", "typedCall", "varName", "typedName"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: varNew, owner: Client } }
+      - { row: { caller: typedCall, owner: Client } }
+      - { row: { caller: varName, owner: Client } }
+      - { row: { caller: typedName, owner: Client } }
+
+  - name: "Control: a resource cast to an interface is not linked to Client"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "untyped" AND owner.name = "Client"
+      RETURN callee.name AS callee
+    assert:
+      - { empty: true }
