@@ -153,6 +153,7 @@ impl Cx<'_> {
         total.saturating_sub(std::mem::replace(&mut self.nested_ns, outer + total))
     }
     pub fn node(&mut self, at: Loc) -> Node<'_> {
+        self.steps += 1;
         self.read(Block::Tree(at.tree));
         self.store.node(at)
     }
@@ -340,10 +341,7 @@ impl Cx<'_> {
                 })
             });
             let cost = self.steps - steps + 1;
-            let id = self
-                .store
-                .cache
-                .insert(key, vals.clone(), &mut deps, extra, cost);
+            let id = (self.store.cache).insert(key, vals.clone(), &mut deps, extra, cost);
             self.spare.push(deps);
             self.depend(id);
             id
