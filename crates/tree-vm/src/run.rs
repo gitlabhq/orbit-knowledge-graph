@@ -285,10 +285,11 @@ pub fn walk(
                         &plan.program.edges[*k as usize],
                     ]));
                 }
-                let (host, first) = (store.files[f].scope as usize, store.cache.rows.len() as u32);
+                let host = store.files[f].scope as usize;
                 chunks[f].clear();
                 let old = std::mem::take(&mut wrote[f]);
-                (store.cache.floor, store.cache.file) = (first, f as u32);
+                (store.cache.item, store.cache.file) = (store.cache.item + 1, f as u32);
+                store.cache.made.clear();
                 let mut cx = cx(plan, store, &mut chunks[f], host, &phase.name, observer);
                 cx.deadline = ms.map(|ms| Instant::now() + Duration::from_millis(ms));
                 let mut regions = vec![(NONE, host, None)];
@@ -327,7 +328,7 @@ pub fn walk(
                     }
                     cuts.push((file.tree.name.clone(), label.clone(), reason));
                 }
-                for id in first..store.cache.rows.len() as u32 {
+                for id in std::mem::take(&mut store.cache.made) {
                     if let Some(r) = store.cache.rows[id as usize]
                         .as_deref()
                         .filter(|r| r.local && !r.kept)
@@ -335,7 +336,7 @@ pub fn walk(
                         let edges = r.reads.iter().filter(|(b, _)| matches!(b, Block::Edge(..)));
                         edges.for_each(|&(b, v)| _ = reads.reads.entry(b).or_insert(v));
                         reads.rows.remove(&id);
-                        store.cache.remove(id);
+                        store.cache.release(id);
                     }
                 }
                 lap(&mut clock, observer, at("release"), 0);

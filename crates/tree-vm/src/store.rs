@@ -49,6 +49,7 @@ pub struct Row {
     prio: u32,
     bytes: u32,
     cost: u32,
+    item: u32,
 }
 
 #[derive(Clone, Default)]
@@ -63,7 +64,9 @@ pub struct Extra {
 pub struct Cache {
     pub rows: Vec<Option<Box<Row>>>,
     index: hashbrown::HashTable<u32>,
-    pub floor: u32,
+    free: Vec<u32>,
+    pub made: Vec<u32>,
+    pub item: u32,
     drained: Option<u32>,
     pub file: u32,
     clock: u32,
@@ -103,25 +106,30 @@ impl Cache {
         let n = key.1.len() + vals.len();
         let bytes = size_of::<Row>() + 24 + n * 16 + deps.reads.len() * 16 + deps.rows.len() * 4;
         let bytes = (bytes + more) as u32;
-        if self.bytes + bytes as u64 > self.budget && self.drained != Some(self.floor) {
-            let old = self.index.iter().filter(|&&id| id < self.floor);
-            let mut victims: Vec<_> =
-                (old.filter_map(|&id| Some((self.rows[id as usize].as_ref()?.prio, id)))).collect();
+        if self.held() + bytes as u64 > self.budget && self.drained != Some(self.item) {
+            let rows = self
+                .index
+                .iter()
+                .filter_map(|&id| Some((self.rows[id as usize].as_ref()?, id)));
+            let mut victims: Vec<_> = (rows
+                .filter(|(r, _)| r.item != self.item)
+                .map(|(r, id)| (r.prio, id)))
+            .collect();
             victims.sort_unstable();
             for (prio, id) in victims {
-                if self.bytes + bytes as u64 <= self.budget / 8 * 7 {
+                if self.held() + bytes as u64 <= self.budget / 8 * 7 {
                     break;
                 }
                 self.clock = prio;
                 self.remove(id);
                 self.evicted += 1;
             }
-            if self.bytes + bytes as u64 > self.budget {
-                self.drained = Some(self.floor);
+            if self.held() + bytes as u64 > self.budget {
+                self.drained = Some(self.item);
             }
         }
         let (id, hash, prio) = (
-            self.rows.len() as u32,
+            self.free.pop().unwrap_or(self.rows.len() as u32),
             FxBuildHasher.hash_one((key.0, &*key.1)),
             self.clock.saturating_add(cost as u32),
         );
@@ -132,7 +140,7 @@ impl Cache {
         let own = |b: &Block| matches!(*b, Block::Tree(t) | Block::Edge(t, ..) if t == self.file);
         let local = reads.iter().all(|(b, _)| own(b))
             && (rows.iter()).all(|&d| {
-                d >= self.floor && self.rows[d as usize].as_ref().is_some_and(|r| r.local)
+                (self.rows[d as usize].as_ref()).is_some_and(|r| r.local && r.item == self.item)
             });
         let mut todo: Vec<u32> = if local { Vec::new() } else { rows.to_vec() };
         while let Some(d) = todo.pop() {
@@ -154,8 +162,13 @@ impl Cache {
             prio,
             bytes,
             cost,
+            item: self.item,
         };
-        self.rows.push(Some(Box::new(row)));
+        if id as usize == self.rows.len() {
+            self.rows.push(None);
+        }
+        self.rows[id as usize] = Some(Box::new(row));
+        self.made.push(id);
         let rows = &self.rows;
         (self.index).insert_unique(hash, id, |&i| {
             let r = rows[i as usize].as_ref().expect("row");
@@ -171,6 +184,14 @@ impl Cache {
             }
             self.bytes -= r.bytes as u64;
         }
+    }
+    pub fn release(&mut self, id: u32) {
+        self.remove(id);
+        self.free.push(id);
+    }
+    pub fn held(&self) -> u64 {
+        let ids = self.index.capacity() + self.free.capacity() + self.made.capacity();
+        self.bytes + (self.rows.capacity() * 8 + ids * 4) as u64
     }
     pub fn clear(&mut self) {
         let budget = self.budget;
@@ -243,7 +264,7 @@ impl Store {
             self.edges.len() * size_of::<EdgeRec>() + self.index.len() * 40 + self.find.len() * 4;
         let tree = |t: &Tree| t.nodes.len() * size_of::<crate::tree::N>() + t.tags.len() * 40;
         let t: usize = self.files.iter().map(|f| tree(&f.tree)).sum();
-        [self.cache.bytes, e as u64, t as u64, self.cache.evicted]
+        [self.cache.held(), e as u64, t as u64, self.cache.evicted]
     }
     pub fn reset(&mut self) {
         self.cache.clear();
