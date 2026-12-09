@@ -12,6 +12,13 @@ description: >
 settings:
   table_prefix: "gl_"
   default_edge_table: gl_edge
+  reordered_tables:
+    - name: gl_edge_by_source
+      source: gl_edge
+      sort_key: [traversal_path, relationship_kind, source_id, source_table, origin_id, origin_sub_id]
+    - name: gl_edge_by_target
+      source: gl_edge
+      sort_key: [traversal_path, relationship_kind, target_id, source_table, origin_id, origin_sub_id]
   default_entity_sort_key: [traversal_path, id]
   edge_tables:
     gl_edge:
@@ -43,9 +50,6 @@ settings:
           - {name: idx_deleted, column: _deleted, type: "minmax", granularity: 1}
           - {name: idx_source_id, column: source_id, type: "bloom_filter(0.0001)", granularity: 1}
           - {name: idx_target_id, column: target_id, type: "bloom_filter(0.0001)", granularity: 1}
-        projections:
-          - {name: p_by_source, type: lightweight, order_by: [traversal_path, relationship_kind, source_id]}
-          - {name: p_by_target, type: lightweight, order_by: [traversal_path, relationship_kind, target_id]}
     gl_code_edge:
       domains: [source_code]
       sort_key: [traversal_path, relationship_kind, project_id, branch, source_id, target_id, source_kind, target_kind]

@@ -899,8 +899,10 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
             Some("sort key must not be empty")
         } else if unique.len() != copy.sort_key.len() {
             Some("sort key contains duplicate columns")
-        } else if unique != source_key.iter().collect() {
-            Some("sort key must be a permutation of the source sort key")
+        } else if !source_key.iter().all(|column| unique.contains(column)) {
+            Some(
+                "sort key must contain every source sort key column, and any added column must be a function of the source key",
+            )
         } else if source_key
             .iter()
             .any(|column| column == crate::TRAVERSAL_PATH_COLUMN)
@@ -1716,7 +1718,7 @@ mod tests {
                 json!(["origin_id", "origin_id"]),
                 "duplicate columns",
             ),
-            ("gl_copy", "gl_edge", json!(["origin_id"]), "permutation"),
+            ("gl_copy", "gl_edge", json!(["origin_id"]), "contain every"),
             (
                 "gl_copy",
                 "gl_edge",
@@ -1811,6 +1813,23 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ontology.reordered_tables()[0].name, "glcustom");
+        let leading = json!([
+            "traversal_path",
+            "relationship_kind",
+            "source_id",
+            "source_table",
+            "origin_id",
+            "origin_sub_id"
+        ]);
+        let ontology = load_modified_sources("schema.yaml", |schema| {
+            schema["settings"]["reordered_tables"] =
+                json!([{"name": "gl_copy", "source": "gl_edge", "sort_key": leading}]);
+        })
+        .unwrap();
+        assert_eq!(
+            ontology.reordered_tables()[0].sort_key[1],
+            "relationship_kind"
+        );
         let error = load_modified_sources("schema.yaml", |schema| {
             schema["settings"]["denormalized_joins"] = json!([{"name": "approved", "hops": [{"relationship": "APPROVED", "from": "User", "to": "MergeRequest"}]}]);
             schema["settings"]["reordered_tables"] = json!([{"name": "gl_denorm_approved", "source": "gl_edge", "sort_key": key}]);

@@ -10,4 +10,4 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Filter _orbit_edge_0._deleted = false, _orbit_edge_0.target_tags HAS ANY ['source:push'], _orbit_edge_0.target_id IN [1, 2, 3], ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_edge) AS _orbit_edge_0))))"]
+          expect: ["(Filter ..., _orbit_edge_0._deleted = false, _orbit_edge_0.target_tags HAS ANY ['source:push'], _orbit_edge_0.source_id = 1, _orbit_edge_0.target_id IN [1, 2, 3] (Scan Table(gl_edge_by_source) AS _orbit_edge_0))"]

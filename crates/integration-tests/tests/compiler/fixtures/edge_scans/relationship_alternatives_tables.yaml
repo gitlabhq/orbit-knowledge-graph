@@ -15,6 +15,6 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (Scan Table(gl_edge) AS _orbit_edge_0)
-    parameterized_sql: { contains: ["relationship_kind IN {p3:Array(String)}"] }
+        - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
+    parameterized_sql: { contains: ["relationship_kind IN {p4:Array(String)}"] }
     params: [{ value: [CHILD_OF, AUTO_CANCELED_BY], data_type: "Array(String)" }]

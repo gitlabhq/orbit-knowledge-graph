@@ -56,7 +56,7 @@ cases:
             - (CTE $ids (Project _orbit_id_source.target_id AS id (_)))
           expect:
             - (Join ON mr.id = _orbit_edge_0.target_id (_) (_))
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
             - (Scan Table(gl_merge_request) AS mr)
             - (Filter mr.id IN $ids.id, ... (_))
 

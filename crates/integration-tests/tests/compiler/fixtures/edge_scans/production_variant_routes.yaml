@@ -102,7 +102,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
   - name: Package BUILT_BY scans the default edge table
     query:
@@ -117,7 +117,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
   - name: PackageFile BUILT_BY scans the default edge table
     query:
@@ -132,7 +132,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
   - name: Vulnerability IN_PROJECT reads the holder FK arm
     query:
@@ -344,7 +344,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
   - name: HAS_VULNERABILITY scans the default edge table
     query:
@@ -361,7 +361,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
 
   - name: MergeRequestDiff IN_PROJECT reads the holder FK arm
     query:

@@ -51,7 +51,7 @@ cases:
         planned:
           expect:
             - (Join ON mr.id = _orbit_edge_0.target_id (_) (_))
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
             - (Scan Table(gl_merge_request) AS mr)
 
   - name: Connected relationships linearize by occurrence connectivity only

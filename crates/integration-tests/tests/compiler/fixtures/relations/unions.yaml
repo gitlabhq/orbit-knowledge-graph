@@ -13,6 +13,6 @@ cases:
         planned:
           expect:
             - (Deduplicate LimitBy ... (_))
-            - (Scan Table(gl_edge) AS _orbit_edge_0)
+            - (Scan Table(gl_edge_by_source) AS _orbit_edge_0)
             - (Scan Table(gl_pipeline.auto_canceled_by_id) AS _orbit_edge_0)
             - (Project _orbit_edge_0.relationship_kind AS _orbit_e0_kind, ... (_))
