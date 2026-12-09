@@ -271,17 +271,7 @@ pub fn denormalized_facts(
                                 .denormalized()
                                 .property(key)
                                 .cloned()
-                                .map(|mut facts| {
-                                    facts.variants.retain(|(relationship, source, target)| {
-                                        model
-                                            .graph()
-                                            .variant_id(*relationship, *source, *target)
-                                            .is_none_or(|id| {
-                                                !super::edges::is_fk_variant(model, id)
-                                            })
-                                    });
-                                    (key, facts)
-                                })
+                                .map(|facts| (key, facts))
                         })
                 })
         })

@@ -286,7 +286,8 @@ mod tests {
         let target = graph.entity_id("Project").unwrap();
         assert!(graph.variant_id(relationship, source, target).is_some());
         let foreign_key = model
-            .foreign_key(&["IN_PROJECT".to_string()], "Vulnerability", "Project")
+            .variant_route("IN_PROJECT", "Vulnerability", "Project")
+            .and_then(|route| route.foreign_key.clone())
             .unwrap();
 
         assert_eq!(graph.property(foreign_key.property).name, "project_id");
@@ -374,7 +375,8 @@ mod tests {
             ),
         ] {
             let key = model
-                .foreign_key(&[relationship.into()], source, target)
+                .variant_route(relationship, source, target)
+                .and_then(|route| route.foreign_key.clone())
                 .unwrap();
             assert_eq!(key.holder, holder, "{relationship}");
             assert_eq!(model.graph().property(key.property).name, property);
@@ -389,15 +391,6 @@ mod tests {
                 model.graph().entity_id(referenced_entity).unwrap()
             );
         }
-        assert!(
-            model
-                .foreign_key(
-                    &["AUTHORED".into(), "APPROVED".into()],
-                    "User",
-                    "MergeRequest",
-                )
-                .is_none()
-        );
     }
 
     #[test]

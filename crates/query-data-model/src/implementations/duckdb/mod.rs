@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use super::PropertyBackendFacts;
 use crate::{
-    DenormalizedCatalog, EntityId, GraphCatalog, PropertyId, PropertyRealization,
-    RelationalMapping, RelationshipId, TraversalPathLookup,
+    DenormalizedCatalog, EntityId, PropertyId, PropertyRealization, RelationalMapping,
+    RelationshipId, TraversalPathLookup,
 };
 use crate::{RelationshipVariantId, VariantRoute};
 
@@ -114,20 +114,6 @@ impl RelationalMapping for DuckDbBindings {
 
     fn relationship_table(&self, relationship: RelationshipId) -> Option<&str> {
         DuckDbBindings::relationship_table(self, relationship)
-    }
-
-    fn edge_tables(&self, _relationships: &[RelationshipId]) -> Vec<String> {
-        vec![self.edge_table().to_string()]
-    }
-
-    fn foreign_key(
-        &self,
-        _graph: &GraphCatalog,
-        _relationships: &[RelationshipId],
-        _source: EntityId,
-        _target: EntityId,
-    ) -> Option<crate::ForeignKey> {
-        None
     }
 
     fn table_columns(&self, table: &str) -> Option<&HashSet<String>> {

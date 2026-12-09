@@ -207,6 +207,11 @@ impl Mapping<Relational<ClickHouse>> for ClickHouseBindings {
                 .relationship(relationship)
                 .variants
                 .iter()
+                .filter(|variant| {
+                    variant_routes[variant.index()]
+                        .as_ref()
+                        .is_some_and(|route| route.foreign_key.is_none())
+                })
                 .map(|variant| graph.variant(*variant))
                 .filter(|variant| match property.direction {
                     ontology::DenormDirection::Source => variant.source == entity,

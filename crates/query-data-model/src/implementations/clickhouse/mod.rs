@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::PropertyBackendFacts;
 use crate::{
-    DenormalizedCatalog, EntityId, ForeignKey, GraphCatalog, PathColumn, PropertyId,
-    PropertyRealization, RelationalMapping, RelationshipId, TraversalPathLookup,
+    DenormalizedCatalog, EntityId, PathColumn, PropertyId, PropertyRealization, RelationalMapping,
+    RelationshipId, TraversalPathLookup,
 };
 use crate::{MaterializedJoin, RelationshipVariantId, VariantRoute};
 use layout::ReorderedCopy;
@@ -228,37 +228,6 @@ impl RelationalMapping for ClickHouseBindings {
 
     fn relationship_table(&self, relationship: RelationshipId) -> Option<&str> {
         ClickHouseBindings::relationship_table(self, relationship)
-    }
-
-    fn edge_tables(&self, relationships: &[RelationshipId]) -> Vec<String> {
-        if relationships.is_empty() {
-            return self.edge_tables().map(|table| table.name.clone()).collect();
-        }
-        relationships
-            .iter()
-            .filter_map(|relationship| self.relationships.get(relationship.index()))
-            .flatten()
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
-    fn foreign_key(
-        &self,
-        graph: &GraphCatalog,
-        relationships: &[RelationshipId],
-        source: EntityId,
-        target: EntityId,
-    ) -> Option<ForeignKey> {
-        let mut foreign_keys = relationships.iter().map(|relationship| {
-            let variant = graph.variant_id(*relationship, source, target)?;
-            self.variant_route(variant)?.foreign_key.clone()
-        });
-        let first = foreign_keys.next()??;
-        foreign_keys
-            .all(|foreign_key| foreign_key.as_ref() == Some(&first))
-            .then_some(first)
     }
 
     fn table_columns(&self, table: &str) -> Option<&HashSet<String>> {

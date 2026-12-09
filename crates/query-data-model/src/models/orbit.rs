@@ -13,7 +13,7 @@ pub type DuckDbDataModel = crate::DataModel<
 >;
 
 use crate::layout::relational::{
-    DenormalizedCatalog, ForeignKey, PropertyRealization, RelationalMapping, RelationshipRoute,
+    DenormalizedCatalog, PropertyRealization, RelationalMapping, RelationshipRoute,
 };
 use crate::{Entity, EntityId, GraphCatalog, Property, PropertyId};
 
@@ -290,34 +290,6 @@ pub trait OrbitQueryModel {
         self.query_backend().denormalized()
     }
 
-    fn relationship_tables(&self, relationships: &[String]) -> Vec<String> {
-        let relationships: Vec<_> = relationships
-            .iter()
-            .filter_map(|relationship| self.graph().relationship_id(relationship))
-            .collect();
-        self.query_backend().edge_tables(&relationships)
-    }
-
-    fn relationship_tables_between(
-        &self,
-        relationships: &[String],
-        source: &str,
-        target: &str,
-    ) -> Vec<String> {
-        self.graph()
-            .relationships()
-            .filter(|relationship| {
-                relationships.is_empty()
-                    || relationships.iter().any(|kind| kind == "*")
-                    || relationships.contains(&relationship.name)
-            })
-            .filter_map(|relationship| self.variant_route(&relationship.name, source, target))
-            .map(|route| route.table.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
     fn redaction_id_column_named(&self, entity: &str) -> Option<&str> {
         let entity = self.graph().entity_id(entity)?;
         self.redaction_id_column(entity)
@@ -362,22 +334,6 @@ pub trait OrbitQueryModel {
             .into_iter()
             .map(|(table, variants)| RelationshipRoute { table, variants })
             .collect()
-    }
-
-    fn foreign_key(
-        &self,
-        relationships: &[String],
-        source: &str,
-        target: &str,
-    ) -> Option<ForeignKey> {
-        let relationships: Vec<_> = relationships
-            .iter()
-            .filter_map(|relationship| self.graph().relationship_id(relationship))
-            .collect();
-        let source = self.graph().entity_id(source)?;
-        let target = self.graph().entity_id(target)?;
-        self.query_backend()
-            .foreign_key(self.graph(), &relationships, source, target)
     }
 
     fn variant_scope(

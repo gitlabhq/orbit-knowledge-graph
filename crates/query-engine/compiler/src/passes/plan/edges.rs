@@ -110,12 +110,6 @@ pub fn relationship_sources(
     }
 }
 
-pub fn is_fk_variant(model: &(impl OrbitQueryModel + ?Sized), id: RelationshipVariantId) -> bool {
-    model
-        .variant_route_by_id(id)
-        .is_some_and(|route| route.foreign_key.is_some())
-}
-
 fn variant_source(
     model: &(impl OrbitQueryModel + ?Sized),
     id: RelationshipVariantId,
