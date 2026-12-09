@@ -39,23 +39,23 @@ screenshot or short video if it helps. -->
 
 ### Environment
 
-Which Orbit are you using?
+Which GitLab Orbit surface are you using?
 
-- [ ] **Orbit Remote**: the hosted graph on GitLab.com (`glab orbit remote`, MCP, GitLab Duo, or the REST API).
-- [ ] **Orbit Local**: runs on your machine (the `orbit` binary or `glab orbit local`).
+- [ ] **GitLab Orbit API**: the hosted graph on GitLab.com, Self-Managed, or Dedicated (`glab orbit query`, MCP, GitLab Duo, or the REST API).
+- [ ] **GitLab Orbit CLI (local graph)**: runs on your machine (`orbit` or `glab orbit`).
 
 <!-- Fill in the block for the surface you selected; delete the other. -->
 
-**Orbit Remote**
+**GitLab Orbit API**
 
 - GitLab.com group or project path (e.g. `gitlab-org/gitlab`):
-- Access method: <!-- glab orbit remote / MCP client / GitLab Duo / REST API -->
+- Access method: <!-- glab orbit / MCP client / GitLab Duo / REST API -->
 - Approximate time of the failure (include timezone, or use UTC):
 
-**Orbit Local**
+**GitLab Orbit CLI (local graph)**
 
-- Orbit version (`orbit --version`, or `glab orbit local --version`):
-- Access method: <!-- orbit CLI / glab orbit local / MCP client -->
+- Orbit version (`orbit --version`, or `glab orbit --version`):
+- Access method: <!-- orbit CLI / glab orbit / MCP client -->
 - OS and version:
 - CPU architecture (`uname -m`):
 
@@ -67,11 +67,11 @@ Which Orbit are you using?
 Sanitize secrets (tokens, private file paths) before pasting. Prefer full
 error output over a trimmed snippet.
 
-Orbit Local: re-run the failing command with `--verbose` and paste the
-stderr output (e.g. `glab orbit local <command> --verbose`).
+Local graph: re-run the failing command with `--verbose` and paste the
+stderr output (e.g. `glab orbit <command> --verbose`).
 
-Orbit Remote: paste the exact command and its full output. Include
-`glab orbit remote status` and note the exit code. The codes are 2 (feature
+GitLab Orbit API: paste the exact command and its full output. Include
+`glab orbit status` and note the exit code. The codes are 2 (feature
 flag off), 3 (not authenticated), 4 (access denied), or 5 (rate limited).
 
 Common errors and fixes: https://docs.gitlab.com/orbit/troubleshooting/
@@ -131,7 +131,7 @@ Areas:
   orbit::analytics           Telemetry and usage dashboards
   orbit::integrations        External integrations (Jira etc.)
   orbit::code-graph          Code-graph features (code intelligence etc.)
-  orbit::local               Local knowledge graph: DuckDB indexer, glab orbit local
+  orbit::local               Local graph: DuckDB indexer, GitLab Orbit CLI (glab orbit)
   orbit::infra               Infrastructure, delivery, and production readiness
 
 Priority: priority::1 (urgent) through priority::4 (low).
