@@ -1,6 +1,3 @@
--- Source-keyed edge: gl_edge keys by (traversal_path, source_table, origin_id).
--- A key-only delete (_deleted = true) skips the session join and tombstones
--- the edge directly by its link row id.
 WITH
   _batch AS (SELECT
     id,
@@ -29,21 +26,17 @@ WITH
     AND source = 0
     AND project_id IS NOT NULL
     AND {{deleted_column}} = false
-    AND workflow_id IN (SELECT workflow_id FROM _batch WHERE _deleted = false)
+    AND workflow_id IN (SELECT workflow_id FROM _batch)
   GROUP BY workflow_id)
 SELECT
   _batch.traversal_path AS traversal_path,
   _batch.id AS id,
   _batch.id AS _origin_id,
   _batch.workflow_id AS workflow_id,
-  if(_batch._deleted = false AND _batch.link_type = 1,
-     nullIf(_sessions.session_id, 0),
-     NULL) AS source_id,
-  if(_batch._deleted = false AND _batch.link_type = 1,
-     nullIf(_batch.merge_request_id, 0),
-     NULL) AS target_id,
+  if(_batch.link_type = 1, nullIf(_sessions.session_id, 0), NULL) AS source_id,
+  if(_batch.link_type = 1, nullIf(_batch.merge_request_id, 0), NULL) AS target_id,
   _batch._version AS _version,
   _batch._deleted AS _deleted
 FROM _batch
-LEFT JOIN _sessions ON _batch._deleted = false AND _sessions.workflow_id = _batch.workflow_id
+LEFT JOIN _sessions ON _sessions.workflow_id = _batch.workflow_id
 ORDER BY traversal_path, workflow_id, id

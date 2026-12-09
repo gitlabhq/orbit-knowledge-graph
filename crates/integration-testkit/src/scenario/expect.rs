@@ -60,9 +60,16 @@ async fn check_edges(ctx: &TestContext, expect: &EdgeExpect, location: &str) {
     let mut rows = Vec::new();
     for source in sources {
         match source {
-            EdgeCheckSource::EdgeTable { sql } => {
-                let batches = ctx.query(&sql).await;
-                rows.extend(extract_rows(&batches));
+            EdgeCheckSource::EdgeTable { sql, copies } => {
+                let table_rows = extract_rows(&ctx.query(&sql).await);
+                for copy in copies {
+                    let copy_rows = extract_rows(&ctx.query(&copy).await);
+                    assert_eq!(
+                        copy_rows, table_rows,
+                        "{edge_location}: copy disagrees with its source table: {copy}"
+                    );
+                }
+                rows.extend(table_rows);
             }
             EdgeCheckSource::ForeignKey {
                 sql,

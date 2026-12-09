@@ -145,6 +145,13 @@ impl ClickHouseWriter {
         })
     }
 
+    pub async fn read(&self, sql: &str) -> Result<Vec<RecordBatch>, WriteError> {
+        if self.noop {
+            return Ok(Vec::new());
+        }
+        Ok(self.client.query_arrow(sql).await?)
+    }
+
     pub async fn write_durable(
         &self,
         table: &str,

@@ -1105,6 +1105,52 @@ ORDER BY (traversal_path, source_table, origin_id, origin_sub_id)
 PRIMARY KEY (traversal_path, source_table, origin_id)
 SETTINGS index_granularity = 1024, allow_experimental_replacing_merge_with_cleanup = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
+CREATE TABLE IF NOT EXISTS gl_edge_by_source (
+    traversal_path String DEFAULT '0/' CODEC(ZSTD(1)),
+    source_table LowCardinality(String) DEFAULT '' CODEC(LZ4),
+    origin_id Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    origin_sub_id Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    source_id Int64 CODEC(Delta(8), ZSTD(1)),
+    source_kind LowCardinality(String) CODEC(LZ4),
+    relationship_kind LowCardinality(String) CODEC(LZ4),
+    target_id Int64 CODEC(T64, ZSTD(1)),
+    target_kind LowCardinality(String) CODEC(LZ4),
+    source_tags Array(LowCardinality(String)) CODEC(LZ4),
+    target_tags Array(LowCardinality(String)) CODEC(LZ4),
+    _version DateTime64(6, 'UTC') DEFAULT now64(6) CODEC(Delta(8), ZSTD(1)),
+    _deleted Bool DEFAULT false,
+    INDEX idx_deleted _deleted TYPE minmax GRANULARITY 1,
+    INDEX idx_source_id source_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_target_id target_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX source_tags_idx source_tags TYPE text(tokenizer = 'array') GRANULARITY 64,
+    INDEX target_tags_idx target_tags TYPE text(tokenizer = 'array') GRANULARITY 64
+) ENGINE = ReplacingMergeTree(_version, _deleted)
+ORDER BY (traversal_path, relationship_kind, source_id, target_id, source_kind, target_kind, source_table, origin_id, origin_sub_id)
+SETTINGS index_granularity = 1024, allow_experimental_replacing_merge_with_cleanup = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+
+CREATE TABLE IF NOT EXISTS gl_edge_by_target (
+    traversal_path String DEFAULT '0/' CODEC(ZSTD(1)),
+    source_table LowCardinality(String) DEFAULT '' CODEC(LZ4),
+    origin_id Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    origin_sub_id Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    source_id Int64 CODEC(Delta(8), ZSTD(1)),
+    source_kind LowCardinality(String) CODEC(LZ4),
+    relationship_kind LowCardinality(String) CODEC(LZ4),
+    target_id Int64 CODEC(T64, ZSTD(1)),
+    target_kind LowCardinality(String) CODEC(LZ4),
+    source_tags Array(LowCardinality(String)) CODEC(LZ4),
+    target_tags Array(LowCardinality(String)) CODEC(LZ4),
+    _version DateTime64(6, 'UTC') DEFAULT now64(6) CODEC(Delta(8), ZSTD(1)),
+    _deleted Bool DEFAULT false,
+    INDEX idx_deleted _deleted TYPE minmax GRANULARITY 1,
+    INDEX idx_source_id source_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_target_id target_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX source_tags_idx source_tags TYPE text(tokenizer = 'array') GRANULARITY 64,
+    INDEX target_tags_idx target_tags TYPE text(tokenizer = 'array') GRANULARITY 64
+) ENGINE = ReplacingMergeTree(_version, _deleted)
+ORDER BY (traversal_path, relationship_kind, target_id, source_id, source_kind, target_kind, source_table, origin_id, origin_sub_id)
+SETTINGS index_granularity = 1024, allow_experimental_replacing_merge_with_cleanup = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+
 CREATE DICTIONARY IF NOT EXISTS gl_project_traversal_paths_dict (
     id Int64,
     traversal_path String
@@ -1122,4 +1168,12 @@ PRIMARY KEY id
 SOURCE(CLICKHOUSE(USER 'default' QUERY $q$SELECT id, traversal_path FROM (SELECT id, argMax(traversal_path, _version) AS traversal_path FROM `default`.gl_group GROUP BY id HAVING argMax(_deleted, _version) = false)$q$))
 LIFETIME(MIN 60 MAX 300)
 LAYOUT(HASHED());
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS gl_edge_by_source_mv
+TO gl_edge_by_source
+AS SELECT * FROM gl_edge;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS gl_edge_by_target_mv
+TO gl_edge_by_target
+AS SELECT * FROM gl_edge;
 

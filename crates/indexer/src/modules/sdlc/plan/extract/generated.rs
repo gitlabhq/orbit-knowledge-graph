@@ -114,7 +114,8 @@ fn render_single_table_sql(
         select_columns.push(origin_id_expr(&declaration.order_by));
     }
     select_columns.push(format!("{} AS _version", declaration.version));
-    select_columns.push(format!("{} AS _deleted", declaration.deleted));
+    let (deleted, filter) = split_filter(declaration, filter);
+    select_columns.push(format!("{deleted} AS _deleted"));
 
     let mut where_clause =
         if declaration.scope == EtlScope::Namespaced && seen.contains(TRAVERSAL_PATH_COLUMN) {
@@ -123,14 +124,7 @@ fn render_single_table_sql(
             "1=1".to_string()
         };
     if let Some(filter) = filter {
-        if declaration.is_edge {
-            where_clause = format!(
-                "{where_clause} AND ({} = true OR ({filter}))",
-                declaration.deleted
-            );
-        } else {
-            where_clause = format!("{where_clause} AND ({filter})");
-        }
+        where_clause = format!("{where_clause} AND ({filter})");
     }
 
     keyset_page(
@@ -139,6 +133,17 @@ fn render_single_table_sql(
         &where_clause,
         &declaration.order_by,
     )
+}
+
+fn split_filter<'a>(
+    declaration: &ClickHouseExtractDeclaration,
+    filter: Option<&'a str>,
+) -> (String, Option<&'a str>) {
+    let deleted = &declaration.deleted;
+    match filter {
+        Some(filter) if declaration.is_edge => (format!("({deleted} OR NOT ({filter}))"), None),
+        filter => (deleted.clone(), filter),
+    }
 }
 
 fn keyset_page(select: &str, table: &str, where_clause: &str, order_by: &[String]) -> String {
@@ -161,14 +166,11 @@ fn render_with_lookups(
     let version = &declaration.version;
     let deleted = &declaration.deleted;
     let source = &declaration.table;
+    let (deleted_select, filter) = split_filter(declaration, filter);
 
     let mut where_clause = "startsWith(traversal_path, {traversal_path:String})".to_string();
     if let Some(filter) = filter {
-        if declaration.is_edge {
-            where_clause.push_str(&format!(" AND ({deleted} = true OR ({filter}))"));
-        } else {
-            where_clause.push_str(&format!(" AND ({filter})"));
-        }
+        where_clause.push_str(&format!(" AND ({filter})"));
     }
 
     let mut batch_select: Vec<String> = batch_columns
@@ -179,7 +181,7 @@ fn render_with_lookups(
         batch_select.push(origin_id_expr(&declaration.order_by));
     }
     batch_select.push(format!("{version} AS _version"));
-    batch_select.push(format!("{deleted} AS _deleted"));
+    batch_select.push(format!("{deleted_select} AS _deleted"));
 
     let mut ctes = vec![format!(
         "_batch AS ({})",
@@ -220,13 +222,8 @@ fn render_with_lookups(
         } else {
             ""
         };
-        let live_filter = if declaration.is_edge {
-            " WHERE _deleted = false"
-        } else {
-            ""
-        };
         ctes.push(format!(
-            "{alias} AS (SELECT\n    {}\n  FROM {table}\n  WHERE {key} IN (SELECT\n      DISTINCT {}\n    FROM _batch{live_filter}){path_scope}\n  GROUP BY {key}\n  HAVING argMax({deleted}, {version}) = false)",
+            "{alias} AS (SELECT\n    {}\n  FROM {table}\n  WHERE {key} IN (SELECT\n      DISTINCT {}\n    FROM _batch){path_scope}\n  GROUP BY {key}\n  HAVING argMax({deleted}, {version}) = false)",
             select_cols.join(",\n    "),
             join.batch_id_column,
         ));

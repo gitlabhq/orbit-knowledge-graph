@@ -455,13 +455,10 @@ fn build_edge_transform_sql(
         target_kind,
         namespaced,
         denormalized,
+        filters,
         source_table,
     );
     let mut sql = format!("SELECT {} FROM {SOURCE_DATA_TABLE}", select_list.join(", "));
-    if let Some(where_sql) = edge_filters_sql(filters) {
-        let del = quote_ident(DELETED_COLUMN);
-        sql.push_str(&format!(" WHERE ({del} = true OR ({where_sql}))"));
-    }
     if !sort_key.is_empty() {
         sql.push_str(" ORDER BY ");
         let sort_key: Vec<String> = sort_key
@@ -486,6 +483,7 @@ fn edge_select_list(
     target_kind: &str,
     namespaced: bool,
     denormalized: &[DenormalizedColumnProjection],
+    filters: &[EdgeFilter],
     source_table: &str,
 ) -> Vec<String> {
     let traversal_path = if namespaced {
@@ -500,17 +498,16 @@ fn edge_select_list(
         format!("'{source_table}' AS source_table"),
         r#"CAST("_origin_id" AS BIGINT) AS origin_id"#.to_string(),
         "CAST(0 AS BIGINT) AS origin_sub_id".to_string(),
-        format!(
-            "CASE WHEN {del} THEN CAST(0 AS BIGINT) ELSE CAST({source_id} AS BIGINT) END AS source_id"
-        ),
-        format!("CASE WHEN {del} THEN '' ELSE {source_kind} END AS source_kind"),
-        format!("CASE WHEN {del} THEN '' ELSE '{relationship_kind}' END AS relationship_kind"),
-        format!(
-            "CASE WHEN {del} THEN CAST(0 AS BIGINT) ELSE CAST({target_id} AS BIGINT) END AS target_id"
-        ),
-        format!("CASE WHEN {del} THEN '' ELSE {target_kind} END AS target_kind"),
+        format!("CAST({source_id} AS BIGINT) AS source_id"),
+        format!("{source_kind} AS source_kind"),
+        format!("'{relationship_kind}' AS relationship_kind"),
+        format!("CAST({target_id} AS BIGINT) AS target_id"),
+        format!("{target_kind} AS target_kind"),
         quote_ident(VERSION_COLUMN),
-        quote_ident(DELETED_COLUMN),
+        match edge_filters_sql(filters) {
+            Some(live) => format!("{del} OR NOT ({live}) AS {del}"),
+            None => del.clone(),
+        },
     ];
 
     let mut tag_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -549,10 +546,7 @@ fn edge_select_list(
 
     for col_name in &["source_tags", "target_tags"] {
         let expr = match tag_groups.remove(*col_name) {
-            Some(tag_exprs) => format!(
-                "CASE WHEN {del} THEN CAST([] AS VARCHAR[]) ELSE CAST([{}] AS VARCHAR[]) END",
-                tag_exprs.join(", ")
-            ),
+            Some(tag_exprs) => format!("CAST([{}] AS VARCHAR[])", tag_exprs.join(", ")),
             None => "CAST([] AS VARCHAR[])".to_string(),
         };
         cols.push(format!("{expr} AS {col_name}"));
@@ -683,6 +677,7 @@ mod tests {
             "'Pipeline'",
             true,
             &projections,
+            &[],
             "siphon_ci_sources_pipelines",
         )
         .join(", ");

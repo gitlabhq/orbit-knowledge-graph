@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::handler::HandlerError;
 use crate::nats::ProgressNotifier;
-use crate::observer::IndexingObserver;
+use crate::observer::{IndexingMode, IndexingObserver};
 use crate::retry::{Backoff, LocalRetry, RetryExhausted, Step, drive_with};
 
 use super::datalake::{
@@ -162,6 +162,7 @@ impl Pipeline {
     ) -> Result<PipelineStats, PipelineError> {
         let started_at = Instant::now();
         let durability = RunDurability::for_mode(window.indexing_mode());
+        let incremental = window.indexing_mode() == IndexingMode::Incremental;
         let mut cursor = Cursor::from_checkpoint(&checkpoint);
 
         if !cursor.is_first_page() && cursor.values().len() != plan.sort_key.len() {
@@ -247,9 +248,7 @@ impl Pipeline {
                 let w = Arc::clone(&context.writer);
                 let d = durability.data_writes;
                 write_futures.push(async move {
-                    w.write(&table, batches, d)
-                        .await
-                        .map_err(HandlerError::from)
+                    super::edge_tombstones::write(&w, &table, batches, d, incremental).await
                 });
             }
 

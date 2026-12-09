@@ -3,8 +3,9 @@ migrations:
 - version: 139
   scope: "*"
   note: >-
-    gl_edge copies by source and by target replace the p_by_source/p_by_target
-    projections
+    gl_edge copies keyed by source and by target, fed from gl_edge by materialized
+    views, replace the p_by_source/p_by_target projections; edge tombstones carry the
+    old endpoints
 - version: 138
   scope: sdlc
   entities:

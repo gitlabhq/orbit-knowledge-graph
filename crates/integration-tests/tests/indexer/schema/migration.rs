@@ -57,41 +57,19 @@ fn campaign() -> indexer::campaign::CampaignState {
 }
 
 #[test]
-fn reordered_table_declarations_do_not_change_deployed_schema() {
-    let base = ontology::Ontology::load_embedded().unwrap();
+fn reordered_table_declarations_deploy_a_copy_fed_by_a_view() {
     let overlay = integration_testkit::load_ontology_overlay("reordered_edges");
-    let base_schema = test_schema(&base);
-    let overlay_schema = test_schema(&overlay);
-    assert_eq!(
-        base_schema
-            .tables
-            .iter()
-            .map(|table| table.name.as_str())
-            .collect::<Vec<_>>(),
-        overlay_schema
-            .tables
-            .iter()
-            .map(|table| table.name.as_str())
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        base_schema
-            .views
-            .iter()
-            .map(|view| view.name.as_str())
-            .collect::<Vec<_>>(),
-        overlay_schema
-            .views
-            .iter()
-            .map(|view| view.name.as_str())
-            .collect::<Vec<_>>()
-    );
+    let schema = test_schema(&overlay);
     assert!(
-        !overlay_schema
+        schema
             .tables
             .iter()
             .any(|table| table.name == "gl_code_edge_by_target")
     );
+    assert!(schema.views.iter().any(|view| {
+        view.name == "gl_code_edge_by_target_mv"
+            && view.to_table.as_deref() == Some("gl_code_edge_by_target")
+    }));
 }
 
 #[tokio::test]

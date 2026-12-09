@@ -12,7 +12,7 @@ static ONTOLOGY: LazyLock<ontology::Ontology> =
     LazyLock::new(|| ontology::Ontology::load_embedded().expect("embedded ontology should load"));
 
 pub(crate) enum EdgeCheckSource {
-    EdgeTable { sql: String },
+    EdgeTable { sql: String, copies: Vec<String> },
     ForeignKey { sql: String, leak_check_sql: String },
 }
 
@@ -106,7 +106,7 @@ pub(crate) fn edge_check_sources(
             });
         } else {
             let key = (
-                t(&route.destination_table),
+                route.destination_table.clone(),
                 route.source_kind.clone(),
                 route.target_kind.clone(),
             );
@@ -116,21 +116,18 @@ pub(crate) fn edge_check_sources(
                     format!("source_kind = '{}'", key.1),
                     format!("target_kind = '{}'", key.2),
                 ];
-                sources.push(EdgeCheckSource::EdgeTable {
-                    sql: format!(
-                        "SELECT * FROM {} FINAL WHERE {}",
-                        key.0,
-                        conds.join(" AND ")
-                    ),
-                });
+                sources.push(edge_table_source(&key.0, &conds));
             }
         }
     }
 
     if sources.is_empty() {
         let tables = match (from, to) {
-            (Some(f), Some(t_kind)) => vec![edge_table(relationship_kind, f, t_kind)],
-            (None, None) => edge_tables(relationship_kind),
+            (Some(f), Some(t_kind)) => ONTOLOGY
+                .edge_table_for_variant(relationship_kind, f, t_kind)
+                .into_iter()
+                .collect(),
+            (None, None) => ONTOLOGY.edge_tables_for_relationship(relationship_kind),
             _ => unreachable!(),
         };
         for table in tables {
@@ -139,27 +136,36 @@ pub(crate) fn edge_check_sources(
                 conds.push(format!("source_kind = '{f}'"));
                 conds.push(format!("target_kind = '{t_kind}'"));
             }
-            sources.push(EdgeCheckSource::EdgeTable {
-                sql: format!("SELECT * FROM {table} FINAL WHERE {}", conds.join(" AND ")),
-            });
+            sources.push(edge_table_source(&table, &conds));
         }
     }
 
     sources
 }
 
+fn edge_table_source(table: &str, conds: &[String]) -> EdgeCheckSource {
+    let select = |table: &str| {
+        format!(
+            "SELECT * FROM {} FINAL WHERE {} ORDER BY traversal_path, source_id, target_id, source_table, origin_id, origin_sub_id",
+            t(table),
+            conds.join(" AND ")
+        )
+    };
+    EdgeCheckSource::EdgeTable {
+        sql: select(table),
+        copies: ONTOLOGY
+            .reordered_tables()
+            .iter()
+            .filter(|copy| copy.source == table)
+            .map(|copy| select(&copy.name))
+            .collect(),
+    }
+}
+
 pub(crate) fn edge_table(relationship_kind: &str, source_kind: &str, target_kind: &str) -> String {
     t(ONTOLOGY
         .edge_table_for_variant(relationship_kind, source_kind, target_kind)
         .unwrap())
-}
-
-pub(crate) fn edge_tables(relationship_kind: &str) -> Vec<String> {
-    ONTOLOGY
-        .edge_tables_for_relationship(relationship_kind)
-        .into_iter()
-        .map(t)
-        .collect()
 }
 
 pub async fn assert_node_count(ctx: &TestContext, table: &str, expected: usize) {

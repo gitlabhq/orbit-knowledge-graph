@@ -272,6 +272,18 @@ impl crate::Relational<ClickHouse> {
                 )
             })
             .collect();
+        let copy_views: Vec<MaterializedView> = copies
+            .iter()
+            .map(|copy| MaterializedView {
+                name: format!("{}_mv", copy.table),
+                versioned: true,
+                to_table: Some(copy.table.clone()),
+                select_query: format!("SELECT * FROM {{{}}}", copy.source),
+                engine: None,
+                order_by: Vec::new(),
+                populate: false,
+            })
+            .collect();
         let writers = ontology.table_writers();
         Ok(Self {
             tables,
@@ -296,6 +308,7 @@ impl crate::Relational<ClickHouse> {
                     .materialized_views()
                     .iter()
                     .map(auxiliary::view)
+                    .chain(copy_views)
                     .collect(),
                 refreshable_views: ontology
                     .refreshable_materialized_views()

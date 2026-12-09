@@ -165,7 +165,8 @@ impl GraphStatsSnapshot {
         >::derive(ontology)
         .map_err(TaskError::new)?;
         let tables: Vec<String> = storage
-            .deployed_tables()
+            .tables()
+            .iter()
             .map(|table| prefixed_table_name(&table.name, version))
             .collect();
         let batches = self

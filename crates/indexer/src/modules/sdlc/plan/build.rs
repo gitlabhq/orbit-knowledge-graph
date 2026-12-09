@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_edge_transform_writes_source_keyed_origin_columns_and_passes_deletes() {
+    fn standalone_edge_transform_marks_filtered_rows_deleted() {
         let built = plans(&test_ontology(), 1_000_000);
         let plan = built
             .namespaced
@@ -454,7 +454,7 @@ mod tests {
         );
         assert!(sql.contains("AS origin_id"), "sql: {sql}");
         assert!(sql.contains("AS origin_sub_id"), "sql: {sql}");
-        assert!(sql.contains(r#""_deleted" = true OR ("#), "sql: {sql}");
+        assert!(sql.contains(r#""_deleted" OR NOT ("#), "sql: {sql}");
     }
 
     #[test]
@@ -559,8 +559,7 @@ mod tests {
         );
         assert!(!normalized.contains("AS _e0_user_type"), "sql: {sql}");
         assert!(
-            normalized
-                .contains("id IN (SELECT DISTINCT user_id FROM _batch WHERE _deleted = false)"),
+            normalized.contains("id IN (SELECT DISTINCT user_id FROM _batch)"),
             "sql: {sql}"
         );
 
@@ -584,7 +583,7 @@ mod tests {
         ));
         assert!(
             triggers_sql.contains(
-                "source_job_id FROM _batch WHERE _deleted = false) AND startsWith(traversal_path, {traversal_path:String})"
+                "source_job_id FROM _batch) AND startsWith(traversal_path, {traversal_path:String})"
             ),
             "sql: {triggers_sql}"
         );
