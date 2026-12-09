@@ -82,7 +82,7 @@ FROM t ORDER BY wall DESC;
 
 CREATE OR REPLACE VIEW walk_by_pass AS
 SELECT phase, label AS pass, round(sum(ns) / 1e9, 3) AS walk_s, sum(count) AS nodes, count(*) AS runs, round(sum(ns) / nullif(sum(count), 0), 0) AS ns_per_node
-FROM spans WHERE label NOT IN ('stale', 'items', 'release', 'edges', 'output', 'cache', 'edge', 'tree', 'evicted') GROUP BY ALL ORDER BY walk_s DESC LIMIT 30;
+FROM spans WHERE label NOT IN ('stale', 'items', 'release', 'edges', 'output', 'cache', 'edge', 'tree', 'evicted', 'rss', 'heap') GROUP BY ALL ORDER BY walk_s DESC LIMIT 30;
 
 -- Caller is the define or pass that made the call; ns is inclusive, self_ns excludes timed children.
 CREATE OR REPLACE VIEW call_edges AS
@@ -96,9 +96,11 @@ SELECT phase, caller, name, sum(calls) AS probes, sum(calls) FILTER (outcome = '
        round(sum(reads) / sum(calls), 0) AS index_size, sum(size) AS returned, round(sum(reads) / nullif(sum(size), 0), 1) AS index_per_row
 FROM names WHERE name = 'reach' GROUP BY ALL ORDER BY index_per_row DESC;
 
--- Bytes held at phase end; evicted is cumulative rows evicted.
+-- Bytes held at phase end; evicted is cumulative rows evicted. heap (live allocator bytes, profile builds only) minus store is the unaccounted remainder; rss minus heap is freed-but-resident memory.
 CREATE OR REPLACE VIEW memory AS
-SELECT phase, round(max(count) FILTER (label = 'cache') / 1e6, 1) AS cache_mb, round(max(count) FILTER (label = 'edge') / 1e6, 1) AS edge_mb, round(max(count) FILTER (label = 'tree') / 1e6, 1) AS tree_mb, max(count) FILTER (label = 'evicted') AS evicted
+SELECT phase, round(max(count) FILTER (label = 'cache') / 1e6, 1) AS cache_mb, round(max(count) FILTER (label = 'edge') / 1e6, 1) AS edge_mb, round(max(count) FILTER (label = 'tree') / 1e6, 1) AS tree_mb, max(count) FILTER (label = 'evicted') AS evicted,
+       round(max(count) FILTER (label = 'rss') / 1e6, 1) AS rss_mb, round(nullif(max(count) FILTER (label = 'heap'), 0) / 1e6, 1) AS heap_mb,
+       round(heap_mb - cache_mb - edge_mb - tree_mb, 1) AS remainder_mb, round(rss_mb - heap_mb, 1) AS fragmentation_mb
 FROM spans GROUP BY ALL HAVING cache_mb IS NOT NULL;
 
 -- Row graph: one edge per (parent row, child row) within a phase; row ids restart at each phase.

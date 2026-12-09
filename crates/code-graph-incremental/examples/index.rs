@@ -79,10 +79,24 @@ impl tree_vm::Observer for Stages {
         if let tree_vm::Event::Phase { phase, ns, .. } = &e {
             self.mark(phase, Some(*ns));
         }
-        if let Some(t) = &self.tsv {
-            t.on(e);
+        let Some(t) = &self.tsv else { return };
+        if let tree_vm::Event::Span([phase, "evicted"], ..) = e {
+            for (label, n) in [("rss", rss()), ("heap", heap()[2] as u64)] {
+                t.on(tree_vm::Event::Span([phase, label], 0, n));
+            }
         }
+        t.on(e);
     }
+}
+
+fn rss() -> u64 {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output();
+    out.ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok()?.trim().parse::<u64>().ok())
+        .map_or(0, |kb| kb << 10)
 }
 
 #[cfg(feature = "profile")]
