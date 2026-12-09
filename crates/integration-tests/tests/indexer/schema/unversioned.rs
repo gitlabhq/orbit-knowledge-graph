@@ -296,8 +296,8 @@ impl NamespaceStorageSnapshotScenario {
             self.context
                 .execute(&format!(
                     "INSERT INTO {edge_table} \
-                     (traversal_path, relationship_kind, source_id, source_kind, target_id, target_kind) \
-                     SELECT '{traversal_path}', 'MENTIONS', number, 'WorkItem', number + 1, 'User' \
+                     (traversal_path, relationship_kind, source_id, source_kind, target_id, target_kind, origin_id) \
+                     SELECT '{traversal_path}', 'MENTIONS', number, 'WorkItem', number + 1, 'User', number \
                      FROM numbers(3000)"
                 ))
                 .await;

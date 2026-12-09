@@ -147,9 +147,9 @@ async fn seed_graph_data(context: &TestContext) {
 
     context
         .execute(&format!(
-            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted) VALUES \
-             ('1/100/', 1, 'Project', 'has_member', 10, 'User', '2024-01-01 00:00:00.000000', false), \
-             ('1/200/', 2, 'Project', 'has_member', 20, 'User', '2024-01-01 00:00:00.000000', false)",
+            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted, origin_id) VALUES \
+             ('1/100/', 1, 'Project', 'has_member', 10, 'User', '2024-01-01 00:00:00.000000', false, 1), \
+             ('1/200/', 2, 'Project', 'has_member', 20, 'User', '2024-01-01 00:00:00.000000', false, 2)",
             t("gl_edge")
         ))
         .await;
@@ -566,10 +566,10 @@ async fn seed_duplicated_across_old_and_new_path(context: &TestContext) {
 
     context
         .execute(&format!(
-            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted) VALUES \
-             ('{TRANSFERRED_OLD_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-01-01 00:00:00.000000', false), \
-             ('{TRANSFERRED_NEW_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-02-01 00:00:00.000000', false), \
-             ('{TRANSFERRED_NEW_PATH}', {CONTROL_PROJECT_ID}, 'Project', 'has_member', 22, 'User', '2024-01-01 00:00:00.000000', false)",
+            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted, origin_id) VALUES \
+             ('{TRANSFERRED_OLD_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-01-01 00:00:00.000000', false, 1), \
+             ('{TRANSFERRED_NEW_PATH}', {TRANSFERRED_PROJECT_ID}, 'Project', 'has_member', 11, 'User', '2024-02-01 00:00:00.000000', false, 2), \
+             ('{TRANSFERRED_NEW_PATH}', {CONTROL_PROJECT_ID}, 'Project', 'has_member', 22, 'User', '2024-01-01 00:00:00.000000', false, 3)",
             t("gl_edge")
         ))
         .await;
@@ -619,9 +619,9 @@ async fn seed_moved_and_live_graph_rows(context: &TestContext) {
 
     context
         .execute(&format!(
-            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted) VALUES \
-             ('{MOVED_OLD_PATH}', 9, 'Project', 'has_member', 90, 'User', '2024-01-01 00:00:00.000000', false), \
-             ('{LIVE_CURRENT_PATH}', 7, 'Project', 'has_member', 70, 'User', '2024-01-01 00:00:00.000000', false)",
+            "INSERT INTO {} (traversal_path, source_id, source_kind, relationship_kind, target_id, target_kind, _version, _deleted, origin_id) VALUES \
+             ('{MOVED_OLD_PATH}', 9, 'Project', 'has_member', 90, 'User', '2024-01-01 00:00:00.000000', false, 1), \
+             ('{LIVE_CURRENT_PATH}', 7, 'Project', 'has_member', 70, 'User', '2024-01-01 00:00:00.000000', false, 2)",
             t("gl_edge")
         ))
         .await;
