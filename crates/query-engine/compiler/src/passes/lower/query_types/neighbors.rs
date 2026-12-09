@@ -12,8 +12,8 @@ use crate::passes::lower::predicates::output_value;
 
 use crate::passes::lower::sql::{
     dedup_subquery, deleted_false, denorm_tag_expr, edge_source_scan, edge_table_scan_filtered,
-    filter_to_expr, id_list_predicate, id_range_predicate, latest_row_dedup, rel_kind_filter,
-    sources_for_kinds,
+    filter_to_expr, fk_sources_where, id_list_predicate, id_range_predicate, latest_row_dedup,
+    rel_kind_filter,
 };
 use crate::passes::plan::predicates::Column;
 use crate::passes::plan::{EdgeSource, EdgeTableConfig, Neighbors, Plan, property_value};
@@ -237,7 +237,7 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
             neighbor_path(edge_alias, neighbor_type, arm_neighbor_paths),
             neighbor_traversal_path_column(),
         ));
-        let arm_tables = sources_for_kinds(arm_tables, arm_kinds);
+        let arm_tables = fk_sources_where(arm_tables, |key| arm_kinds.contains(&key.relationship));
         let (mut from, outer_pushed) =
             edge_table_scan_filtered(&arm_tables, edge_alias, false, arm_where);
         where_parts.extend(outer_pushed);

@@ -407,13 +407,13 @@ pub fn edge_source_scan(source: &EdgeSource, alias: &str, final_: bool) -> Table
     }
 }
 
-pub fn sources_for_kinds(sources: &[EdgeSource], kinds: &[String]) -> Vec<EdgeSource> {
+pub fn fk_sources_where(sources: &[EdgeSource], keep: impl Fn(&FkKey) -> bool) -> Vec<EdgeSource> {
     sources
         .iter()
         .filter_map(|source| match source {
             EdgeSource::Fk(fk) => {
                 let mut fk = fk.clone();
-                fk.keys.retain(|key| kinds.contains(&key.relationship));
+                fk.keys.retain(&keep);
                 (!fk.keys.is_empty()).then_some(EdgeSource::Fk(fk))
             }
             table => Some(table.clone()),

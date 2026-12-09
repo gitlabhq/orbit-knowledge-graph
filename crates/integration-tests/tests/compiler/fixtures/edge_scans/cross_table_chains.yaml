@@ -117,7 +117,7 @@ cases:
             - (Filter _orbit_e1_arm.source_id IN _orbit_nf_pipeline.id, ..., _orbit_e1_arm.traversal_path IN _orbit_path_scope.traversal_path (_))
             - (Scan Table(gl_pipeline) AS _orbit_e1_arm_arm)
             - (Scan Table(gl_code_edge) AS _orbit_e1_arm)
-            - (Scan Table(gl_merge_request_diff) AS _orbit_e1_arm_arm)
             - (Scan Table(gl_edge_by_source) AS _orbit_e1_arm)
             - (Scan Table(gl_edge_by_target) AS _orbit_e1_arm)
+          reject:
             - (Scan Table(gl_vulnerability) AS _orbit_e1_arm_arm)

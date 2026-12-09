@@ -818,10 +818,8 @@ cases:
           contains:
             - gl_edge
             - gl_code_edge
-            - gl_job
-            - gl_merge_request_diff
-            - gl_vulnerability
-          not_contains: []
+            - gl_pipeline
+          not_contains: [gl_job, gl_merge_request_diff, gl_vulnerability]
 
   - name: Variable traversal excludes another namespace
     query:

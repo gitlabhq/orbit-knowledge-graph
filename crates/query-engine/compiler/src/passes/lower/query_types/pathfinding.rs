@@ -11,8 +11,8 @@ use crate::input::*;
 use super::Emitted;
 use crate::passes::lower::sql::{
     dedup_query, deleted_false, denorm_tag_expr, edge_table_scan_filtered, filter_to_expr,
-    final_edge_table_scan, id_list_predicate, id_range_predicate, rel_kind_filter,
-    sources_for_kinds,
+    final_edge_table_scan, fk_sources_where, id_list_predicate, id_range_predicate,
+    rel_kind_filter,
 };
 use crate::passes::plan::{EdgeSource, NodePlan, PathFinding, Plan};
 
@@ -477,10 +477,19 @@ fn build_frontier_arm(
         FDir::Forward => opts.forward_sources,
         FDir::Backward => opts.backward_sources,
     };
-    let edge_sources = match opts.rel_type_filter {
-        Some(kinds) => sources_for_kinds(edge_sources, kinds),
-        None => edge_sources.to_vec(),
-    };
+    let edge_sources = fk_sources_where(edge_sources, |key| {
+        opts.rel_type_filter
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&key.relationship))
+    });
+    let first_sources = fk_sources_where(&edge_sources, |key| {
+        let anchor_kind = match direction {
+            FDir::Forward => &key.source_kind,
+            FDir::Backward => &key.target_kind,
+        };
+        opts.anchor_entity
+            .is_none_or(|entity| entity == anchor_kind)
+    });
     let edge_sources = edge_sources.as_slice();
     let first = hop_alias(1);
     let last = hop_alias(depth);
@@ -489,7 +498,7 @@ fn build_frontier_arm(
         FDir::Forward => SOURCE_KIND_COLUMN,
         FDir::Backward => TARGET_KIND_COLUMN,
     };
-    let (mut from, first_conds) = edge_table_scan_filtered(edge_sources, &first, true, |alias| {
+    let (mut from, first_conds) = edge_table_scan_filtered(&first_sources, &first, true, |alias| {
         [
             anchor.edge_filter(alias),
             type_cond_for(alias, opts.rel_type_filter),
