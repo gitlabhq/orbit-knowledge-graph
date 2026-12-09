@@ -15,7 +15,6 @@ config:
       - { id: 99000, traversal_path: "1/100/99001/", project_id: 99001, title: audit_merge_request }
     gl_edge:
       - { traversal_path: "1/100/99000/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 99000, target_kind: Group }
-      - { traversal_path: "1/100/99001/", source_id: 99000, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 99001, target_kind: Project }
 
 query:
   gql: |

@@ -14,14 +14,12 @@ config:
       - { id: 99352, name: Decoy Group, full_path: public-group/decoy, visibility_level: public, traversal_path: "1/100/99352/" }
     gl_project:
       - { id: 99353, name: Decoy Member Project, full_path: public-group/kind/decoy-member, visibility_level: public, traversal_path: "1/100/99351/99353/" }
-      - { id: 99354, name: Decoy Contained Project, full_path: public-group/decoy/contained, visibility_level: public, traversal_path: "1/100/99352/99354/" }
-      - { id: 99355, name: Kind Project, full_path: public-group/kind/project, visibility_level: public, traversal_path: "1/100/99351/99355/" }
+      - { id: 99354, name: Decoy Contained Project, full_path: public-group/decoy/contained, visibility_level: public, traversal_path: "1/100/99352/99354/", namespace_id: 99352 }
+      - { id: 99355, name: Kind Project, full_path: public-group/kind/project, visibility_level: public, traversal_path: "1/100/99351/99355/", namespace_id: 99351 }
     gl_edge:
       - { traversal_path: "1/100/99351/", source_id: 99350, source_kind: User, relationship_kind: MEMBER_OF, target_id: 99351, target_kind: Group, source_tags: ["state:active"], target_tags: [] }
-      - { traversal_path: "1/100/99351/99355/", source_id: 99351, source_kind: Group, relationship_kind: CONTAINS, target_id: 99355, target_kind: Project, source_tags: [], target_tags: [] }
       - { traversal_path: "1/100/99351/99353/", source_id: 99351, source_kind: Group, relationship_kind: MEMBER_OF, target_id: 99353, target_kind: Project, source_tags: [], target_tags: [] }
       - { traversal_path: "1/100/99352/", source_id: 99350, source_kind: User, relationship_kind: CONTAINS, target_id: 99352, target_kind: Group, source_tags: [], target_tags: [] }
-      - { traversal_path: "1/100/99352/99354/", source_id: 99352, source_kind: Group, relationship_kind: CONTAINS, target_id: 99354, target_kind: Project, source_tags: [], target_tags: [] }
 
 query:
   json: |

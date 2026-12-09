@@ -11,9 +11,6 @@ config:
       - { id: 99002, username: audit_user }
     gl_merge_request:
       - { id: 99000, traversal_path: "1/100/1000/", project_id: 1000, author_id: 99002, title: audit_mr }
-    gl_edge:
-      - { traversal_path: "1/100/1000/", source_id: 99002, source_kind: User, relationship_kind: AUTHORED, target_id: 99000, target_kind: MergeRequest }
-      - { traversal_path: "1/100/1000/", source_id: 99000, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project }
 
 query:
   gql: |

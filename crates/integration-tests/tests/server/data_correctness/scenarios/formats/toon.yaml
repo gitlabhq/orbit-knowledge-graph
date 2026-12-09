@@ -14,8 +14,8 @@ config:
     gl_group:
       - { id: 500, name: Public Group, visibility_level: public, traversal_path: "1/500/" }
     gl_merge_request:
-      - { id: 5000, iid: 501, title: Add a feature, state: opened, source_branch: feat-a, target_branch: main, traversal_path: "1/500/5000/" }
-      - { id: 5001, iid: 502, title: "Multi-line\ntitle\twith escapes", state: merged, source_branch: fix-b, target_branch: main, traversal_path: "1/500/5001/" }
+      - { id: 5000, iid: 501, title: Add a feature, state: opened, source_branch: feat-a, target_branch: main, traversal_path: "1/500/5000/", author_id: 501 }
+      - { id: 5001, iid: 502, title: "Multi-line\ntitle\twith escapes", state: merged, source_branch: fix-b, target_branch: main, traversal_path: "1/500/5001/", author_id: 502 }
     gl_note:
       - { id: 5100, note: internal note, noteable_type: MergeRequest, noteable_id: 5000, traversal_path: "1/500/5000/", internal: true, confidential: true }
       - { id: 5101, note: public note, noteable_type: MergeRequest, noteable_id: 5000, traversal_path: "1/500/5000/", internal: false, confidential: null }
@@ -23,8 +23,6 @@ config:
       - { traversal_path: "1/500/", source_id: 501, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
       - { traversal_path: "1/500/", source_id: 502, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
       - { traversal_path: "1/500/", source_id: 503, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
-      - { traversal_path: "1/500/5000/", source_id: 501, source_kind: User, relationship_kind: AUTHORED, target_id: 5000, target_kind: MergeRequest, source_tags: [], target_tags: [] }
-      - { traversal_path: "1/500/5001/", source_id: 502, source_kind: User, relationship_kind: AUTHORED, target_id: 5001, target_kind: MergeRequest, source_tags: [], target_tags: [] }
 
 cases:
   - name: traversal_groups_nodes_by_type_into_tables
@@ -237,10 +235,11 @@ cases:
         gl_user:
           - { id: 504, username: "1234", name: Numeric Name, state: active, user_type: human }
           - { id: 505, username: "front, end", name: Comma Name, state: active, user_type: human }
+        gl_project:
+          - { id: 5502, traversal_path: "1/500/", namespace_id: 500 }
         gl_edge:
           - { traversal_path: "1/500/", source_id: 504, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
           - { traversal_path: "1/500/", source_id: 505, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
-          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5502, target_kind: Project, source_tags: [], target_tags: [] }
     query:
       gql: |
         MATCH (g:Group {id: 500})-[r]-(n) RETURN g, n LIMIT 10
@@ -296,10 +295,9 @@ cases:
           project: [5500]
       extra_seed:
         gl_project:
-          - { id: 5500, name: Toon Project, full_path: public-group/toon-project, visibility_level: public, traversal_path: "1/500/5500/" }
+          - { id: 5500, name: Toon Project, full_path: public-group/toon-project, visibility_level: public, traversal_path: "1/500/5500/", namespace_id: 500 }
         gl_edge:
           - { traversal_path: "1/500/", source_id: 501, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
-          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5500, target_kind: Project, source_tags: ["visibility_level:public"], target_tags: ["visibility_level:public"] }
     query:
       gql: |
         MATCH (u:User {id: 501})-[:MEMBER_OF]->(g:Group)-[:CONTAINS*1..2]->(p:Project) RETURN u, g, p LIMIT 10

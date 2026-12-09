@@ -4,14 +4,8 @@ config:
       - { id: 8100, iid: 1, status: failed, ref: main, source: push, project_id: 1000, traversal_path: "1/100/1000/" }
       - { id: 8101, iid: 2, status: success, ref: main, source: push, project_id: 1000, traversal_path: "1/100/1000/" }
       - { id: 8102, iid: 3, status: failed, ref: feature-1, source: push, project_id: 1000, traversal_path: "1/100/1000/" }
-    gl_ci_edge:
-      - { traversal_path: "1/100/1000/", source_id: 8100, source_kind: Pipeline, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: ["status:failed"], target_tags: [] }
-      - { traversal_path: "1/100/1000/", source_id: 8101, source_kind: Pipeline, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: ["status:success"], target_tags: [] }
-      - { traversal_path: "1/100/1000/", source_id: 8102, source_kind: Pipeline, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: ["status:failed"], target_tags: [] }
     gl_vulnerability:
       - { id: 8003, title: CSRF in settings, state: resolved, severity: critical, report_type: dast, resolved_on_default_branch: true, present_on_default_branch: false, project_id: 1000, traversal_path: "1/100/1000/" }
-    gl_sec_edge:
-      - { traversal_path: "1/100/1000/", source_id: 8003, source_kind: Vulnerability, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: ["severity:critical", "state:resolved"], target_tags: [] }
 
 cases:
   - name: pipeline_status

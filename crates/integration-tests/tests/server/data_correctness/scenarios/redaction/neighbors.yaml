@@ -5,9 +5,7 @@ config:
   seed: redaction
   extra_seed:
     gl_project:
-      - { id: 9999, name: Collision Project, visibility_level: public, traversal_path: "1/700/9999/" }
-    gl_edge:
-      - { traversal_path: "1/700/", source_id: 1, source_kind: Group, relationship_kind: CONTAINS, target_id: 9999, target_kind: Project }
+      - { id: 9999, name: Collision Project, visibility_level: public, traversal_path: "1/700/9999/", namespace_id: 1 }
 
 query:
   json: |

@@ -6,17 +6,12 @@ config:
     gl_group:
       - { id: 970, name: root, full_path: root, traversal_path: "1/970/" }
     gl_project:
-      - { id: 9700, name: project, full_path: "root/project", traversal_path: "1/970/9700/", _version: "2024-01-01 00:00:00", _deleted: false }
-      - { id: 9700, name: project, full_path: "root/project", traversal_path: "1/970/9700/", _version: "2024-06-01 00:00:00", _deleted: false }
+      - { id: 9700, name: project, full_path: "root/project", traversal_path: "1/970/9700/", _version: "2024-01-01 00:00:00", _deleted: false, namespace_id: 970 }
+      - { id: 9700, name: project, full_path: "root/project", traversal_path: "1/970/9700/", _version: "2024-06-01 00:00:00", _deleted: false, namespace_id: 970 }
     gl_merge_request:
       - { id: 9710, title: a, project_id: 9700, traversal_path: "1/970/9700/" }
     gl_merge_request_diff:
       - { id: 9720, merge_request_id: 9710, state: collected, traversal_path: "1/970/9700/" }
-    gl_edge:
-      - { source_id: 970, source_kind: Group, relationship_kind: CONTAINS, target_id: 9700, target_kind: Project, traversal_path: "1/970/" }
-      - { source_id: 9710, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 9700, target_kind: Project, traversal_path: "1/970/9700/" }
-    gl_diff_edge:
-      - { source_id: 9710, source_kind: MergeRequest, relationship_kind: HAS_DIFF, target_id: 9720, target_kind: MergeRequestDiff, traversal_path: "1/970/9700/" }
 
 query:
   json: |
