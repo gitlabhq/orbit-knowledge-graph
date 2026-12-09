@@ -155,16 +155,15 @@ fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     };
     let kinds: Vec<Option<u16>> = (1..4)
         .map(|i| {
-            let name = tree_vm::sym(cx, c, i, env);
-            cx.run
-                .program
+            let name = cx.sym(c, i, env);
+            cx.program
                 .edges
                 .iter()
                 .position(|e| *e == name)
                 .map(|k| k as u16)
         })
         .collect();
-    let free = intern(tree_vm::sym(cx, c, 4, env));
+    let free = intern(cx.sym(c, 4, env));
     let root = cx.node(at);
     if root.loc() != root.at(root.tree.root).loc() {
         return Vals::new();
@@ -174,19 +173,15 @@ fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         facts.into_iter().partition(|f| matches!(f.0, Fact::Free));
     for (fact, from, to) in links {
         if let Some(kind) = kinds[fact as usize] {
-            let other = Loc::new(at.tree as usize, to);
-            let edge = tree_vm::Edge {
-                other,
-                attrs: Box::new([]),
-            };
-            cx.write(tree_vm::Effect::Edge(
+            cx.link(
                 kind,
                 Loc::new(at.tree as usize, from),
-                edge,
-            ));
+                Loc::new(at.tree as usize, to),
+                Box::new([]),
+            );
         }
     }
-    let tree = cx.edit(at.tree, true);
+    let tree = cx.store.tree_mut(at.tree);
     for (_, site, _) in frees {
         tree.set_tag(site, free, TRUE);
     }

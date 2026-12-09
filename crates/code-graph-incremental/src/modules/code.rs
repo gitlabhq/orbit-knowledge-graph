@@ -29,9 +29,7 @@ fn edit(
     f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
 ) -> Vals {
     let input = cx.arg(c, 0, env);
-    let opts: Vec<String> = (1..=n)
-        .map(|i| tree_vm::sym(cx, c, i, env).to_owned())
-        .collect();
+    let opts: Vec<String> = (1..=n).map(|i| cx.sym(c, i, env).to_owned()).collect();
     let mut out = Vals::new();
     for v in input {
         if v == Val::Stop {
@@ -151,12 +149,12 @@ fn map_prefix<'s>(path: &'s str, o: &[String]) -> Cow<'s, str> {
 fn keep_last_fn(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let kept = edit(cx, c, env, 3, keep_last);
     let input = cx.arg(c, 0, env);
-    if let Some(o) = cx.run.observer
+    if let Some(o) = cx.observer
         && input
             .iter()
             .any(|&v| v != Val::Stop && !kept.contains(&Val::Sym(intern(&cx.text(v)))))
     {
-        let name = &cx.node(cx.stack.top().anchor).tree.name;
+        let name = &cx.store.files[cx.anchor.tree as usize].tree.name;
         o.on(Event::Killed(&Stop::cut("fqn", name, 1, 0)));
     }
     kept

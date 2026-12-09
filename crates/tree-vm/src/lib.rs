@@ -16,7 +16,7 @@ use rayon::prelude::*;
 
 pub use crate::base::{Error, Fingerprint, Loc, TRUE, Val, Vals, intern, resolve};
 pub use crate::core::Core;
-pub use crate::eval::{Cx, Effect, Module, Native, Run, sym};
+pub use crate::eval::{Cx, Module, Native};
 pub use crate::run::{Axis, Config, Event, Meter, Observer, Outcome, Stop};
 pub use crate::std::Std;
 pub use crate::store::{Edge, Store};
@@ -96,7 +96,7 @@ pub struct PipelineSource {
 pub struct EngineBuilder {
     frontend: Option<Box<dyn Frontend>>,
     rules: Option<PipelineSource>,
-    natives: Vec<(String, Native, bool)>,
+    natives: Vec<(String, Native)>,
     config: Config,
     observer: Option<Arc<dyn Observer>>,
 }
@@ -111,9 +111,8 @@ impl EngineBuilder {
         self
     }
     pub fn module<M: Module>(mut self) -> Self {
-        let cached = M::cached();
         for (n, f) in M::functions() {
-            self.natives.push((n.to_owned(), f, cached.contains(&n)));
+            self.natives.push((n.to_owned(), f));
         }
         self
     }
@@ -173,7 +172,7 @@ pub struct Report {
     pub output: Vec<Box<[u8]>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Session {
     held: Vec<(String, Fingerprint, Option<String>)>,
     store: Store,

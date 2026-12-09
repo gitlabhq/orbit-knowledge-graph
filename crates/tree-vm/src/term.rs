@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
-use crate::eval::{Cx, Effect};
+use crate::eval::Cx;
 use crate::tree::{NAMED_FLAG, NONE, NodeSpec, SYNTH, Tree};
 
 #[derive(Debug, Clone)]
@@ -69,13 +69,6 @@ pub struct Item {
     pub quant: Quant,
 }
 
-impl Call {
-    pub fn named(&self, name: &str) -> Option<&Expr> {
-        let n = intern(name);
-        self.named.iter().find(|x| x.0 == n).map(|x| &x.1)
-    }
-}
-
 pub type Env = SmallVec<[(u32, Vals); 4]>;
 
 pub fn get(env: &Env, name: u32) -> Option<&Vals> {
@@ -87,8 +80,8 @@ fn text_ok(cx: &mut Cx<'_>, t: &Text, v: Val, env: &Env) -> bool {
         Text::Lit(l) => resolve(*l) == cx.text(v),
         Text::Re(r) => r.is_match(&cx.text(v)),
         Text::Hole(e) => {
-            let s = intern(&cx.text(v));
-            cx.eval(e, env).iter().any(|x| intern(&cx.text(*x)) == s)
+            let s = cx.symbol(v);
+            cx.eval(e, env).iter().any(|x| cx.symbol(*x) == s)
         }
     }
 }
@@ -98,8 +91,9 @@ fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
         Head::Any => true,
         Head::Kind(k) => kind == *k,
         Head::Hole(e) => cx.eval(e, env).contains(&Val::Sym(kind)),
-        Head::Data(n) => (cx.run.program.scopes[cx.stack.top().scope].data.get(n))
-            .is_some_and(|v| v.contains(&Val::Sym(kind))),
+        Head::Data(n) => {
+            (cx.program.scopes[cx.scope].data.get(n)).is_some_and(|v| v.contains(&Val::Sym(kind)))
+        }
         Head::Not(hs) => !head_ok(cx, hs, kind, env),
     })
 }
@@ -157,12 +151,12 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
 }
 
 fn fits(cx: &mut Cx<'_>, it: &Item, k: Loc, env: &mut Env) -> bool {
-    it.field.is_none_or(|f| f == cx.node(k).spec().field) && matches(cx, &it.elem, k, env)
+    it.field.is_none_or(|f| f == cx.store.node(k).spec().field) && matches(cx, &it.elem, k, env)
 }
 
 fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: bool) -> u32 {
-    let root = cx.run.program.root;
-    let t = cx.node(at).tree;
+    let t = cx.store.node(at).tree;
+    let root = cx.program.root;
     let (mut k, end, anchored) = match get(env, root).map(|v| v.as_slice()) {
         Some([Val::Node(l)]) if l.tree == at.tree && root_guard(&it.elem, root).is_some() => {
             let mut cur = l.node;
@@ -182,6 +176,7 @@ fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: boo
         let ok = fits(cx, it, Loc::new(at.tree as usize, k), env)
             && (!anchored
                 || cx
+                    .store
                     .node(at)
                     .tree
                     .kids(at.node)
@@ -193,13 +188,13 @@ fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: boo
         if ok {
             return k;
         }
-        k = cx.node(at).tree.nodes[k as usize].next;
+        k = cx.store.node(at).tree.nodes[k as usize].next;
     }
     NONE
 }
 
 fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {
-    let first = cx.node(at).tree.nodes[at.node as usize].first;
+    let first = cx.store.node(at).tree.nodes[at.node as usize].first;
     let mut pos = first;
     for (i, it) in items.iter().enumerate() {
         if it.neg {
@@ -219,7 +214,7 @@ fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {
                     got.push(Val::Node(l));
                 }
                 env.truncate(mark);
-                k = cx.node(at).tree.nodes[k as usize].next;
+                k = cx.store.node(at).tree.nodes[k as usize].next;
             }
             if let Elem::Capture(n, ..) = it.elem {
                 env.push((n, got));
@@ -234,7 +229,7 @@ fn sequence(cx: &mut Cx<'_>, items: &[&Item], at: Loc, env: &mut Env) -> bool {
                 }
             }
             NONE => return false,
-            j => pos = cx.node(at).tree.nodes[j as usize].next,
+            j => pos = cx.store.node(at).tree.nodes[j as usize].next,
         }
     }
     true
@@ -281,7 +276,7 @@ fn kinds(e: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
 }
 
 fn tree<'c>(cx: &'c mut Cx<'_>, b: Loc) -> &'c mut Tree {
-    cx.edit(b.tree, false)
+    &mut cx.store.files[b.tree as usize].tree
 }
 
 pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
@@ -290,7 +285,7 @@ pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
             let kind = match heads.first() {
                 Some(Head::Kind(k)) => *k,
                 Some(Head::Hole(x)) => match cx.eval(x, env).first().copied() {
-                    Some(x) => intern(&cx.text(x)),
+                    Some(x) => cx.symbol(x),
                     None => 0,
                 },
                 _ => 0,
@@ -317,10 +312,10 @@ pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
         Elem::Extend(n, items) => {
             for v in get(env, *n).cloned().unwrap_or_default() {
                 if let Some(l) = v.loc().filter(|l| l.tree == b.tree) {
-                    let holder = (cx.effects.holders.pop())
+                    let holder = (cx.holders.pop())
                         .unwrap_or_else(|| tree(cx, b).add(NONE, NodeSpec::default()));
                     fill(cx, b, holder, items, env);
-                    cx.write(Effect::Stage(l, holder));
+                    cx.staged.push((l, holder));
                     out.push(l.node);
                 }
             }
@@ -358,15 +353,15 @@ fn place(cx: &mut Cx<'_>, b: Loc, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
             }
         }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
-            let s = intern(&cx.text(v));
+            let s = cx.symbol(v);
             let named = tree(cx, b).nodes[b.node as usize].spec.flags & NAMED_FLAG;
             synth(cx, b, s, s, named | SYNTH)
         }
         Val::Stop => return,
     };
     if let Some(k) = rk {
-        let s = intern(&cx.text(Val::Node(Loc::new(b.tree as usize, id))));
-        let spec = &mut cx.edit(b.tree, true).nodes[id as usize].spec;
+        let s = cx.symbol(Val::Node(Loc::new(b.tree as usize, id)));
+        let spec = &mut cx.store.tree_mut(b.tree).nodes[id as usize].spec;
         spec.kind = k;
         spec.sym = s;
     }

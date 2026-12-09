@@ -1,6 +1,5 @@
 use crate::base::{Val, Vals, live};
-use crate::eval::{Cx, Effect, Module, Native, sym};
-use crate::store::Edge;
+use crate::eval::{Cx, Module, Native};
 use crate::term::{Call, Env};
 
 pub struct Core;
@@ -12,8 +11,8 @@ impl Module for Core {
 }
 
 fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    let kind = sym(cx, c, 0, env);
-    let Some(k) = cx.run.program.edges.iter().position(|e| *e == kind) else {
+    let kind = cx.sym(c, 0, env);
+    let Some(k) = cx.program.edges.iter().position(|e| *e == kind) else {
         return Val::Stop.one();
     };
     let from = live(&cx.arg(c, 1, env));
@@ -21,9 +20,9 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for t in &to {
         let Some(tl) = t.loc() else { continue };
         let mut rows = vec![Vec::new()];
-        for name in &cx.run.program.attrs {
-            let e = c.named(name);
-            let vals = live(&e.map_or_else(Vals::new, |e| cx.apply(Some(e), env, t.one())));
+        for name in &cx.program.attrs {
+            let e = cx.named(c, name);
+            let vals = live(&e.map_or_else(Vals::new, |e| cx.apply_expr(e, env, t.one())));
             let vals = if vals.is_empty() {
                 Val::Stop.one()
             } else {
@@ -36,14 +35,7 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         for f in &from {
             if let Some(fl) = f.loc() {
                 for r in &rows {
-                    cx.write(Effect::Edge(
-                        k as u16,
-                        fl,
-                        Edge {
-                            other: tl,
-                            attrs: r[..].into(),
-                        },
-                    ));
+                    cx.link(k as u16, fl, tl, r[..].into());
                 }
             }
         }
@@ -54,18 +46,18 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 fn emit(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for v in live(&cx.arg(c, 0, env)) {
         let s = cx.text(v).into_owned();
-        cx.write(Effect::Out(s.into()));
+        cx.out.extend_from_slice(s.as_bytes());
     }
     Val::Stop.one()
 }
 
 fn parse(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let at = live(&cx.arg(c, 0, env));
-    let grammar = sym(cx, c, 1, env);
+    let grammar = cx.sym(c, 1, env);
     for v in at {
         if let Some(l) = v.loc() {
             let text = cx.text(v).into_owned();
-            cx.write(Effect::Mount(l, text, grammar.to_owned()));
+            cx.mounts.push((l, text, grammar.to_owned()));
         }
     }
     Val::Stop.one()
