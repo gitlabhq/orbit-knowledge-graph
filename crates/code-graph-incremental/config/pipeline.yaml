@@ -115,6 +115,11 @@ phases:
   - files
   budget:
     tree: file_link_ms
+- name: inherit
+  walks:
+  - files
+  budget:
+    tree: file_link_ms
 - name: link
   walks:
   - files

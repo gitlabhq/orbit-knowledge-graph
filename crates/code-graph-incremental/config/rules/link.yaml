@@ -7,13 +7,14 @@ phases:
   - name: build
     rules:
     - (__source_file): 'build($ROOT, holds, opaques, wildcards, free)'
-  link:
+  inherit:
   - name: impl
     rules:
     - '(__def $N:(__defname /./) (__impl))': 'edge(imports, $N, $N | reference, resolution: reference)'
   - name: def
     rules:
     - '(__def (__defname /./) $S:(__supertype)*)': 'union(edge(defines, difference(reach($ROOT, scope, 1) or $ROOT, file($ROOT)), $ROOT), edge(extends, $ROOT, $ROOT | supers))'
+  link:
   - name: decorator
     rules:
     - '$D:(__def $ROOT:(__decorator))': 'union(edge(calls, $D, $ROOT | type | is_def), edge(imports, $D, $ROOT | type | imported, site: $ROOT, resolution: $TARGET => resolution($TARGET)))'
