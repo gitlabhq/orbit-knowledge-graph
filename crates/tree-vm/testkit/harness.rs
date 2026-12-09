@@ -290,10 +290,9 @@ fn render(
     released: Vec<String>,
 ) -> Value {
     let vocab = engine.vocab();
-    let output: Vec<String> = (report.output.chunks())
+    let output: Vec<String> = (report.output.iter())
         .flat_map(|chunk| {
-            let chunk = chunk.expect("output chunk");
-            let text = String::from_utf8_lossy(&chunk).into_owned();
+            let text = String::from_utf8_lossy(chunk).into_owned();
             text.lines().map(str::to_owned).collect::<Vec<_>>()
         })
         .collect();

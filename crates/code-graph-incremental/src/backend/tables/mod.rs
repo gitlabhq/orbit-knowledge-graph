@@ -486,13 +486,15 @@ fn bad_line(why: String) -> Error {
 impl Sink<'_> {
     fn lines(
         &self,
-        output: &[u8],
+        output: &[Box<[u8]>],
         mut each: impl FnMut(Line<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let text = std::str::from_utf8(output).map_err(|e| bad_line(e.to_string()))?;
-        for line in text.lines() {
-            if let Some(line) = self.parse(line)? {
-                each(line)?;
+        for chunk in output {
+            let text = std::str::from_utf8(chunk).map_err(|e| bad_line(e.to_string()))?;
+            for line in text.lines() {
+                if let Some(line) = self.parse(line)? {
+                    each(line)?;
+                }
             }
         }
         Ok(())
@@ -529,7 +531,11 @@ impl Sink<'_> {
         }))
     }
 
-    fn write(&self, scope: &Scope, output: &[u8]) -> Result<Vec<(String, RecordBatch)>, Error> {
+    fn write(
+        &self,
+        scope: &Scope,
+        output: &[Box<[u8]>],
+    ) -> Result<Vec<(String, RecordBatch)>, Error> {
         let tables = &self.tables.tables;
         let shapes = &self.tables.shapes;
         let mut builders = tables

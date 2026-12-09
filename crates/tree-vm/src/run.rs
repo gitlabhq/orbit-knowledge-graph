@@ -189,7 +189,7 @@ fn cx<'a>(
 pub fn walk(
     plan: &Plan,
     store: &mut Store,
-    out: &mut Vec<u8>,
+    out: &mut Vec<Box<[u8]>>,
     (mount, fail): (&Mount<'_>, &Fail<'_>),
     (meter, budgets): (&Meter, &[(String, u64)]),
     observer: Option<&dyn Observer>,
@@ -368,7 +368,11 @@ pub fn walk(
             }
             lap(&mut clock, observer, at("edges"), edges as u64);
         }
-        out.extend(chunks.concat());
+        out.extend(
+            (chunks.into_iter())
+                .filter(|c| !c.is_empty())
+                .map(Vec::into_boxed_slice),
+        );
         lap(&mut clock, observer, at("output"), 0);
         for (l, n) in ["cache", "edge", "tree", "evicted"]
             .into_iter()

@@ -169,7 +169,7 @@ pub struct Failure {
 
 #[derive(Clone, Default)]
 pub struct Report {
-    pub output: Vec<u8>,
+    pub output: Vec<Box<[u8]>>,
 }
 
 #[derive(Clone, Default)]
