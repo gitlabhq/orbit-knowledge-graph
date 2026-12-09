@@ -8,6 +8,13 @@ pub enum TimerKey {
     Reconciler { reconciler: String },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PoolPermitKey {
+    pub pool: String,
+    pub key: Option<String>,
+    pub seat: u32,
+}
+
 #[async_trait]
 pub trait VersionedStore<K, V>: Send + Sync {
     async fn read(&self, key: &K) -> anyhow::Result<Versioned<V>>;
