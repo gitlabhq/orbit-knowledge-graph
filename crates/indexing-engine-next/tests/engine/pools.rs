@@ -321,6 +321,14 @@ async fn two_engines_sharing_a_cluster_pool_serialize_on_the_same_key() {
         key: Some("shard-1".to_owned()),
         seat: 0,
     };
+    assert!(
+        memory
+            .backend()
+            .pool_permits()
+            .entry_name(&key)
+            .starts_with("pool."),
+        "shared pool permits must keep the on-wire pool. prefix"
+    );
     let entry = memory
         .backend()
         .pool_permits()
@@ -561,7 +569,7 @@ async fn a_shared_pool_permit_survives_a_transient_renewal_error() {
         move |key, expected, value, inner| {
             let writes = Arc::clone(&writes);
             async move {
-                if key.starts_with("pool_permit.") {
+                if key.starts_with("pool.") {
                     let count = writes.fetch_add(1, Ordering::SeqCst) + 1;
                     if count == 2 {
                         return Err(anyhow::anyhow!("transient store outage on renewal"));
@@ -614,7 +622,7 @@ async fn shutdown_drains_pending_shared_pool_release() {
     let base = memory.backend();
     let delayed =
         InterceptStore::new(Arc::clone(&base.state)).on_delete(|key, expected, inner| async move {
-            if key.starts_with("pool_permit.") {
+            if key.starts_with("pool.") {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             inner.delete(&key, expected).await

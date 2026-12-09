@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use super::NatsSettings;
-use super::pull::pull_batch;
+use super::pull::{PullFailure, pull_batch};
 use super::resources::event_consumer_name;
 use crate::api::lane::Lane;
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy, StreamEvent};
@@ -116,7 +116,10 @@ impl EventStream for NatsEventStream {
             max,
             self.fetch_expires,
             decode_event,
-            |error| log_undecodable_event(&consumer.name, error),
+            |failure| match failure {
+                PullFailure::Undecodable(error) => log_undecodable_event(&consumer.name, error),
+                PullFailure::TermFailed(error) => log_term_event_error(&consumer.name, error),
+            },
         )
         .await?;
         Ok(pulled
@@ -161,6 +164,15 @@ fn log_undecodable_event(consumer: &str, error: &anyhow::Error) {
         safe(ERROR_TYPE) = "undecodable_event",
         expanded(ERROR_MESSAGE) = error_message.as_str(),
         "the event stream dropped an undecodable event"
+    );
+}
+
+fn log_term_event_error(consumer: &str, error: &str) {
+    orbit_log_fields::warn!(
+        safe(TRIGGER) = consumer,
+        safe(ERROR_TYPE) = "term_failed",
+        expanded(ERROR_MESSAGE) = error,
+        "JetStream could not terminate an undecodable event"
     );
 }
 

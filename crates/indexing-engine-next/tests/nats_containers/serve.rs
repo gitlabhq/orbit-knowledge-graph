@@ -11,6 +11,7 @@ use tokio::sync::Notify;
 
 use crate::server::connect_to_empty_nats;
 use indexing_engine_next::nats::{NatsSettings, open_backend};
+use indexing_engine_next::testkit::InterceptQueue;
 use indexing_engine_next::{
     ClusterPoolConfig, Engine, EngineBuilder, EngineConfig, Exclusive, Fired, Key, Lane,
     LaneConfig, LaneId, Module, NonZeroDuration, Outcome, PlanContext, PlanError, Planner,
@@ -30,7 +31,6 @@ struct LongInput;
 
 #[derive(Clone, Default)]
 struct LongRun {
-    started: Arc<AtomicUsize>,
     finished: Arc<AtomicUsize>,
 }
 
@@ -55,7 +55,6 @@ impl Worker for LongRun {
         _ctx: &TaskContext<Exclusive>,
         _input: LongInput,
     ) -> Result<Outcome<()>, TaskError> {
-        self.started.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(3 * SETTINGS.ack_wait.get()).await;
         self.finished.fetch_add(1, Ordering::SeqCst);
         Ok(Outcome::done(()))
@@ -82,13 +81,24 @@ impl Planner for AfterLongRun {
 async fn a_run_longer_than_the_ack_wait_is_delivered_once() {
     let (client, _container) = connect_to_empty_nats().await;
     let worker = LongRun::default();
-    let started = Arc::clone(&worker.started);
     let finished = Arc::clone(&worker.finished);
     let backend = open_backend(client, SETTINGS)
         .await
         .expect("the pod opens the NATS resources");
+    let deliveries = Arc::new(AtomicUsize::new(0));
+    let queue = InterceptQueue::new(Arc::clone(&backend.queue)).on_pull({
+        let deliveries = Arc::clone(&deliveries);
+        move |lane, max, inner| {
+            let deliveries = Arc::clone(&deliveries);
+            async move {
+                let pulled = inner.pull(&lane, max).await?;
+                deliveries.fetch_add(pulled.len(), Ordering::SeqCst);
+                Ok(pulled)
+            }
+        }
+    });
     let engine = build_engine_builder(worker, false, |_module| {})
-        .build(backend)
+        .build(backend.with_queue(Arc::new(queue)))
         .expect("the engine builds on NATS");
 
     engine
@@ -106,7 +116,7 @@ async fn a_run_longer_than_the_ack_wait_is_delivered_once() {
     let _ = serving.await;
 
     assert_eq!(
-        started.load(Ordering::SeqCst),
+        deliveries.load(Ordering::SeqCst),
         1,
         "the run renews its NATS delivery before the ack wait ends"
     );

@@ -1,11 +1,14 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
 use orbit_observability::indexer::engine_next as metric;
 
-use indexing_engine_next::backend::{EventConsumer, EventDelivery, EventStream, StreamEvent};
+use indexing_engine_next::backend::{
+    EventConsumer, EventDelivery, EventStream, InFlight, StreamEvent,
+};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryBackend;
@@ -187,13 +190,15 @@ async fn detaching_a_task_releases_its_active_slot_before_the_task_ends() {
     tokio::time::sleep(SECOND).await;
     metrics.flush();
 
+    let default = &[("worker", "test.worker"), ("lane", "default")];
     assert_eq!(
-        metrics.up_down(
-            metric::ACTIVE_SLOTS.otel_name,
-            &[("worker", "test.worker"), ("lane", "default")]
-        ),
-        0
+        metrics
+            .histogram(metric::TASK_WAIT_DURATION.otel_name, default)
+            .0,
+        1,
+        "task must have started and acquired a slot before detaching"
     );
+    assert_eq!(metrics.up_down(metric::ACTIVE_SLOTS.otel_name, default), 0);
 
     kit.run_until_idle().await;
 }
@@ -537,5 +542,128 @@ async fn non_run_trigger_errors_are_counted_separately_from_trigger_runs() {
             &[("planner", "failing.done.planner")]
         ),
         0
+    );
+}
+
+struct FailingInFlight;
+
+#[async_trait]
+impl InFlight for FailingInFlight {
+    async fn ack(&self) -> anyhow::Result<()> {
+        Err(anyhow!("ack timeout"))
+    }
+
+    async fn ack_progress(&self) -> anyhow::Result<()> {
+        Err(anyhow!("progress timeout"))
+    }
+
+    async fn nack(&self, _delay: Duration) -> anyhow::Result<()> {
+        Err(anyhow!("nack timeout"))
+    }
+}
+
+struct OnceFailingSettleStream {
+    delivered: AtomicBool,
+}
+
+#[async_trait]
+impl EventStream for OnceFailingSettleStream {
+    async fn publish(&self, _event: StreamEvent) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn pull(
+        &self,
+        _consumer: &EventConsumer,
+        _max: usize,
+    ) -> anyhow::Result<Vec<EventDelivery>> {
+        if self.delivered.swap(true, Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![EventDelivery {
+            event: StreamEvent {
+                subject: "slow.items".to_owned(),
+                payload: b"1".to_vec(),
+                lane: None,
+            },
+            delivery_count: 1,
+            in_flight: Box::new(FailingInFlight),
+        }])
+    }
+
+    async fn wait_for_ready(&self, _consumer: &EventConsumer) {
+        std::future::pending().await
+    }
+}
+
+struct SlowStreamPlanner;
+
+#[async_trait]
+impl Planner for SlowStreamPlanner {
+    const NAME: &'static str = "slow.stream.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["slow.items"],
+            batch: 1,
+            linger: Duration::ZERO,
+        }]
+    }
+
+    async fn plan(&self, _ctx: &mut PlanContext, _fired: Fired) -> Result<(), PlanError> {
+        tokio::time::sleep(30 * SECOND).await;
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn trigger_settle_and_progress_errors_record_trigger_errors() {
+    let metrics = MetricHarness::new();
+    let memory = MemoryBackend::default();
+    let stream = OnceFailingSettleStream {
+        delivered: AtomicBool::new(false),
+    };
+    let backend = memory.backend().with_events(Arc::new(stream));
+    let config = EngineConfig {
+        planner: true,
+        ..EngineConfig::default()
+    };
+    let engine = Engine::builder()
+        .config(config)
+        .meter(&metrics.meter)
+        .module(|engine| {
+            engine.planner(SlowStreamPlanner);
+        })
+        .build(backend)
+        .expect("engine builds");
+
+    let serve = RunningEngine::start(engine);
+    let settled = wait_until(40, SECOND, || {
+        metrics.flush();
+        metrics.counter(
+            metric::TRIGGER_ERRORS.otel_name,
+            &[
+                ("planner", "slow.stream.planner"),
+                ("trigger", "stream"),
+                ("step", "settle_failed"),
+                ("error_kind", "settle_failed"),
+            ],
+        ) >= 1
+    })
+    .await;
+    let _ = serve.stop().await;
+
+    assert!(settled, "expected settle_failed trigger error");
+    assert!(
+        metrics.counter(
+            metric::TRIGGER_ERRORS.otel_name,
+            &[
+                ("planner", "slow.stream.planner"),
+                ("trigger", "stream"),
+                ("step", "settle_failed"),
+                ("error_kind", "ack_progress_failed"),
+            ],
+        ) >= 1,
+        "expected ack_progress_failed trigger error during slow plan"
     );
 }

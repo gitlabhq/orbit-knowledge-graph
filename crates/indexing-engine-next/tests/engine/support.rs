@@ -334,7 +334,7 @@ impl RunningEngine {
     }
 
     pub fn request_stop(&self) {
-        self.stop.notify_waiters();
+        self.stop.notify_one();
     }
 
     pub async fn finish(self) -> anyhow::Result<()> {
@@ -342,12 +342,12 @@ impl RunningEngine {
     }
 
     pub async fn stop(self) -> anyhow::Result<()> {
-        self.stop.notify_waiters();
+        self.stop.notify_one();
         self.finish().await
     }
 
     pub async fn stop_within(self, timeout: Duration) -> anyhow::Result<()> {
-        self.stop.notify_waiters();
+        self.stop.notify_one();
         tokio::time::timeout(timeout, self.task)
             .await
             .expect("serve stops within timeout")
@@ -355,7 +355,7 @@ impl RunningEngine {
     }
 
     pub fn abort(self) {
-        self.stop.notify_waiters();
+        self.stop.notify_one();
         self.task.abort();
     }
 }
@@ -381,6 +381,7 @@ impl MetricHarness {
     }
 
     pub fn flush(&self) {
+        self.exporter.reset();
         self.provider
             .force_flush()
             .expect("the meter provider flushes");

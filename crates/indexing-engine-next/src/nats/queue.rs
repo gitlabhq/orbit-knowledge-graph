@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use super::NatsSettings;
-use super::pull::pull_batch;
+use super::pull::{PullFailure, pull_batch};
 use super::resources::{OpenedStreams, consumer_name, lane_subject, wait_until_streams_change};
 use crate::api::lane::LaneId;
 use crate::ports::queue::{Delivery, TaskMessage, TaskQueue};
@@ -87,7 +87,10 @@ impl TaskQueue for NatsTaskQueue {
             max,
             self.fetch_expires,
             decode_delivery,
-            |error| log_undecodable_task(lane, error),
+            |failure| match failure {
+                PullFailure::Undecodable(error) => log_undecodable_task(lane, error),
+                PullFailure::TermFailed(error) => log_term_task_error(lane, error),
+            },
         )
         .await?;
         Ok(pulled
@@ -122,5 +125,15 @@ fn log_undecodable_task(lane: &LaneId, error: &anyhow::Error) {
         safe(ERROR_TYPE) = "undecodable_task",
         expanded(ERROR_MESSAGE) = error_message.as_str(),
         "the task queue dropped a message that is no task"
+    );
+}
+
+fn log_term_task_error(lane: &LaneId, error: &str) {
+    orbit_log_fields::warn!(
+        safe(TASK) = lane.worker(),
+        safe(LANE) = lane.lane().as_str(),
+        safe(ERROR_TYPE) = "term_failed",
+        expanded(ERROR_MESSAGE) = error,
+        "JetStream could not terminate an undecodable task"
     );
 }

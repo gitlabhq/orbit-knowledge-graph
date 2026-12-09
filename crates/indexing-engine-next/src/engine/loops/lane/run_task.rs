@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::bail;
 use futures::FutureExt;
+use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tracing::Instrument;
 
@@ -103,6 +104,7 @@ impl Runner {
         let fence = hold.as_ref().map_or_else(Fence::default, Hold::fence);
         let permit_lost = Arc::new(Notify::new());
         let pools = self.pools.for_task(Arc::clone(&permit_lost));
+        let shared_slot = Arc::new(Mutex::new(Some(slot)));
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
@@ -114,13 +116,22 @@ impl Runner {
                 defer_after,
                 "pool_lease_lost",
             ))),
-            attempt = run_attempt(clock, worker, pools, slot, fence, &message.input, lane.timeout)
+            attempt = run_attempt(
+                clock,
+                worker,
+                pools,
+                Arc::clone(&shared_slot),
+                fence,
+                &message.input,
+                lane.timeout,
+            )
                 .instrument(span) => attempt,
         };
         let duration = elapsed_since(attempt_started, clock.now().await);
 
         self.settle(&delivery, hold.as_ref(), &run, attempt, duration, lane)
             .await;
+        drop(shared_slot);
     }
 
     async fn heartbeat(
@@ -482,7 +493,7 @@ async fn run_attempt(
     clock: &dyn Clock,
     worker: &dyn ErasedWorker,
     pools: Arc<dyn PoolAccess>,
-    slot: Permit,
+    slot: Arc<Mutex<Option<Permit>>>,
     fence: Fence,
     input: &[u8],
     timeout: Duration,

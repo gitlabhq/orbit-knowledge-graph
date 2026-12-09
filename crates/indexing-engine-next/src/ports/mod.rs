@@ -33,7 +33,7 @@ impl Backend {
     }
 
     pub fn pool_permits(&self) -> TypedStore<PoolPermitKey, Lease> {
-        TypedStore::new(Arc::clone(&self.state), "pool_permit")
+        TypedStore::new(Arc::clone(&self.state), "pool")
     }
 
     pub fn pending(&self) -> TypedStore<WorkerKey, TaskMessage> {

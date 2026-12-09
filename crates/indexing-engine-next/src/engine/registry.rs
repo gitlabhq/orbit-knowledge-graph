@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
 
 use crate::api::Fence;
 use crate::api::planner::{Plan, PlanContext, PlanError, Planner};
@@ -48,7 +49,7 @@ pub(crate) trait ErasedWorker: Send + Sync {
     async fn run(
         &self,
         pools: Arc<dyn PoolAccess>,
-        slot: Permit,
+        slot: Arc<Mutex<Option<Permit>>>,
         fence: Fence,
         input: &[u8],
     ) -> Result<EncodedOutcome, TaskError>;
@@ -145,7 +146,7 @@ impl<W: Worker> ErasedWorker for W {
     async fn run(
         &self,
         pools: Arc<dyn PoolAccess>,
-        slot: Permit,
+        slot: Arc<Mutex<Option<Permit>>>,
         fence: Fence,
         input: &[u8],
     ) -> Result<EncodedOutcome, TaskError> {

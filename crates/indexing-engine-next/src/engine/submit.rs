@@ -158,9 +158,12 @@ impl Engine {
             .record_task_submitted(&to_publish, now, already_pending);
 
         let task = to_publish.task;
-        let published_ref = to_publish.clone();
+        let job = to_publish.job;
+        let worker = to_publish.worker.clone();
+        let lane = to_publish.lane.clone();
         self.backend.queue.publish(to_publish).await?;
-        self.telemetry.record_task_step(&published_ref, "published");
+        self.telemetry
+            .record_task_published(task, job, &worker, &lane);
         Ok(task)
     }
 }

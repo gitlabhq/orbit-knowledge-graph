@@ -52,6 +52,11 @@ pub(super) struct Pulled<T> {
     pub(super) in_flight: Box<dyn InFlight>,
 }
 
+pub(super) enum PullFailure<'a> {
+    Undecodable(&'a anyhow::Error),
+    TermFailed(&'a str),
+}
+
 pub(super) async fn pull_batch<K, T>(
     consumers: &Mutex<HashMap<K, PullConsumer>>,
     cache_key: &K,
@@ -59,7 +64,7 @@ pub(super) async fn pull_batch<K, T>(
     max: usize,
     fetch_expires: Duration,
     decode: impl Fn(&Message) -> anyhow::Result<(T, u64)>,
-    on_undecodable: impl Fn(&anyhow::Error),
+    on_error: impl Fn(PullFailure<'_>),
 ) -> anyhow::Result<Vec<Pulled<T>>>
 where
     K: Eq + Hash,
@@ -94,8 +99,8 @@ where
         let (value, delivery_count) = match decode(&message) {
             Ok(decoded) => decoded,
             Err(error) => {
-                on_undecodable(&error);
-                terminate_message(&message).await;
+                on_error(PullFailure::Undecodable(&error));
+                terminate_message(&message, &on_error).await;
                 continue;
             }
         };
@@ -115,13 +120,9 @@ async fn release_pulled<T>(pulled: &[Pulled<T>]) {
     let _ = join_all(nacks).await;
 }
 
-async fn terminate_message(message: &Message) {
+async fn terminate_message(message: &Message, on_error: &impl Fn(PullFailure<'_>)) {
     if let Err(error) = message.ack_with(AckKind::Term).await {
         let error_message = format!("{error}");
-        orbit_log_fields::warn!(
-            safe(ERROR_TYPE) = "term_failed",
-            expanded(ERROR_MESSAGE) = error_message.as_str(),
-            "JetStream could not terminate an undecodable message"
-        );
+        on_error(PullFailure::TermFailed(&error_message));
     }
 }

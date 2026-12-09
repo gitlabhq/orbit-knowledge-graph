@@ -80,14 +80,14 @@ fn top_level_source_layout_matches_the_five_layer_dag() {
             "protocol",
             "testkit",
         ],
-        "register every new top-level src/ module in tests/architecture.rs and scripts/linting/indexing-engine-next/rules/"
+        "register every new top-level src/ module in tests/engine/architecture.rs and scripts/linting/indexing-engine-next/rules/"
     );
 
     let loops = src.join("engine/loops");
     assert_eq!(
         sorted_entry_names(&loops),
         ["lane", "mod.rs", "reconcile", "trigger"],
-        "register every new loop under src/engine/loops/ in tests/architecture.rs and scripts/linting/indexing-engine-next/rules/"
+        "register every new loop under src/engine/loops/ in tests/engine/architecture.rs and scripts/linting/indexing-engine-next/rules/"
     );
 }
 
@@ -215,5 +215,5 @@ fn golden_architecture_spine_stays_exported_by_layer() {
     ];
     let _builder_entrypoint: fn() -> EngineBuilder = Engine::builder;
     let _nats_entrypoint = open_backend;
-    assert!(!golden_types.is_empty());
+    assert_eq!(golden_types.len(), 54);
 }

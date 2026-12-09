@@ -38,7 +38,7 @@ pub trait Worker: Send + Sync + 'static {
 pub struct TaskContext<A: Access> {
     pools: Arc<dyn PoolAccess>,
     access: A,
-    slot: Mutex<Option<Permit>>,
+    slot: Arc<Mutex<Option<Permit>>>,
 }
 
 pub struct PoolRequest<'a> {
@@ -73,11 +73,15 @@ impl Permit {
 }
 
 impl<A: Access> TaskContext<A> {
-    pub(crate) fn new(pools: Arc<dyn PoolAccess>, access: A, slot: Permit) -> Self {
+    pub(crate) fn new(
+        pools: Arc<dyn PoolAccess>,
+        access: A,
+        slot: Arc<Mutex<Option<Permit>>>,
+    ) -> Self {
         Self {
             pools,
             access,
-            slot: Mutex::new(Some(slot)),
+            slot,
         }
     }
 
