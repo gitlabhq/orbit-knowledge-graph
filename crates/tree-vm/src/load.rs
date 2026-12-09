@@ -398,7 +398,7 @@ enum Named {
 pub fn plan(
     pipeline: &str,
     modules: &[(&str, &str)],
-    natives: &[(String, Native)],
+    natives: &[(String, Native, bool)],
     scopes: &[(String, Vec<String>)],
 ) -> Result<Plan, Error> {
     let p = yaml("pipeline.yaml", pipeline)?;
@@ -462,9 +462,9 @@ pub fn plan(
     }
     let mut functions: Vec<Function> = Vec::new();
     let mut base = Scope::default();
-    for (name, f) in natives {
+    for (name, f, cached) in natives {
         base.names.insert(intern(name), functions.len() as u32);
-        functions.push(Function::Native(*f));
+        functions.push(Function::Native(*f, *cached));
     }
     let root = intern("ROOT");
     let mut named: Vec<Vec<(String, Named)>> = Vec::new();

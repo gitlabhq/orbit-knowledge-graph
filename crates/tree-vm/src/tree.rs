@@ -307,6 +307,9 @@ impl<'a> Node<'a> {
     pub fn at(&self, id: u32) -> Node<'a> {
         Node { id, ..*self }
     }
+    pub fn up(&self, depth: usize) -> Option<Node<'a>> {
+        (0..depth).try_fold(*self, |n, _| n.parent())
+    }
     pub fn parent(&self) -> Option<Node<'a>> {
         let p = self.n().parent;
         (p != NONE).then(|| self.at(p))

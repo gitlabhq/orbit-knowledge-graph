@@ -54,10 +54,7 @@ pub struct Row {
 
 #[derive(Clone, Default)]
 pub struct Extra {
-    pub wrote: Box<[(u16, Loc, Edge)]>,
-    pub out: Box<[u8]>,
-    pub map: FxHashMap<u32, Vec<Loc>>,
-    pub regex: Option<std::sync::Arc<regex::Regex>>,
+    pub effects: Box<[crate::eval::Effect]>,
 }
 
 #[derive(Clone, Default)]
@@ -100,9 +97,9 @@ impl Cache {
         if let Some(old) = self.get(key.0, &key.1) {
             self.remove(old);
         }
-        let more = extra.as_ref().map_or(0, |x| {
-            size_of::<Extra>() + x.wrote.len() * 48 + x.out.len() + x.map.len() * 48
-        });
+        let more = extra
+            .as_ref()
+            .map_or(0, |x| size_of::<Extra>() + x.effects.len() * 48);
         let n = key.1.len() + vals.len();
         let bytes = size_of::<Row>() + 24 + n * 16 + deps.reads.len() * 16 + deps.rows.len() * 4;
         let bytes = (bytes + more) as u32;
@@ -202,7 +199,7 @@ impl Cache {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Store {
     pub files: Vec<File>,
     pub cache: Cache,
@@ -212,6 +209,7 @@ pub struct Store {
     index: FxHashMap<(u16, u32, Loc), smallvec::SmallVec<[u32; 2]>>,
     versions: FxHashMap<Block, u32>,
     pub bits: std::sync::Arc<[u32]>,
+    states: FxHashMap<std::any::TypeId, Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Store {
@@ -273,6 +271,11 @@ impl Store {
         for file in &mut self.files {
             file.version = 0;
         }
+    }
+    pub fn state<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
+        let slot = self.states.entry(std::any::TypeId::of::<T>());
+        let any = slot.or_insert_with(|| Box::new(T::default()));
+        any.downcast_mut().expect("state type")
     }
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];
