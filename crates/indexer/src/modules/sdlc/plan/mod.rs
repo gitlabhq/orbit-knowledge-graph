@@ -251,6 +251,7 @@ pub(in crate::modules::sdlc) struct Plan {
     pub sort_key: Vec<String>,
     pub batch_size: u64,
     pub transform: TransformSpec,
+    pub replaces_edge_endpoints: bool,
 }
 
 #[derive(Clone)]
@@ -429,6 +430,7 @@ mod tests {
             sort_key,
             batch_size,
             transform: TransformSpec::DataFusion(vec![]),
+            replaces_edge_endpoints: false,
         }
     }
 

@@ -94,6 +94,7 @@ fn build_node_plan(
         spec,
         transform,
         sizing,
+        false,
     ))
 }
 
@@ -117,16 +118,11 @@ fn build_edge_plan(
         });
     };
     let extract_declaration = ClickHouseExtractDeclaration::from_edge_pipeline(pipeline);
-    let source_table = if extract_declaration.table == "siphon_ci_sources_pipelines" {
-        format!("{}:{relationship_kind}", extract_declaration.table)
-    } else {
-        extract_declaration.table.clone()
-    };
     let transform_declaration = TransformDeclaration::Edge {
         relationship_kind: relationship_kind.to_string(),
         mapping: Box::new(mapping.clone()),
         scope: pipeline.scope,
-        source_table,
+        source_table: pipeline.name.clone(),
     };
 
     let spec = compile_extract_spec(&extract_declaration)?;
@@ -138,6 +134,7 @@ fn build_edge_plan(
         spec,
         transform,
         sizing,
+        true,
     ))
 }
 
@@ -167,6 +164,7 @@ fn build_derived_plan(
         spec,
         transform,
         sizing,
+        false,
     ))
 }
 
@@ -176,6 +174,7 @@ fn assemble(
     spec: ExtractSpec,
     transform: TransformSpec,
     sizing: &Sizing<'_>,
+    replaces_edge_endpoints: bool,
 ) -> Plan {
     let Extract::ClickHouse(extract) = &pipeline.extract;
     Plan {
@@ -187,6 +186,7 @@ fn assemble(
         sort_key: extract.order_by.clone(),
         batch_size: sizing.resolve(&pipeline.name, pipeline.scope),
         transform,
+        replaces_edge_endpoints,
     }
 }
 
@@ -413,6 +413,7 @@ mod tests {
             sort_key: vec![],
             batch_size: 1,
             transform: TransformSpec::DataFusion(vec![]),
+            replaces_edge_endpoints: false,
         }
         };
         set.insert(plan("dup")).expect("first insert");
@@ -449,7 +450,7 @@ mod tests {
         };
         let sql = &transforms[0].sql;
         assert!(
-            sql.contains("'siphon_merge_request_reviewers' AS source_table"),
+            sql.contains("'REVIEWER_siphon_merge_request_reviewers_MergeRequest' AS source_table"),
             "sql: {sql}"
         );
         assert!(sql.contains("AS origin_id"), "sql: {sql}");

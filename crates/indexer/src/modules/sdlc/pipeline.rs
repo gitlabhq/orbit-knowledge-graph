@@ -247,8 +247,13 @@ impl Pipeline {
                 let table = outputs[index].clone();
                 let w = Arc::clone(&context.writer);
                 let d = durability.data_writes;
+                let replaces_edge_endpoints = plan.replaces_edge_endpoints;
                 write_futures.push(async move {
-                    super::edge_tombstones::write(&w, &table, batches, d, incremental).await
+                    if replaces_edge_endpoints {
+                        super::edge_tombstones::write(&w, &table, batches, d, incremental).await
+                    } else {
+                        Ok(w.write(&table, batches, d).await?)
+                    }
                 });
             }
 
@@ -538,6 +543,7 @@ mod tests {
                 destination_table: format!("gl_{}", name.to_lowercase()),
                 dict_encode_columns: HashSet::new(),
             }]),
+            replaces_edge_endpoints: false,
         }
     }
 

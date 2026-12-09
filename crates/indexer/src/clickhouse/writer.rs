@@ -145,15 +145,15 @@ impl ClickHouseWriter {
         })
     }
 
-    pub async fn insert_select(
+    pub async fn query_arrow(
         &self,
         sql: &str,
         bind: impl FnOnce(ArrowQuery) -> ArrowQuery,
-    ) -> Result<(), WriteError> {
+    ) -> Result<Vec<RecordBatch>, WriteError> {
         if self.noop {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        Ok(bind(self.client.insert_query(sql)).execute().await?)
+        Ok(bind(self.client.query(sql)).fetch_arrow().await?)
     }
 
     pub async fn write_durable(
