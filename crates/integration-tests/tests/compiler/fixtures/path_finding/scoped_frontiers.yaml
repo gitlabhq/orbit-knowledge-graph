@@ -75,4 +75,4 @@ cases:
         emitted:
           expect:
             - (CTE _orbit_path_scope (Union ALL (Aggregate ... (Scan Table(_orbit_nf_from) AS _orbit_path_scope_start)) (Aggregate ... (Scan Table(_orbit_nf_to) AS _orbit_path_scope_end))))
-            - (Filter _orbit_e1.traversal_path IN _orbit_path_scope.traversal_path, ... (_))
+            - (Filter _orbit_e1_arm.source_id IN _orbit_nf_from.id, ..., _orbit_e1_arm.traversal_path IN _orbit_path_scope.traversal_path (_))
