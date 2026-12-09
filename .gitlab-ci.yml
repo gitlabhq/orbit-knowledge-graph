@@ -105,9 +105,7 @@ include:
       - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_PATH != "gitlab-org/orbit/knowledge-graph"'
         when: never
       - when: always
-  - project: 'gitlab-com/gl-security/security-operations/infrastructure-security-public/oidc-modules'
-    ref: '3.3.0'
-    file: 'templates/gcp_auth.yaml'
+  - component: $CI_SERVER_FQDN/gitlab-com/gl-infra/common-ci-tasks/code-signer@v5.55.0
   - project: 'gitlab-org/orbit/experiments/ai-review-bot'
     file: '/template.yml'
   - component: ${CI_SERVER_FQDN}/gitlab-org/orbit/experiments/ai-review-bot/ai-review-bot@main
