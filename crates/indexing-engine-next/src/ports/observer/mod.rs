@@ -87,6 +87,7 @@ pub struct LaneEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaneStep {
     PullFailed(Failure),
+    Panicked(Failure),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +112,7 @@ pub struct PoolEvent {
 pub enum PoolStep {
     Acquired { waited: Duration },
     TimedOut { waited: Duration },
+    Lost,
     Released,
 }
 

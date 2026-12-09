@@ -68,7 +68,7 @@ Areas:
   orbit::analytics           Telemetry and usage dashboards
   orbit::integrations        External integrations (Jira etc.)
   orbit::code-graph          Code-graph features (code intelligence etc.)
-  orbit::local               Local knowledge graph: DuckDB indexer, glab orbit local
+  orbit::local               Local graph: DuckDB indexer, GitLab Orbit CLI (glab orbit)
   orbit::infra               Infrastructure, delivery, and production readiness
 
 Type: type::bug for defects, type::feature for capability gaps (even when

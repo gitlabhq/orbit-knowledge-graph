@@ -18,8 +18,10 @@ pub struct MetricsObserver {
     task_errors: Counter<u64>,
     active_slots: UpDownCounter<i64>,
     lane_pull_errors: Counter<u64>,
+    lane_panics: Counter<u64>,
     pool_wait_duration: Histogram<f64>,
     active_pool_permits: UpDownCounter<i64>,
+    pool_permit_losses: Counter<u64>,
     trigger_runs: Counter<u64>,
     trigger_errors: Counter<u64>,
     trigger_duration: Histogram<f64>,
@@ -46,8 +48,10 @@ impl MetricsObserver {
             task_errors: engine::TASK_ERRORS.build_counter_u64(meter),
             active_slots: engine::ACTIVE_SLOTS.build_up_down_counter_i64(meter),
             lane_pull_errors: engine::LANE_PULL_ERRORS.build_counter_u64(meter),
+            lane_panics: engine::LANE_PANICS.build_counter_u64(meter),
             pool_wait_duration: engine::POOL_WAIT_DURATION.build_histogram_f64(meter),
             active_pool_permits: engine::ACTIVE_POOL_PERMITS.build_up_down_counter_i64(meter),
+            pool_permit_losses: engine::POOL_PERMIT_LOSSES.build_counter_u64(meter),
             trigger_runs: engine::TRIGGER_RUNS.build_counter_u64(meter),
             trigger_errors: engine::TRIGGER_ERRORS.build_counter_u64(meter),
             trigger_duration: engine::TRIGGER_DURATION.build_histogram_f64(meter),
@@ -164,6 +168,15 @@ impl MetricsObserver {
                     ],
                 );
             }
+            LaneStep::Panicked(_) => {
+                self.lane_panics.add(
+                    1,
+                    &[
+                        KeyValue::new(labels::WORKER, event.lane.worker().to_owned()),
+                        KeyValue::new(labels::LANE, event.lane.lane().as_str().to_owned()),
+                    ],
+                );
+            }
         }
     }
 
@@ -199,6 +212,9 @@ impl MetricsObserver {
             }
             PoolStep::Released => {
                 self.active_pool_permits.add(-1, &[pool]);
+            }
+            PoolStep::Lost => {
+                self.pool_permit_losses.add(1, &[pool]);
             }
         }
     }

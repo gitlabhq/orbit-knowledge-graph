@@ -836,6 +836,18 @@
       "domain": "indexer.code"
     },
     {
+      "otel_name": "gkg.indexer.engine.lane.panics",
+      "prom_name": "gkg_indexer_engine_lane_panics_total",
+      "description": "Lane loop panics caught and restarted, labelled by worker and lane.",
+      "kind": "counter",
+      "labels": [
+        "worker",
+        "lane"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
       "otel_name": "gkg.indexer.engine.lane.pull.errors",
       "prom_name": "gkg_indexer_engine_lane_pull_errors_total",
       "description": "Failed queue pulls on a lane, labelled by worker, lane, and error kind.",
@@ -853,6 +865,17 @@
       "prom_name": "gkg_indexer_engine_pool_permits_active",
       "description": "Pool permits currently held by tasks, labelled by pool.",
       "kind": "up_down_counter",
+      "labels": [
+        "pool"
+      ],
+      "stability": "stable",
+      "domain": "indexer.engine"
+    },
+    {
+      "otel_name": "gkg.indexer.engine.pool.permits.lost",
+      "prom_name": "gkg_indexer_engine_pool_permits_lost_total",
+      "description": "Shared pool permits whose lease was lost during renewal, labelled by pool.",
+      "kind": "counter",
       "labels": [
         "pool"
       ],

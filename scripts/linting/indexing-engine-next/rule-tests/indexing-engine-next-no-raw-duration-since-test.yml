@@ -1,0 +1,7 @@
+id: indexing-engine-next-no-raw-duration-since
+valid:
+  - 'fn measure(started: SystemTime, now: SystemTime) -> Duration { elapsed_since(started, now) }'
+  - 'fn deadline_left(deadline: SystemTime, now: SystemTime) -> Option<Duration> { remaining_until(deadline, now) }'
+invalid:
+  - 'fn raw_elapsed(started: SystemTime, now: SystemTime) -> Duration { now.duration_since(started).unwrap_or_default() }'
+  - 'fn raw_remaining(deadline: SystemTime, now: SystemTime) -> Option<Duration> { deadline.duration_since(now).ok() }'
