@@ -89,20 +89,20 @@ For test layers and CI jobs, see [Testing](docs/pages/engineering/testing/README
 
 - **Status is the single stage field.** Software Factory tracks stage with the
   native work-item status (`Start`, `Planning breakdown`, `In dev`, `In review`,
-  `Verification`). `Ready for development` is not triggered today because
-  `.gitlab-dap-factory.yml` sets `status.plan_approved: ~`; if enabled later,
-  setting `Ready for development` on a Software Factory item approves its
+  `Ready for merge`, `Verification`, and `Complete` on merge or close). This
+  project has no approval status, so a Workplan that fails the plan check must
+  be planned again; if `Ready for development` is enabled later, it approves a
   Workplan for implementation.
 - **Do not set `workflow::` labels by hand on Software Factory items.**
-  `triage-ops` syncs status and `workflow::` labels in both directions, and
-  `workflow::` labels can lag or go stale. Change the status instead.
-- **Keep `type::`, `orbit::<area>`, and `priority::` human-owned.** Triage
-  proposes `type::` when missing and sets the current release milestone when
-  none is set; it does not set `orbit::<area>` or `priority::`. When an item
-  bypasses the issue template, the person who starts the flow sets
-  `orbit::<area>` and `priority::`.
+  `triage-ops` syncs status and `workflow::` in both directions, so a hand-set
+  label changes the item's status and can start a stage. Change the status
+  instead.
+- **Keep `type::`, `orbit::<area>`, and `priority::` human-owned.** Triage adds
+  `type::` when missing and sets the current release milestone when none is set;
+  it does not set `orbit::<area>` or `priority::`. When an item bypasses the
+  issue template, the person who starts the flow sets `orbit::<area>` and
+  `priority::`.
 - **Finalize acceptance criteria before sending.** Complete the acceptance
   criteria before sending an issue with **Send to Software Factory**. Editing
   the issue description after planning invalidates the plan check.
-- **Marker label.** Software Factory items carry the `built-with-sf` project
-  label.
+- **Marker label.** Software Factory items carry the `built-with-sf` label.
