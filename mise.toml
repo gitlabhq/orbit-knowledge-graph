@@ -29,6 +29,8 @@ RUSTC_WRAPPER = "{% if env.RUSTC_WRAPPER is defined %}{{env.RUSTC_WRAPPER}}{% el
 "cargo:cargo-deny" = "0.19.0"
 "cargo:cargo-geiger" = "0.13.0"
 "cargo:cargo-cyclonedx" = "0.5.7"
+# Embeds the dependency list in the server binary so in-image scanners such as Trivy see the crates.
+"cargo:cargo-auditable" = "0.7.8"
 "cargo:cargo-zigbuild" = "0.23.4"
 ast-grep = "0.51.0"
 "cargo:https://gitlab.com/gitlab-org/rust/gitlab-xtasks" = "tag:v1.6.1"
