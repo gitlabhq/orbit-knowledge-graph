@@ -1098,6 +1098,7 @@ CREATE TABLE IF NOT EXISTS gl_edge (
     INDEX idx_deleted _deleted TYPE minmax GRANULARITY 1,
     INDEX idx_source_id source_id TYPE bloom_filter(0.0001) GRANULARITY 1,
     INDEX idx_target_id target_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_origin_id origin_id TYPE bloom_filter(0.0001) GRANULARITY 1,
     INDEX source_tags_idx source_tags TYPE text(tokenizer = 'array') GRANULARITY 64,
     INDEX target_tags_idx target_tags TYPE text(tokenizer = 'array') GRANULARITY 64
 ) ENGINE = ReplacingMergeTree(_version, _deleted)
@@ -1122,6 +1123,7 @@ CREATE TABLE IF NOT EXISTS gl_edge_by_source (
     INDEX idx_deleted _deleted TYPE minmax GRANULARITY 1,
     INDEX idx_source_id source_id TYPE bloom_filter(0.0001) GRANULARITY 1,
     INDEX idx_target_id target_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_origin_id origin_id TYPE bloom_filter(0.0001) GRANULARITY 1,
     INDEX source_tags_idx source_tags TYPE text(tokenizer = 'array') GRANULARITY 64,
     INDEX target_tags_idx target_tags TYPE text(tokenizer = 'array') GRANULARITY 64
 ) ENGINE = ReplacingMergeTree(_version, _deleted)
@@ -1145,6 +1147,7 @@ CREATE TABLE IF NOT EXISTS gl_edge_by_target (
     INDEX idx_deleted _deleted TYPE minmax GRANULARITY 1,
     INDEX idx_source_id source_id TYPE bloom_filter(0.0001) GRANULARITY 1,
     INDEX idx_target_id target_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_origin_id origin_id TYPE bloom_filter(0.0001) GRANULARITY 1,
     INDEX source_tags_idx source_tags TYPE text(tokenizer = 'array') GRANULARITY 64,
     INDEX target_tags_idx target_tags TYPE text(tokenizer = 'array') GRANULARITY 64
 ) ENGINE = ReplacingMergeTree(_version, _deleted)

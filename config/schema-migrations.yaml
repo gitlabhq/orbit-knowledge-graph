@@ -5,7 +5,7 @@ migrations:
   note: >-
     gl_edge copies keyed by source and by target, fed from gl_edge by materialized
     views, replace the p_by_source/p_by_target projections; edge tombstones carry the
-    old endpoints
+    old endpoints and look up origins through an origin_id bloom index
 - version: 138
   scope: sdlc
   entities:
