@@ -1,28 +1,37 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Int64Array, RecordBatch, StringArray, UInt32Array,
-};
-use arrow::compute::{cast, concat_batches, take, take_record_batch};
-use arrow::datatypes::{DataType, Int64Type, Schema};
-use arrow::error::ArrowError;
-use arrow::row::{RowConverter, Rows, SortField};
+use arrow::array::{ArrayRef, AsArray, RecordBatch, UInt32Array};
+use arrow::compute::{cast, concat_batches, take_record_batch};
+use arrow::datatypes::{DataType, Int64Type};
+use arrow::row::{RowConverter, SortField};
 use ontology::constants::{DELETED_COLUMN, VERSION_COLUMN};
 
 use crate::clickhouse::{ClickHouseWriter, WriteReport};
 use crate::durability::WriteDurability;
 use crate::handler::HandlerError;
 
-const ORIGIN: [&str; 3] = ["source_table", "origin_id", "origin_sub_id"];
-const ENDPOINTS: [&str; 6] = [
-    "traversal_path",
+const ORIGIN: [&str; 4] = [
+    "source_table",
+    "origin_id",
+    "origin_sub_id",
     "relationship_kind",
-    "source_id",
-    "target_id",
-    "source_kind",
-    "target_kind",
 ];
+
+const TOMBSTONE_SQL: &str = "INSERT INTO {table} ({columns}, _version, _deleted) \
+     SELECT {old_columns}, fromUnixTimestamp64Micro(new.version - 1), true \
+     FROM {table} AS old FINAL \
+     INNER JOIN ( \
+       SELECT tupleElement(row, 1) AS source_table, tupleElement(row, 2) AS origin_id, \
+              tupleElement(row, 3) AS origin_sub_id, tupleElement(row, 4) AS relationship_kind, \
+              tupleElement(row, 5) AS endpoints, tupleElement(row, 6) AS dead, tupleElement(row, 7) AS version \
+       FROM (SELECT arrayJoin(arrayZip({source_tables:Array(String)}, {origin_ids:Array(Int64)}, \
+         {origin_sub_ids:Array(Int64)}, {kinds:Array(String)}, \
+         arrayZip({paths:Array(String)}, {source_ids:Array(Int64)}, {target_ids:Array(Int64)}, \
+           {source_kinds:Array(String)}, {target_kinds:Array(String)}), \
+         {dead:Array(Bool)}, {versions:Array(Int64)})) AS row) \
+     ) AS new USING (source_table, origin_id, origin_sub_id, relationship_kind) \
+     WHERE NOT old._deleted AND (new.dead OR (old.traversal_path, old.source_id, old.target_id, \
+       old.source_kind, old.target_kind) != new.endpoints)";
 
 pub(super) async fn write(
     writer: &ClickHouseWriter,
@@ -38,174 +47,109 @@ pub(super) async fn write(
         return Ok(writer.write(table, batches, durability).await?);
     }
     let rows = concat_batches(&schema, &batches).map_err(arrow_error)?;
-    let origins = row_keys(&rows, &ORIGIN)?;
-    let versions = int64(&rows, VERSION_COLUMN)?;
+    let rows = take_record_batch(&rows, &latest_per_origin(&rows)?).map_err(arrow_error)?;
     let dead = rows
         .column_by_name(DELETED_COLUMN)
-        .map(|column| column.as_boolean().clone())
-        .ok_or_else(|| missing(DELETED_COLUMN))?;
-    let mut latest: HashMap<&[u8], usize> = HashMap::new();
+        .ok_or_else(|| arrow_error(DELETED_COLUMN))?
+        .as_boolean()
+        .clone();
+    if replace_existing {
+        let columns: Vec<&str> = schema
+            .fields()
+            .iter()
+            .map(|field| field.name().as_str())
+            .filter(|name| ![VERSION_COLUMN, DELETED_COLUMN].contains(name))
+            .collect();
+        let old: Vec<String> = columns.iter().map(|name| format!("old.{name}")).collect();
+        let sql = TOMBSTONE_SQL
+            .replace("{table}", table)
+            .replace("{columns}", &columns.join(", "))
+            .replace("{old_columns}", &old.join(", "));
+        let strings = |name| strings(&rows, name);
+        let ints = |name| ints(&rows, name);
+        let (tables, kinds, paths) = (
+            strings(ORIGIN[0])?,
+            strings(ORIGIN[3])?,
+            strings("traversal_path")?,
+        );
+        let (source_kinds, target_kinds) = (strings("source_kind")?, strings("target_kind")?);
+        let (ids, sub_ids, versions) = (ints(ORIGIN[1])?, ints(ORIGIN[2])?, ints(VERSION_COLUMN)?);
+        let (source_ids, target_ids) = (ints("source_id")?, ints("target_id")?);
+        let dead_values: Vec<bool> = dead.iter().map(|value| value.unwrap_or(true)).collect();
+        writer
+            .insert_select(&sql, |query| {
+                query
+                    .param("source_tables", tables)
+                    .param("origin_ids", ids)
+                    .param("origin_sub_ids", sub_ids)
+                    .param("kinds", kinds)
+                    .param("paths", paths)
+                    .param("source_ids", source_ids)
+                    .param("target_ids", target_ids)
+                    .param("source_kinds", source_kinds)
+                    .param("target_kinds", target_kinds)
+                    .param("dead", dead_values)
+                    .param("versions", versions)
+            })
+            .await?;
+    }
+    let live = arrow::compute::not(&dead).map_err(arrow_error)?;
+    let live = arrow::compute::filter_record_batch(&rows, &live).map_err(arrow_error)?;
+    Ok(writer.write(table, vec![live], durability).await?)
+}
+
+fn latest_per_origin(rows: &RecordBatch) -> Result<UInt32Array, HandlerError> {
+    let columns = ORIGIN
+        .iter()
+        .map(|name| {
+            rows.column_by_name(name)
+                .cloned()
+                .ok_or_else(|| arrow_error(name))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let fields = columns
+        .iter()
+        .map(|column| SortField::new(column.data_type().clone()))
+        .collect();
+    let keys = RowConverter::new(fields)
+        .and_then(|converter| converter.convert_columns(&columns))
+        .map_err(arrow_error)?;
+    let versions = ints(rows, VERSION_COLUMN)?;
+    let mut latest: HashMap<_, u32> = HashMap::new();
     for row in 0..rows.num_rows() {
-        let current = latest.entry(origins.row(row).data()).or_insert(row);
-        if versions.value(row) >= versions.value(*current) {
-            *current = row;
+        let current = latest.entry(keys.row(row)).or_insert(row as u32);
+        if versions[row] >= versions[*current as usize] {
+            *current = row as u32;
         }
     }
-    let tombstones = match replace_existing {
-        true => tombstones(writer, table, &rows, &latest, &dead).await?,
-        false => Vec::new(),
-    };
-    let mut live: Vec<u32> = latest
-        .into_values()
-        .filter(|row| !dead.value(*row))
-        .map(|row| row as u32)
-        .collect();
-    live.sort_unstable();
-    let live = take_record_batch(&rows, &UInt32Array::from(live)).map_err(arrow_error)?;
-    let mut report = writer.write(table, tombstones, durability).await?;
-    let written = writer.write(table, vec![live], durability).await?;
-    report.rows += written.rows;
-    report.bytes += written.bytes;
-    Ok(report)
+    let mut rows: Vec<u32> = latest.into_values().collect();
+    rows.sort_unstable();
+    Ok(UInt32Array::from(rows))
 }
 
-async fn tombstones(
-    writer: &ClickHouseWriter,
-    table: &str,
-    rows: &RecordBatch,
-    latest: &HashMap<&[u8], usize>,
-    dead: &BooleanArray,
-) -> Result<Vec<RecordBatch>, HandlerError> {
-    let schema = rows.schema();
-    let carried = Arc::new(Schema::new(
-        schema
-            .fields()
-            .iter()
-            .filter(|field| ![VERSION_COLUMN, DELETED_COLUMN].contains(&field.name().as_str()))
-            .cloned()
-            .collect::<Vec<_>>(),
-    ));
-    let source_tables = string(rows, ORIGIN[0])?;
-    let kinds = string(rows, "relationship_kind")?;
-    let (ids, sub_ids) = (int64(rows, ORIGIN[1])?, int64(rows, ORIGIN[2])?);
-    let tuples: Vec<String> = latest
-        .values()
-        .map(|&row| {
-            format!(
-                "({}, {}, {}, {})",
-                quote(source_tables.value(row)),
-                ids.value(row),
-                sub_ids.value(row),
-                quote(kinds.value(row)),
-            )
-        })
-        .collect();
-    let names: Vec<&str> = carried
-        .fields()
+fn strings(rows: &RecordBatch, name: &str) -> Result<Vec<String>, HandlerError> {
+    let column = cast_column(rows, name, DataType::Utf8)?;
+    Ok(column
+        .as_string::<i32>()
         .iter()
-        .map(|field| field.name().as_str())
-        .collect();
-    let sql = format!(
-        "SELECT {} FROM {table} FINAL WHERE ({}, relationship_kind) IN ({}) AND NOT {DELETED_COLUMN}",
-        names.join(", "),
-        ORIGIN.join(", "),
-        tuples.join(", "),
-    );
-    let read = writer.read(&sql).await?;
-    if read.iter().all(|batch| batch.num_rows() == 0) {
-        return Ok(Vec::new());
-    }
-    let read = concat_batches(&read[0].schema(), &read).map_err(arrow_error)?;
-    let current = RecordBatch::try_new(
-        Arc::clone(&carried),
-        carried
-            .fields()
-            .iter()
-            .map(|field| cast(column(&read, field.name())?, field.data_type()).map_err(arrow_error))
-            .collect::<Result<_, _>>()?,
-    )
-    .map_err(arrow_error)?;
-    let (current_origins, current_endpoints) = (
-        row_keys(&current, &ORIGIN)?,
-        row_keys(&current, &ENDPOINTS)?,
-    );
-    let endpoints = row_keys(rows, &ENDPOINTS)?;
-    let (mut old, mut new) = (Vec::new(), Vec::new());
-    for row in 0..current.num_rows() {
-        let Some(&next) = latest.get(current_origins.row(row).data()) else {
-            continue;
-        };
-        if dead.value(next) || endpoints.row(next).data() != current_endpoints.row(row).data() {
-            old.push(row as u32);
-            new.push(next as u32);
-        }
-    }
-    if old.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (old, new) = (UInt32Array::from(old), UInt32Array::from(new));
-    let columns = schema
-        .fields()
+        .map(|value| value.unwrap_or_default().to_string())
+        .collect())
+}
+
+fn ints(rows: &RecordBatch, name: &str) -> Result<Vec<i64>, HandlerError> {
+    let column = cast_column(rows, name, DataType::Int64)?;
+    Ok(column
+        .as_primitive::<Int64Type>()
         .iter()
-        .map(|field| match field.name().as_str() {
-            VERSION_COLUMN => {
-                before(&take(column(rows, VERSION_COLUMN)?, &new, None).map_err(arrow_error)?)
-            }
-            DELETED_COLUMN => Ok(Arc::new(BooleanArray::from(vec![true; old.len()])) as ArrayRef),
-            name => take(column(&current, name)?, &old, None).map_err(arrow_error),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(vec![
-        RecordBatch::try_new(schema, columns).map_err(arrow_error)?,
-    ])
+        .map(Option::unwrap_or_default)
+        .collect())
 }
 
-fn row_keys(batch: &RecordBatch, names: &[&str]) -> Result<Rows, HandlerError> {
-    let columns = names
-        .iter()
-        .map(|name| column(batch, name).map(Arc::clone))
-        .collect::<Result<Vec<_>, _>>()?;
-    let converter = RowConverter::new(
-        columns
-            .iter()
-            .map(|column| SortField::new(column.data_type().clone()))
-            .collect(),
-    )
-    .map_err(arrow_error)?;
-    converter.convert_columns(&columns).map_err(arrow_error)
+fn cast_column(rows: &RecordBatch, name: &str, to: DataType) -> Result<ArrayRef, HandlerError> {
+    let column = rows.column_by_name(name).ok_or_else(|| arrow_error(name))?;
+    cast(column, &to).map_err(arrow_error)
 }
 
-fn before(versions: &ArrayRef) -> Result<ArrayRef, HandlerError> {
-    let earlier: Int64Array = int64_array(versions)?.unary(|version| version - 1);
-    cast(&earlier, versions.data_type()).map_err(arrow_error)
-}
-
-fn string(batch: &RecordBatch, name: &str) -> Result<StringArray, HandlerError> {
-    let values = cast(column(batch, name)?, &DataType::Utf8).map_err(arrow_error)?;
-    Ok(values.as_string::<i32>().clone())
-}
-
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
-fn int64(batch: &RecordBatch, name: &str) -> Result<Int64Array, HandlerError> {
-    int64_array(column(batch, name)?)
-}
-
-fn int64_array(values: &ArrayRef) -> Result<Int64Array, HandlerError> {
-    let values = cast(values, &DataType::Int64).map_err(arrow_error)?;
-    Ok(values.as_primitive::<Int64Type>().clone())
-}
-
-fn column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a ArrayRef, HandlerError> {
-    batch.column_by_name(name).ok_or_else(|| missing(name))
-}
-
-fn missing(name: &str) -> HandlerError {
-    HandlerError::Processing(format!("edge batch has no {name} column"))
-}
-
-fn arrow_error(error: ArrowError) -> HandlerError {
+fn arrow_error(error: impl std::fmt::Display) -> HandlerError {
     HandlerError::Processing(format!("edge tombstones: {error}"))
 }

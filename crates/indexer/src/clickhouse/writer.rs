@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrow::record_batch::RecordBatch;
-use clickhouse_client::ArrowClickHouseClient;
+use clickhouse_client::{ArrowClickHouseClient, ArrowQuery};
 use orbit_log_fields::{error, warn};
 use thiserror::Error;
 
@@ -145,11 +145,15 @@ impl ClickHouseWriter {
         })
     }
 
-    pub async fn read(&self, sql: &str) -> Result<Vec<RecordBatch>, WriteError> {
+    pub async fn insert_select(
+        &self,
+        sql: &str,
+        bind: impl FnOnce(ArrowQuery) -> ArrowQuery,
+    ) -> Result<(), WriteError> {
         if self.noop {
-            return Ok(Vec::new());
+            return Ok(());
         }
-        Ok(self.client.query_arrow(sql).await?)
+        Ok(bind(self.client.insert_query(sql)).execute().await?)
     }
 
     pub async fn write_durable(
