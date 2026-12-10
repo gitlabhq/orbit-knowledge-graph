@@ -30,7 +30,7 @@ impl<M: CompileTarget + Send + Sync + 'static> PipelineStage for CompilationStag
             .inspect_err(|e| obs.record_error(e))?;
         let source = match ctx.phases.get::<compiler::gql::ParsedQuery>() {
             Some(query) => CompileSource::Parsed(Box::new(query.clone())),
-            None => CompileSource::Raw(&ctx.query_json, ctx.frontend),
+            None => CompileSource::Raw(&ctx.query, ctx.frontend),
         };
         let compiled = M::compile(source, data_model, ctx.security_context.as_ref())
             .map_err(PipelineError::from)
@@ -58,8 +58,8 @@ mod tests {
     // unit-test: a compilation stage wired without its data model is a server wiring error; every scenario wires the stage correctly, so the error path has no query form
     async fn a_stage_without_its_data_model_fails() {
         let mut ctx = QueryPipelineContext {
-            frontend: Frontend::JsonDsl,
-            query_json: r#"{"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","node_ids":[1],"columns":["name"]}]}"#.to_string(),
+            frontend: Frontend::Gql,
+            query: "MATCH (d:Definition {id: 1}) RETURN d.name".to_string(),
             compiled: None,
             ontology: Arc::new(Ontology::load_embedded().unwrap()),
             security_context: None,

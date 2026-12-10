@@ -180,6 +180,8 @@ mod tests {
             global_user_id: Some("guser".into()),
             host_name: Some("gitlab.com".into()),
             root_namespace_id: Some(99i64),
+            billing_entity_type: None,
+            billing_entity_id: None,
             deployment_type: Some(".com".into()),
             realm: Some("SaaS".into()),
             is_gitlab_team_member: None,

@@ -209,6 +209,13 @@ stages:
       - match: '(use_group $$$I:__import)'
         replace: '$$$I'
 
+  - name: if-let
+    rules:
+      - match: '(if_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier "/^(Some|Ok)$/") $C:identifier) value: $V:__call) consequence: (block $$$B) alternative:? $A)'
+        replace: '(__ssa_branch (__ssa_arm (block (__binding @$C (__declaration) (__rhs $V)) $$$B)) (__ssa_arm? $A))'
+      - match: '(if_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier "/^(Some|Ok)$/") $C:identifier) value: $V:identifier) consequence: (block $$$B) alternative:? $A)'
+        replace: '(__ssa_branch (__ssa_arm (block (__binding @$C (__declaration) (__rhs @$V $V)) $$$B)) (__ssa_arm? $A))'
+
   - name: patterns
     rules:
       - match: '(tuple_struct_pattern type: $T !(remaining_field_pattern) $$$P:_*_named)'

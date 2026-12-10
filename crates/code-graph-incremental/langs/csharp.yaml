@@ -130,6 +130,44 @@ stages:
       - match: '(object_creation_expression type: $T:cs_qualified arguments:? $A)'
         replace: '(__call (__callee @$T $T) $A)'
 
+  - name: protect-non-reads
+    rules:
+      - match: '(__callee $M:(__member $$$C))'
+        replace: '(__callee (cs_member @$M $$$C))'
+      - match: '(__object $M:(__member $$$C))'
+        replace: '(__object (cs_member @$M $$$C))'
+      - match: '(__rhs $M:(__member $$$C))'
+        replace: '(__rhs (cs_member @$M $$$C))'
+      - match: '(assignment_expression left: $M:(__member $$$C) right: $R)'
+        replace: '(assignment_expression left: (cs_member @$M $$$C) right: $R)'
+
+  - name: wrap-member-reads
+    rules:
+      - match: '$M:(__member $$$C)'
+        replace: '(__call (__property) (__callee (__member @$M $$$C)))'
+
+  - name: restore-members
+    rules:
+      - match: '$M:(cs_member $$$C)'
+        replace: '(__member @$M $$$C)'
+
+  - name: split-multi-fields
+    repeat: true
+    rules:
+      - match: '(field_declaration $$$PRE (variable_declaration type: $T $D1:variable_declarator $D2:variable_declarator $$$REST))'
+        replace: '(cs_field_group (field_declaration $$$PRE (variable_declaration type: $T $D1)) (field_declaration $$$PRE (variable_declaration type: $T $D2 $$$REST)))'
+
+  - name: classify-fields
+    rules:
+      - match: '(field_declaration $$$PRE (modifier "const") $$$MID (variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $$$V)))'
+        replace: '(cs_field (__def (__defname @$N) (__constant) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T))))) $$$V)'
+      - match: '(field_declaration $$$PRE (modifier "const") $$$MID (variable_declaration (variable_declarator name: $N:identifier $$$V)))'
+        replace: '(cs_field (__def (__defname @$N) (__constant)) $$$V)'
+      - match: '(field_declaration $$$PRE (variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $$$V)))'
+        replace: '(cs_field (__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T))))) $$$V)'
+      - match: '(field_declaration $$$PRE (variable_declaration (variable_declarator name: $N:identifier $$$V)))'
+        replace: '(cs_field (__def (__defname @$N) (__field_def)) $$$V)'
+
   - name: classify
     rules:
       - match: '(variable_declaration type: (implicit_type) (variable_declarator name: $N:identifier $V:__call))'
@@ -183,10 +221,6 @@ stages:
       - match: '(do_statement body: $B)'
         replace: '(__ssa_loop $B)'
 
-      - match: '(field_declaration $$$PRE (variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $$$V)))'
-        replace: '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $$$V)'
-      - match: '(field_declaration $$$PRE (variable_declaration (variable_declarator name: $N:identifier $$$V)))'
-        replace: '(__def (__defname @$N) (__field_def) $$$V)'
       - match: '(property_declaration $$$PRE type: $T:identifier name: $N:identifier $$$B)'
         replace: '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $$$B)'
       - match: '(property_declaration $$$PRE name: $N:identifier $$$B)'
@@ -249,6 +283,8 @@ stages:
       - match: '(__def (__interface))'
         tag: { value: "true", declares_type: "true" }
       - match: '(__def (__field_def))'
+        tag: { value: "true" }
+      - match: '(__def (__constant))'
         tag: { value: "true" }
       - match: '(__def (__property) (__binding (__rhs (__call (__callee "Func")))))'
         tag: { callable: "true" }
