@@ -1,0 +1,32 @@
+[package]
+name = "tree-vm-next"
+version.workspace = true
+edition = "2024"
+license = "LicenseRef-EE"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+pest = { workspace = true }
+pest_derive = { workspace = true }
+rayon = { workspace = true }
+regex = { workspace = true }
+rustc-hash = { workspace = true }
+serde-saphyr = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+smallvec = { workspace = true }
+stacker = { workspace = true }
+
+[dev-dependencies]
+memchr = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-go = { workspace = true }
+tree-sitter-java = { workspace = true }
+tree-sitter-python = { workspace = true }
+tree-sitter-ruby = { workspace = true }
+tree-sitter-rust = { workspace = true }
+tree-sitter-typescript = { workspace = true }
