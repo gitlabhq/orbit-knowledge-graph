@@ -1,28 +1,23 @@
 use ontology::constants::{DEFAULT_PRIMARY_KEY, SOURCE_ID_COLUMN, TARGET_ID_COLUMN};
 use orbit_utils::traversal_path::TraversalPath;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
-use strum::VariantNames;
+use std::collections::HashMap;
 
 mod predicates;
 pub use predicates::{BooleanExpression, Condition, PredicateTarget};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, strum::IntoStaticStr)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 pub enum DynamicColumnMode {
-    #[serde(rename = "*")]
     All,
     #[default]
-    #[serde(rename = "default")]
     Default,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct QueryOptions {
-    #[serde(default)]
     pub dynamic_columns: DynamicColumnMode,
-    #[serde(default)]
     pub include_debug_sql: bool,
 }
 
@@ -64,27 +59,19 @@ pub struct RelationshipOrder {
     pub direction: OrderDirection,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Input {
     pub query_type: QueryType,
     pub nodes: Vec<InputNode>,
-    #[serde(default)]
     pub relationships: Vec<InputRelationship>,
-    #[serde(default)]
-    #[serde(flatten)]
     pub aggregation: InputAggregation,
     pub path: Option<InputPath>,
     pub neighbors: Option<InputNeighbors>,
-    #[serde(default = "default_limit")]
     pub limit: u32,
-    #[serde(skip)]
     pub skip: Option<u32>,
     pub order_by: Option<InputOrderBy>,
-    #[serde(default)]
     pub options: QueryOptions,
-    #[serde(skip)]
     pub predicates: Vec<BooleanExpression<Condition>>,
-    #[serde(skip)]
     pub relationship_return: RelationshipReturn,
 }
 
@@ -147,7 +134,6 @@ fn default_limit() -> u32 {
     Copy,
     PartialEq,
     Eq,
-    Deserialize,
     Serialize,
     strum::Display,
     strum::IntoStaticStr,
@@ -163,27 +149,18 @@ pub enum QueryType {
     /// Internal-only: consolidated hydration for multiple entity types.
     /// Generates a UNION ALL of search-like arms, one per node. Skips
     /// security context injection (IDs are pre-authorized by the pipeline).
-    #[serde(skip_deserializing)]
     Hydration,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct InputNode {
     pub id: String,
-    #[serde(default)]
     pub entity: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_columns")]
     pub columns: Option<ColumnSelection>,
-    #[serde(default, deserialize_with = "deserialize_filters")]
     pub filters: HashMap<String, Vec<InputFilter>>,
-    #[serde(default, rename = "not", deserialize_with = "deserialize_filters")]
-    pub negated_filters: BTreeMap<String, Vec<InputFilter>>,
-    #[serde(default, deserialize_with = "deserialize_id_vec")]
     pub node_ids: Vec<i64>,
     pub id_range: Option<InputIdRange>,
     pub id_property: String,
-    #[serde(skip)]
     pub traversal_paths: Vec<TraversalPath>,
 }
 
@@ -194,7 +171,6 @@ impl Default for InputNode {
             entity: None,
             columns: None,
             filters: HashMap::new(),
-            negated_filters: BTreeMap::new(),
             node_ids: Vec::new(),
             id_range: None,
             id_property: DEFAULT_PRIMARY_KEY.to_string(),
@@ -209,66 +185,10 @@ pub enum ColumnSelection {
     List(Vec<String>),
 }
 
-fn deserialize_columns<'de, D>(deserializer: D) -> Result<Option<ColumnSelection>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value: Option<Value> = Option::deserialize(deserializer)?;
-    match value {
-        None => Ok(None),
-        Some(Value::String(s)) if s == "*" => Ok(Some(ColumnSelection::All)),
-        Some(Value::Array(arr)) => {
-            let cols: Result<Vec<String>, _> = arr
-                .into_iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(String::from)
-                        .ok_or_else(|| serde::de::Error::custom("column names must be strings"))
-                })
-                .collect();
-            Ok(Some(ColumnSelection::List(cols?)))
-        }
-        Some(_) => Err(serde::de::Error::custom(
-            "columns must be '*' or an array of column names",
-        )),
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct InputIdRange {
-    #[serde(deserialize_with = "deserialize_id")]
     pub start: i64,
-    #[serde(deserialize_with = "deserialize_id")]
     pub end: i64,
-}
-
-fn deserialize_id<'de, D>(deserializer: D) -> Result<i64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    match Value::deserialize(deserializer)? {
-        Value::Number(n) => n
-            .as_i64()
-            .ok_or_else(|| serde::de::Error::custom("id out of i64 range")),
-        Value::String(s) => s.parse::<i64>().map_err(serde::de::Error::custom),
-        _ => Err(serde::de::Error::custom("id must be an integer or string")),
-    }
-}
-
-fn deserialize_id_vec<'de, D>(deserializer: D) -> Result<Vec<i64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw: Vec<Value> = Vec::deserialize(deserializer)?;
-    raw.into_iter()
-        .map(|v| match v {
-            Value::Number(n) => n
-                .as_i64()
-                .ok_or_else(|| serde::de::Error::custom("id out of i64 range")),
-            Value::String(s) => s.parse::<i64>().map_err(serde::de::Error::custom),
-            _ => Err(serde::de::Error::custom("id must be an integer or string")),
-        })
-        .collect()
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -285,8 +205,7 @@ impl InputFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, strum::AsRefStr, strum::VariantNames)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::AsRefStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum FilterOp {
     Eq,
@@ -306,94 +225,13 @@ pub enum FilterOp {
     AnyTokens,
 }
 
-fn deserialize_filters<'de, D, C>(deserializer: D) -> Result<C, D::Error>
-where
-    D: Deserializer<'de>,
-    C: FromIterator<(String, Vec<InputFilter>)>,
-{
-    let raw: HashMap<String, Value> = HashMap::deserialize(deserializer)?;
-    raw.into_iter()
-        .map(|(k, v)| match parse_filter_entry(v) {
-            Ok(filters) => Ok((k, filters)),
-            Err(e) => Err(serde::de::Error::custom(format!("filter on \"{k}\": {e}"))),
-        })
-        .collect()
-}
-
-fn parse_filter_entry(value: Value) -> Result<Vec<InputFilter>, String> {
-    match value {
-        Value::Object(obj) => parse_operator_object(obj),
-        Value::Array(arr) if arr.iter().any(Value::is_object) => {
-            let mut filters = Vec::new();
-            for elem in arr {
-                let Value::Object(obj) = elem else {
-                    return Err(
-                        "an array of operator objects must not mix in bare values".to_string()
-                    );
-                };
-                filters.extend(parse_operator_object(obj)?);
-            }
-            Ok(filters)
-        }
-        other => Ok(vec![InputFilter {
-            op: None,
-            value: Some(other),
-            ..Default::default()
-        }]),
-    }
-}
-
-fn parse_operator_object(obj: serde_json::Map<String, Value>) -> Result<Vec<InputFilter>, String> {
-    if obj.is_empty() {
-        return Err(format!(
-            "operator object needs at least one operator (one of: {})",
-            FilterOp::VARIANTS.join(", ")
-        ));
-    }
-    obj.into_iter()
-        .map(|(key, value)| {
-            let op: FilterOp =
-                serde_json::from_value(Value::String(key.clone())).map_err(|_| {
-                    format!(
-                        "unknown operator \"{key}\" (one of: {})",
-                        FilterOp::VARIANTS.join(", ")
-                    )
-                })?;
-            let (op, value) = match (op, value) {
-                (FilterOp::IsNull | FilterOp::IsNotNull, Value::Bool(apply)) => {
-                    let wants_null = (op == FilterOp::IsNull) == apply;
-                    let op = if wants_null {
-                        FilterOp::IsNull
-                    } else {
-                        FilterOp::IsNotNull
-                    };
-                    (op, None)
-                }
-                (FilterOp::IsNull | FilterOp::IsNotNull, _) => {
-                    return Err(format!("\"{key}\" takes a boolean value"));
-                }
-                (op, value) => (op, Some(value)),
-            };
-            Ok(InputFilter {
-                op: Some(op),
-                value,
-                ..Default::default()
-            })
-        })
-        .collect()
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct InputRelationship {
-    #[serde(rename = "type", deserialize_with = "deserialize_rel_types")]
     pub types: Vec<String>,
     pub from: String,
     pub to: String,
-    #[serde(default)]
     pub hops: HopRange,
-    #[serde(default)]
     pub direction: Direction,
-    #[serde(default, deserialize_with = "deserialize_filters")]
     pub filters: HashMap<String, Vec<InputFilter>>,
 }
 
@@ -409,66 +247,7 @@ impl Default for HopRange {
     }
 }
 
-impl<'de> Deserialize<'de> for HopRange {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        parse_hops(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
-
-fn parse_hops(value: Value) -> Result<HopRange, String> {
-    let as_hop_count = |v: &Value| -> Result<u32, String> {
-        let n = v
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| format!("hops bound must be a positive integer, got {v}"))?;
-        if n == 0 {
-            return Err("hops bounds must be at least 1".to_string());
-        }
-        Ok(n)
-    };
-    let Value::Array(arr) = &value else {
-        return Err(format!(
-            "hops must be a [min, max] pair (e.g. [1, 3]; [2, 2] for exactly 2), got {value}"
-        ));
-    };
-    let [min, max] = arr.as_slice() else {
-        return Err(format!(
-            "hops must be a [min, max] pair, got {} element(s)",
-            arr.len()
-        ));
-    };
-    let (min, max) = (as_hop_count(min)?, as_hop_count(max)?);
-    if min > max {
-        return Err(format!(
-            "hops range [{min}, {max}] is inverted: min must not exceed max"
-        ));
-    }
-    Ok(HopRange { min, max })
-}
-
-fn deserialize_rel_types<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    match Value::deserialize(deserializer)? {
-        Value::String(s) => Ok(vec![s]),
-        Value::Array(arr) => arr
-            .into_iter()
-            .map(|v| {
-                v.as_str()
-                    .map(String::from)
-                    .ok_or_else(|| serde::de::Error::custom("expected string"))
-            })
-            .collect(),
-        _ => Err(serde::de::Error::custom("type must be string or array")),
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Direction {
     #[default]
     Outgoing,
@@ -492,24 +271,17 @@ impl Direction {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct InputAggregation {
-    #[serde(rename = "aggregations")]
     pub metrics: Vec<InputAggregationMetric>,
-    #[serde(rename = "group_by")]
     pub group_by: Vec<InputGroupByKey>,
-    #[serde(rename = "aggregation_sort")]
     pub sort: Option<InputAggSort>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct InputAggregationMetric {
-    #[serde(flatten)]
     pub expr: AggExpr,
-    #[serde(rename = "as", default)]
     pub alias: Option<String>,
-    #[serde(default)]
     pub distinct: bool,
 }
 
@@ -526,8 +298,7 @@ impl InputAggregationMetric {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, strum::EnumDiscriminants)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq, strum::EnumDiscriminants)]
 #[strum_discriminants(
     name(AggFunction),
     vis(pub),
@@ -586,51 +357,10 @@ pub struct TargetRef {
     pub property: Option<String>,
 }
 
-impl<'de> Deserialize<'de> for TargetRef {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let spec = String::deserialize(deserializer)?;
-        let caps = crate::passes::validate::node_ref_regex()
-            .captures(&spec)
-            .ok_or_else(|| {
-                serde::de::Error::custom(format!(
-                    "aggregation target {spec:?} must be \"node\" or \"node.property\""
-                ))
-            })?;
-        Ok(TargetRef {
-            node: caps["node"].to_owned(),
-            property: caps.name("property").map(|p| p.as_str().to_owned()),
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyRef {
     pub node: String,
     pub property: String,
-}
-
-impl<'de> Deserialize<'de> for PropertyRef {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let spec = String::deserialize(deserializer)?;
-        let caps = crate::passes::validate::node_ref_regex()
-            .captures(&spec)
-            .filter(|caps| caps.name("property").is_some())
-            .ok_or_else(|| {
-                serde::de::Error::custom(format!(
-                    "aggregation target {spec:?} must be \"node.property\""
-                ))
-            })?;
-        Ok(PropertyRef {
-            node: caps["node"].to_owned(),
-            property: caps["property"].to_owned(),
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -647,103 +377,7 @@ pub enum InputGroupByKey {
     },
 }
 
-impl<'de> Deserialize<'de> for InputGroupByKey {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        match Value::deserialize(deserializer)? {
-            Value::String(spec) => {
-                parse_group_by_spec(&spec, None, None).map_err(serde::de::Error::custom)
-            }
-            Value::Object(obj) => parse_group_by_object(obj).map_err(serde::de::Error::custom),
-            _ => Err(serde::de::Error::custom(
-                "group_by key must be a \"node\"/\"node.property\" string or a {\"key\": ..., \"truncate\"?: ..., \"as\"?: ...} object",
-            )),
-        }
-    }
-}
-
-fn parse_group_by_spec(
-    spec: &str,
-    truncate: Option<TruncateUnit>,
-    alias: Option<String>,
-) -> Result<InputGroupByKey, String> {
-    let caps = crate::passes::validate::node_ref_regex()
-        .captures(spec)
-        .ok_or_else(|| match truncate {
-            Some(unit) => format!(
-                "truncate \"{}\" target {spec:?} must be \"node.property\"",
-                unit.name()
-            ),
-            None => format!("group_by key {spec:?} must be \"node\" or \"node.property\""),
-        })?;
-    match caps.name("property") {
-        Some(property) => Ok(InputGroupByKey::Property {
-            node: caps["node"].to_owned(),
-            property: property.as_str().to_owned(),
-            truncate,
-            alias,
-        }),
-        None => match truncate {
-            Some(unit) => Err(format!(
-                "truncate \"{}\" target {spec:?} must be \"node.property\" — a node cannot be truncated",
-                unit.name()
-            )),
-            None => Ok(InputGroupByKey::Node {
-                node: caps["node"].to_owned(),
-                alias,
-            }),
-        },
-    }
-}
-
-fn parse_group_by_object(
-    mut obj: serde_json::Map<String, Value>,
-) -> Result<InputGroupByKey, String> {
-    if obj.contains_key("kind") {
-        return Err(
-            "the {\"kind\": ...} group_by form was removed; use \"node\", \"node.property\", or {\"key\": ..., \"truncate\"?: ..., \"as\"?: ...}"
-                .to_string(),
-        );
-    }
-    let Some(key) = obj.remove("key") else {
-        return Err("a group_by object requires \"key\"".to_string());
-    };
-    let Value::String(spec) = key else {
-        return Err("\"key\" takes a \"node\"/\"node.property\" string".to_string());
-    };
-    let truncate = match obj.remove("truncate") {
-        Some(unit) => Some(
-            serde_json::from_value::<TruncateUnit>(unit.clone()).map_err(|_| {
-                format!(
-                    "unknown truncation unit {unit} (one of: {})",
-                    TruncateUnit::VARIANTS.join(", ")
-                )
-            })?,
-        ),
-        None => None,
-    };
-    let alias = match obj.remove("as") {
-        Some(Value::String(name)) => Some(name),
-        Some(_) => return Err("\"as\" takes an output column name string".to_string()),
-        None => None,
-    };
-    if let Some(unknown) = obj.keys().next() {
-        return Err(format!(
-            "unknown group_by object field \"{unknown}\" (expected \"key\", \"truncate\", \"as\")"
-        ));
-    }
-    if truncate.is_none() && alias.is_none() {
-        return Err(format!(
-            "{{\"key\": {spec:?}}} without \"truncate\" or \"as\" is just {spec:?} — use the string form"
-        ));
-    }
-    parse_group_by_spec(&spec, truncate, alias)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, strum::VariantNames)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantNames)]
 #[strum(serialize_all = "snake_case")]
 pub enum TruncateUnit {
     Minute,
@@ -837,29 +471,23 @@ pub fn group_by_kind(group: &InputGroupByKey) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct InputPath {
-    #[serde(rename = "type")]
     pub path_type: PathType,
     pub from: String,
     pub to: String,
     pub max_depth: u32,
-    #[serde(default)]
     pub rel_types: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, strum::VariantNames)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathType {
     Shortest,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct InputNeighbors {
-    #[serde(default)]
     pub direction: Direction,
-    #[serde(default)]
     pub rel_types: Vec<String>,
 }
 
@@ -870,34 +498,7 @@ pub struct InputOrderBy {
     pub direction: OrderDirection,
 }
 
-impl<'de> Deserialize<'de> for InputOrderBy {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let spec = String::deserialize(deserializer)?;
-        let caps = crate::passes::validate::order_by_regex()
-            .captures(&spec)
-            .ok_or_else(|| {
-                serde::de::Error::custom(format!(
-                    "order_by {spec:?} must be \"[-]node.property\" (leading \"-\" = descending)"
-                ))
-            })?;
-        let direction = if caps.name("descending").is_some() {
-            OrderDirection::Desc
-        } else {
-            OrderDirection::Asc
-        };
-        Ok(InputOrderBy {
-            node: caps["node"].to_owned(),
-            property: caps["property"].to_owned(),
-            direction,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OrderDirection {
     #[default]
     Asc,
@@ -908,39 +509,4 @@ pub enum OrderDirection {
 pub struct InputAggSort {
     pub column: String,
     pub direction: OrderDirection,
-}
-
-impl<'de> Deserialize<'de> for InputAggSort {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let spec = String::deserialize(deserializer)?;
-        let caps = crate::passes::validate::aggregation_sort_regex()
-            .captures(&spec)
-            .ok_or_else(|| {
-                let hint = if spec.contains('.') {
-                    "; aggregation_sort takes a bare output column name (aggregation alias or group-key column) — \"node.property\" belongs in order_by"
-                } else {
-                    ""
-                };
-                serde::de::Error::custom(format!(
-                    "aggregation_sort {spec:?} must be \"[-]column\" (leading \"-\" = descending){hint}"
-                ))
-            })?;
-        let direction = if caps.name("descending").is_some() {
-            OrderDirection::Desc
-        } else {
-            OrderDirection::Asc
-        };
-        Ok(InputAggSort {
-            column: caps["column"].to_owned(),
-            direction,
-        })
-    }
-}
-
-#[must_use = "the parsed input should be used"]
-pub fn parse_input(json: &str) -> Result<Input, serde_json::Error> {
-    serde_json::from_str(json)
 }
