@@ -23,6 +23,8 @@ pub fn billing_inputs(claims: &Claims, coding_agent: Option<String>) -> BillingI
         global_user_id: claims.global_user_id.clone(),
         host_name: claims.host_name.clone(),
         root_namespace_id: claims.root_namespace_id,
+        billing_entity_type: claims.billing_entity_type.clone(),
+        billing_entity_id: claims.billing_entity_id,
         deployment_type: claims.deployment_type.clone(),
         is_gitlab_team_member: claims.is_gitlab_team_member,
         orbit_quota_exempt: claims.orbit_quota_exempt,
@@ -39,6 +41,8 @@ impl From<&Claims> for QuotaCheckInputs {
             realm: c.realm.clone(),
             global_user_id: c.global_user_id.clone(),
             root_namespace_id: c.root_namespace_id,
+            billing_entity_type: c.billing_entity_type.clone(),
+            billing_entity_id: c.billing_entity_id,
             instance_id: c.instance_id.clone(),
             unique_instance_id: c.unique_instance_id.clone(),
             instance_version: c.instance_version.clone(),
@@ -88,5 +92,44 @@ mod tests {
                 "claim {claim:?}"
             );
         }
+    }
+
+    #[test]
+    fn billing_entity_pair_reaches_quota_and_billing_inputs() {
+        let mut json = json!({
+            "sub": "u",
+            "iss": "gitlab",
+            "aud": "gitlab-knowledge-graph",
+            "iat": 0,
+            "exp": 0,
+            "user_id": 1,
+            "username": "u",
+            "source_type": "mcp",
+            "root_namespace_id": 9970,
+            "billing_entity_type": "top_level_group",
+            "billing_entity_id": 42,
+        });
+        let claims: Claims = serde_json::from_value(json.clone()).unwrap();
+        let quota = QuotaCheckInputs::from(&claims);
+        let billing = billing_inputs(&claims, None);
+
+        assert_eq!(
+            quota.billing_entity_type.as_deref(),
+            Some("top_level_group")
+        );
+        assert_eq!(quota.billing_entity_id, Some(42));
+        assert_eq!(
+            billing.billing_entity_type.as_deref(),
+            Some("top_level_group")
+        );
+        assert_eq!(billing.billing_entity_id, Some(42));
+
+        json.as_object_mut().unwrap().remove("billing_entity_type");
+        json.as_object_mut().unwrap().remove("billing_entity_id");
+        let absent: Claims = serde_json::from_value(json).unwrap();
+        assert_eq!(QuotaCheckInputs::from(&absent).billing_entity_type, None);
+        assert_eq!(QuotaCheckInputs::from(&absent).billing_entity_id, None);
+        assert_eq!(billing_inputs(&absent, None).billing_entity_type, None);
+        assert_eq!(billing_inputs(&absent, None).billing_entity_id, None);
     }
 }

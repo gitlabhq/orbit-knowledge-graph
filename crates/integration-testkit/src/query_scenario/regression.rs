@@ -1,4 +1,4 @@
-use query_engine::compiler::input::parse_input;
+use query_engine::compiler::gql::parse;
 use serde_json::{Value, json};
 
 use super::run_duckdb_dir;
@@ -147,8 +147,13 @@ fn compile_errors_assert_the_rejection_reason() {
     );
     rejects(
         query.clone(),
-        "compile_error: {json: schema}",
+        "compile_error: {clickhouse: schema}",
         "compile_error names neither backend 'duckdb' nor frontend 'gql'",
+    );
+    rejects(
+        query.clone(),
+        "compile_error: {json: schema}",
+        "compile_error key 'json'",
     );
     rejects(
         query.clone(),
@@ -222,9 +227,7 @@ fn edge_prop_absent_checks_every_edge() {
         "edge_prop_absent takes path_id or step, got weight",
     );
     rejects(
-        json!({"json": r#"{"query_type": "path_finding",
-            "nodes": [{"id": "a", "entity": "Definition", "node_ids": [1]}, {"id": "b", "entity": "Definition", "node_ids": [3]}],
-            "path": {"type": "shortest", "from": "a", "to": "b", "max_depth": 3, "rel_types": ["CALLS"]}}"#}),
+        json!({"gql": "MATCH p = ANY SHORTEST (a:Definition {id: 1})-[:CALLS*1..3]->(b:Definition {id: 3}) RETURN p"}),
         "path_count: 1\nedge_prop_absent: [path_id]",
         "CALLS edge Definition 1 -> Definition 2 has path_id",
     );
@@ -283,18 +286,6 @@ fn toon_expectations_check_text_value_and_absent_keys() {
         "toon output has nodes",
     );
     rejects(query, &format!("{base}    exact: true"), "unknown field");
-}
-
-#[test]
-fn gql_format_expectations_also_run_for_json_queries() {
-    let query = json!({"json": r#"{"query_type": "traversal", "nodes": [{"id": "d", "entity": "Definition", "node_ids": [1]}], "limit": 1}"#});
-    let base = "nodes: {Definition: {ids: [1]}}\nformat:\n  gql:\n";
-    run_suite(query.clone(), &format!("{base}    value: {{header: [d]}}"));
-    rejects(
-        query,
-        &format!("{base}    value: {{header: [e]}}"),
-        "gql.header[0] is \"d\", expected \"e\"",
-    );
 }
 
 #[test]
@@ -407,7 +398,7 @@ fn repeated_aggregation_runs_check_row_values() {
 fn repeated_responses_reject_changes_that_individual_expectations_allow() {
     use crate::visitor::tests::sample_grouped_aggregation_response;
 
-    let input = parse_input(r#"{"query_type":"aggregation","nodes":[{"id":"u","entity":"User"}],"group_by":["u"],"aggregations":[{"count":"u","as":"c"}]}"#).unwrap();
+    let input = parse("MATCH (u:User) RETURN u, count(u) AS c").unwrap();
     let expect = orbit_utils::yaml::from_str("groups: {u: {entity: User, count: 2}}").unwrap();
     let baseline = serde_json::to_value(sample_grouped_aggregation_response()).unwrap();
     super::assert_response(&input, baseline.clone(), &expect, "baseline");
@@ -497,7 +488,7 @@ fn page_expectations_reject_fields_that_are_not_executed() {
 fn empty_aggregation_requires_rows_and_column_metadata() {
     use crate::visitor::tests::sample_grouped_aggregation_response;
 
-    let input = parse_input(r#"{"query_type":"aggregation","nodes":[{"id":"u","entity":"User"}],"group_by":["u"],"aggregations":[{"count":"u","as":"c"}]}"#).unwrap();
+    let input = parse("MATCH (u:User) RETURN u, count(u) AS c").unwrap();
     let expect = orbit_utils::yaml::from_str("empty_aggregation: true").unwrap();
     let mut baseline = serde_json::to_value(sample_grouped_aggregation_response()).unwrap();
     baseline["rows"] = json!([]);
@@ -531,8 +522,7 @@ fn traversal_rejects_aggregation_and_path_assertions() {
 fn pagination_coverage_compares_typed_node_identities_without_excerpt_values() {
     use crate::visitor::tests::sample_search_response;
 
-    let input =
-        parse_input(r#"{"query_type":"traversal","nodes":[{"id":"u","entity":"User"}]}"#).unwrap();
+    let input = parse("MATCH (u:User) RETURN u").unwrap();
     let mut full = serde_json::to_value(sample_search_response()).unwrap();
     full["pagination"] = json!({"has_more": false, "truncated": false});
     let mut page = full.clone();
