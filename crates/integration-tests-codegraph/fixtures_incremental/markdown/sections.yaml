@@ -1,4 +1,5 @@
 name: "Markdown (incremental): headings become nested Section definitions; front matter is not a section"
+pipeline: markdown
 
 fixtures:
   - path: docs/adr/001_use_clickhouse.md
@@ -31,6 +32,26 @@ fixtures:
 
       ## Usage
 
+  - path: README.md
+    content: |
+      # Readme
+
+  - path: notes/GUIDE.markdown
+    content: |
+      # Guide
+
+  - path: config/values.json
+    content: |
+      {"key": "value"}
+
+  - path: src/main.py
+    content: |
+      print("hello")
+
+  - path: charts/Chart.lock
+    content: |
+      dependencies: []
+
 tests:
   - name: "markdown files get the markdown language"
     query: |
@@ -38,7 +59,31 @@ tests:
       WHERE f.language = 'markdown'
       RETURN f.path AS path
     assert:
-      - { row_count: 2 }
+      - { row_count: 4 }
+      - { row: { path: "docs/adr/001_use_clickhouse.md" } }
+      - { row: { path: "skills/orbit/SKILL.md" } }
+      - { row: { path: "README.md" } }
+      - { row: { path: "notes/GUIDE.markdown" } }
+
+  - name: "non-markdown files are not tagged as markdown"
+    query: |
+      MATCH (f:File)
+      WHERE f.path IN ['config/values.json', 'src/main.py', 'charts/Chart.lock']
+        AND f.language = 'markdown'
+      RETURN f.path AS path
+    assert:
+      - { empty: true }
+
+  - name: "non-markdown files keep an empty language"
+    query: |
+      MATCH (f:File)
+      WHERE f.path IN ['config/values.json', 'src/main.py', 'charts/Chart.lock']
+      RETURN f.path AS path, f.language AS language
+    assert:
+      - { row_count: 3 }
+      - { row: { path: "config/values.json", language: "" } }
+      - { row: { path: "src/main.py", language: "" } }
+      - { row: { path: "charts/Chart.lock", language: "" } }
 
   - name: "every heading is a Section with a nested fqn"
     query: |
@@ -46,7 +91,7 @@ tests:
       WHERE d.definition_type = 'Section'
       RETURN d.fqn AS fqn, d.name AS name, d.file_path AS file
     assert:
-      - { row_count: 6 }
+      - { row_count: 8 }
       - { row: { fqn: "001_use_clickhouse#Use ClickHouse#Decision#Consequences", name: "Consequences" } }
       - { row: { fqn: "SKILL#Orbit#Usage", file: "skills/orbit/SKILL.md" } }
 

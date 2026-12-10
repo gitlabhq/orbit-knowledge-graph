@@ -1,0 +1,86 @@
+name: "Python: an annotated self attribute takes its annotated type"
+
+fixtures:
+  - path: app/probe.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
+
+      class Other:
+          def get(self):
+              pass
+
+
+      def make():
+          return None
+
+
+      def other():
+          return Other()
+
+
+      def fallback():
+          return Client()
+
+
+      class Holder:
+          def __init__(self, x):
+              self.made: Client = make()
+              self.cast: Client = other()
+              self.param: Client = x
+              self.bare: Client
+              self.mixed: Client = x or fallback()
+
+          def use_made(self):
+              self.made.get()
+
+          def use_cast(self):
+              self.cast.get()
+
+          def use_param(self):
+              self.param.get()
+
+          def use_bare(self):
+              self.bare.get()
+
+
+      class Plain:
+          def __init__(self):
+              self.made = make()
+
+          def use_plain(self):
+              self.made.get()
+
+tests:
+  - name: "an annotated self attribute is typed from its annotation"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["use_made", "use_cast", "use_param", "use_bare"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: use_made, owner: Client } }
+      - { row: { caller: use_cast, owner: Client } }
+      - { row: { caller: use_param, owner: Client } }
+      - { row: { caller: use_bare, owner: Client } }
+
+  - name: "the call on the right of the annotation is still linked from __init__"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE owner.name = "Holder" AND caller.name = "__init__" AND callee.name IN ["make", "other", "fallback"]
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 3 }
+      - { row: { callee: make } }
+      - { row: { callee: other } }
+      - { row: { callee: fallback } }
+
+  - name: "Control: an unannotated attribute from an untyped call is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "use_plain" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

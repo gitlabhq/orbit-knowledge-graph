@@ -105,9 +105,7 @@ include:
       - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_PATH != "gitlab-org/orbit/knowledge-graph"'
         when: never
       - when: always
-  - project: 'gitlab-com/gl-security/security-operations/infrastructure-security-public/oidc-modules'
-    ref: '3.3.0'
-    file: 'templates/gcp_auth.yaml'
+  - component: $CI_SERVER_FQDN/gitlab-com/gl-infra/common-ci-tasks/code-signer@v5.55.0
   - project: 'gitlab-org/orbit/experiments/ai-review-bot'
     file: '/template.yml'
   - component: ${CI_SERVER_FQDN}/gitlab-org/orbit/experiments/ai-review-bot/ai-review-bot@main
@@ -772,7 +770,11 @@ check_docs_i18n_markdown:
     - if: $CI_MERGE_REQUEST_IID
       changes:
         - docs-locale/${LOCALE_CODE}/**/*
+        - .vale.ini
+        - .vale/gitlab_base/**/*
+        - .vale/gitlab_docs/**/*
   script:
+    - vale --config=".vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
     - vale --config="docs-locale/${LOCALE_CODE}/.vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
     - markdownlint-cli2 "docs-locale/${LOCALE_CODE}/docs-gitlab-com/**/*.md"
     - lychee --offline --include-fragments docs-locale/${LOCALE_CODE}/docs-gitlab-com/**/*.md
@@ -1009,7 +1011,7 @@ cli-integration-test:
   script:
     - cargo build -p orbit-cli
     - bash scripts/ci/stage-orbit-cli.sh orbit-cli-e2e
-    - cargo nextest run --profile ci --test cli --test outside_repository --no-fail-fast
+    - cargo nextest run --profile ci --test cli --test outside_repository --test old_git --no-fail-fast
     - mv target/nextest/ci/junit.xml target/nextest/ci/junit-cli.xml
     - cargo nextest run --profile ci -p orbit-cli --test remote_cli --test no_index --test playbook_cli --no-fail-fast
     - ./target/debug/orbit playbook check
@@ -1262,6 +1264,7 @@ container_scanning:
       optional: true
   variables:
     CS_DEFAULT_BRANCH_IMAGE: ${CI_REGISTRY_IMAGE}/gkg:latest
+    CS_DISABLE_LANGUAGE_VULNERABILITY_SCAN: "false"
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "container_scanning"
       variables:

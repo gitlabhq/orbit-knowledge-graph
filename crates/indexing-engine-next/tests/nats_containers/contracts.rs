@@ -9,9 +9,9 @@ use uuid::Uuid;
 use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::TaskId;
 use indexing_engine_next::backend::{
-    Backend, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream, Revision,
-    StartPolicy, StreamEvent, TaskMessage, TaskProgress, TimerKey, Versioned, VersionedStore,
-    WorkerKey, WriteOutcome,
+    Backend, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream, PoolPermitKey,
+    Revision, StartPolicy, StreamEvent, TaskMessage, TaskProgress, TimerKey, Versioned,
+    VersionedStore, WorkerKey, WriteOutcome,
 };
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
@@ -960,4 +960,72 @@ fn payloads_of(deliveries: &[EventDelivery]) -> Vec<&[u8]> {
         .iter()
         .map(|delivery| delivery.event.payload.as_slice())
         .collect()
+}
+
+#[tokio::test]
+async fn the_nats_pool_permit_store_isolates_named_empty_and_unknown_keys() {
+    let harness = NatsHarness::start().await;
+    let store = &harness.backend.pool_permits;
+
+    let keys = [
+        (
+            PoolPermitKey {
+                pool: "storage".to_owned(),
+                key: None,
+                seat: 0,
+            },
+            "holder-unknown",
+        ),
+        (
+            PoolPermitKey {
+                pool: "storage".to_owned(),
+                key: Some("unknown".to_owned()),
+                seat: 0,
+            },
+            "holder-literal-unknown",
+        ),
+        (
+            PoolPermitKey {
+                pool: "storage".to_owned(),
+                key: Some(String::new()),
+                seat: 0,
+            },
+            "holder-empty",
+        ),
+    ];
+
+    let mut revisions = Vec::new();
+    for (key, holder) in &keys {
+        let lease = Lease::Held(HeldLease {
+            holder: HolderId::new(*holder),
+            expires_at: UNIX_EPOCH + Duration::from_secs(60),
+            fence: Fence::default(),
+        });
+        let WriteOutcome::Written(rev) = store
+            .write(key, Revision(0), &lease)
+            .await
+            .expect("write pool permit key on NATS")
+        else {
+            panic!("fresh pool permit key {key:?} should write without conflict");
+        };
+        revisions.push(rev);
+    }
+
+    for (key, expected_holder) in &keys {
+        let entry = store.read(key).await.expect("read pool permit key");
+        match entry.value {
+            Some(Lease::Held(held)) => assert_eq!(held.holder.as_str(), *expected_holder),
+            other => panic!("unexpected entry for {key:?}: {other:?}"),
+        }
+    }
+
+    for ((key, _), rev) in keys.iter().zip(revisions) {
+        let deleted = store
+            .delete(key, rev)
+            .await
+            .expect("delete pool permit key");
+        assert!(matches!(deleted, DeleteOutcome::Deleted));
+        let entry = store.read(key).await.expect("read deleted pool permit key");
+        assert_eq!(entry.value, None);
+    }
 }
