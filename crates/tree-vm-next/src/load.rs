@@ -5,9 +5,11 @@ use pest::iterators::Pair;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::term::{Call, Elem, Expr, Head, Item, Quant, Text, root_path};
+use crate::eval::{Function, Native, Program};
+use crate::ir::{
+    Body, Call, Case, Define, Elem, Expr, Head, Item, Pass, Phase, Quant, Scope, Text, root_path,
+};
 use crate::val::{Val, Vals, intern, kind_bit, resolve};
-use crate::vm::{Body, Case, Define, Function, Native, Program, Scope};
 
 #[derive(pest_derive::Parser)]
 #[grammar = "rules.pest"]
@@ -353,23 +355,6 @@ fn parse_cases(
             })
         })
         .collect()
-}
-
-pub struct Pass {
-    pub name: String,
-    pub repeat: bool,
-    pub mounted: bool,
-    pub groups: Vec<Arc<Vec<Case>>>,
-    pub by_kind: FxHashMap<u32, Vec<(usize, usize)>>,
-    pub any_kind: Vec<(usize, usize)>,
-    pub kind_mask: u64,
-}
-
-pub struct Phase {
-    pub name: String,
-    pub walks: Vec<u32>,
-    pub bottom_up: bool,
-    pub exclusive: bool,
 }
 
 pub struct Plan {

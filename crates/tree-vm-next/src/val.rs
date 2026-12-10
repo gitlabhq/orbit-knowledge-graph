@@ -134,21 +134,36 @@ impl Val {
     }
 }
 
-pub fn dedup(v: Vals) -> Vals {
-    if v.len() <= 1 {
-        return v;
-    }
-    if v.len() <= 16 {
-        let mut out = Vals::new();
-        for x in v {
-            if !out.contains(&x) {
+pub fn dedup_by<A, K>(raw: &[A::Item], key: impl Fn(&A::Item) -> K) -> SmallVec<A>
+where
+    A: smallvec::Array,
+    A::Item: Copy,
+    K: Eq + Hash,
+{
+    let mut out = SmallVec::new();
+    if raw.len() <= 16 {
+        for &x in raw {
+            let k = key(&x);
+            if !out.iter().any(|y| key(y) == k) {
                 out.push(x);
             }
         }
         return out;
     }
-    let mut seen = FxHashSet::with_capacity_and_hasher(v.len(), Default::default());
-    v.into_iter().filter(|&x| seen.insert(x)).collect()
+    let mut seen = FxHashSet::with_capacity_and_hasher(raw.len(), Default::default());
+    for &x in raw {
+        if seen.insert(key(&x)) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+pub fn dedup(v: Vals) -> Vals {
+    if v.len() <= 1 {
+        return v;
+    }
+    dedup_by(&v, |&x| x)
 }
 
 pub fn live(v: &Vals) -> Vals {

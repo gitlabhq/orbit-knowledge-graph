@@ -3,10 +3,10 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::store::{cap_bytes, map_bytes};
+pub use crate::arena::NONE;
+use crate::arena::{cap_bytes, map_bytes};
 use crate::val::{LABELLED, Loc, NAMED, TRUE, Val, intern, kind_bit, preorder, resolve};
 
-pub const NONE: u32 = u32::MAX;
 pub const NAMED_FLAG: u32 = 1;
 pub const MOUNTED_FLAG: u32 = 1 << 30;
 pub const SYNTH: u32 = 1 << 31;
@@ -113,13 +113,26 @@ impl Tree {
         }
     }
 
+    pub fn drain_tags(&mut self, id: u32) -> SmallVec<[(u32, Val); 4]> {
+        let mut out = SmallVec::new();
+        let mut flags = self.nodes[id as usize].spec.flags & TAG_BITS;
+        self.nodes[id as usize].spec.flags &= !TAG_BITS;
+        while flags != 0 {
+            let b = flags.trailing_zeros();
+            flags &= flags - 1;
+            if let Some(&k) = self.bits.get((b - 1) as usize) {
+                out.push((k, TRUE));
+            }
+        }
+        if let Some(extra) = self.tags.remove(&id) {
+            out.extend(extra);
+        }
+        out
+    }
+
     pub fn move_tags(&mut self, from: u32, to: u32, keep: bool) {
-        let flags = self.nodes[from as usize].spec.flags & TAG_BITS;
-        self.nodes[from as usize].spec.flags &= !TAG_BITS;
-        self.nodes[to as usize].spec.flags |= flags;
-        let held = self.tags.get(&to).cloned().unwrap_or_default();
-        for (k, v) in self.tags.remove(&from).unwrap_or_default() {
-            if !keep || held.iter().all(|t| t.0 != k) {
+        for (k, v) in self.drain_tags(from) {
+            if !keep || self.tag(to, k).is_none() {
                 self.set_tag(to, k, v);
             }
         }

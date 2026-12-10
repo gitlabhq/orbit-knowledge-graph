@@ -15,11 +15,13 @@ use integration_tests_codegraph::{create_test_db, run_suite};
 use ontology::Ontology;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use tree_vm_next::ir::NoopSink;
 use tree_vm_next::load::{Plan, load_plan};
+use tree_vm_next::run::run_pipeline;
 use tree_vm_next::std::builtins;
+use tree_vm_next::store::{Config, State};
 use tree_vm_next::tree::NONE;
 use tree_vm_next::val::intern;
-use tree_vm_next::vm::{NoopSink, State, run_pipeline};
 
 static PLAN: LazyLock<Plan> = LazyLock::new(|| {
     let config_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../code-graph-incremental");
@@ -151,7 +153,7 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
 
     let mut state = State {
         bits: plan.bits.clone(),
-        cfg: tree_vm_next::vm::Config {
+        cfg: Config {
             budget_ms: 5_000,
             ..Default::default()
         },

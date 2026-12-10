@@ -11,11 +11,13 @@ use cgi_next::frontend::{
 };
 use cgi_next::sinks::{FileSink, TsvEventSink, VecSink, rss_mb};
 use rayon::prelude::*;
+use tree_vm_next::ir::{Event, EventSink, NoopSink, OutputSink};
 use tree_vm_next::load::load_plan;
+use tree_vm_next::run::run_pipeline;
 use tree_vm_next::std::builtins;
+use tree_vm_next::store::{Config, State};
 use tree_vm_next::tree::Tree;
 use tree_vm_next::val::intern;
-use tree_vm_next::vm::{Config, Event, EventSink, NoopSink, OutputSink, State, run_pipeline};
 
 struct LiveSink<'a>(&'a dyn EventSink);
 

@@ -78,6 +78,21 @@ pub fn hash<T: Hash + ?Sized>(t: &T) -> u64 {
 }
 
 #[inline]
+pub fn vec_bytes<T>(v: &[T]) -> usize {
+    std::mem::size_of_val(v)
+}
+
+#[inline]
+pub fn cap_bytes<T>(v: &Vec<T>) -> usize {
+    v.capacity() * size_of::<T>()
+}
+
+#[inline]
+pub fn map_bytes<K, V>(m: &rustc_hash::FxHashMap<K, V>) -> usize {
+    m.capacity() * (size_of::<K>() + size_of::<V>() + 1)
+}
+
+#[inline]
 fn slab_of(slot: u32) -> (usize, usize, usize) {
     let x = slot as usize + BASE;
     let slab = x.ilog2() as usize - MIN_SHIFT as usize;

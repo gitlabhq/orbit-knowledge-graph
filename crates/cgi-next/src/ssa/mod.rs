@@ -10,10 +10,10 @@ use smallvec::SmallVec;
 
 use graph::PhiId;
 pub use graph::{BlockId, SsaEngine, Value};
-use tree_vm_next::term::{Call, Env};
+use tree_vm_next::eval::{Cx, Native};
+use tree_vm_next::ir::{Call, Env};
 use tree_vm_next::tree::{NAMED_FLAG, Node};
 use tree_vm_next::val::{Loc, TRUE, Val, Vals, intern};
-use tree_vm_next::vm::{Cx, Native};
 
 /// Builds a file's SSA in one call and writes what it found as edges: each read site and each
 /// assignment to the nodes whose value it takes (`holds`) or that make it opaque (`opaques`), each

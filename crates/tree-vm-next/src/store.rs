@@ -1,24 +1,15 @@
 use std::hash::BuildHasher;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::arena::{Id, Layout, NONE, Pool, Segs, Table, hash};
-use crate::term::{Call, Elem, Env};
-use crate::val::{Loc, Val};
-
-pub fn vec_bytes<T>(v: &[T]) -> usize {
-    std::mem::size_of_val(v)
-}
-pub fn cap_bytes<T>(v: &Vec<T>) -> usize {
-    v.capacity() * size_of::<T>()
-}
-pub fn map_bytes<K, V>(m: &FxHashMap<K, V>) -> usize {
-    m.capacity() * (size_of::<K>() + size_of::<V>() + 1)
-}
+use crate::arena::{Id, Layout, NONE, Pool, Segs, Table, cap_bytes, hash, map_bytes, vec_bytes};
+use crate::ir::{Call, Elem, Env};
+use crate::tree::Tree;
+use crate::val::{Loc, TRUE, Val, intern, symbol_bytes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DepKey {
@@ -212,20 +203,33 @@ impl Crag {
     }
 }
 
-#[derive(Default)]
-pub struct TreeSlice {
-    pub tree_ver: u32,
-    pub all: Box<[Loc]>,
-    pub keys: Box<[u32]>,
-    pub extra_deps: Box<[(DepKey, u32)]>,
+pub enum Bucket<K> {
+    All(Box<[Loc]>),
+    Keyed(K),
 }
+
+pub struct Slice<K> {
+    pub tree_ver: u32,
+    pub deps: Box<[(DepKey, u32)]>,
+    pub data: Bucket<K>,
+}
+
+impl<K> Slice<K> {
+    #[inline]
+    pub fn valid(&self, tree_ver: u32, mut ver: impl FnMut(DepKey) -> u32) -> bool {
+        self.tree_ver == tree_ver && self.deps.iter().all(|&(k, v)| ver(k) == v)
+    }
+}
+
+pub type SetSlice = Slice<Box<[u32]>>;
+pub type SubtreeSlice = Slice<FxHashMap<u32, Box<[Loc]>>>;
 
 #[derive(Clone)]
 pub struct SetQuery {
     pub set_sym: u32,
     pub scope: usize,
     pub call: Call,
-    pub elem: Elem,
+    pub elem: Arc<Elem>,
     pub env: Env,
 }
 
@@ -237,23 +241,109 @@ pub struct SetIndex {
     pub keyed: bool,
     pub has_extra: bool,
     pub built: bool,
-    pub per_tree: FxHashMap<u32, TreeSlice>,
+    pub per_tree: FxHashMap<u32, SetSlice>,
     pub buckets: FxHashMap<u32, Vec<Loc>>,
     pub all: Vec<Loc>,
 }
 
-pub struct SubtreeCache {
-    pub tree_ver: u32,
-    pub all: Box<[Loc]>,
-    pub buckets: FxHashMap<u32, Box<[Loc]>>,
-    pub dep_keys: Box<[(DepKey, u32)]>,
-}
-
 const CACHE_SHARDS: usize = 64;
 type SubtreeShard = RwLock<(
-    FxHashMap<u64, Arc<SubtreeCache>>,
-    FxHashMap<u64, Arc<SubtreeCache>>,
+    FxHashMap<u64, Arc<SubtreeSlice>>,
+    FxHashMap<u64, Arc<SubtreeSlice>>,
 )>;
+
+pub struct Indexes {
+    pub sets: RwLock<FxHashMap<u64, Arc<RwLock<SetIndex>>>>,
+    subtrees: Box<[SubtreeShard; CACHE_SHARDS]>,
+}
+
+impl Default for Indexes {
+    fn default() -> Self {
+        Self {
+            sets: Default::default(),
+            subtrees: Box::new(std::array::from_fn(|_| RwLock::default())),
+        }
+    }
+}
+
+impl Indexes {
+    pub fn set(&self, id: u64, init: impl FnOnce() -> SetIndex) -> Arc<RwLock<SetIndex>> {
+        if let Some(s) = self.sets.read().expect("set_indexes").get(&id) {
+            return s.clone();
+        }
+        self.sets
+            .write()
+            .expect("set_indexes")
+            .entry(id)
+            .or_insert_with(|| Arc::new(RwLock::new(init())))
+            .clone()
+    }
+    pub fn subtree_get(&self, k: u64) -> Option<Arc<SubtreeSlice>> {
+        let g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
+            .read()
+            .expect("cache");
+        g.0.get(&k).or_else(|| g.1.get(&k)).cloned()
+    }
+    pub fn subtree_insert(&self, k: u64, v: Arc<SubtreeSlice>) {
+        let mut g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
+            .write()
+            .expect("cache");
+        if g.0.len() >= 4_000 {
+            g.1 = std::mem::take(&mut g.0);
+        }
+        g.0.insert(k, v);
+    }
+    pub fn bytes(&self) -> usize {
+        let set_idx: usize = self
+            .sets
+            .read()
+            .expect("set_indexes")
+            .values()
+            .map(|slot| {
+                let idx = slot.read().expect("set_index");
+                cap_bytes(&idx.all)
+                    + map_bytes(&idx.buckets)
+                    + idx.buckets.values().map(cap_bytes).sum::<usize>()
+                    + map_bytes(&idx.per_tree)
+                    + idx
+                        .per_tree
+                        .values()
+                        .map(|s| {
+                            vec_bytes(&s.deps)
+                                + match &s.data {
+                                    Bucket::All(a) => vec_bytes(a),
+                                    Bucket::Keyed(k) => vec_bytes(k),
+                                }
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        let sub: usize = self
+            .subtrees
+            .iter()
+            .map(|s| {
+                let g = s.read().expect("cache");
+                map_bytes(&g.0)
+                    + map_bytes(&g.1)
+                    + g.0
+                        .values()
+                        .chain(g.1.values())
+                        .map(|c| {
+                            vec_bytes(&c.deps)
+                                + match &c.data {
+                                    Bucket::All(a) => vec_bytes(a),
+                                    Bucket::Keyed(m) => {
+                                        map_bytes(m)
+                                            + m.values().map(|b| vec_bytes(b)).sum::<usize>()
+                                    }
+                                }
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        set_idx + sub
+    }
+}
 
 #[derive(Clone, Copy)]
 struct EdgeRec {
@@ -285,8 +375,7 @@ pub struct Rel {
     pub attrs: Pool<Val>,
     owner_edges: FxHashMap<(u16, u32), Vec<u32>>,
     pub edge_trees: FxHashSet<u32>,
-    pub set_indexes: RwLock<FxHashMap<u64, Arc<RwLock<SetIndex>>>>,
-    subtrees: Box<[SubtreeShard; CACHE_SHARDS]>,
+    pub indexes: Indexes,
 }
 
 impl Default for Rel {
@@ -301,8 +390,7 @@ impl Default for Rel {
             attrs: Pool::new(Layout::single()),
             owner_edges: FxHashMap::default(),
             edge_trees: FxHashSet::default(),
-            set_indexes: Default::default(),
-            subtrees: Box::new(std::array::from_fn(|_| RwLock::default())),
+            indexes: Indexes::default(),
         }
     }
 }
@@ -335,32 +423,6 @@ impl Rel {
     pub fn clear_ephemeral(&mut self) {
         self.edge_vers.clear();
         self.edge_vers.shrink_to_fit();
-    }
-    pub fn subtree_get(&self, k: u64) -> Option<Arc<SubtreeCache>> {
-        let g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
-            .read()
-            .expect("cache");
-        g.0.get(&k).or_else(|| g.1.get(&k)).cloned()
-    }
-    pub fn subtree_insert(&self, k: u64, v: Arc<SubtreeCache>) {
-        let mut g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
-            .write()
-            .expect("cache");
-        if g.0.len() >= 4_000 {
-            g.1 = std::mem::take(&mut g.0);
-        }
-        g.0.insert(k, v);
-    }
-    pub fn set_index(&self, id: u64, init: impl FnOnce() -> SetIndex) -> Arc<RwLock<SetIndex>> {
-        if let Some(s) = self.set_indexes.read().expect("set_indexes").get(&id) {
-            return s.clone();
-        }
-        self.set_indexes
-            .write()
-            .expect("set_indexes")
-            .entry(id)
-            .or_insert_with(|| Arc::new(RwLock::new(init())))
-            .clone()
     }
     pub fn has_edge_refs(&self, tree: u32) -> bool {
         self.edge_trees.contains(&tree)
@@ -572,43 +634,135 @@ impl Rel {
                 .sum::<usize>()
             + map_bytes(&self.versions)
             + self.edge_trees.capacity() * (size_of::<u32>() + 1);
-        let set_idx: usize = self
-            .set_indexes
-            .read()
-            .expect("set_indexes")
-            .values()
-            .map(|slot| {
-                let idx = slot.read().expect("set_index");
-                cap_bytes(&idx.all)
-                    + map_bytes(&idx.buckets)
-                    + idx.buckets.values().map(cap_bytes).sum::<usize>()
-                    + map_bytes(&idx.per_tree)
-                    + idx
-                        .per_tree
-                        .values()
-                        .map(|s| vec_bytes(&s.all) + vec_bytes(&s.keys) + vec_bytes(&s.extra_deps))
-                        .sum::<usize>()
-            })
-            .sum();
-        let sub: usize = self
-            .subtrees
+        (edges, adj, self.attrs.bytes(), self.indexes.bytes())
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Entry {
+    pub tree: Tree,
+    pub set: u32,
+    pub scope: u32,
+    pub base_scope: u32,
+    pub version: u32,
+    pub alive: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Config {
+    pub reference: bool,
+    pub observe: bool,
+    pub drop_memos: bool,
+    pub max_memos: usize,
+    pub budget_ms: u64,
+    pub max_edges: usize,
+    pub abort: Option<Arc<AtomicBool>>,
+}
+
+pub type ItemDeps = FxHashMap<(usize, u32), Box<[(DepKey, u32)]>>;
+
+#[derive(Default)]
+pub struct State {
+    pub items: Vec<Entry>,
+    pub rel: Rel,
+    pub crag: Crag,
+    pub bits: Arc<[u32]>,
+    pub item_deps: ItemDeps,
+    pub item_out: FxHashMap<(usize, u32), Box<[u8]>>,
+    pub cfg: Config,
+}
+
+impl State {
+    pub fn aborted(&self) -> bool {
+        self.cfg
+            .abort
+            .as_ref()
+            .is_some_and(|a| a.load(Ordering::Relaxed))
+    }
+
+    pub fn set_members<'a>(
+        &'a self,
+        set: u32,
+        sees: &'a [u32],
+    ) -> impl Iterator<Item = (u32, u32, u32)> + 'a {
+        self.items
             .iter()
-            .map(|s| {
-                let g = s.read().expect("cache");
-                map_bytes(&g.0)
-                    + map_bytes(&g.1)
-                    + g.0
-                        .values()
-                        .chain(g.1.values())
-                        .map(|c| {
-                            vec_bytes(&c.all)
-                                + map_bytes(&c.buckets)
-                                + c.buckets.values().map(|b| vec_bytes(b)).sum::<usize>()
-                                + vec_bytes(&c.dep_keys)
-                        })
-                        .sum::<usize>()
-            })
-            .sum();
-        (edges, adj, self.attrs.bytes(), set_idx + sub)
+            .enumerate()
+            .filter(move |(_, f)| f.alive && f.set == set && sees.contains(&f.scope))
+            .map(|(i, f)| (i as u32, f.tree.root, f.version))
+    }
+
+    fn bump_tree(&mut self, id: u32, set: u32) {
+        self.rel.bump(DepKey::Source(id));
+        self.rel.bump(DepKey::Tree(id));
+        self.rel.bump(DepKey::Set(set));
+    }
+
+    pub fn add_tree(&mut self, mut tree: Tree, set: u32, scope: u32) -> u32 {
+        let id = self.items.len() as u32;
+        tree.bits = self.bits.clone();
+        tree.set_tag(tree.root, intern("root"), TRUE);
+        self.items.push(Entry {
+            tree,
+            set,
+            scope,
+            base_scope: scope,
+            version: 1,
+            alive: true,
+        });
+        self.bump_tree(id, set);
+        id
+    }
+
+    pub fn invalidate(&mut self, id: u32, set: u32) {
+        for (p, owner) in self.rel.retract_tree(id) {
+            self.item_deps.remove(&(p as usize, owner));
+        }
+        self.item_deps.retain(|&(_, f), _| f != id);
+        self.item_out.retain(|&(_, f), _| f != id);
+        self.bump_tree(id, set);
+    }
+
+    pub fn replace_tree(&mut self, id: u32, mut tree: Tree) {
+        let set = self.items[id as usize].set;
+        self.invalidate(id, set);
+        let item = &mut self.items[id as usize];
+        tree.bits = self.bits.clone();
+        tree.set_tag(tree.root, intern("root"), TRUE);
+        (item.tree, item.scope, item.version, item.alive) =
+            (tree, item.base_scope, item.version + 1, true);
+    }
+
+    pub fn remove_tree(&mut self, id: u32) {
+        let set = self.items[id as usize].set;
+        self.invalidate(id, set);
+        let item = &mut self.items[id as usize];
+        (item.alive, item.version) = (false, item.version + 1);
+    }
+
+    pub fn bytes(&self) -> [(&'static str, usize); 11] {
+        let (nodes, tags) = self.items.iter().fold((cap_bytes(&self.items), 0), |a, i| {
+            let (n, t) = i.tree.bytes();
+            (a.0 + n, a.1 + t)
+        });
+        let (edges, adj, attrs, indexes) = self.rel.bytes();
+        let (memos, memo_pools) = self.crag.bytes();
+        let item_deps = map_bytes(&self.item_deps)
+            + self.item_deps.values().map(|d| vec_bytes(d)).sum::<usize>();
+        let item_out =
+            map_bytes(&self.item_out) + self.item_out.values().map(|b| vec_bytes(b)).sum::<usize>();
+        [
+            ("nodes", nodes),
+            ("tags", tags),
+            ("edges", edges),
+            ("adj", adj),
+            ("attrs", attrs),
+            ("indexes", indexes),
+            ("symbols", symbol_bytes()),
+            ("memos", memos),
+            ("memo_pools", memo_pools),
+            ("item_deps", item_deps),
+            ("item_out", item_out),
+        ]
     }
 }

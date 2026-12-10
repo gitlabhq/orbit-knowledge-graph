@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
-use tree_vm_next::term::{Call, Env};
+use tree_vm_next::eval::{Cx, Native};
+use tree_vm_next::ir::{Call, Env};
 use tree_vm_next::val::{Loc, Val, Vals, intern};
-use tree_vm_next::vm::{Cx, Native};
 
 pub fn host_builtins() -> Vec<(&'static str, Native)> {
     let mut fns: Vec<(&'static str, Native)> = vec![

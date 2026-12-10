@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rustc_hash::FxHashMap;
+use tree_vm_next::ir::{Event, EventSink, OutputSink};
 use tree_vm_next::val::{intern, resolve};
-use tree_vm_next::vm::{Event, EventSink, OutputSink};
 
 pub fn rss_mb() -> u64 {
     let pid = std::process::id().to_string();
