@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::arena::{cap_bytes, map_bytes, vec_bytes};
+use crate::store::{cap_bytes, map_bytes, vec_bytes};
 use crate::val::{LABELLED, Loc, NAMED, TRUE, Val, intern, kind_bit, preorder, resolve};
 
 pub const NONE: u32 = u32::MAX;

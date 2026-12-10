@@ -198,28 +198,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| intern("project"));
     let mount = |_host: u32, _g: &str, _n: &str, _txt: &str| None;
     let observe_evals = obs_dir.is_some();
-
-    let build_state = |reference: bool| -> State {
-        let mut st = State {
-            bits: plan.bits.clone(),
-            cfg: Config {
-                reference,
-                observe: observe_evals,
-                drop_memos: drop_phase_memos,
-                max_memos,
-                budget_ms: item_budget_ms,
-                max_edges: max_item_edges,
-                abort: Some(abort.clone()),
-            },
-            ..Default::default()
-        };
-        let names: Vec<String> = parsed.iter().map(|(n, _, _, _)| n.clone()).collect();
-        for (_, scope, tree, _) in &parsed {
-            st.add_tree(tree.clone(), files_set, *scope);
-        }
-        st.add_tree(build_project_tree(&names), project_set, 0);
-        st
+    let first_file = parsed.first().map(|(n, _, _, b)| (n.clone(), b.clone()));
+    let names: Vec<String> = parsed.iter().map(|(n, _, _, _)| n.clone()).collect();
+    let make_cfg = |reference: bool| Config {
+        reference,
+        observe: observe_evals,
+        drop_memos: drop_phase_memos,
+        max_memos,
+        budget_ms: item_budget_ms,
+        max_edges: max_item_edges,
+        abort: Some(abort.clone()),
     };
+    let mut ref_parsed = if check_ref {
+        parsed.clone()
+    } else {
+        Vec::new()
+    };
+    let mut state = State {
+        bits: plan.bits.clone(),
+        cfg: make_cfg(false),
+        ..Default::default()
+    };
+    for (_, scope, tree, _) in parsed {
+        state.add_tree(tree, files_set, scope);
+    }
+    state.add_tree(build_project_tree(&names), project_set, 0);
 
     let obs = obs_dir.as_deref().map(TsvEventSink::new).transpose()?;
     let base_sink: &dyn EventSink = obs.as_ref().map_or(&NoopSink as &dyn EventSink, |s| s);
@@ -234,7 +237,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?;
     let out_sink: &dyn OutputSink = file_out.as_ref().map_or(&vec_out as &dyn OutputSink, |f| f);
 
-    let mut state = build_state(false);
     let run_t0 = Instant::now();
     run_pipeline(&plan, &mut state, &mount, out_sink, &event_sink);
     let cold_ms = run_t0.elapsed().as_secs_f64() * 1e3;
@@ -246,12 +248,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let compacted_nodes: usize = state.items.iter().map(|i| i.tree.nodes.len()).sum();
-    let out_bytes: Vec<u8> = match &out_dir {
-        Some(d) => std::fs::read(d.join("output.tsv"))?,
-        None => vec_out.0.lock().expect("out").clone(),
-    };
     let mut shapes: BTreeMap<String, usize> = BTreeMap::new();
-    for line in std::str::from_utf8(&out_bytes)?.lines() {
+    let mut count_line = |line: &str| {
         if let Some(sh) = line
             .split('\t')
             .next()
@@ -259,7 +257,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             *shapes.entry(sh.to_owned()).or_default() += 1;
         }
-    }
+    };
+    let (out_len, out_bytes) = match &out_dir {
+        Some(d) => {
+            use std::io::BufRead;
+            let path = d.join("output.tsv");
+            let len = std::fs::metadata(&path)?.len() as usize;
+            let rdr = std::io::BufReader::new(std::fs::File::open(&path)?);
+            for line in rdr.lines() {
+                count_line(&line?);
+            }
+            let bytes = if check_ref {
+                std::fs::read(&path)?
+            } else {
+                Vec::new()
+            };
+            (len, bytes)
+        }
+        None => {
+            let bytes = vec_out.0.lock().expect("out").clone();
+            for line in std::str::from_utf8(&bytes)?.lines() {
+                count_line(line);
+            }
+            (bytes.len(), bytes)
+        }
+    };
     let mem = state.bytes();
     let total_mb = mem.iter().map(|(_, b)| *b).sum::<usize>() as f64 / (1024.0 * 1024.0);
     let breakdown: Vec<String> = mem
@@ -273,10 +295,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let _ = writeln!(
         std::io::stderr(),
-        "COLD RUN: {cold_ms:.1}ms | nodes {total_nodes} -> {compacted_nodes} | edges: {} | memos: {} | output: {} bytes ({} rows)",
+        "COLD RUN: {cold_ms:.1}ms | nodes {total_nodes} -> {compacted_nodes} | edges: {} | memos: {} | output: {out_len} bytes ({} rows)",
         state.rel.edge_count(),
         state.crag.len(),
-        out_bytes.len(),
         shapes.values().sum::<usize>(),
     );
     for (k, v) in &shapes {
@@ -284,8 +305,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if check_ref {
-        let (mut ref_state, ref_out, ref_t0) =
-            (build_state(true), VecSink::default(), Instant::now());
+        let mut ref_state = State {
+            bits: plan.bits.clone(),
+            cfg: make_cfg(true),
+            ..Default::default()
+        };
+        for (_, scope, tree, _) in ref_parsed.drain(..) {
+            ref_state.add_tree(tree, files_set, scope);
+        }
+        ref_state.add_tree(build_project_tree(&names), project_set, 0);
+        let (ref_out, ref_t0) = (VecSink::default(), Instant::now());
         run_pipeline(&plan, &mut ref_state, &mount, &ref_out, &NoopSink);
         let ref_ms = ref_t0.elapsed().as_secs_f64() * 1e3;
         let ref_bytes = ref_out.0.lock().expect("ref").clone();
@@ -304,12 +333,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if edit_bench && !parsed.is_empty() {
-        let (name, _, _, bytes) = &parsed[0];
-        let lang = route_ext(name, &langs).expect("lang");
+    if edit_bench && let Some((name, bytes)) = first_file {
+        let lang = route_ext(&name, &langs).expect("lang");
         let mut edited = bytes.to_vec();
         edited.extend_from_slice(b"\n// incremental edit\n");
-        let new_tree = parse_ts(lang, name, edited.into()).expect("reparse");
+        let new_tree = parse_ts(lang, &name, edited.into()).expect("reparse");
         let (inc_t0, inc_out) = (Instant::now(), VecSink::default());
         state.replace_tree(0, new_tree);
         run_pipeline(&plan, &mut state, &mount, &inc_out, &event_sink);

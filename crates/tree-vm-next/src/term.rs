@@ -323,15 +323,15 @@ pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
                         if let Elem::Tag(k, tv) = &it.elem
                             && let Some(val) = eval_tag(cx, tv.as_ref(), env)
                         {
-                            cx.stage_tag(l, *k, val);
+                            cx.s.staged_tags.push((l, *k, val));
                         }
                     }
                 } else {
-                    let holder = cx.pop_holder().unwrap_or_else(|| {
+                    let holder = cx.s.holders.pop().unwrap_or_else(|| {
                         cx.local_tree_mut(b.tree).add(NONE, NodeSpec::default())
                     });
                     fill(cx, b, holder, items, env);
-                    cx.stage_holder(l, holder);
+                    cx.s.staged.push((l, holder));
                 }
                 out.push(l.node);
             }

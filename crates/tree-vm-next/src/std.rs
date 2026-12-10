@@ -2,17 +2,17 @@ use std::borrow::Cow;
 use std::hash::BuildHasher;
 use std::sync::{Arc, OnceLock, RwLock};
 
+use rayon::prelude::*;
 use regex::Regex;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::crag::Crag;
 use crate::load::Plan;
-use crate::rel::{DepKey, SetIndex, SetQuery, SubtreeCache, TreeSlice};
+use crate::store::{DepKey, SetIndex, SetQuery, SubtreeCache, TreeSlice};
 use crate::term::{self, Call, Elem, Env, Expr};
 use crate::tree::NAMED_FLAG;
 use crate::val::{Loc, Val, Vals, dedup, intern, kind_bit, live, preorder, resolve};
-use crate::vm::{Cx, Native, Outcome, State};
+use crate::vm::{Cx, Native, State};
 
 pub fn builtins() -> Vec<(&'static str, Native)> {
     vec![
@@ -85,7 +85,7 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 fn emit(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for v in live(&cx.arg(c, 0, env)) {
         let s = cx.text(v).into_owned();
-        cx.write_out(s.as_bytes());
+        cx.s.out.extend_from_slice(s.as_bytes());
     }
     Val::Stop.one()
 }
@@ -95,7 +95,7 @@ fn parse(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for v in at {
         if let Some(l) = v.loc() {
             let text = cx.text(v).into_owned();
-            cx.push_mount(l, text, grammar.to_owned());
+            cx.s.mounts.push((l, text, grammar.to_owned()));
         }
     }
     Val::Stop.one()
@@ -444,12 +444,14 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         let valid = |e: &Arc<SubtreeCache>| {
             e.tree_ver == tree_ver && e.dep_keys.iter().all(|&(k, ver)| cx.dep_version(k) == ver)
         };
-        let hit = cx
-            .local_subtree(sub_id)
-            .filter(&valid)
-            .or_else(|| cx.rel.subtrees.get(&sub_id).filter(&valid));
-        let (entry, outcome) = match hit {
-            Some(e) => (e, Outcome::Hit),
+        let hit =
+            cx.s.local_subtrees
+                .get(&sub_id)
+                .cloned()
+                .filter(&valid)
+                .or_else(|| cx.rel.subtrees.get(&sub_id).filter(&valid));
+        let (entry, was_hit) = match hit {
+            Some(e) => (e, true),
             None => {
                 cx.deps_stack.push(Default::default());
                 let (all_locs, map) = build_index(cx, c, env, r, t, want.is_some());
@@ -470,18 +472,18 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                     dep_keys: deps.keys.drain().collect(),
                 });
                 if tainted {
-                    cx.insert_local_subtree(sub_id, entry.clone());
+                    cx.s.local_subtrees.insert(sub_id, entry.clone());
                 } else {
                     cx.rel.subtrees.insert(sub_id, entry.clone());
                 }
-                (entry, Outcome::Miss)
+                (entry, false)
             }
         };
         cx.read_key(DepKey::Tree(r.tree));
         for &(k, _) in &entry.dep_keys {
             cx.read_key(k);
         }
-        cx.record_eval(intern("reach"), outcome, 0);
+        cx.record_reach(was_hit);
         match &want {
             None => out.extend(entry.all.iter().copied()),
             Some(ks) => out.extend(
@@ -527,14 +529,12 @@ pub fn sync_stale_indexes(plan: &Plan, pi: usize, state: &mut State) {
         .map(|(&id, idx)| (id, idx.query.clone(), idx.keyed))
         .collect();
     for (idx_id, q, keyed) in keys {
-        let mut crag = Crag::default();
         let (_, _, touched) = {
             let mut cx = Cx::new(
                 &plan.program,
                 &state.items,
                 &state.rel,
-                &mut crag,
-                None,
+                &state.crag,
                 u32::MAX,
                 pi as u16,
                 q.scope,
@@ -636,20 +636,51 @@ fn sync_set_index(
                 purge_tree(&mut idx.buckets, &old.keys, ti, &mut touched);
             }
         }
-        for &(ti, root_id, ver) in &members {
-            if cx.aborted() || cx.is_cut() || !stale(cx, &idx, ti, ver) {
-                continue;
-            }
+        let stale_members: Vec<(u32, u32, u32)> = members
+            .iter()
+            .copied()
+            .filter(|&(ti, _, ver)| stale(cx, &idx, ti, ver))
+            .collect();
+        let build_one = |ti: u32, root_id: u32, ver: u32| {
+            let mut sub = Cx::new(
+                cx.program,
+                cx.items,
+                cx.rel,
+                cx.crag,
+                u32::MAX,
+                cx.phase_idx,
+                cx.scope,
+                true,
+                cx.cfg,
+            );
+            let (all, map) = build_index(&mut sub, c, env, Loc::new(ti, root_id), t, keyed);
+            let mut deps = sub.deps_stack.pop().unwrap_or_default();
+            sub.crag.flatten_deps(&mut deps);
+            deps.keys
+                .retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
+            (ti, ver, all, map, deps.keys.drain().collect::<Vec<_>>())
+        };
+        let built: Vec<_> = if stale_members.len() >= 64
+            && !cx.cfg.reference
+            && rayon::current_thread_index().is_none()
+        {
+            stale_members
+                .par_iter()
+                .filter(|_| !cx.aborted())
+                .map(|&(ti, root_id, ver)| build_one(ti, root_id, ver))
+                .collect()
+        } else {
+            stale_members
+                .iter()
+                .take_while(|_| !cx.aborted() && !cx.s.cut)
+                .map(|&(ti, root_id, ver)| build_one(ti, root_id, ver))
+                .collect()
+        };
+        for (ti, ver, all, map, extra_deps) in built {
             rebuilt += 1;
             if let Some(old) = idx.per_tree.remove(&ti) {
                 purge_tree(&mut idx.buckets, &old.keys, ti, &mut touched);
             }
-            cx.deps_stack.push(Default::default());
-            let (all, map) = build_index(cx, c, env, Loc::new(ti, root_id), t, keyed);
-            let mut deps = cx.deps_stack.pop().unwrap_or_default();
-            cx.crag.flatten_deps(&mut deps);
-            deps.keys
-                .retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
             let mut keys = Vec::with_capacity(map.len());
             for (k, ls) in map {
                 touched.insert(k);
@@ -662,7 +693,7 @@ fn sync_set_index(
                     tree_ver: ver,
                     all,
                     keys,
-                    extra_deps: deps.keys.drain().collect(),
+                    extra_deps,
                 },
             );
         }
@@ -722,15 +753,7 @@ fn lookup_set(
             }
         }
     }
-    cx.record_eval(
-        intern("reach"),
-        if rebuilt > 0 {
-            Outcome::Miss
-        } else {
-            Outcome::Hit
-        },
-        0,
-    );
+    cx.record_reach(rebuilt == 0);
 }
 
 fn build_index(
