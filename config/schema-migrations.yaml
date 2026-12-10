@@ -1,5 +1,10 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
+- version: 140
+  scope: code
+  note: >-
+    Dockerfile stage aliases normalize to lowercase, changing Definition,
+    ImportedSymbol, and CALLS rows for mixed-case stage names; re-index code.
 - version: 139
   scope: code
   note: >-
