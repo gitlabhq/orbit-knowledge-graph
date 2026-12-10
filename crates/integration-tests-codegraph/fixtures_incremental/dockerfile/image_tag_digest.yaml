@@ -19,7 +19,7 @@ tests:
       RETURN i.import_path AS image, i.import_tag AS tag, i.import_digest AS digest
       ORDER BY image, tag, digest
     assert:
-      - { row_count: 7 }
+      - { row_count: 6 }
       - { row: { image: "nginx", tag: "1.25.3", digest: "" } }
       - { row: { image: "a", tag: "", digest: "sha256:abc123" } }
       - { row: { image: "a", tag: "1", digest: "sha256:abc123" } }
@@ -27,11 +27,10 @@ tests:
       - { row: { image: "base", tag: "${V}", digest: "" } }
       - { row: { image: "scratch", tag: "", digest: "" } }
 
-  - name: "a stage that builds on another stage has no tag or digest"
+  - name: "a stage that builds on another stage is not an image import"
     query: |
       MATCH (i:ImportedSymbol)
       WHERE i.import_path = "web"
       RETURN i.import_tag AS tag, i.import_digest AS digest
     assert:
-      - { row_count: 1 }
-      - { row: { tag: "", digest: "" } }
+      - { row_count: 0 }

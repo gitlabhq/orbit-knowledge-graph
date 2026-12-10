@@ -29,6 +29,8 @@ RUSTC_WRAPPER = "{% if env.RUSTC_WRAPPER is defined %}{{env.RUSTC_WRAPPER}}{% el
 "cargo:cargo-deny" = "0.19.0"
 "cargo:cargo-geiger" = "0.13.0"
 "cargo:cargo-cyclonedx" = "0.5.7"
+# Embeds the dependency list in the server binary so in-image scanners such as Trivy see the crates.
+"cargo:cargo-auditable" = "0.7.8"
 "cargo:cargo-zigbuild" = "0.23.4"
 ast-grep = "0.51.0"
 "cargo:https://gitlab.com/gitlab-org/rust/gitlab-xtasks" = "tag:v1.6.1"
@@ -42,6 +44,7 @@ clickhouse = "26.6.8.7-stable"
 "github:duckdb/duckdb" = { version = "2.0.0", matching = "duckdb-cli-" }
 uv = "0.9.28"
 bun = "1.4.4"
+node = "24.24.0"
 lychee = "0.24.2"
 vale = "3.21.0"
 rumdl = "0.2.69"
@@ -473,7 +476,7 @@ mv "$jar.tmp" "$jar"
 
 [tasks."spec:engine:compile"]
 description = "Compile the Quint spec of the indexing engine to TLA+, with the root modules that TLC runs"
-tools = { java = "temurin-21.0.13+9.0.LTS", bun = "1.4.4", node = "24.22.2" }
+tools = { java = "temurin-21.0.13+9.0.LTS", bun = "1.4.4", node = "24.24.0" }
 depends = ["spec:engine:tools"]
 shell = "bash -c"
 run = '''
@@ -604,7 +607,7 @@ done
 
 [tasks."spec:engine:trace"]
 description = "Check with Quint that every step of the simulated runner is a step of the spec"
-tools = { bun = "1.4.4", node = "24.22.2" }
+tools = { bun = "1.4.4", node = "24.24.0" }
 shell = "bash -c"
 run = """
 set -euo pipefail

@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Display;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::bail;
+use futures::FutureExt;
+use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::Runner;
@@ -16,6 +19,8 @@ use crate::api::trigger::StreamEvent;
 use crate::api::worker::{
     Access, Completion, EncodedOutcome, Exclusive, Permit, Shared, TaskContext, TaskError,
 };
+use crate::engine::describe_panic;
+use crate::engine::schedule::elapsed_since;
 use crate::engine::submit::clear_if_still_pending;
 use crate::engine::{ErasedWorker, RegisteredWorker};
 use crate::ports::clock::Clock;
@@ -111,21 +116,23 @@ impl Runner {
         };
 
         let access = Exclusive::new(hold.fence());
-        let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
+        let permit_lost = Arc::new(Notify::new());
+        let ctx = TaskContext::new(self.pools.for_task(Arc::clone(&permit_lost)), access, slot);
         let started_at = run.started_at;
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
+        let defer_after = self.engine.backend.lease_rules.renew_every;
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
+            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::defer(
+                defer_after,
+                "pool_lease_lost",
+            ))),
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
-        let duration = clock
-            .now()
-            .await
-            .duration_since(attempt_started)
-            .unwrap_or_default();
+        let duration = elapsed_since(attempt_started, clock.now().await);
 
         self.settle(&delivery, Some(&hold), &run, attempt, duration, lane)
             .await;
@@ -144,20 +151,22 @@ impl Runner {
             Err(error) => return self.abandon_run(message, "start_failed", error).await,
         };
 
-        let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
+        let permit_lost = Arc::new(Notify::new());
+        let ctx = TaskContext::new(self.pools.for_task(Arc::clone(&permit_lost)), Shared, slot);
         let clock = self.engine.backend.clock.as_ref();
         let attempt_started = clock.now().await;
         let span = open_task_span(message, run.progress.attempts_used + 1);
+        let defer_after = self.engine.backend.lease_rules.renew_every;
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
+            () = permit_lost.notified() => Attempt::Failed(FailedRun::Error(TaskError::defer(
+                defer_after,
+                "pool_lease_lost",
+            ))),
             attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout).instrument(span) => attempt,
         };
-        let duration = clock
-            .now()
-            .await
-            .duration_since(attempt_started)
-            .unwrap_or_default();
+        let duration = elapsed_since(attempt_started, clock.now().await);
 
         self.settle(&delivery, None, &run, attempt, duration, lane)
             .await;
@@ -545,9 +554,12 @@ async fn run_attempt<A: Access>(
 ) -> Attempt {
     tokio::select! {
         biased;
-        ran = worker.run(ctx, input) => match ran {
-            Ok(outcome) => Attempt::Finished(outcome),
-            Err(error) => Attempt::Failed(FailedRun::Error(error)),
+        ran = AssertUnwindSafe(worker.run(ctx, input)).catch_unwind() => match ran {
+            Ok(Ok(outcome)) => Attempt::Finished(outcome),
+            Ok(Err(error)) => Attempt::Failed(FailedRun::Error(error)),
+            Err(payload) => Attempt::Failed(FailedRun::Panicked {
+                message: describe_panic(payload),
+            }),
         },
         () = clock.sleep(timeout) => Attempt::Failed(FailedRun::TimedOut),
     }
