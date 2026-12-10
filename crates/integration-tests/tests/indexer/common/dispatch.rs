@@ -130,10 +130,15 @@ async fn dispatch_enabled_namespace_cdc(
             .code_backfill
             .publish_window,
     ));
+    let graph = ctx.config.build_client("graph");
+    orbit_migrations::internal_visibility::ensure_enabled_namespaces_table(&graph)
+        .await
+        .unwrap();
     let route = EnabledNamespacesRoute::new(
         NamespaceIndexingDispatch::new(services.nats),
         backfill,
         ctx.config.build_client("graph"),
+        graph,
     );
     let events: Vec<LogicalReplicationEvents> = cdc.iter().map(replication_event).collect();
 

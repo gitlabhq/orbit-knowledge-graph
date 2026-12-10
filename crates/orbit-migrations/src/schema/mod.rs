@@ -140,7 +140,7 @@ pub fn compatibility_clause(compatibility: Option<&str>) -> String {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DictionaryCredentials {
     pub database: String,
     pub user: String,

@@ -231,7 +231,7 @@ pub async fn drop_all_version_entities(
     Ok(())
 }
 
-fn session_compatibility(graph: &ArrowClickHouseClient) -> Option<&str> {
+pub(crate) fn session_compatibility(graph: &ArrowClickHouseClient) -> Option<&str> {
     graph.inner().get_setting("compatibility")
 }
 

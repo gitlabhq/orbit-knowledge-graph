@@ -4,6 +4,7 @@ pub mod completion;
 pub mod execute;
 pub mod fingerprint;
 pub mod garbage_collection;
+pub mod internal_visibility;
 pub mod ledger;
 pub mod nats;
 pub mod schema;
