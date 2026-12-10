@@ -103,3 +103,61 @@ async fn execute_query_presents_the_jwt_license_checksum_to_customers_dot() {
         );
     }
 }
+
+#[tokio::test]
+async fn execute_query_forwards_billing_entity_pair_to_customers_dot() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let (customers_dot_url, recorded) = customers_dot_denying_every_request().await;
+    let mut billing = AppConfig::embedded_defaults().billing;
+    billing.quota.enabled = true;
+    billing.quota.customers_dot_url = customers_dot_url;
+    billing.quota.auth_mode = QuotaAuthMode::AdminToken;
+    billing.quota.api_user = Some("admin@example.com".into());
+    billing.quota.api_token = Some("admin-token".into());
+    let service = test_service().with_quota(Arc::new(QuotaService::from_config(&billing).unwrap()));
+    let mut client = serve(service).await;
+
+    let now = chrono::Utc::now().timestamp();
+    let claims = Claims {
+        iat: now,
+        exp: now + 3600,
+        realm: Some("SaaS".into()),
+        root_namespace_id: Some(9970),
+        billing_entity_type: Some("top_level_group".into()),
+        billing_entity_id: Some(42),
+        source_type: SourceType::Mcp,
+        ..test_claims()
+    };
+    let token = encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(b"test-secret-that-is-at-least-32-bytes-long"),
+    )
+    .unwrap();
+
+    let mut request = Request::new(tokio_stream::empty::<ExecuteQueryMessage>());
+    request.metadata_mut().insert(
+        "authorization",
+        MetadataValue::try_from(format!("Bearer {token}")).unwrap(),
+    );
+    let status = client.execute_query(request).await.unwrap_err();
+
+    assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+    let recorded = recorded.lock().unwrap();
+    let [(_, query)] = recorded.as_slice() else {
+        panic!(
+            "expected exactly one CustomersDot call, got {}",
+            recorded.len()
+        );
+    };
+    for param in [
+        "root_namespace_id=9970",
+        "billing_entity_type=top_level_group",
+        "billing_entity_id=42",
+    ] {
+        assert!(
+            query.split('&').any(|p| p == param),
+            "{param} missing from {query}"
+        );
+    }
+}

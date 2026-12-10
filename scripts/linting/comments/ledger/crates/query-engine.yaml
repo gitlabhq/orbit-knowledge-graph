@@ -27,12 +27,6 @@
   preview: "// ClickHouse binds a trailing ORDER BY / LIMIT to the last branch of an"
   hash: 41440c62a2975aae
   lines: 3
-"crates/query-engine/compiler/src/passes/errors.rs":
-- category: upstream
-  reason: "Jsonschema Display truncates enum candidates and hides oneOf choices, so reverting to it hides valid values from agents."
-  preview: "/// Render a JSON Schema validation error into an actionable message."
-  hash: d05e6fae12bcc0fc
-  lines: 6
 "crates/query-engine/compiler/src/passes/lower/query_types/neighbors.rs":
 - category: invariant
   reason: "ArrayFilter, not multiIf, keeps self-loop semantics when both arms match the same edge."
