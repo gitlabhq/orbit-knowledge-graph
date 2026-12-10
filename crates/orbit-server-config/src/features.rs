@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 #[strum(serialize_all = "snake_case")]
 pub enum Feature {
     CodeGraphIncremental,
-    ObservabilityColumns,
+    GitlabObservabilityColumns,
 }
 
 /// A feature flag scoped to root namespaces: `enabled` toggles it, an empty

@@ -263,9 +263,9 @@ async fn an_unavailable_observability_service_resolves_columns_to_null_not_an_er
         orbit_server::content::observability::resolver_or_nulls(None),
     );
     let requests = [
-        request("observability_trace_id", "pipeline_trace_id"),
+        request("gitlab_observability_trace_id", "pipeline_trace_id"),
         request(
-            "observability_trace_error_count",
+            "gitlab_observability_trace_error_count",
             "pipeline_trace_error_count",
         ),
     ];
@@ -283,7 +283,10 @@ async fn an_unavailable_observability_service_resolves_columns_to_null_not_an_er
     .expect("a missing observability backend must not fail the query");
 
     let row = map.get(&("Pipeline".to_string(), 3000)).expect("row");
-    for name in ["observability_trace_id", "observability_trace_error_count"] {
+    for name in [
+        "gitlab_observability_trace_id",
+        "gitlab_observability_trace_error_count",
+    ] {
         assert!(
             matches!(row.get(name), None | Some(ColumnValue::Null)),
             "{name}: {:?}",

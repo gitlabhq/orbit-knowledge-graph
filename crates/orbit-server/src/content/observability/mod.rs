@@ -28,7 +28,7 @@ fn gated_namespace(traversal_path: &TraversalPath) -> Option<i64> {
 
 fn enabled_for_path(traversal_path: &TraversalPath) -> bool {
     orbit_server_config::features::enabled_for(
-        orbit_server_config::Feature::ObservabilityColumns,
+        orbit_server_config::Feature::GitlabObservabilityColumns,
         gated_namespace(traversal_path),
     )
 }

@@ -532,12 +532,12 @@ async fn stub_provisioner(routes: Vec<TenantRoute>) -> String {
     format!("http://{address}")
 }
 
-fn enable_observability_columns() {
+fn enable_gitlab_observability_columns() {
     static ENABLED: std::sync::Once = std::sync::Once::new();
     ENABLED.call_once(|| {
         orbit_server_config::features::init(
             [(
-                orbit_server_config::Feature::ObservabilityColumns,
+                orbit_server_config::Feature::GitlabObservabilityColumns,
                 orbit_server_config::features::FeatureScope {
                     enabled: true,
                     namespaces: Vec::new(),
@@ -550,7 +550,7 @@ fn enable_observability_columns() {
 }
 
 fn service(provisioner_url: String) -> ObservabilityService {
-    enable_observability_columns();
+    enable_gitlab_observability_columns();
     ObservabilityService::new(&ObservabilityResolverSettings {
         provisioner_url,
         provisioner_api_key: "key".to_string(),
