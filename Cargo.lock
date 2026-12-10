@@ -4038,8 +4038,8 @@ checksum = "3752f229dcc5a481d60f385fa479ff46818033d881d2d801aa27dffcfb5e8306"
 
 [[package]]
 name = "labkit"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 dependencies = [
  "axum",
  "axum-server",
@@ -4059,6 +4059,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "tonic",
  "tower",
@@ -4074,21 +4075,23 @@ dependencies = [
 
 [[package]]
 name = "labkit-config"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 dependencies = [
+ "labkit-fields",
  "prost",
  "prost-protovalidate",
  "prost-protovalidate-types",
  "prost-reflect",
  "serde-saphyr 1.1.0",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
 name = "labkit-events"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -4105,8 +4108,8 @@ dependencies = [
 
 [[package]]
 name = "labkit-fields"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 
 [[package]]
 name = "lalrpop-util"

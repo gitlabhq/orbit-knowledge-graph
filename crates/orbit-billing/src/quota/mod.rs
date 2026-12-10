@@ -16,7 +16,7 @@ use crate::constants::{QUOTA_MAX_CACHE_ENTRIES, REALM_SAAS, normalize_realm};
 use cache::{CacheOutcome, QuotaCache, QuotaGateDecision};
 use client::{FailureReason, QuotaAuth, QuotaClient};
 pub use inputs::QuotaCheckInputs;
-use key::CdotRequest;
+use key::{CdotRequest, RequestBuildError};
 
 const ERROR_DOMAIN: &str = "BILLING";
 const REASON_GITLAB_CREDITS_EXHAUSTED: &str = "GITLAB_CREDITS_EXHAUSTED";
@@ -157,21 +157,40 @@ impl QuotaService {
             return Ok(());
         }
 
-        let Some(request) = CdotRequest::from_inputs(inputs, &correlation_id) else {
-            warn!(
-                safe(GL_USER_ID) = inputs.user_id,
-                safe(REALM) = realm,
-                safe(GL_GOVERNING_NAMESPACE_ID) = inputs.root_namespace_id,
-                expanded(GLOBAL_USER_ID) = inputs.global_user_id.as_deref(),
-                safe(INSTANCE_ID) = inputs.instance_id.as_deref(),
-                safe(UNIQUE_INSTANCE_ID) = inputs.unique_instance_id.as_deref(),
-                safe(SOURCE_TYPE) = inputs.source_type.as_str(),
-                safe(CORRELATION_ID) = correlation_id.as_str(),
-                "quota check failed: required claim fields missing"
-            );
-            return Err(Status::internal(
-                "quota check failed: required fields missing from token claims",
-            ));
+        let request = match CdotRequest::from_inputs(inputs, &correlation_id) {
+            Ok(request) => request,
+            Err(RequestBuildError::MissingRequiredFields) => {
+                warn!(
+                    safe(GL_USER_ID) = inputs.user_id,
+                    safe(REALM) = realm,
+                    safe(GL_GOVERNING_NAMESPACE_ID) = inputs.root_namespace_id,
+                    expanded(GLOBAL_USER_ID) = inputs.global_user_id.as_deref(),
+                    safe(INSTANCE_ID) = inputs.instance_id.as_deref(),
+                    safe(UNIQUE_INSTANCE_ID) = inputs.unique_instance_id.as_deref(),
+                    safe(SOURCE_TYPE) = inputs.source_type.as_str(),
+                    safe(CORRELATION_ID) = correlation_id.as_str(),
+                    "quota check failed: required claim fields missing"
+                );
+                return Err(Status::internal(
+                    "quota check failed: required fields missing from token claims",
+                ));
+            }
+            Err(RequestBuildError::InvalidBillingEntityPair) => {
+                record_fail_closed(&inputs.source_type);
+                warn!(
+                    safe(GL_USER_ID) = inputs.user_id,
+                    safe(REALM) = realm,
+                    safe(GL_GOVERNING_NAMESPACE_ID) = inputs.root_namespace_id,
+                    expanded(GLOBAL_USER_ID) = inputs.global_user_id.as_deref(),
+                    safe(SOURCE_TYPE) = inputs.source_type.as_str(),
+                    safe(REASON) = "invalid_billing_entity_pair",
+                    safe(CORRELATION_ID) = correlation_id.as_str(),
+                    "quota check failed: invalid billing entity pair in token claims"
+                );
+                return Err(Status::internal(
+                    "quota check failed: invalid billing entity pair in token claims",
+                ));
+            }
         };
 
         let (gate_decision, cache_outcome) = inner.cache.check(request).await;
@@ -268,6 +287,11 @@ fn record_skipped(source_type: &str) {
     record(SKIPPED, MISS, source_type);
 }
 
+fn record_fail_closed(source_type: &str) {
+    use orbit_observability::billing::quota::values::{FAIL_CLOSED, MISS};
+    record(FAIL_CLOSED, MISS, source_type);
+}
+
 fn record_decision(
     gate: &QuotaGateDecision,
     fail_open: bool,
@@ -341,6 +365,8 @@ mod tests {
             realm: Some("SaaS".into()),
             global_user_id: Some("g".into()),
             root_namespace_id: Some(1),
+            billing_entity_type: None,
+            billing_entity_id: None,
             instance_id: None,
             unique_instance_id: Some("u".into()),
             instance_version: Some("19.5.0".into()),
@@ -780,5 +806,60 @@ mod tests {
         let err = svc.check(&inputs).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::ResourceExhausted);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cache_separates_billing_entity_ids_for_same_root_namespace() {
+        let (url, counter) = counting_server(AxumStatus::OK).await;
+        let svc = service_for(url);
+        let first = QuotaCheckInputs {
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(10),
+            ..inputs_with_source("mcp")
+        };
+        let second = QuotaCheckInputs {
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(20),
+            ..inputs_with_source("mcp")
+        };
+
+        assert!(svc.check(&first).await.is_ok());
+        assert!(svc.check(&first).await.is_ok());
+        assert!(svc.check(&second).await.is_ok());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn malformed_billing_entity_pair_on_saas_fails_closed() {
+        let (url, counter) = counting_server(AxumStatus::OK).await;
+        let svc = service_for(url);
+        for (entity_type, entity_id) in [
+            (Some("top_level_group".into()), None),
+            (Some("organization".into()), Some(42)),
+            (
+                Some("top_level_group".into()),
+                Some(i64::from(i32::MAX) + 1),
+            ),
+        ] {
+            let before = DECISION_RECORD_HITS.load(Ordering::Relaxed);
+            let inputs = QuotaCheckInputs {
+                billing_entity_type: entity_type.clone(),
+                billing_entity_id: entity_id,
+                ..inputs_with_source("mcp")
+            };
+
+            let err = svc.check(&inputs).await.unwrap_err();
+            assert_eq!(err.code(), tonic::Code::Internal);
+            assert!(
+                err.message().contains("invalid billing entity pair"),
+                "unexpected message: {}",
+                err.message()
+            );
+            assert!(
+                DECISION_RECORD_HITS.load(Ordering::Relaxed) > before,
+                "metric should be recorded for ({entity_type:?}, {entity_id:?})"
+            );
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
 }

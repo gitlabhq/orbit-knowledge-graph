@@ -7,6 +7,8 @@ pub struct QuotaCheckInputs {
     pub realm: Option<String>,
     pub global_user_id: Option<String>,
     pub root_namespace_id: Option<i64>,
+    pub billing_entity_type: Option<String>,
+    pub billing_entity_id: Option<i64>,
     pub instance_id: Option<String>,
     pub unique_instance_id: Option<String>,
     pub instance_version: Option<String>,
