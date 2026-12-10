@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 pub use crate::arena::NONE;
-use crate::arena::{cap_bytes, map_bytes};
+use crate::arena::{cap_bytes, map_spill_bytes};
 use crate::val::{LABELLED, Loc, NAMED, TRUE, Val, intern, kind_bit, preorder, resolve};
 
 pub const NAMED_FLAG: u32 = 1;
@@ -52,7 +52,7 @@ pub struct Tree {
 
 impl Tree {
     pub fn new(cap: usize, root: NodeSpec, name: &str) -> Self {
-        let mut t = Tree {
+        let mut t = Self {
             name: name.to_owned(),
             nodes: Vec::with_capacity(cap),
             ..Default::default()
@@ -94,10 +94,15 @@ impl Tree {
     }
 
     pub fn kids(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
-        let step = |k: u32| (k != NONE).then_some(k);
-        std::iter::successors(step(self.nodes[n as usize].first), move |&k| {
-            step(self.nodes[k as usize].next)
+        let ok = |k: u32| (k != NONE).then_some(k);
+        std::iter::successors(ok(self.nodes[n as usize].first), move |&k| {
+            ok(self.nodes[k as usize].next)
         })
+    }
+
+    pub fn ancestors(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
+        let ok = |k: u32| (k != NONE).then_some(k);
+        std::iter::successors(ok(n), move |&k| ok(self.nodes[k as usize].parent))
     }
 
     pub fn set_tag(&mut self, n: u32, k: u32, v: Val) {
@@ -113,29 +118,6 @@ impl Tree {
         }
     }
 
-    pub fn drain_tags(&mut self, id: u32) -> SmallVec<[(u32, Val); 4]> {
-        let mut out = SmallVec::new();
-        let mut flags = self.nodes[id as usize].spec.flags & TAG_BITS;
-        self.nodes[id as usize].spec.flags &= !TAG_BITS;
-        while flags != 0 {
-            let b = flags.trailing_zeros();
-            flags &= flags - 1;
-            if let Some(&k) = self.bits.get((b - 1) as usize) {
-                out.push((k, TRUE));
-            }
-        }
-        out.extend(self.tags.remove(&id).into_iter().flatten());
-        out
-    }
-
-    pub fn move_tags(&mut self, from: u32, to: u32, keep: bool) {
-        for (k, v) in self.drain_tags(from) {
-            if !keep || self.tag(to, k).is_none() {
-                self.set_tag(to, k, v);
-            }
-        }
-    }
-
     pub fn replace(&mut self, old: u32, new: &[u32]) {
         self.invalidate_index();
         let (p, field) = (
@@ -148,7 +130,12 @@ impl Tree {
         }
         if let ([one], NONE) = (new, p) {
             self.root = *one;
-            self.move_tags(old, *one, true);
+            self.nodes[*one as usize].spec.flags |= self.nodes[old as usize].spec.flags & TAG_BITS;
+            for (k, v) in self.tags.remove(&old).into_iter().flatten() {
+                if self.tag(*one, k).is_none() {
+                    self.set_tag(*one, k, v);
+                }
+            }
         }
         self.splice(old, NONE, NONE);
         for d in self.order(old) {
@@ -360,25 +347,22 @@ impl Tree {
             .filter_map(|(old, list)| {
                 let nid = remap[old as usize];
                 (nid != NONE).then(|| {
-                    (
-                        nid,
-                        list.into_iter()
-                            .map(|(k, v)| {
-                                (
-                                    k,
-                                    match v {
-                                        Val::Node(l) if l.tree == ti => {
-                                            Val::Node(Loc::new(ti, map(l.node)))
-                                        }
-                                        Val::Type(l) if l.tree == ti => {
-                                            Val::Type(Loc::new(ti, map(l.node)))
-                                        }
-                                        other => other,
-                                    },
-                                )
-                            })
-                            .collect(),
-                    )
+                    let list = list
+                        .into_iter()
+                        .map(|(k, v)| {
+                            (
+                                k,
+                                v.map_loc(|l| {
+                                    if l.tree == ti {
+                                        Loc::new(ti, map(l.node))
+                                    } else {
+                                        l
+                                    }
+                                }),
+                            )
+                        })
+                        .collect();
+                    (nid, list)
                 })
             })
             .collect();
@@ -393,12 +377,11 @@ impl Tree {
         if s.sym != 0 || s.flags & SYNTH != 0 {
             return resolve(s.sym);
         }
-        std::str::from_utf8(
-            self.source
-                .get(s.start as usize..s.end as usize)
-                .unwrap_or_default(),
-        )
-        .unwrap_or("")
+        let slice = self
+            .source
+            .get(s.start as usize..s.end as usize)
+            .unwrap_or_default();
+        std::str::from_utf8(slice).unwrap_or("")
     }
 
     pub fn tag(&self, id: u32, k: u32) -> Option<Val> {
@@ -423,14 +406,7 @@ impl Tree {
             + self.source.len()
             + self.name.capacity()
             + self.grammar.capacity();
-        let tags = map_bytes(&self.tags)
-            + self
-                .tags
-                .values()
-                .filter(|v| v.spilled())
-                .map(|v| v.capacity() * std::mem::size_of::<(u32, Val)>())
-                .sum::<usize>();
-        (nodes, tags)
+        (nodes, map_spill_bytes(&self.tags))
     }
 
     pub fn position(&self, at: u32, end: bool) -> [i64; 2] {
@@ -441,10 +417,8 @@ impl Tree {
             _ => at,
         };
         let row = self.lines.partition_point(|&l| l <= at);
-        [
-            row as i64 + 1,
-            (at - row.checked_sub(1).map_or(0, |r| self.lines[r])) as i64 + 1,
-        ]
+        let col = at - row.checked_sub(1).map_or(0, |r| self.lines[r]);
+        [row as i64 + 1, col as i64 + 1]
     }
 }
 

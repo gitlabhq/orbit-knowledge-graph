@@ -301,7 +301,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = writeln!(
         std::io::stderr(),
         "COLD RUN: {cold_ms:.1}ms | nodes {total_nodes} -> {compacted_nodes} | edges: {} | memos: {} | output: {out_len} bytes ({} rows)",
-        state.rel.edge_count(),
+        state.rel.live_edges,
         state.crag.len(),
         shapes.values().sum::<usize>(),
     );

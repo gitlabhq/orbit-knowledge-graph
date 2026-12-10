@@ -67,7 +67,7 @@ fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -
     let mut cx = Cx::new(&plan.program, state, f, pi as u16, host, true);
     cx.read_key(DepKey::Source(f));
     if cx.state.aborted() {
-        (cx.s.cut, cx.s.cut_reason) = (true, "abort");
+        cx.s.cut_reason = "abort";
     } else {
         let (mut regions, mut ran, mut i) = (vec![(NONE, host, None)], FxHashSet::default(), 0);
         while let Some(&(start, scope, outer)) = regions.get(i) {
@@ -78,7 +78,7 @@ fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -
                     .filter(|p| p.mounted == m && ran.insert((start, &p.name)))
                 {
                     cx.scope = sc;
-                    while !cx.s.cut
+                    while !cx.is_cut()
                         && run_pass(&mut cx, plan, mount, at, pass, phase)
                         && pass.repeat
                     {}
@@ -97,7 +97,7 @@ fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -
         }
     }
     let deps = cx.take_deps((0, 0, 0, 0));
-    let mut tree = if cx.s.cut {
+    let mut tree = if cx.is_cut() {
         cx.s.wrote.clear();
         cx.s.out.clear();
         cx.s.local_tag_vers.clear();
@@ -106,7 +106,7 @@ fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -
         cx.local_tree
     };
     if let Some(ref mut tr) = tree {
-        if cx.s.mutated_tree && !state.rel.has_edge_refs(f) {
+        if cx.s.local_tree_rev > 0 && !state.rel.edge_trees.contains(&f) {
             tr.compact(f, &plan.program.scope_kinds);
         } else {
             tr.freeze(&plan.program.scope_kinds);
@@ -130,7 +130,7 @@ fn run_phase(
     events: &dyn EventSink,
 ) {
     let (phase, t0, n) = (&plan.phases[pi], Instant::now(), state.items.len());
-    let (mut laps, mut total_items, mut hits, mut misses, mut cycles) = (0, 0, 0u64, 0u64, 0u64);
+    let (mut laps, mut total_items, mut counts) = (0, 0, [0u64; 3]);
     let mut phase_evals = vec![[0u64; 6]; plan.program.functions.len() + 1];
     let memo_cap = if state.cfg.max_memos > 0 {
         state.cfg.max_memos
@@ -186,7 +186,7 @@ fn run_phase(
             for mut res in results {
                 let f = res.f;
                 if let Some(tree) = res.tree {
-                    if res.s.mutated_tree {
+                    if res.s.local_tree_rev > 0 {
                         state.items[f as usize].version += 1;
                         let set = state.items[f as usize].set;
                         state.rel.bump(DepKey::Tree(f));
@@ -213,11 +213,7 @@ fn run_phase(
                     }
                     _ => true,
                 });
-                (hits, misses, cycles) = (
-                    hits + res.s.hits,
-                    misses + res.s.misses,
-                    cycles + res.s.cycles,
-                );
+                (0..3).for_each(|i| counts[i] += res.s.counts[i]);
                 for (dst, src) in phase_evals.iter_mut().zip(res.s.eval_stats) {
                     (0..6).for_each(|i| dst[i] += src[i]);
                 }
@@ -267,7 +263,7 @@ fn run_phase(
     }
     if state.cfg.observe {
         let reach_slot = plan.program.functions.len();
-        let rows: Vec<(u32, u8, u64, u64)> = phase_evals
+        let rows: Vec<_> = phase_evals
             .iter()
             .enumerate()
             .filter_map(|(fi, s)| {
@@ -312,11 +308,11 @@ fn run_phase(
         },
         items: total_items,
         laps,
-        edges: state.rel.edge_count(),
+        edges: state.rel.live_edges,
         memos,
-        hits,
-        misses,
-        cycles,
+        hits: counts[0],
+        misses: counts[1],
+        cycles: counts[2],
         ns: t0.elapsed().as_nanos() as u64,
     });
 }
@@ -350,14 +346,14 @@ fn run_pass(
     if let Some(ref mut lt) = cx.local_tree {
         lt.born = vec![0; lt.nodes.len() / 64 + 1];
     }
-    while n != NONE && !cx.s.cut {
+    while n != NONE && !cx.is_cut() {
         let t = cx.tree(f);
         let kind = t.nodes[n as usize].spec.kind;
-        let skip = (cx.local_tree.is_some()
-            && t.born
-                .get(n as usize / 64)
-                .is_none_or(|w| (w >> (n % 64)) & 1 == 1))
-            || t.mounted(n);
+        let skip = t.mounted(n)
+            || (cx.local_tree.is_some()
+                && t.born
+                    .get(n as usize / 64)
+                    .is_none_or(|w| (w >> (n % 64)) & 1 == 1));
         let mut next = None;
         for run in pass
             .by_kind

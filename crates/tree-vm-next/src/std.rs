@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::eval::{Cx, Native};
 use crate::index::{lookup, options};
@@ -101,21 +102,22 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let (from, to) = (live(&cx.arg(c, 1, env)), live(&cx.arg(c, 2, env)));
     for t in &to {
         let Some(tl) = t.loc() else { continue };
-        let mut rows: Vec<Vec<Val>> = vec![Vec::new()];
+        let mut rows: SmallVec<[SmallVec<[Val; 4]>; 2]> = smallvec::smallvec![SmallVec::new()];
         for name in &cx.program.attrs {
             let mut vals = live(&cx.apply(c.named(name), env, t.one()));
             if vals.is_empty() {
                 vals.push(Val::Stop);
             }
-            let mut next = Vec::with_capacity(rows.len() * vals.len());
-            for r in &rows {
-                for &v in &vals {
-                    let mut row = r.clone();
-                    row.push(v);
-                    next.push(row);
-                }
-            }
-            rows = next;
+            rows = rows
+                .iter()
+                .flat_map(|r| {
+                    vals.iter().map(move |&v| {
+                        let mut n = r.clone();
+                        n.push(v);
+                        n
+                    })
+                })
+                .collect();
         }
         for fl in from.iter().filter_map(|f| f.loc()) {
             rows.iter().for_each(|r| cx.link(k as u16, fl, tl, r));
@@ -237,10 +239,7 @@ fn pick(cx: &mut Cx<'_>, c: &Call, env: &mut Env, max: bool) -> Vals {
                 (Some(Val::Int(x)), Some(Val::Int(y))) => x.cmp(&y),
                 (Some(Val::Sym(x)), Some(y)) => resolve(x).cmp(&cx.text(y)),
                 (Some(x), Some(Val::Sym(y))) => cx.text(x).as_ref().cmp(resolve(y)),
-                (Some(x), Some(y)) => {
-                    let a = cx.text(x).into_owned();
-                    a.as_str().cmp(&cx.text(y))
-                }
+                (Some(x), Some(y)) => cx.text(x).into_owned().as_str().cmp(&cx.text(y)),
                 (x, y) => y.is_some().cmp(&x.is_some()),
             };
             if max { o.is_gt() } else { o.is_lt() }
@@ -284,23 +283,19 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
                 continue;
             }
             let got: Vec<Loc> = match (field, step, kind) {
-                (Some(f), ..) => {
+                (Some(_), ..) | (_, "child", _) => {
                     cx.read_key(DepKey::Tree(s.tree));
                     let t = cx.tree(s.tree);
                     t.kids(s.node)
-                        .filter(|&k| t.nodes[k as usize].spec.field == f)
+                        .filter(|&k| field.is_none_or(|f| t.nodes[k as usize].spec.field == f))
                         .map(|k| Loc::new(s.tree, k))
                         .collect()
                 }
-                (_, "parent", _) => cx.up(s, 1).into_iter().collect(),
-                (_, "scope", _) => cx.up(s, 1).into_iter().map(|p| cx.owner(p)).collect(),
-                (_, "child", _) => {
-                    cx.read_key(DepKey::Tree(s.tree));
-                    cx.tree(s.tree)
-                        .kids(s.node)
-                        .map(|k| Loc::new(s.tree, k))
-                        .collect()
-                }
+                (_, "parent" | "scope", _) => cx
+                    .up(s, 1)
+                    .into_iter()
+                    .map(|p| if step == "scope" { cx.owner(p) } else { p })
+                    .collect(),
                 (_, _, Some(k)) => cx
                     .edges(k as u16, s, slot)
                     .into_iter()
@@ -364,18 +359,10 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let anchor = op == "regex" && matches!(pat, "^" | "$") && !b.contains('$');
     let re = (!anchor && fast_byte.is_none() && matches!(op, "regex" | "match"))
         .then(|| compile_regex(a));
-    let keep = |cx: &mut Cx<'_>, v: Val| match v {
-        Val::Sym(_) | Val::Tmp(_) => (!cx.text(v).is_empty()).then_some(v),
-        Val::Node(l) | Val::Type(l) => cx.node_text_val(l),
-        _ => {
-            let s = cx.text(v).into_owned();
-            cx.str_val(&s)
-        }
-    };
     let (mut out, mut parts) = (Vals::new(), String::new());
     for v in input {
         match op {
-            "" => out.extend(keep(cx, v)),
+            "" => out.extend(cx.str_of(v)),
             "join" => {
                 let s = cx.text(v);
                 if !s.is_empty() {
@@ -420,7 +407,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
                 };
                 out.extend(match repl {
                     Some(r) => cx.str_val(&r),
-                    None => keep(cx, v),
+                    None => cx.str_of(v),
                 });
             }
             _ => {}
@@ -443,7 +430,7 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
         let got = if let Some(k) = tag {
             cx.node_tag(l, k)
         } else if name == "text" {
-            cx.node_text_val(l)
+            cx.str_of(Val::Node(l))
         } else {
             cx.read_key(DepKey::Tree(l.tree));
             let t = cx.tree(l.tree);

@@ -1,11 +1,13 @@
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::arena::{Id, Layout, NONE, Pool, Segs, Table, cap_bytes, hash, map_bytes, vec_bytes};
+use crate::arena::{
+    Id, Layout, NONE, Pool, Segs, Table, cap_bytes, hash, map_bytes, map_spill_bytes,
+};
 use crate::ir::{Call, Elem, Env};
 use crate::tree::Tree;
 use crate::val::{Loc, TRUE, Val, intern, symbol_bytes};
@@ -106,7 +108,7 @@ impl Crag {
         self.memos.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.memos.is_empty()
     }
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -174,32 +176,27 @@ impl Crag {
         raw_memos: &[u32],
     ) -> FxHashMap<DepKey, u32> {
         let mut keys = FxHashMap::default();
-        for &(k, v) in raw_keys {
+        raw_keys.iter().for_each(|&(k, v)| {
             keys.entry(k).or_insert(v);
-        }
+        });
         let (mut stack, mut seen) = (raw_memos.to_vec(), FxHashSet::default());
         while let Some(id) = stack.pop() {
             if seen.insert(id) {
                 let m = self.memos.get(Id(id));
-                for &(k, v) in self.dep_keys.get(m.dep_keys) {
+                self.dep_keys.get(m.dep_keys).iter().for_each(|&(k, v)| {
                     keys.entry(k).or_insert(v);
-                }
+                });
                 stack.extend(self.dep_memos.get(m.dep_memos));
             }
         }
         keys
     }
     pub fn bytes(&self) -> (usize, usize) {
-        let mut idx = 0;
-        for s in self.index.iter() {
-            let g = s.read().expect("crag");
-            idx += map_bytes(&g);
-            idx += g
-                .values()
-                .filter(|v| v.spilled())
-                .map(|v| v.capacity() * size_of::<Id>())
-                .sum::<usize>();
-        }
+        let idx: usize = self
+            .index
+            .iter()
+            .map(|s| map_spill_bytes(&s.read().expect("crag")))
+            .sum();
         let pools = self.vals.bytes()
             + self.edges.bytes()
             + self.out.bytes()
@@ -261,7 +258,7 @@ pub struct Rel {
     versions: FxHashMap<DepKey, u32>,
     edge_vers: EdgeVers,
     edges: Table<EdgeRec>,
-    live_edges: usize,
+    pub live_edges: usize,
     adj: Table<Adj>,
     pub attrs: Pool<Val>,
     owner_edges: FxHashMap<(u16, u32), Vec<u32>>,
@@ -294,20 +291,20 @@ impl Rel {
         match k {
             DepKey::Edge(at, p) => {
                 let (mp, kind, slot) = ((p >> 16) as u8, (p >> 8) as u8, p as u8);
-                let Some(v) = self.edge_vers.get(&(kind, slot, at)) else {
-                    return 0;
-                };
-                v.iter()
-                    .filter(|x| x.0 <= mp)
-                    .fold(0u32, |a, x| a.wrapping_add(x.1))
+                self.edge_vers.get(&(kind, slot, at)).map_or(0, |v| {
+                    v.iter()
+                        .filter(|x| x.0 <= mp)
+                        .fold(0u32, |a, x| a.wrapping_add(x.1))
+                })
             }
-            DepKey::Tag(t, _) => self.ver(DepKey::Tree(t)).wrapping_add(self.ver(k)),
-            _ => self.ver(k),
+            DepKey::Tag(t, _) => self
+                .versions
+                .get(&DepKey::Tree(t))
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(self.versions.get(&k).copied().unwrap_or(0)),
+            _ => self.versions.get(&k).copied().unwrap_or(0),
         }
-    }
-    #[inline]
-    fn ver(&self, k: DepKey) -> u32 {
-        self.versions.get(&k).copied().unwrap_or(0)
     }
     #[inline]
     pub fn bump(&mut self, k: DepKey) {
@@ -317,12 +314,6 @@ impl Rel {
     pub fn clear_ephemeral(&mut self) {
         self.edge_vers.clear();
         self.edge_vers.shrink_to_fit();
-    }
-    pub fn has_edge_refs(&self, tree: u32) -> bool {
-        self.edge_trees.contains(&tree)
-    }
-    pub fn edge_count(&self) -> usize {
-        self.live_edges
     }
     pub fn set_index(&self, id: u64, init: impl FnOnce() -> SetIndex) -> Arc<RwLock<SetIndex>> {
         if let Some(s) = self.set_indexes.read().expect("set_indexes").get(&id) {
@@ -354,13 +345,13 @@ impl Rel {
     fn intern_edge(&mut self, phase: u16, e: Edge, src: &[Val]) -> u32 {
         let key = (phase as u8, e.kind as u8, e.from, e.to);
         let h = hash(&key);
-        let hit = self
+        if let Some(id) = self
             .edges
             .find(h, |r| {
                 (r.phase, r.kind, r.from, r.to) == key && self.attrs.get(r.attrs) == src
             })
-            .next();
-        if let Some(id) = hit {
+            .next()
+        {
             return id;
         }
         let rec = EdgeRec {
@@ -390,17 +381,17 @@ impl Rel {
             .collect();
         let old_ids = self.owner_edges.remove(&(phase, item)).unwrap_or_default();
         let old_set: FxHashSet<u32> = old_ids.iter().copied().collect();
-        let mut deltas: Vec<_> = new_ids
+        let deltas = new_ids
             .iter()
             .filter(|id| !old_set.contains(id))
             .map(|&id| (id, true))
+            .chain(
+                old_ids
+                    .iter()
+                    .filter(|id| !seen.contains(id))
+                    .map(|&id| (id, false)),
+            )
             .collect();
-        deltas.extend(
-            old_ids
-                .iter()
-                .filter(|id| !seen.contains(id))
-                .map(|&id| (id, false)),
-        );
         if !new_ids.is_empty() {
             self.owner_edges.insert((phase, item), new_ids);
         }
@@ -409,38 +400,31 @@ impl Rel {
 
     pub fn retract_tree(&mut self, tree: u32) -> Vec<(u16, u32)> {
         let mut inv = Vec::new();
-        for k in self.owner_edges.keys().copied().collect::<Vec<_>>() {
-            let ids = self.owner_edges.remove(&k).unwrap_or_default();
-            if k.1 == tree {
-                ids.into_iter().for_each(|id| {
-                    self.apply_one(id, false);
-                });
-                continue;
-            }
-            let (mut kept, mut hit) = (Vec::with_capacity(ids.len()), false);
-            for id in ids {
+        let mut owners = std::mem::take(&mut self.owner_edges);
+        owners.retain(|&k, ids| {
+            let mut hit = false;
+            ids.retain(|&id| {
                 let e = *self.edges.get(id);
-                let touches = e.from.tree == tree
+                let drop = k.1 == tree
+                    || e.from.tree == tree
                     || e.to.tree == tree
                     || self
                         .attrs
                         .get(e.attrs)
                         .iter()
                         .any(|v| v.loc().is_some_and(|l| l.tree == tree));
-                if touches {
+                if drop {
                     self.apply_one(id, false);
                     hit = true;
-                } else {
-                    kept.push(id);
                 }
-            }
-            if !kept.is_empty() {
-                self.owner_edges.insert(k, kept);
-            }
-            if hit {
+                !drop
+            });
+            if hit && k.1 != tree {
                 inv.push(k);
             }
-        }
+            !ids.is_empty()
+        });
+        self.owner_edges = owners;
         inv
     }
 
@@ -453,19 +437,20 @@ impl Rel {
 
     fn apply_one(&mut self, id: u32, add: bool) -> bool {
         let e = self.edges.get_mut(id);
-        match add {
-            true => e.refs = e.refs.saturating_add(1),
-            false if e.refs > 0 => e.refs -= 1,
-            false => return false,
+        if !add && e.refs == 0 {
+            return false;
         }
+        e.refs = if add {
+            e.refs.saturating_add(1)
+        } else {
+            e.refs - 1
+        };
         if e.refs != add as u16 {
             return false;
         }
-        self.live_edges = if add {
-            self.live_edges + 1
-        } else {
-            self.live_edges - 1
-        };
+        self.live_edges = self
+            .live_edges
+            .wrapping_add(if add { 1 } else { usize::MAX });
         let e = *e;
         let mut slots: SmallVec<[(Loc, u8); 4]> = smallvec::smallvec![(e.from, 0)];
         for (i, v) in self.attrs.get(e.attrs).iter().enumerate() {
@@ -477,11 +462,9 @@ impl Rel {
             self.edge_trees.extend([e.from.tree, e.to.tree]);
         }
         for (at, slot) in slots {
-            if add {
-                self.edge_trees.insert(at.tree);
-            }
             let h = hash(&(e.kind, slot, at));
             if add {
+                self.edge_trees.insert(at.tree);
                 self.adj.push(
                     Adj {
                         kind: e.kind,
@@ -545,34 +528,33 @@ impl Rel {
         let edges = self.edges.bytes()
             + map_bytes(&self.owner_edges)
             + self.owner_edges.values().map(cap_bytes).sum::<usize>();
-        let ev_spill: usize = self
-            .edge_vers
-            .values()
-            .filter(|v| v.spilled())
-            .map(|v| v.capacity() * size_of::<(u8, u32)>())
-            .sum();
         let adj = self.adj.bytes()
-            + map_bytes(&self.edge_vers)
-            + ev_spill
+            + map_spill_bytes(&self.edge_vers)
             + map_bytes(&self.versions)
             + self.edge_trees.capacity() * 5;
-        let mut idx = 0;
-        for slot in self.set_indexes.read().expect("set_indexes").values() {
-            let i = slot.read().expect("set_index");
-            idx += map_bytes(&i.buckets) + map_bytes(&i.per_tree);
-            idx += i.buckets.values().map(cap_bytes).sum::<usize>();
-            idx += i
-                .per_tree
-                .values()
-                .map(|s| vec_bytes(&s.keys) + vec_bytes(&s.deps))
-                .sum::<usize>();
-        }
+        let mut idx: usize = self
+            .set_indexes
+            .read()
+            .expect("set_indexes")
+            .values()
+            .map(|slot| {
+                let i = slot.read().expect("set_index");
+                map_bytes(&i.buckets)
+                    + map_bytes(&i.per_tree)
+                    + i.buckets.values().map(cap_bytes).sum::<usize>()
+                    + i.per_tree
+                        .values()
+                        .map(|s| size_of_val(&*s.keys) + size_of_val(&*s.deps))
+                        .sum::<usize>()
+            })
+            .sum();
         for sh in self.subtrees.iter() {
             let g = sh.read().expect("cache");
             idx += map_bytes(&g.0) + map_bytes(&g.1);
             for c in g.0.values().chain(g.1.values()) {
-                idx += vec_bytes(&c.deps) + map_bytes(&c.buckets);
-                idx += c.buckets.values().map(|b| vec_bytes(b)).sum::<usize>();
+                idx += size_of_val(&*c.deps)
+                    + map_bytes(&c.buckets)
+                    + c.buckets.values().map(|b| size_of_val(&**b)).sum::<usize>();
             }
         }
         (edges, adj, self.attrs.bytes(), idx)
@@ -636,10 +618,13 @@ impl State {
         self.rel.bump(DepKey::Tree(id));
         self.rel.bump(DepKey::Set(set));
     }
-    pub fn add_tree(&mut self, mut tree: Tree, set: u32, scope: u32) -> u32 {
-        let id = self.items.len() as u32;
+    fn prep_tree(&self, mut tree: Tree) -> Tree {
         tree.bits = self.bits.clone();
         tree.set_tag(tree.root, intern("root"), TRUE);
+        tree
+    }
+    pub fn add_tree(&mut self, tree: Tree, set: u32, scope: u32) -> u32 {
+        let (id, tree) = (self.items.len() as u32, self.prep_tree(tree));
         self.items.push(Entry {
             tree,
             set,
@@ -659,11 +644,10 @@ impl State {
         self.item_out.retain(|&(_, f), _| f != id);
         self.bump_tree(id, set);
     }
-    pub fn replace_tree(&mut self, id: u32, mut tree: Tree) {
+    pub fn replace_tree(&mut self, id: u32, tree: Tree) {
         self.invalidate(id, self.items[id as usize].set);
+        let tree = self.prep_tree(tree);
         let item = &mut self.items[id as usize];
-        tree.bits = self.bits.clone();
-        tree.set_tag(tree.root, intern("root"), TRUE);
         (item.tree, item.scope, item.version, item.alive) =
             (tree, item.base_scope, item.version + 1, true);
     }
@@ -680,9 +664,17 @@ impl State {
         let ((edges, adj, attrs, indexes), (memos, memo_pools)) =
             (self.rel.bytes(), self.crag.bytes());
         let deps = map_bytes(&self.item_deps)
-            + self.item_deps.values().map(|d| vec_bytes(d)).sum::<usize>();
-        let out =
-            map_bytes(&self.item_out) + self.item_out.values().map(|b| vec_bytes(b)).sum::<usize>();
+            + self
+                .item_deps
+                .values()
+                .map(|d| size_of_val(&**d))
+                .sum::<usize>();
+        let out = map_bytes(&self.item_out)
+            + self
+                .item_out
+                .values()
+                .map(|b| size_of_val(&**b))
+                .sum::<usize>();
         [
             ("nodes", nodes),
             ("tags", tags),

@@ -131,9 +131,9 @@ pub trait OutputSink: Send + Sync {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Hit,
-    Miss,
-    Cycle,
+    Hit = 0,
+    Miss = 1,
+    Cycle = 2,
 }
 
 pub enum Event<'a> {

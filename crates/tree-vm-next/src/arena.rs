@@ -6,6 +6,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 pub const NONE: u32 = u32::MAX;
 const MIN_SHIFT: u32 = 6;
@@ -16,10 +17,6 @@ const SLABS: usize = 24;
 pub struct Id(pub u32);
 impl Id {
     pub const NONE: Self = Self(NONE);
-    #[inline]
-    pub fn is_none(self) -> bool {
-        self.0 == NONE
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -56,10 +53,9 @@ impl Layout {
     }
     #[inline]
     pub fn split(self, id: Id) -> (usize, u32) {
-        let mask = (1u64 << self.slot_bits) - 1;
         (
             (id.0 as u64 >> self.slot_bits) as usize,
-            (id.0 as u64 & mask) as u32,
+            (id.0 as u64 & ((1u64 << self.slot_bits) - 1)) as u32,
         )
     }
     #[inline]
@@ -78,16 +74,19 @@ pub fn hash<T: Hash + ?Sized>(t: &T) -> u64 {
     rustc_hash::FxBuildHasher.hash_one(t)
 }
 #[inline]
-pub fn vec_bytes<T>(v: &[T]) -> usize {
-    std::mem::size_of_val(v)
-}
-#[inline]
 pub fn cap_bytes<T>(v: &Vec<T>) -> usize {
     v.capacity() * size_of::<T>()
 }
 #[inline]
 pub fn map_bytes<K, V>(m: &FxHashMap<K, V>) -> usize {
     m.capacity() * (size_of::<K>() + size_of::<V>() + 1)
+}
+pub fn map_spill_bytes<K, A: smallvec::Array>(m: &FxHashMap<K, SmallVec<A>>) -> usize {
+    map_bytes(m)
+        + m.values()
+            .filter(|v| v.spilled())
+            .map(|v| v.capacity() * size_of::<A::Item>())
+            .sum::<usize>()
 }
 
 #[inline]
@@ -207,16 +206,15 @@ impl<T> Segs<T> {
         self.len() == 0
     }
     pub fn bytes(&self) -> usize {
-        let hdr =
-            self.slabs.len() * size_of::<AtomicPtr<T>>() + self.lens.len() * size_of::<AtomicU32>();
-        let data: usize = self
-            .slabs
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| !c.load(Relaxed).is_null())
-            .map(|(i, _)| (BASE << (i % SLABS)) * size_of::<T>())
-            .sum();
-        hdr + data
+        self.slabs.len() * size_of::<AtomicPtr<T>>()
+            + self.lens.len() * size_of::<AtomicU32>()
+            + self
+                .slabs
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !c.load(Relaxed).is_null())
+                .map(|(i, _)| (BASE << (i % SLABS)) * size_of::<T>())
+                .sum::<usize>()
     }
 }
 
@@ -245,7 +243,7 @@ impl<T: Copy + Send + Sync> Pool<T> {
     }
     #[inline]
     pub fn get(&self, id: Id) -> &[T] {
-        if id.is_none() {
+        if id == Id::NONE {
             return &[];
         }
         let (start, len) = *self.spans.get(id);

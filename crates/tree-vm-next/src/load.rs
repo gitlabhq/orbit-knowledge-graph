@@ -37,6 +37,22 @@ fn ystrs(y: &Y) -> Vec<String> {
 fn ysyms(y: &Y) -> Vec<u32> {
     ylist(y).into_iter().map(|v| intern(ys(v))).collect()
 }
+fn next<'s>(p: Pair<'s, Rule>) -> Pair<'s, Rule> {
+    p.into_inner().next().expect("pair")
+}
+fn tail_sym(s: &str) -> u32 {
+    intern(&s[1..])
+}
+fn unquote(s: &str) -> &str {
+    &s[1..s.len() - 1]
+}
+fn one_or<T>(mut v: Vec<T>, alt: fn(Vec<T>) -> T) -> T {
+    if v.len() == 1 {
+        v.pop().expect("one")
+    } else {
+        alt(v)
+    }
+}
 
 fn parse_yaml(name: &str, text: &str) -> Result<Y, String> {
     fn flat(v: &mut Y) {
@@ -65,24 +81,10 @@ fn parse_rule<'s>(rule: Rule, src: &'s str, tags: &mut Tags) -> Result<Pair<'s, 
         .filter(|t| t.as_rule() == Rule::tag)
     {
         let mut it = t.into_inner();
-        let k = intern(&it.next().expect("key").as_str()[1..]);
+        let k = tail_sym(it.next().expect("key").as_str());
         *tags.entry(k).or_insert(true) &= it.next().is_none();
     }
     Ok(p)
-}
-
-fn one_or<T>(mut v: Vec<T>, alt: fn(Vec<T>) -> T) -> T {
-    if v.len() == 1 {
-        v.pop().expect("one")
-    } else {
-        alt(v)
-    }
-}
-fn unquote(s: &str) -> &str {
-    &s[1..s.len() - 1]
-}
-fn rekind(p: Option<Pair<'_, Rule>>) -> Option<u32> {
-    p.map(|r| intern(r.into_inner().next().expect("kind").as_str()))
 }
 
 fn parse_pattern(src: &str, tags: &mut Tags) -> Result<Elem, String> {
@@ -95,54 +97,35 @@ fn parse_pattern(src: &str, tags: &mut Tags) -> Result<Elem, String> {
 }
 
 fn parse_value(src: &str, tags: &mut Tags) -> Result<Expr, String> {
-    Ok(parse_expr(
-        parse_rule(Rule::value, src, tags)?
-            .into_inner()
-            .next()
-            .expect("expr"),
-    ))
-}
-
-fn parse_sig(src: &str) -> Result<(bool, String, Vec<u32>), String> {
-    let p = Rules::parse(Rule::sig, src)
-        .map_err(|e| format!("sig {src:?}: {e}"))?
-        .next()
-        .expect("sig");
-    let (mut ov, mut name, mut params) = (false, String::new(), Vec::new());
-    for x in p.into_inner() {
-        match x.as_rule() {
-            Rule::override_kw => ov = true,
-            Rule::name => name = x.as_str().to_owned(),
-            Rule::var => params.push(intern(&x.as_str()[1..])),
-            _ => {}
-        }
-    }
-    Ok((ov, name, params))
+    Ok(parse_expr(next(parse_rule(Rule::value, src, tags)?)))
 }
 
 fn parse_term(p: Pair<'_, Rule>) -> Elem {
-    one_or(p.into_inner().map(parse_node).collect(), Elem::Alt)
-}
-
-fn parse_node(p: Pair<'_, Rule>) -> Elem {
-    let mut it = p.into_inner();
-    let (mut neg, mut heads) = (false, Vec::new());
-    for h in it.next().expect("head").into_inner() {
-        match (h.as_rule(), h.as_str()) {
-            (Rule::neg, _) => neg = true,
-            (Rule::data, s) => heads.push(Head::Data(intern(&s[1..]))),
-            (Rule::var, s) => heads.push(Head::Hole(sigil(s))),
-            (Rule::string, s) => heads.push(Head::Kind(intern(unquote(s)))),
-            (_, "_") => heads.push(Head::Any),
-            (_, k) => heads.push(Head::Kind(intern(k))),
-        }
-    }
-    if neg {
-        heads = vec![Head::Not(heads)];
-    } else if heads.iter().all(|h| matches!(h, Head::Any)) {
-        heads = vec![Head::Any];
-    }
-    Elem::Node(heads, it.map(parse_item).collect())
+    one_or(
+        p.into_inner()
+            .map(|n| {
+                let mut it = n.into_inner();
+                let (mut neg, mut heads) = (false, Vec::new());
+                for h in it.next().expect("head").into_inner() {
+                    match (h.as_rule(), h.as_str()) {
+                        (Rule::neg, _) => neg = true,
+                        (Rule::data, s) => heads.push(Head::Data(tail_sym(s))),
+                        (Rule::var, s) => heads.push(Head::Hole(sigil(s))),
+                        (Rule::string, s) => heads.push(Head::Kind(intern(unquote(s)))),
+                        (_, "_") => heads.push(Head::Any),
+                        (_, k) => heads.push(Head::Kind(intern(k))),
+                    }
+                }
+                if neg {
+                    heads = vec![Head::Not(heads)];
+                } else if heads.iter().all(|h| matches!(h, Head::Any)) {
+                    heads = vec![Head::Any];
+                }
+                Elem::Node(heads, it.map(parse_item).collect())
+            })
+            .collect(),
+        Elem::Alt,
+    )
 }
 
 fn parse_item(p: Pair<'_, Rule>) -> Item {
@@ -187,8 +170,8 @@ fn parse_text(p: Pair<'_, Rule>) -> Text {
             Text::Re(Regex::new(&body).unwrap_or_else(|_| Regex::new("$^").expect("re")))
         }
         Rule::data | Rule::var => Text::Hole(sigil(p.as_str())),
-        Rule::splice => parse_text(p.into_inner().next().expect("splice")),
-        Rule::hole => Text::Hole(parse_expr(p.into_inner().next().expect("expr"))),
+        Rule::splice => parse_text(next(p)),
+        Rule::hole => Text::Hole(parse_expr(next(p))),
         _ => Text::Lit(intern(p.as_str())),
     }
 }
@@ -196,40 +179,37 @@ fn parse_text(p: Pair<'_, Rule>) -> Text {
 fn parse_elem(p: Pair<'_, Rule>) -> Elem {
     match p.as_rule() {
         Rule::term => parse_term(p),
-        Rule::text => Elem::Text(parse_text(p.into_inner().next().expect("text"))),
+        Rule::text => Elem::Text(parse_text(next(p))),
         Rule::tag => {
             let mut it = p.into_inner();
             Elem::Tag(
-                intern(&it.next().expect("key").as_str()[1..]),
+                tail_sym(it.next().expect("key").as_str()),
                 it.next().map(parse_text),
             )
         }
         Rule::hole => {
             let mut it = p.into_inner();
-            Elem::Hole(parse_expr(it.next().expect("expr")), rekind(it.next()))
+            Elem::Hole(
+                parse_expr(it.next().expect("expr")),
+                it.next().map(|r| intern(next(r).as_str())),
+            )
         }
         Rule::extend => {
             let mut it = p.into_inner();
-            let open = it.next().expect("open").as_str();
             Elem::Extend(
-                intern(&open[1..open.len() - 1]),
+                intern(unquote(it.next().expect("open").as_str())),
                 it.map(parse_item).collect(),
             )
         }
         Rule::capture => {
             let mut it = p.into_inner();
-            let name = intern(&it.next().expect("var").as_str()[1..]);
+            let name = tail_sym(it.next().expect("var").as_str());
             let (mut test, mut rk) = (None, None);
             for x in it {
                 match x.as_rule() {
                     Rule::term => test = Some((false, Box::new(parse_term(x)))),
-                    Rule::neg_term => {
-                        test = Some((
-                            true,
-                            Box::new(parse_term(x.into_inner().next().expect("t"))),
-                        ))
-                    }
-                    Rule::rekind => rk = rekind(Some(x)),
+                    Rule::neg_term => test = Some((true, Box::new(parse_term(next(x))))),
+                    Rule::rekind => rk = Some(intern(next(x).as_str())),
                     _ => {}
                 }
             }
@@ -255,7 +235,7 @@ fn parse_atom(p: Pair<'_, Rule>) -> Expr {
         Rule::lambda => {
             let mut it = p.into_inner();
             Expr::Lambda(
-                intern(&it.next().expect("var").as_str()[1..]),
+                tail_sym(it.next().expect("var").as_str()),
                 Arc::new(parse_expr(it.next().expect("body"))),
             )
         }
@@ -279,7 +259,7 @@ fn parse_call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
         let all = std::iter::once(pair.clone()).chain(pair.clone().into_inner().flatten());
         free.extend(
             all.filter(|v| v.as_rule() == Rule::var)
-                .map(|v| intern(&v.as_str()[1..])),
+                .map(|v| tail_sym(v.as_str())),
         );
     };
     for x in it.next().into_iter().flat_map(|a| a.into_inner()) {
@@ -383,8 +363,10 @@ pub fn load_plan(
         .unwrap_or_default()
         .into_iter()
         .map(|ph| {
-            let walks = ph.get("walks").map(ysyms).unwrap_or_default();
-            let reads = ph.get("reads").map(ysyms).unwrap_or_default();
+            let (walks, reads) = (
+                ph.get("walks").map(ysyms).unwrap_or_default(),
+                ph.get("reads").map(ysyms).unwrap_or_default(),
+            );
             Phase {
                 name: ph.get("name").map_or("", ys).to_owned(),
                 exclusive: !reads.iter().any(|r| walks.contains(r)),
@@ -428,7 +410,15 @@ pub fn load_plan(
     for m in &mods {
         let mut out = Vec::new();
         for (k, body) in m.y.get("define").into_iter().flat_map(ymap) {
-            let (ov, name, params) = parse_sig(k)?;
+            let (mut ov, mut name, mut params) = (false, String::new(), Vec::new());
+            for x in parse_rule(Rule::sig, k, &mut tags)?.into_inner() {
+                match x.as_rule() {
+                    Rule::override_kw => ov = true,
+                    Rule::name => name = x.as_str().to_owned(),
+                    Rule::var => params.push(tail_sym(x.as_str())),
+                    _ => {}
+                }
+            }
             if body.is_array() {
                 out.push((name, None, Some(body)));
             } else {
@@ -527,16 +517,15 @@ pub fn load_plan(
                         _ => vec![*p],
                     }) {
                         let mut groups = Vec::new();
-                        let mut ctx = RuleCtx {
-                            lists: &lists,
-                            sc: &sc,
-                            fns: &functions,
-                            root,
-                            compiled: &mut compiled,
-                            tags: &mut tags,
-                        };
                         for r in pass.get("rules").map(ylist).unwrap_or_default() {
-                            ctx.collect(r, &mut groups, 0)?;
+                            collect_rules(
+                                r,
+                                (&lists, &sc, &functions, root),
+                                &mut compiled,
+                                &mut tags,
+                                &mut groups,
+                                0,
+                            )?;
                         }
                         let field = |k: &str| pass.get(k).map(|v| ys(v).to_owned());
                         let (by_kind, any_kind) = index_by_kind(&groups, root, &sc.data);
@@ -621,13 +610,11 @@ fn mod_order(
                     .is_none_or(|b| (mask >> b) & 1 == 1)
         })
         .collect();
-    let (mut stack, mut shared): (Vec<String>, Vec<usize>) = (
-        langs
-            .iter()
-            .flat_map(|&i| mods[i].imports.clone())
-            .collect(),
-        Vec::new(),
-    );
+    let mut stack: Vec<String> = langs
+        .iter()
+        .flat_map(|&i| mods[i].imports.clone())
+        .collect();
+    let mut shared = Vec::new();
     while let Some(n) = stack.pop() {
         if let Some(i) = mods.iter().position(|m| m.name == n)
             && !shared.contains(&i)
@@ -675,64 +662,54 @@ fn index_by_kind(groups: &[Arc<Vec<Case>>], root: u32, data: &FxHashMap<u32, Val
     )
 }
 
-struct RuleCtx<'a> {
-    lists: &'a FxHashMap<&'a str, &'a Y>,
-    sc: &'a Scope,
-    fns: &'a [Function],
-    root: u32,
-    compiled: &'a mut FxHashMap<usize, Arc<Vec<Case>>>,
-    tags: &'a mut Tags,
-}
-
-impl RuleCtx<'_> {
-    fn collect(
-        &mut self,
-        r: &Y,
-        out: &mut Vec<Arc<Vec<Case>>>,
-        depth: usize,
-    ) -> Result<(), String> {
-        if depth > 16 {
-            return Ok(());
-        }
-        match r {
-            Y::Object(_) if let Some(x) = r.get("rules") => {
-                let mut inner = Vec::new();
-                self.collect(x, &mut inner, depth + 1)?;
-                out.push(Arc::new(
-                    inner.iter().flat_map(|g| g.iter().cloned()).collect(),
-                ));
-            }
-            Y::Object(m) => {
-                let key = r as *const Y as usize;
-                let c = match self.compiled.get(&key) {
-                    Some(c) => c.clone(),
-                    None => {
-                        let c = Arc::new(parse_cases(m, self.root, self.tags)?);
-                        self.compiled.insert(key, c.clone());
-                        c
-                    }
-                };
-                out.push(c);
-            }
-            Y::String(name) => {
-                if let Some(y) = self.lists.get(name.as_str()) {
-                    self.collect(y, out, depth + 1)?;
-                } else if let Some(&f) = self.sc.names.get(&intern(name))
-                    && let Function::Define(d) = &self.fns[f as usize]
-                    && let Body::Cases(c) = &d.body
-                {
-                    out.push(Arc::new(c.clone()));
-                }
-            }
-            Y::Array(l) => {
-                for x in l {
-                    self.collect(x, out, depth + 1)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
+fn collect_rules(
+    r: &Y,
+    env: (&FxHashMap<&str, &Y>, &Scope, &[Function], u32),
+    compiled: &mut FxHashMap<usize, Arc<Vec<Case>>>,
+    tags: &mut Tags,
+    out: &mut Vec<Arc<Vec<Case>>>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 16 {
+        return Ok(());
     }
+    match r {
+        Y::Object(_) if let Some(x) = r.get("rules") => {
+            let mut inner = Vec::new();
+            collect_rules(x, env, compiled, tags, &mut inner, depth + 1)?;
+            out.push(Arc::new(
+                inner.iter().flat_map(|g| g.iter().cloned()).collect(),
+            ));
+        }
+        Y::Object(m) => {
+            let key = r as *const Y as usize;
+            let c = if let Some(c) = compiled.get(&key) {
+                c.clone()
+            } else {
+                let c = Arc::new(parse_cases(m, env.3, tags)?);
+                compiled.insert(key, c.clone());
+                c
+            };
+            out.push(c);
+        }
+        Y::String(name) => {
+            if let Some(y) = env.0.get(name.as_str()) {
+                collect_rules(y, env, compiled, tags, out, depth + 1)?;
+            } else if let Some(&f) = env.1.names.get(&intern(name))
+                && let Function::Define(d) = &env.2[f as usize]
+                && let Body::Cases(c) = &d.body
+            {
+                out.push(Arc::new(c.clone()));
+            }
+        }
+        Y::Array(l) => {
+            for x in l {
+                collect_rules(x, env, compiled, tags, out, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn arrange(mut list: Vec<(Pass, Option<String>, Option<String>)>) -> Vec<Pass> {
@@ -741,19 +718,17 @@ fn arrange(mut list: Vec<(Pass, Option<String>, Option<String>)>) -> Vec<Pass> {
         let Some(at) = list.iter().position(|p| p.0.name == name) else {
             continue;
         };
-        if let Some(b) = before
-            && let Some(j) = list.iter().position(|p| p.0.name == b)
-            && j < at
-        {
-            let p = list.remove(at);
-            list.insert(j, p);
-        }
-        if let Some(a) = after
-            && let Some(j) = list.iter().rposition(|p| p.0.name == a)
-            && j > at
-        {
-            let p = list.remove(at);
-            list.insert(j, p);
+        for (target, is_after) in [(before, false), (after, true)] {
+            let Some(t) = target else { continue };
+            let pos = if is_after {
+                list.iter().rposition(|p| p.0.name == t).filter(|&j| j > at)
+            } else {
+                list.iter().position(|p| p.0.name == t).filter(|&j| j < at)
+            };
+            if let Some(j) = pos {
+                let p = list.remove(at);
+                list.insert(j, p);
+            }
         }
     }
     list.into_iter().map(|x| x.0).collect()

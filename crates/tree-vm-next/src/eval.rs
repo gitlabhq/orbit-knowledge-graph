@@ -35,10 +35,17 @@ pub struct Program {
     pub root: u32,
 }
 
+type Busy = (u32, SmallVec<[Val; 4]>, Vals, bool);
+
+enum Stage {
+    Tag(Loc, u32, Val),
+    Kid(Loc, u32),
+}
+
 #[derive(Default)]
 pub(crate) struct Scratch {
     pub anchor: Loc,
-    pub mutated_tree: bool,
+    pub local_tree_rev: u32,
     pub local_tag_vers: FxHashMap<u32, u32>,
     pub local_subtrees: FxHashMap<u64, Arc<SubSlice>>,
     pub wrote: Vec<Edge>,
@@ -47,26 +54,34 @@ pub(crate) struct Scratch {
     pub tmp_buf: Vec<u8>,
     pub tmp_spans: Vec<(u32, u32)>,
     pub mounts: Vec<(Loc, String, String)>,
-    pub hits: u64,
-    pub misses: u64,
-    pub cycles: u64,
-    pub cut: bool,
+    pub counts: [u64; 3],
     pub cut_reason: &'static str,
     pub eval_stats: Vec<[u64; 6]>,
-    local_tree_rev: u32,
-    local_rev: u32,
     verified: FxHashMap<u32, bool>,
     busy_hash: Vec<u64>,
-    busy: Vec<(u32, SmallVec<[Val; 4]>, Vals, bool)>,
+    busy: Vec<Busy>,
     dep_keys: Vec<(DepKey, u32)>,
     dep_memos: Vec<u32>,
     dk_floor: usize,
     dm_floor: usize,
     low: usize,
-    staged: Vec<(Loc, u32)>,
-    staged_tags: Vec<(Loc, u32, Val)>,
-    holders: Vec<u32>,
+    staged: Vec<Stage>,
     steps: u64,
+}
+
+impl Scratch {
+    fn str_val(&mut self, txt: &str) -> Option<Val> {
+        if txt.is_empty() {
+            return None;
+        }
+        if !self.in_emit {
+            return Some(Val::Sym(intern(txt)));
+        }
+        let (off, id) = (self.tmp_buf.len() as u32, self.tmp_spans.len() as u32);
+        self.tmp_buf.extend_from_slice(txt.as_bytes());
+        self.tmp_spans.push((off, txt.len() as u32));
+        Some(Val::Tmp(id))
+    }
 }
 
 pub struct Cx<'a> {
@@ -91,17 +106,11 @@ fn push_u<T: PartialEq>(v: &mut Vec<T>, floor: usize, x: T) {
     }
 }
 
-fn push_str(s: &mut Scratch, txt: &str) -> Option<Val> {
-    if txt.is_empty() {
-        return None;
-    }
-    if !s.in_emit {
-        return Some(Val::Sym(intern(txt)));
-    }
-    let (off, id) = (s.tmp_buf.len() as u32, s.tmp_spans.len() as u32);
-    s.tmp_buf.extend_from_slice(txt.as_bytes());
-    s.tmp_spans.push((off, txt.len() as u32));
-    Some(Val::Tmp(id))
+fn tree_ref<'a>(local: &'a Option<Tree>, cur: u32, state: &'a State, ti: u32) -> &'a Tree {
+    local
+        .as_ref()
+        .filter(|_| ti == cur)
+        .unwrap_or(&state.items[ti as usize].tree)
 }
 
 impl<'a> Cx<'a> {
@@ -138,22 +147,20 @@ impl<'a> Cx<'a> {
         }
     }
 
+    pub fn is_cut(&self) -> bool {
+        !self.s.cut_reason.is_empty()
+    }
+
     pub fn mark_mutated(&mut self) {
-        self.s.mutated_tree = true;
         self.s.local_tree_rev = self.s.local_tree_rev.wrapping_add(1);
-        self.s.local_rev = self.s.local_rev.wrapping_add(1);
         self.s.verified.clear();
     }
 
     pub(crate) fn record(&mut self, slot: u32, outcome: Outcome, ns: u64) {
-        let (i, c) = match outcome {
-            Outcome::Hit => (0, &mut self.s.hits),
-            Outcome::Miss => (2, &mut self.s.misses),
-            Outcome::Cycle => (4, &mut self.s.cycles),
-        };
-        *c += 1;
+        let o = outcome as usize;
+        self.s.counts[o] += 1;
         if let Some(r) = self.s.eval_stats.get_mut(slot as usize) {
-            (r[i], r[i + 1]) = (r[i] + 1, r[i + 1] + ns);
+            (r[o * 2], r[o * 2 + 1]) = (r[o * 2] + 1, r[o * 2 + 1] + ns);
         }
     }
 
@@ -174,37 +181,39 @@ impl<'a> Cx<'a> {
         out
     }
 
-    pub fn dep_version(&self, k: DepKey) -> u32 {
-        let base = self.state.rel.version(k);
-        if self.s.local_rev == 0 {
-            return base;
-        }
-        let d = match k {
+    pub(crate) fn local_delta(&self, k: DepKey) -> u32 {
+        match k {
             DepKey::Tree(t) if t == self.cur_item => self.s.local_tree_rev,
-            DepKey::Tag(t, k) if t == self.cur_item => self
-                .s
-                .local_tree_rev
-                .wrapping_add(self.s.local_tag_vers.get(&k).copied().unwrap_or(0)),
+            DepKey::Tag(t, k) if t == self.cur_item => {
+                let tv = if self.s.local_tag_vers.is_empty() {
+                    0
+                } else {
+                    self.s.local_tag_vers.get(&k).copied().unwrap_or(0)
+                };
+                self.s.local_tree_rev.wrapping_add(tv)
+            }
             _ => 0,
-        };
+        }
+    }
+
+    pub fn dep_version(&self, k: DepKey) -> u32 {
+        let (b, d) = (self.state.rel.version(k), self.local_delta(k));
         if d > 0 {
-            base.wrapping_add(0x8000_0000).wrapping_add(d)
+            b.wrapping_add(0x8000_0000).wrapping_add(d)
         } else {
-            base
+            b
         }
     }
 
     pub fn read_key(&mut self, k: DepKey) {
-        if !self.track_deps {
-            return;
-        }
-        let v = self.dep_version(k);
-        if self.state.cfg.drop_memos
-            && !matches!(k, DepKey::Edge(..))
-            && (self.s.local_rev == 0 || v == self.state.rel.version(k))
+        if !self.track_deps
+            || (self.state.cfg.drop_memos
+                && !matches!(k, DepKey::Edge(..))
+                && self.local_delta(k) == 0)
         {
             return;
         }
+        let v = self.dep_version(k);
         push_u(&mut self.s.dep_keys, self.s.dk_floor, (k, v));
     }
 
@@ -233,10 +242,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn tree(&self, ti: u32) -> &Tree {
-        self.local_tree
-            .as_ref()
-            .filter(|_| ti == self.cur_item)
-            .unwrap_or(&self.state.items[ti as usize].tree)
+        tree_ref(&self.local_tree, self.cur_item, self.state, ti)
     }
 
     pub fn node(&mut self, at: Loc) -> Node<'_> {
@@ -266,21 +272,16 @@ impl<'a> Cx<'a> {
         self.tree(at.tree).tag(at.node, k)
     }
 
-    fn clean(&mut self, v: Val) -> Val {
-        if matches!(v, Val::Tmp(_)) {
+    pub fn set_tag(&mut self, at: Loc, k: u32, v: Val) {
+        let v = if matches!(v, Val::Tmp(_)) {
             Val::Sym(self.symbol(v))
         } else {
             v
-        }
-    }
-
-    pub fn set_tag(&mut self, at: Loc, k: u32, v: Val) {
-        let v = self.clean(v);
+        };
         let local = self.local_tree_mut(at.tree);
         if local.tag(at.node, k) != Some(v) {
             local.set_tag(at.node, k, v);
             *self.s.local_tag_vers.entry(k).or_default() += 1;
-            self.s.local_rev = self.s.local_rev.wrapping_add(1);
             self.s.verified.clear();
         }
     }
@@ -292,7 +293,16 @@ impl<'a> Cx<'a> {
 
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
         let attrs = if self.s.in_emit && attrs.iter().any(|v| matches!(v, Val::Tmp(_))) {
-            let c: SmallVec<[Val; 4]> = attrs.iter().map(|&v| self.clean(v)).collect();
+            let c: SmallVec<[Val; 4]> = attrs
+                .iter()
+                .map(|&v| {
+                    if matches!(v, Val::Tmp(_)) {
+                        Val::Sym(self.symbol(v))
+                    } else {
+                        v
+                    }
+                })
+                .collect();
             self.state.crag.vals.push(&c)
         } else {
             self.state.crag.vals.push(attrs)
@@ -306,28 +316,24 @@ impl<'a> Cx<'a> {
     }
 
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
-        let t = self.node(at).tree;
-        let mut cur = at.node;
-        for _ in 0..depth {
-            cur = t.nodes[cur as usize].parent;
-            if cur == NONE {
-                return None;
-            }
-        }
-        Some(Loc::new(at.tree, cur))
+        self.node(at)
+            .tree
+            .ancestors(at.node)
+            .nth(depth)
+            .map(|n| Loc::new(at.tree, n))
     }
 
     pub fn owner(&mut self, at: Loc) -> Loc {
         self.read_key(DepKey::Tree(at.tree));
         let (t, kinds) = (self.tree(at.tree), &self.program.scope_kinds);
-        if let Some(&o) = t.owner.get(at.node as usize) {
-            return Loc::new(at.tree, o);
-        }
-        let mut n = at.node;
-        while !kinds.contains(&t.nodes[n as usize].spec.kind) && t.nodes[n as usize].parent != NONE
-        {
-            n = t.nodes[n as usize].parent;
-        }
+        let n = t.owner.get(at.node as usize).copied().unwrap_or_else(|| {
+            t.ancestors(at.node)
+                .find(|&n| {
+                    kinds.contains(&t.nodes[n as usize].spec.kind)
+                        || t.nodes[n as usize].parent == NONE
+                })
+                .unwrap_or(at.node)
+        });
         Loc::new(at.tree, n)
     }
 
@@ -351,7 +357,6 @@ impl<'a> Cx<'a> {
             Val::Int(i) => {
                 let _ = write!(&mut self.s.out, "{i}");
             }
-            Val::Stop => {}
             Val::Sym(s) => self.s.out.extend_from_slice(resolve(s).as_bytes()),
             Val::Tmp(i) => {
                 let (o, n) = self.s.tmp_spans[i as usize];
@@ -361,28 +366,28 @@ impl<'a> Cx<'a> {
             }
             Val::Node(l) | Val::Type(l) => {
                 self.read_key(DepKey::Tree(l.tree));
-                let t = self
-                    .local_tree
-                    .as_ref()
-                    .filter(|_| l.tree == self.cur_item)
-                    .unwrap_or(&self.state.items[l.tree as usize].tree);
+                let t = tree_ref(&self.local_tree, self.cur_item, self.state, l.tree);
                 self.s.out.extend_from_slice(t.text(l.node).as_bytes());
             }
+            Val::Stop => {}
         }
     }
 
-    pub fn node_text_val(&mut self, l: Loc) -> Option<Val> {
-        self.read_key(DepKey::Tree(l.tree));
-        let t = self
-            .local_tree
-            .as_ref()
-            .filter(|_| l.tree == self.cur_item)
-            .unwrap_or(&self.state.items[l.tree as usize].tree);
-        push_str(&mut self.s, t.text(l.node))
+    pub fn str_of(&mut self, v: Val) -> Option<Val> {
+        match v {
+            Val::Sym(_) | Val::Tmp(_) => (!self.text(v).is_empty()).then_some(v),
+            Val::Node(l) | Val::Type(l) => {
+                self.read_key(DepKey::Tree(l.tree));
+                let t = tree_ref(&self.local_tree, self.cur_item, self.state, l.tree);
+                self.s.str_val(t.text(l.node))
+            }
+            Val::Int(i) => self.s.str_val(&i.to_string()),
+            Val::Stop => None,
+        }
     }
 
     pub fn str_val(&mut self, txt: &str) -> Option<Val> {
-        push_str(&mut self.s, txt)
+        self.s.str_val(txt)
     }
 
     pub fn symbol(&mut self, v: Val) -> u32 {
@@ -414,28 +419,25 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn apply_staged(&mut self) {
-        for (at, k, v) in std::mem::take(&mut self.s.staged_tags) {
-            self.set_tag(at, k, v);
-        }
-        for (at, h) in std::mem::take(&mut self.s.staged) {
-            if self.tree(at.tree).nodes[h as usize].first != NONE {
-                self.mark_mutated();
-                let t = self.local_tree_mut(at.tree);
-                while t.nodes[h as usize].first != NONE {
-                    t.splice(t.nodes[h as usize].first, at.node, NONE);
+        let mut mutated = false;
+        for st in std::mem::take(&mut self.s.staged) {
+            match st {
+                Stage::Tag(at, k, v) => self.set_tag(at, k, v),
+                Stage::Kid(at, k) => {
+                    if !mutated {
+                        self.mark_mutated();
+                        mutated = true;
+                    }
+                    self.local_tree_mut(at.tree).splice(k, at.node, NONE);
                 }
             }
-            for (k, v) in self.local_tree_mut(at.tree).drain_tags(h) {
-                self.set_tag(at, k, v);
-            }
-            self.s.holders.push(h);
         }
     }
 
     pub fn eval(&mut self, e: &Expr, env: &mut Env) -> Vals {
         self.s.steps += 1;
         if self.s.steps & 4095 == 0 {
-            let r = if self.state.aborted() {
+            self.s.cut_reason = if self.state.aborted() {
                 "abort"
             } else if self.deadline.is_some_and(|d| Instant::now() >= d) {
                 "timeout"
@@ -443,13 +445,10 @@ impl<'a> Cx<'a> {
             {
                 "edges"
             } else {
-                ""
+                self.s.cut_reason
             };
-            if !r.is_empty() {
-                (self.s.cut, self.s.cut_reason) = (true, r);
-            }
         }
-        if self.s.cut {
+        if self.is_cut() {
             return Vals::new();
         }
         match e {
@@ -526,14 +525,14 @@ impl<'a> Cx<'a> {
             key.push(Val::Stop);
         }
         let h = hash(&(self.phase_idx, memo_f, key.as_slice()));
-        let active = self
+        if let Some((d, _)) = self
             .s
             .busy_hash
             .iter()
             .enumerate()
             .rev()
-            .find(|&(i, &bh)| bh == h && self.s.busy[i].0 == memo_f && self.s.busy[i].1 == key);
-        if let Some((d, _)) = active {
+            .find(|&(i, &bh)| bh == h && self.s.busy[i].0 == memo_f && self.s.busy[i].1 == key)
+        {
             (self.s.busy[d].3, self.s.low) = (true, self.s.low.min(d));
             self.record(stat_f, Outcome::Cycle, 0);
             return self.s.busy[d].2.clone();
@@ -553,7 +552,7 @@ impl<'a> Cx<'a> {
                 }
             }
         }
-        let t0 = (memo_f == stat_f && self.state.cfg.observe && self.s.misses & 15 == 0)
+        let t0 = (memo_f == stat_f && self.state.cfg.observe && self.s.counts[1] & 15 == 0)
             .then(Instant::now);
         let (dkm, dmm, pfk, pfm) = self.push_dep_frame();
         let (wm, om, saved_low, depth, st) = (
@@ -573,7 +572,7 @@ impl<'a> Cx<'a> {
                 self.s.dep_keys.truncate(dkm);
                 self.s.dep_memos.truncate(dmm);
                 let got = body(self);
-                if !self.s.busy[depth].3 || self.s.busy[depth].2 == got || self.s.cut {
+                if !self.s.busy[depth].3 || self.s.busy[depth].2 == got || self.is_cut() {
                     break got;
                 }
                 cyc = true;
@@ -584,17 +583,17 @@ impl<'a> Cx<'a> {
         let key = self.s.busy.pop().expect("busy").1;
         (self.s.dk_floor, self.s.dm_floor) = (pfk, pfm);
         let raw_k = &self.s.dep_keys[dkm..];
-        let cost = if cyc { 64 } else { self.s.steps - st };
         let store = cache
-            && !self.s.cut
+            && !self.is_cut()
             && !(self.s.in_emit && vals.iter().any(|v| matches!(v, Val::Tmp(_))))
             && self.s.low >= depth
-            && (cost >= 8 || !self.s.wrote[wm..].is_empty() || !self.s.out[om..].is_empty())
-            && !(self.s.local_rev > 0
-                && raw_k
-                    .iter()
-                    .any(|&(k, _)| self.dep_version(k) != self.state.rel.version(k)))
-            && raw_k.iter().all(|&(k, v)| self.dep_version(k) == v);
+            && (cyc
+                || self.s.steps - st >= 8
+                || !self.s.wrote[wm..].is_empty()
+                || !self.s.out[om..].is_empty())
+            && raw_k
+                .iter()
+                .all(|&(k, v)| self.local_delta(k) == 0 && self.dep_version(k) == v);
         if store {
             let dk: SmallVec<[_; 8]> = dedup_by(raw_k, |&(k, _)| k);
             let dm: SmallVec<[_; 8]> = dedup_by(&self.s.dep_memos[dmm..], |&m| m);
@@ -766,13 +765,14 @@ impl<'a> Cx<'a> {
                     && l.tree == at.tree
                     && root_guard(&it.elem, root).is_some() =>
             {
-                let (t, mut cur) = (self.tree(at.tree), l.node);
-                while cur != NONE && t.nodes[cur as usize].parent != at.node {
-                    cur = t.nodes[cur as usize].parent;
-                }
-                if cur == NONE || !t.kids(at.node).skip_while(|&x| x != from).any(|x| x == cur) {
+                let t = self.tree(at.tree);
+                let Some(cur) = t
+                    .ancestors(l.node)
+                    .find(|&x| t.nodes[x as usize].parent == at.node)
+                    .filter(|&cur| t.kids(at.node).skip_while(|&x| x != from).any(|x| x == cur))
+                else {
                     return (NONE, Vals::new());
-                }
+                };
                 (cur, t.nodes[cur as usize].next)
             }
             _ => (from, end),
@@ -801,10 +801,7 @@ impl<'a> Cx<'a> {
     fn sequence(&mut self, items: &[Item], at: Loc, env: &mut Env) -> bool {
         let first = self.tree(at.tree).nodes[at.node as usize].first;
         let mut pos = first;
-        for (i, it) in items.iter().enumerate() {
-            if is_flat(it) {
-                continue;
-            }
+        for (i, it) in items.iter().enumerate().filter(|(_, it)| !is_flat(it)) {
             if it.neg {
                 if self.scan_kid(it, at, first, NONE, env, false).0 != NONE {
                     return false;
@@ -847,7 +844,7 @@ impl<'a> Cx<'a> {
                     _ => 0,
                 };
                 let id = self.synth(b, kind, 0, NAMED_FLAG | SYNTH);
-                self.fill(b, id, items, env);
+                self.fill(b, Ok(id), items, env);
                 out.push(id);
             }
             Elem::Alt(a) => {
@@ -856,7 +853,7 @@ impl<'a> Cx<'a> {
                 }
             }
             Elem::Capture(n, _, rk) => {
-                for &v in env_get(env, *n).map(SmallVec::as_slice).unwrap_or(&[]) {
+                for v in env_get(env, *n).cloned().unwrap_or_default() {
                     self.place(b, v, *rk, out);
                 }
             }
@@ -866,27 +863,11 @@ impl<'a> Cx<'a> {
                 }
             }
             Elem::Extend(n, items) => {
-                let tag_only = items.iter().all(|it| matches!(it.elem, Elem::Tag(..)));
                 for v in env_get(env, *n).cloned().unwrap_or_default() {
-                    let Some(l) = v.loc().filter(|l| l.tree == b.tree) else {
-                        continue;
-                    };
-                    if tag_only {
-                        for it in items {
-                            if let Elem::Tag(k, tv) = &it.elem
-                                && let Some(val) = self.eval_tag(tv.as_ref(), env)
-                            {
-                                self.s.staged_tags.push((l, *k, val));
-                            }
-                        }
-                    } else {
-                        let h = self.s.holders.pop().unwrap_or_else(|| {
-                            self.local_tree_mut(b.tree).add(NONE, NodeSpec::default())
-                        });
-                        self.fill(b, h, items, env);
-                        self.s.staged.push((l, h));
+                    if let Some(l) = v.loc().filter(|l| l.tree == b.tree) {
+                        self.fill(b, Err(l), items, env);
+                        out.push(l.node);
                     }
-                    out.push(l.node);
                 }
             }
             Elem::Text(Text::Lit(s)) => out.push(self.synth(b, *s, *s, SYNTH)),
@@ -913,11 +894,8 @@ impl<'a> Cx<'a> {
         let id = match v {
             Val::Node(l) if l.tree == b.tree => {
                 let t = self.local_tree_mut(b.tree);
-                let mut up = t.nodes[l.node as usize].parent;
-                while up != b.node && up != NONE {
-                    up = t.nodes[up as usize].parent;
-                }
-                if up == b.node || (t.nodes[l.node as usize].parent == NONE && l.node != t.root) {
+                let loose = t.nodes[l.node as usize].parent == NONE && l.node != t.root;
+                if loose || t.ancestors(l.node).skip(1).any(|x| x == b.node) {
                     l.node
                 } else {
                     t.copy(None, l.node, NONE, 0)
@@ -944,23 +922,11 @@ impl<'a> Cx<'a> {
         out.push(id);
     }
 
-    fn eval_tag(&mut self, v: Option<&Text>, env: &mut Env) -> Option<Val> {
-        match v {
-            None => Some(TRUE),
-            Some(Text::Lit(s)) => Some(Val::Sym(*s)),
-            Some(Text::Hole(x)) => self
-                .eval(x, env)
-                .first()
-                .copied()
-                .filter(|&v| v != Val::Stop),
-            _ => None,
-        }
-    }
-
-    fn fill(&mut self, b: Loc, id: u32, items: &[Item], env: &mut Env) {
+    fn fill(&mut self, b: Loc, target: Result<u32, Loc>, items: &[Item], env: &mut Env) {
         for it in items {
             match &it.elem {
                 Elem::Text(t) => {
+                    let Ok(id) = target else { continue };
                     let sym = match t {
                         Text::Lit(s) => *s,
                         Text::Hole(x) => {
@@ -976,8 +942,21 @@ impl<'a> Cx<'a> {
                     (spec.sym, spec.flags) = (sym, spec.flags | SYNTH);
                 }
                 Elem::Tag(k, v) => {
-                    if let Some(val) = self.eval_tag(v.as_ref(), env) {
-                        self.local_tree_mut(b.tree).set_tag(id, *k, val);
+                    let val = match v {
+                        None => Some(TRUE),
+                        Some(Text::Lit(s)) => Some(Val::Sym(*s)),
+                        Some(Text::Hole(x)) => self
+                            .eval(x, env)
+                            .first()
+                            .copied()
+                            .filter(|&v| v != Val::Stop),
+                        _ => None,
+                    };
+                    if let Some(val) = val {
+                        match target {
+                            Ok(id) => self.local_tree_mut(b.tree).set_tag(id, *k, val),
+                            Err(at) => self.s.staged.push(Stage::Tag(at, *k, val)),
+                        }
                     }
                 }
                 elem => {
@@ -992,13 +971,15 @@ impl<'a> Cx<'a> {
                     if empty_opt {
                         continue;
                     }
-                    kids.retain(|k| *k != id);
-                    let t = self.local_tree_mut(b.tree);
-                    for &k in &kids {
+                    let self_id = target.unwrap_or(NONE);
+                    for k in kids.into_iter().filter(|&k| k != self_id) {
                         if let Some(f) = it.field {
-                            t.nodes[k as usize].spec.field = f;
+                            self.local_tree_mut(b.tree).nodes[k as usize].spec.field = f;
                         }
-                        t.splice(k, id, NONE);
+                        match target {
+                            Ok(id) => self.local_tree_mut(b.tree).splice(k, id, NONE),
+                            Err(at) => self.s.staged.push(Stage::Kid(at, k)),
+                        }
                     }
                 }
             }

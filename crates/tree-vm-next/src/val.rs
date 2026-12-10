@@ -1,11 +1,11 @@
 use std::collections::hash_map::DefaultHasher;
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::sync::{OnceLock, RwLock};
 
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
-use crate::arena::{Layout, Segs, map_bytes};
+use crate::arena::{Layout, Segs, hash, map_bytes};
 
 const SHARDS: usize = 64;
 pub const NAMED: u32 = 1;
@@ -38,7 +38,7 @@ pub fn intern(s: &str) -> u32 {
         "true" => return 3,
         _ => {}
     }
-    let si = (FxBuildHasher.hash_one(s) as usize) & (SHARDS - 1);
+    let si = (hash(s) as usize) & (SHARDS - 1);
     let shard = &shards()[si];
     if let Some(&id) = shard.map.read().expect("intern").get(s) {
         return id;
@@ -116,6 +116,14 @@ impl Val {
         }
     }
     #[inline]
+    pub fn map_loc(self, f: impl FnOnce(Loc) -> Loc) -> Self {
+        match self {
+            Val::Node(l) => Val::Node(f(l)),
+            Val::Type(l) => Val::Type(f(l)),
+            other => other,
+        }
+    }
+    #[inline]
     pub fn sym(s: &str) -> Val {
         Val::Sym(intern(s))
     }
@@ -128,8 +136,8 @@ pub fn dedup_by<A: smallvec::Array, K: Eq + Hash>(
 where
     A::Item: Copy,
 {
-    let mut out = SmallVec::new();
     if raw.len() <= 16 {
+        let mut out = SmallVec::new();
         for &x in raw {
             let k = key(&x);
             if !out.iter().any(|y| key(y) == k) {
@@ -139,8 +147,10 @@ where
         return out;
     }
     let mut seen = FxHashSet::with_capacity_and_hasher(raw.len(), Default::default());
-    out.extend(raw.iter().copied().filter(|x| seen.insert(key(x))));
-    out
+    raw.iter()
+        .copied()
+        .filter(|x| seen.insert(key(x)))
+        .collect()
 }
 
 pub fn dedup(v: Vals) -> Vals {
