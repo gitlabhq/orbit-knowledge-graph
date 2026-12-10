@@ -25,11 +25,53 @@ use query_engine::shared::{
 };
 use query_engine::types::QueryResult;
 
+use orbit_utils::traversal_path::TraversalPath;
+
 use crate::pipeline::correlation;
 use crate::pipeline::metrics::count_compiler_rejection;
 
 #[derive(Clone)]
 pub struct HydrationStage;
+
+fn drop_prefix_narrowing_for_exact_grants(
+    nodes: &mut [InputNode],
+    security_context: &query_engine::compiler::SecurityContext,
+    data_model: &query_data_model::ClickHouseDataModel,
+    narrowed_entities: &HashMap<String, Vec<TraversalPath>>,
+) {
+    for node in nodes {
+        let Some(entity) = node.entity.as_deref() else {
+            continue;
+        };
+        if narrowed_entities.contains_key(entity) {
+            continue;
+        }
+        let Some(table) = data_model.entity_table(entity) else {
+            continue;
+        };
+        let required = data_model.table_minimum_access_level(table);
+        let has_exact_grant =
+            data_model
+                .table_internal_visibility(table)
+                .into_iter()
+                .any(|visibility| {
+                    !security_context
+                        .exact_paths_for(visibility, required)
+                        .is_empty()
+                });
+        if has_exact_grant {
+            node.traversal_paths.clear();
+        }
+    }
+}
+
+fn prefix_scope(security_context: &query_engine::compiler::SecurityContext) -> Vec<TraversalPath> {
+    security_context
+        .prefix_paths_at_least(0)
+        .into_iter()
+        .cloned()
+        .collect()
+}
 
 impl HydrationStage {
     fn client(ctx: &QueryPipelineContext) -> Result<&Arc<ArrowClickHouseClient>, PipelineError> {
@@ -50,12 +92,7 @@ impl HydrationStage {
             .server_extensions
             .get::<Arc<query_data_model::ClickHouseDataModel>>()
             .ok_or_else(|| PipelineError::custom("query data model missing"))?;
-        let scope: Vec<_> = ctx
-            .security_context()?
-            .traversal_paths
-            .iter()
-            .map(|tp| tp.path.clone())
-            .collect();
+        let scope = prefix_scope(ctx.security_context()?);
         let mut total_ids = 0;
         let mut id_columns = HashMap::new();
         let mut nodes = Vec::new();
@@ -88,6 +125,12 @@ impl HydrationStage {
             });
         }
 
+        drop_prefix_narrowing_for_exact_grants(
+            &mut nodes,
+            ctx.security_context()?,
+            data_model,
+            &HashMap::new(),
+        );
         let (property_map, _, executions) =
             Self::execute_hydration(ctx, nodes, total_ids, "owner").await?;
         ctx.phases
@@ -306,20 +349,24 @@ impl PipelineStage for HydrationStage {
                 let static_nodes: Vec<_> = result_context.nodes().cloned().collect();
                 let refs = hydration_helpers::extract_dynamic_refs(&query_result, &static_nodes);
                 if !refs.is_empty() {
-                    let scope: Vec<_> = ctx
-                        .security_context()
-                        .map(|sec| {
-                            sec.traversal_paths
-                                .iter()
-                                .map(|tp| tp.path.clone())
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let scope = ctx.security_context().map(prefix_scope).unwrap_or_default();
                     let ref_paths =
                         hydration_helpers::collect_dynamic_ref_paths(&query_result, &static_nodes);
-                    let (nodes, ids_count) =
+                    let (mut nodes, ids_count) =
                         hydration_helpers::hydrate_dynamic(entity_specs, &refs, &scope, &ref_paths)
                             .inspect_err(|e| obs.record_error(e))?;
+                    if let (Ok(security_context), Some(data_model)) = (
+                        ctx.security_context(),
+                        ctx.server_extensions
+                            .get::<Arc<query_data_model::ClickHouseDataModel>>(),
+                    ) {
+                        drop_prefix_narrowing_for_exact_grants(
+                            &mut nodes,
+                            security_context,
+                            data_model,
+                            &ref_paths,
+                        );
+                    }
                     let (property_map, debug, executions) =
                         Self::execute_hydration(ctx, nodes, ids_count, "dynamic")
                             .await
@@ -377,7 +424,7 @@ impl PipelineStage for HydrationStage {
 mod tests {
     use clickhouse_client::ClickHouseConfigurationExt;
     use ontology::Ontology;
-    use query_engine::compiler::{Frontend, SecurityContext, compile_model};
+    use query_engine::compiler::{AuthorizedPath, Frontend, SecurityContext, compile_model};
     use query_engine::pipeline::TypeMap;
 
     use super::*;
@@ -429,5 +476,75 @@ mod tests {
 
         assert!(matches!(error, PipelineError::Compile { .. }), "{error}");
         assert_eq!(recorder.compiler_rejections(), ["lowering"]);
+    }
+
+    fn project_node(entity: &str) -> InputNode {
+        InputNode {
+            id: "hydrate".into(),
+            entity: Some(entity.into()),
+            node_ids: vec![1],
+            traversal_paths: vec!["1/22/".into()],
+            ..InputNode::default()
+        }
+    }
+
+    fn caller_with_exact_grant(scope: ontology::InternalVisibility) -> SecurityContext {
+        SecurityContext::new_with_roles(
+            1,
+            vec![
+                AuthorizedPath::new("1/22/", 20),
+                AuthorizedPath::exact("1/100/1001/", 20, vec![scope]),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn narrowed_by(
+        entity: &str,
+        security: &SecurityContext,
+        ref_paths: &HashMap<String, Vec<TraversalPath>>,
+    ) -> Vec<TraversalPath> {
+        let data_model = query_engine::compiler::data_model::clickhouse(
+            Arc::new(Ontology::load_embedded().unwrap()),
+            orbit_server_config::AppConfig::embedded_defaults().query,
+        )
+        .unwrap();
+        let mut nodes = vec![project_node(entity)];
+        drop_prefix_narrowing_for_exact_grants(&mut nodes, security, &data_model, ref_paths);
+        nodes.remove(0).traversal_paths
+    }
+
+    #[test]
+    fn an_exact_grant_for_the_table_stops_narrowing_to_member_prefixes() {
+        let security = caller_with_exact_grant(ontology::InternalVisibility::Project);
+
+        assert!(narrowed_by("Project", &security, &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_grant_for_another_scope_or_an_unopted_entity_keeps_the_member_prefixes() {
+        let security = caller_with_exact_grant(ontology::InternalVisibility::Group);
+
+        assert_eq!(
+            narrowed_by("Project", &security, &HashMap::new()),
+            vec![TraversalPath::from("1/22/")]
+        );
+        assert_eq!(
+            narrowed_by("WorkItem", &security, &HashMap::new()),
+            vec![TraversalPath::from("1/22/")]
+        );
+    }
+
+    #[test]
+    fn dynamic_hydration_keeps_ref_paths_and_clears_only_the_prefix_fallback() {
+        let security = caller_with_exact_grant(ontology::InternalVisibility::Project);
+        let ref_paths =
+            HashMap::from([("Project".to_string(), vec![TraversalPath::from("1/22/")])]);
+
+        assert_eq!(
+            narrowed_by("Project", &security, &ref_paths),
+            vec![TraversalPath::from("1/22/")]
+        );
+        assert!(narrowed_by("Project", &security, &HashMap::new()).is_empty());
     }
 }

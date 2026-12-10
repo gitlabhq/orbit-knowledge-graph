@@ -18,6 +18,11 @@
     }
   ],
   "definitions": {
+    "internalVisibility": {
+      "type": "string",
+      "enum": ["group", "project", "code"],
+      "description": "What an exact path grant may open for non-members. Absent: never."
+    },
     "domainName": {
       "type": "string",
       "enum": [
@@ -326,8 +331,9 @@
             "maintainer",
             "owner"
           ],
-          "description": "Minimum GitLab role a user must hold on a traversal path for this entity's rows to be visible. Applied by the compiler security pass: traversal paths where the user holds a lower role are dropped from the startsWith() predicate for this entity's table, closing the aggregation-query bypass where target nodes (e.g. Vulnerability) were never redacted. Defaults to 'reporter' for entities that do not opt in."
-        }
+          "description": "Minimum GitLab role a user must hold on a traversal path for this entity's rows to be visible. The compiler security pass drops traversal paths where the user holds a lower role from the predicate for this entity's table. Defaults to 'reporter'."
+        },
+        "internal_visibility": { "$ref": "#/definitions/internalVisibility" }
       },
       "required": [
         "resource_type",
@@ -390,6 +396,7 @@
           "additionalProperties": {
             "type": "object",
             "properties": {
+              "internal_visibility": { "$ref": "#/definitions/internalVisibility" },
               "domains": {
                 "type": "array",
                 "description": "Node domains whose same-domain edge variants route to this table unless an edge or variant overrides the table.",
