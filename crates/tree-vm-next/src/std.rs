@@ -39,17 +39,16 @@ pub fn builtins() -> Vec<(&'static str, Native)> {
         ("text", text),
         ("attr", attr),
         ("data", |cx, c, env| {
-            let k = intern(cx.sym(c, 0, env));
             cx.program.scopes[cx.scope]
                 .data
-                .get(&k)
+                .get(&intern(cx.sym(c, 0, env)))
                 .cloned()
                 .unwrap_or_default()
         }),
     ]
 }
 
-fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn edge(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let kind = cx.sym(c, 0, env);
     let Some(k) = cx.program.edges.iter().position(|e| e == kind) else {
         return Val::Stop.one();
@@ -74,32 +73,28 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 .collect();
         }
         for fl in from.iter().filter_map(|f| f.loc()) {
-            for r in &rows {
-                cx.link(k as u16, fl, tl, r);
-            }
+            rows.iter().for_each(|r| cx.link(k as u16, fl, tl, r));
         }
     }
     Val::Stop.one()
 }
 
-fn emit(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    let (was_emit, buf_mark, span_mark) = (
+fn emit(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
+    let (was, bm, sm) = (
         std::mem::replace(&mut cx.s.in_emit, true),
         cx.s.tmp_buf.len(),
         cx.s.tmp_spans.len(),
     );
-    let vals = live(&cx.arg(c, 0, env));
-    for v in vals {
-        let s = cx.text(v).into_owned();
-        cx.s.out.extend_from_slice(s.as_bytes());
+    for v in live(&cx.arg(c, 0, env)) {
+        cx.write_out(v);
     }
-    cx.s.tmp_buf.truncate(buf_mark);
-    cx.s.tmp_spans.truncate(span_mark);
-    cx.s.in_emit = was_emit;
+    cx.s.tmp_buf.truncate(bm);
+    cx.s.tmp_spans.truncate(sm);
+    cx.s.in_emit = was;
     Val::Stop.one()
 }
 
-fn parse(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn parse(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let (at, grammar) = (live(&cx.arg(c, 0, env)), cx.sym(c, 1, env));
     for v in at {
         if let Some(l) = v.loc() {
@@ -110,7 +105,7 @@ fn parse(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     Val::Stop.one()
 }
 
-fn if_(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn if_(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let i = if live(&cx.arg(c, 0, env)).is_empty() {
         2
     } else {
@@ -128,11 +123,9 @@ fn settle(out: Vals) -> Vals {
     out
 }
 
-fn union(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn union(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let mut out = Vals::new();
-    for i in 0..c.args.len() {
-        out.extend(cx.arg(c, i, env));
-    }
+    (0..c.args.len()).for_each(|i| out.extend(cx.arg(c, i, env)));
     settle(out)
 }
 
@@ -143,19 +136,25 @@ fn term_arg(c: &Call, i: usize) -> Option<&Elem> {
     }
 }
 
-fn filter(cx: &mut Cx<'_>, c: &Call, env: &Env, keep: bool) -> Vals {
+fn filter(cx: &mut Cx<'_>, c: &Call, env: &mut Env, keep: bool) -> Vals {
     let mut a = dedup(live(&cx.arg(c, 0, env)));
     for i in 1..c.args.len() {
         if a.is_empty() {
             break;
         }
         a = match term_arg(c, i).cloned() {
-            Some(t) => a
-                .into_iter()
-                .filter(|v| {
-                    matches!(v, Val::Node(l) if term::matches(cx, &t, *l, &mut env.clone()) == keep)
-                })
-                .collect(),
+            Some(t) => {
+                let mark = env.len();
+                a.into_iter()
+                    .filter(|v| {
+                        env.truncate(mark);
+                        let ok =
+                            matches!(v, Val::Node(l) if term::matches(cx, &t, *l, env) == keep);
+                        env.truncate(mark);
+                        ok
+                    })
+                    .collect()
+            }
             None => {
                 let b = cx.arg(c, i, env);
                 if b.len() > 16 {
@@ -170,7 +169,7 @@ fn filter(cx: &mut Cx<'_>, c: &Call, env: &Env, keep: bool) -> Vals {
     a
 }
 
-fn map(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn map(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let mut out = Vals::new();
     for v in live(&cx.arg(c, 0, env)) {
         out.extend(cx.apply(c, 1, env, v.one()));
@@ -178,7 +177,7 @@ fn map(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     settle(out)
 }
 
-fn find(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn find(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     for v in live(&cx.arg(c, 0, env)) {
         let got = live(&cx.apply(c, 1, env, v.one()));
         if !got.is_empty() {
@@ -188,7 +187,7 @@ fn find(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     Vals::new()
 }
 
-fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn group(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let mut groups: Vec<(String, Vals)> = Vec::new();
     for v in live(&cx.arg(c, 0, env)) {
         for k in cx.apply(c, 1, env, v.one()) {
@@ -234,7 +233,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     dedup(out)
 }
 
-fn pick(cx: &mut Cx<'_>, c: &Call, env: &Env, max: bool) -> Vals {
+fn pick(cx: &mut Cx<'_>, c: &Call, env: &mut Env, max: bool) -> Vals {
     let mut best: Option<(Option<Val>, Val)> = None;
     for v in live(&cx.arg(c, 0, env)) {
         let k = cx.apply(c, 1, env, v.one()).first().copied();
@@ -284,7 +283,7 @@ fn within(
     cx: &mut Cx<'_>,
     at: Loc,
     stop: Option<&Elem>,
-    env: &Env,
+    env: &mut Env,
     scoped: bool,
     want_mask: u64,
 ) -> Vec<Loc> {
@@ -297,12 +296,12 @@ fn within(
     {
         return Vec::new();
     }
-    let mut e = env.clone();
-    preorder(at, |p, s| {
-        e.truncate(env.len());
+    let mark = env.len();
+    let out = preorder(at, |p, s| {
+        env.truncate(mark);
         let shut = p != at
             && (scoped && cx.program.scope_kinds.contains(&cx.node_kind(p))
-                || stop.is_some_and(|t| term::matches(cx, t, p, &mut e)));
+                || stop.is_some_and(|t| term::matches(cx, t, p, env)));
         if !shut {
             let t = cx.tree(p.tree);
             s.extend(
@@ -316,7 +315,9 @@ fn within(
                     .map(|k| Loc::new(p.tree, k)),
             );
         }
-    })
+    });
+    env.truncate(mark);
+    out
 }
 
 fn options(c: &Call, mut depth: usize) -> (Option<&Expr>, usize, Option<&Elem>) {
@@ -332,7 +333,7 @@ fn options(c: &Call, mut depth: usize) -> (Option<&Expr>, usize, Option<&Elem>) 
     (lambda, depth, stop)
 }
 
-fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn reach(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let from = cx.arg(c, 0, env);
     if let Some(t) = term_arg(c, 1) {
         return lookup(cx, c, env, &from, t);
@@ -345,11 +346,22 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let attr_at = |a: &str| cx.program.attrs.iter().position(|x| x == a);
     let slot = attr_at(attr).map_or(0, |i| i + 1);
     let without = lit(cx, cx.named(c, "without")).and_then(|x| attr_at(resolve(x)));
-    let (mut level, mut seen, mut out) = (roots(cx, &from), FxHashSet::default(), Vals::new());
+    let (mut level, mut seen, mut out, mark) = (
+        roots(cx, &from),
+        FxHashSet::default(),
+        Vals::new(),
+        env.len(),
+    );
     for i in 0..depth {
         let mut next = Vec::new();
         for s in level {
-            if i > 0 && stop.is_some_and(|t| term::matches(cx, t, s, &mut env.clone())) {
+            if i > 0
+                && stop.is_some_and(|t| {
+                    let hit = term::matches(cx, t, s, env);
+                    env.truncate(mark);
+                    hit
+                })
+            {
                 continue;
             }
             let got: Vec<Loc> = match (field, step, kind) {
@@ -434,34 +446,54 @@ fn emit_bucket<S: AsRef<[Loc]>>(
     }
 }
 
-fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
+fn lookup(cx: &mut Cx<'_>, c: &Call, env: &mut Env, from: &Vals, t: &Elem) -> Vals {
     let want = cx.named(c, "key").map(|k| {
         cx.eval(k, env)
             .iter()
             .map(|&x| cx.symbol(x))
             .collect::<Vec<_>>()
     });
-    let mut out = Vals::new();
+    let (mut out, cached) = (Vals::new(), cx.track_deps && !cx.state.cfg.reference);
     for v in live(from) {
-        if let Val::Sym(set_sym) = v
-            && !cx.state.cfg.reference
-            && cx.track_deps
-        {
-            lookup_set(cx, c, env, set_sym, t, want.as_deref(), &mut out);
+        if cached && let Val::Sym(set_sym) = v {
+            let idx_id = call_sig(cx, c, env, v);
+            let slot = cx.state.rel.set_index(idx_id, || SetIndex {
+                query: SetQuery {
+                    set_sym,
+                    scope: cx.scope,
+                    call: c.clone(),
+                    elem: t.clone(),
+                    env: env.clone(),
+                },
+                verified_at: 0,
+                built_phase: 0,
+                set_ver: 0,
+                keyed: want.is_some(),
+                has_extra: false,
+                built: false,
+                per_tree: FxHashMap::default(),
+                buckets: FxHashMap::default(),
+                all: Vec::new(),
+            });
+            let (rebuilt, _) = sync_set_index(cx, &slot);
+            match want.as_deref() {
+                None => cx.read_key(DepKey::Set(set_sym)),
+                Some(ks) => ks
+                    .iter()
+                    .for_each(|&w| cx.read_key(DepKey::index(idx_id, w))),
+            }
+            let idx = slot.read().expect("set_index");
+            emit_bucket(&mut out, want.as_deref(), &idx.all, &idx.buckets);
+            cx.record_reach(rebuilt == 0);
             continue;
         }
-        let Some(r) = v.loc() else {
+        let Some(r) = v.loc().filter(|_| cached) else {
             for r in roots(cx, &v.one()) {
                 let (all, map) = build_index(cx, c, env, r, t, want.is_some());
                 emit_bucket(&mut out, want.as_deref(), &all, &map);
             }
             continue;
         };
-        if cx.state.cfg.reference || !cx.track_deps {
-            let (all, map) = build_index(cx, c, env, r, t, want.is_some());
-            emit_bucket(&mut out, want.as_deref(), &all, &map);
-            continue;
-        }
         let (sub_id, tree_ver) = (
             call_sig(cx, c, env, Val::Node(r)),
             cx.dep_version(DepKey::Tree(r.tree)),
@@ -474,7 +506,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                 .get(&sub_id)
                 .cloned()
                 .filter(&valid)
-                .or_else(|| cx.state.rel.subtrees.get(&sub_id).filter(&valid));
+                .or_else(|| cx.state.rel.subtree_get(sub_id).filter(&valid));
         let (entry, was_hit) = match hit {
             Some(e) => (e, true),
             None => {
@@ -497,36 +529,17 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                 if tainted {
                     cx.s.local_subtrees.insert(sub_id, entry.clone());
                 } else {
-                    cx.state.rel.subtrees.insert(sub_id, entry.clone());
+                    cx.state.rel.subtree_insert(sub_id, entry.clone());
                 }
                 (entry, false)
             }
         };
         cx.read_key(DepKey::Tree(r.tree));
-        for &(k, _) in &entry.dep_keys {
-            cx.read_key(k);
-        }
+        entry.dep_keys.iter().for_each(|&(k, _)| cx.read_key(k));
         cx.record_reach(was_hit);
         emit_bucket(&mut out, want.as_deref(), &entry.all, &entry.buckets);
     }
     dedup(out)
-}
-
-fn purge_tree(
-    buckets: &mut FxHashMap<u32, Vec<Loc>>,
-    keys: &[u32],
-    ti: u32,
-    touched: &mut FxHashSet<u32>,
-) {
-    for &k in keys {
-        touched.insert(k);
-        if let Some(b) = buckets.get_mut(&k) {
-            b.retain(|l| l.tree != ti);
-            if b.is_empty() {
-                buckets.remove(&k);
-            }
-        }
-    }
 }
 
 pub fn sync_stale_indexes(plan: &Plan, pi: usize, state: &mut State) {
@@ -549,9 +562,9 @@ pub fn sync_stale_indexes(plan: &Plan, pi: usize, state: &mut State) {
             let mut cx = Cx::new(&plan.program, state, u32::MAX, pi as u16, scope, true);
             sync_set_index(&mut cx, &slot).1
         };
-        for k in touched {
-            state.rel.bump(DepKey::Index(idx_id, k));
-        }
+        touched
+            .into_iter()
+            .for_each(|k| state.rel.bump(DepKey::index(idx_id, k)));
     }
 }
 
@@ -571,9 +584,8 @@ fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet
     if fresh(&idx) {
         return (0, FxHashSet::default());
     }
-    let set_sym = idx.query.set_sym;
+    let (set_sym, sees) = (idx.query.set_sym, &cx.program.scopes[cx.scope].sees);
     let set_ver = cx.state.rel.version(DepKey::Set(set_sym));
-    let sees = &cx.program.scopes[cx.scope].sees;
     let members: Vec<_> = cx
         .state
         .items
@@ -593,20 +605,34 @@ fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet
         || idx.per_tree.len() != members.len()
         || (idx.has_extra && members.iter().any(|&(ti, _, ver)| stale(&idx, ti, ver)))
     {
+        let purge = |buckets: &mut FxHashMap<u32, Vec<Loc>>,
+                     keys: &[u32],
+                     ti: u32,
+                     touched: &mut FxHashSet<u32>| {
+            for &k in keys {
+                touched.insert(k);
+                if let Some(b) = buckets.get_mut(&k) {
+                    b.retain(|l| l.tree != ti);
+                    if b.is_empty() {
+                        buckets.remove(&k);
+                    }
+                }
+            }
+        };
         let live: FxHashSet<u32> = members.iter().map(|&(ti, _, _)| ti).collect();
-        let dead: Vec<u32> = idx
+        for ti in idx
             .per_tree
             .keys()
             .copied()
             .filter(|ti| !live.contains(ti))
-            .collect();
-        for ti in dead {
+            .collect::<Vec<_>>()
+        {
             if let Some(old) = idx.per_tree.remove(&ti) {
                 rebuilt += 1;
-                purge_tree(&mut idx.buckets, &old.keys, ti, &mut touched);
+                purge(&mut idx.buckets, &old.keys, ti, &mut touched);
             }
         }
-        let stale_members: Vec<(u32, u32, u32)> = members
+        let stale_members: Vec<_> = members
             .iter()
             .copied()
             .filter(|&(ti, _, ver)| stale(&idx, ti, ver))
@@ -614,17 +640,18 @@ fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet
         let (q, keyed) = (&idx.query, idx.keyed);
         let build_one = |&(ti, root_id, ver): &(u32, u32, u32)| {
             let mut sub = Cx::new(cx.program, cx.state, u32::MAX, cx.phase_idx, cx.scope, true);
+            let mut sub_env = q.env.clone();
             let (all, map) = build_index(
                 &mut sub,
                 &q.call,
-                &q.env,
+                &mut sub_env,
                 Loc::new(ti, root_id),
                 &q.elem,
                 keyed,
             );
-            let mut dep_keys = sub.take_deps((0, 0, 0, 0));
-            dep_keys.retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
-            (ti, ver, all, map, dep_keys.drain().collect::<Vec<_>>())
+            let mut deps = sub.take_deps((0, 0, 0, 0));
+            deps.retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
+            (ti, ver, all, map, deps.drain().collect::<Box<[_]>>())
         };
         let built: Vec<_> = if stale_members.len() >= 64
             && !cx.state.cfg.reference
@@ -645,7 +672,7 @@ fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet
         for (ti, ver, all, map, extra_deps) in built {
             rebuilt += 1;
             if let Some(old) = idx.per_tree.remove(&ti) {
-                purge_tree(&mut idx.buckets, &old.keys, ti, &mut touched);
+                purge(&mut idx.buckets, &old.keys, ti, &mut touched);
             }
             let mut keys = Vec::with_capacity(map.len());
             for (k, ls) in map {
@@ -657,8 +684,8 @@ fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet
                 ti,
                 TreeSlice {
                     tree_ver: ver,
-                    all,
-                    keys,
+                    all: all.into_boxed_slice(),
+                    keys: keys.into_boxed_slice(),
                     extra_deps,
                 },
             );
@@ -687,44 +714,10 @@ fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet
     )
 }
 
-fn lookup_set(
-    cx: &mut Cx<'_>,
-    c: &Call,
-    env: &Env,
-    set_sym: u32,
-    t: &Elem,
-    want: Option<&[u32]>,
-    out: &mut Vals,
-) {
-    let idx_id = call_sig(cx, c, env, Val::Sym(set_sym));
-    let slot = cx.state.rel.set_index(idx_id, || {
-        SetIndex::new(
-            SetQuery {
-                set_sym,
-                scope: cx.scope,
-                call: c.clone(),
-                elem: t.clone(),
-                env: env.clone(),
-            },
-            want.is_some(),
-        )
-    });
-    let (rebuilt, _) = sync_set_index(cx, &slot);
-    match want {
-        None => cx.read_key(DepKey::Set(set_sym)),
-        Some(keys) => keys
-            .iter()
-            .for_each(|&w| cx.read_key(DepKey::Index(idx_id, w))),
-    }
-    let idx = slot.read().expect("set_index");
-    emit_bucket(out, want, &idx.all, &idx.buckets);
-    cx.record_reach(rebuilt == 0);
-}
-
 fn build_index(
     cx: &mut Cx<'_>,
     c: &Call,
-    env: &Env,
+    env: &mut Env,
     r: Loc,
     t: &Elem,
     keyed: bool,
@@ -735,12 +728,14 @@ fn build_index(
         .as_ref()
         .map_or(0, |ks| ks.iter().fold(0u64, |a, &k| a | kind_bit(k)));
     let (mut all, mut by_key) = (Vec::new(), FxHashMap::<u32, Vec<Loc>>::default());
+    let mut e: Env = env
+        .iter()
+        .filter(|x| x.0 != root && c.free.contains(&x.0))
+        .cloned()
+        .collect();
+    let base_len = e.len();
     for l in within(cx, r, stop, env, depth == 1, want_mask) {
-        let mut e: Env = env
-            .iter()
-            .filter(|x| x.0 != root && c.free.contains(&x.0))
-            .cloned()
-            .collect();
+        e.truncate(base_len);
         if d > 0 {
             e.push((root, Val::Node(l).one()));
         }
@@ -757,7 +752,7 @@ fn build_index(
                 e.push((root, Val::Node(l).one()));
             }
             let got = match by {
-                Some(b) => cx.eval(b, &e),
+                Some(b) => cx.eval(b, &mut e),
                 None => e
                     .iter()
                     .rev()
@@ -788,7 +783,7 @@ fn compile_regex(pat: &str) -> Arc<Regex> {
     re
 }
 
-fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn text(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let (input, op, a, b) = (
         live(&cx.arg(c, 0, env)),
         cx.sym(c, 1, env),
@@ -796,7 +791,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         cx.sym(c, 3, env),
     );
     let pat = a.trim_matches('"');
-    let literal = (op == "regex" && !b.contains('$'))
+    let fast_byte = (op == "regex" && !b.contains('$'))
         .then_some(pat)
         .and_then(|p| match p {
             "\\\\" => Some(b'\\'),
@@ -806,65 +801,79 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             _ => None,
         });
     let anchor = op == "regex" && matches!(pat, "^" | "$") && !b.contains('$');
-    let re =
-        (!anchor && literal.is_none() && matches!(op, "regex" | "match")).then(|| compile_regex(a));
-    let keep = |cx: &mut Cx<'_>, v: Val, s: &str| match v {
-        Val::Sym(_) | Val::Tmp(_) if !s.is_empty() => Some(v),
-        _ => cx.str_val(s),
+    let re = (!anchor && fast_byte.is_none() && matches!(op, "regex" | "match"))
+        .then(|| compile_regex(a));
+    let keep = |cx: &mut Cx<'_>, v: Val| match v {
+        Val::Sym(_) | Val::Tmp(_) => (!cx.text(v).is_empty()).then_some(v),
+        Val::Node(l) | Val::Type(l) => cx.node_text_val(l),
+        _ => {
+            let s = cx.text(v).into_owned();
+            cx.str_val(&s)
+        }
+    };
+    let push_opt = |cx: &mut Cx<'_>, v: Val, repl: Option<String>| match repl {
+        Some(r) => cx.str_val(&r),
+        None => keep(cx, v),
     };
     let (mut out, mut parts) = (Vals::new(), String::new());
     for v in input {
-        if op == "join" {
-            let s = cx.text(v);
-            if !s.is_empty() {
-                if !parts.is_empty() {
-                    parts += a;
-                }
-                parts += &s;
-            }
-            continue;
-        }
-        if let Some(needle) = literal {
-            let hit = {
+        match (op, fast_byte, &re) {
+            ("", ..) => out.extend(keep(cx, v)),
+            ("join", ..) => {
                 let s = cx.text(v);
-                s.as_bytes()
-                    .contains(&needle)
-                    .then(|| s.replace(needle as char, b))
-            };
-            match hit {
-                Some(r) => out.extend(cx.str_val(&r)),
-                None => {
-                    let s = cx.text(v);
-                    if !s.is_empty() {
-                        if matches!(v, Val::Sym(_) | Val::Tmp(_)) {
-                            out.push(v);
-                        } else {
-                            let owned = s.into_owned();
-                            out.extend(cx.str_val(&owned));
-                        }
+                if !s.is_empty() {
+                    if !parts.is_empty() {
+                        parts += a;
                     }
+                    parts += &s;
                 }
             }
-            continue;
-        }
-        let s = cx.text(v).into_owned();
-        match (op, &re) {
-            ("", _) => out.extend(keep(cx, v, &s)),
-            ("regex", None) if b.is_empty() => out.extend(keep(cx, v, &s)),
-            ("regex", None) if pat == "^" => out.extend(cx.str_val(&format!("{b}{s}"))),
-            ("regex", None) => out.extend(cx.str_val(&format!("{s}{b}"))),
-            ("regex", Some(re)) => match re.replace_all(&s, b) {
-                Cow::Borrowed(_) => out.extend(keep(cx, v, &s)),
-                Cow::Owned(r) => out.extend(cx.str_val(&r)),
-            },
-            ("match", Some(re)) if re.is_match(&s) => out.push(v),
-            ("lower", _) => out.extend(cx.str_val(&s.to_lowercase())),
-            ("length", _) => out.push(Val::Int(s.len() as i64)),
-            ("strip", _) => out.extend(match s.strip_prefix(a) {
-                Some(r) => cx.str_val(r),
-                None => keep(cx, v, &s),
-            }),
-            ("split", _) => out.extend(s.split(a).filter_map(|p| cx.str_val(p))),
+            ("length", ..) => out.push(Val::Int(cx.text(v).len() as i64)),
+            ("match", _, Some(re)) => {
+                if re.is_match(&cx.text(v)) {
+                    out.push(v);
+                }
+            }
+            ("regex", Some(needle), _) => {
+                let repl = {
+                    let s = cx.text(v);
+                    s.as_bytes()
+                        .contains(&needle)
+                        .then(|| s.replace(needle as char, b))
+                };
+                out.extend(push_opt(cx, v, repl));
+            }
+            ("regex", None, None) if b.is_empty() => out.extend(keep(cx, v)),
+            ("regex", None, None) => {
+                let r = {
+                    let s = cx.text(v);
+                    if pat == "^" {
+                        format!("{b}{s}")
+                    } else {
+                        format!("{s}{b}")
+                    }
+                };
+                out.extend(cx.str_val(&r));
+            }
+            ("regex", None, Some(re)) => {
+                let repl = match re.replace_all(&cx.text(v), b) {
+                    Cow::Borrowed(_) => None,
+                    Cow::Owned(r) => Some(r),
+                };
+                out.extend(push_opt(cx, v, repl));
+            }
+            ("lower", ..) => {
+                let r = cx.text(v).to_lowercase();
+                out.extend(cx.str_val(&r));
+            }
+            ("strip", ..) => {
+                let stripped = cx.text(v).strip_prefix(a).map(str::to_owned);
+                out.extend(push_opt(cx, v, stripped));
+            }
+            ("split", ..) => {
+                let s = cx.text(v).into_owned();
+                out.extend(s.split(a).filter_map(|p| cx.str_val(p)));
+            }
             _ => {}
         }
     }
@@ -876,7 +885,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     }
 }
 
-fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn attr(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
     let tag = cx.named(c, "tag").map(|e| lit(cx, Some(e)).unwrap_or(0));
     let name = if tag.is_none() { cx.sym(c, 1, env) } else { "" };
@@ -884,6 +893,8 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     for l in input.iter().filter_map(|v| v.loc()) {
         let got = if let Some(k) = tag {
             cx.node_tag(l, k)
+        } else if name == "text" {
+            cx.node_text_val(l)
         } else {
             cx.read_key(DepKey::Tree(l.tree));
             let t = cx.tree(l.tree);
@@ -891,10 +902,6 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             let s = &nd.spec;
             match name {
                 "kind" => Some(Val::Sym(s.kind)),
-                "text" => {
-                    let txt = t.text(l.node).to_owned();
-                    cx.str_val(&txt)
-                }
                 "start_line" => Some(Val::Int(t.position(s.start, false)[0])),
                 "end_line" => Some(Val::Int(t.position(s.end, true)[0])),
                 "start_col" => Some(Val::Int(t.position(s.start, false)[1])),

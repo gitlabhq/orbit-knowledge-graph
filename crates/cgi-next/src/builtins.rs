@@ -24,7 +24,7 @@ pub fn host_builtins() -> Vec<(&'static str, Native)> {
 fn edit(
     cx: &mut Cx<'_>,
     c: &Call,
-    env: &Env,
+    env: &mut Env,
     n: usize,
     f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
 ) -> Vals {
@@ -44,7 +44,7 @@ fn edit(
     out
 }
 
-fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let input = cx.arg(c, 0, env);
     let set = cx.arg(c, 1, env);
     let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
@@ -56,14 +56,14 @@ fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     out
 }
 
-fn instances(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn instances(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     cx.arg(c, 0, env)
         .into_iter()
         .filter(|v| matches!(v, Val::Type(_)))
         .collect()
 }
 
-fn instance(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn instance(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     cx.arg(c, 0, env)
         .into_iter()
         .filter_map(|v| v.loc())
@@ -71,7 +71,7 @@ fn instance(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         .collect()
 }
 
-fn nodes(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn nodes(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     cx.arg(c, 0, env)
         .into_iter()
         .filter_map(|v| v.loc())
@@ -79,7 +79,7 @@ fn nodes(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         .collect()
 }
 
-fn aligned(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn aligned(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let counterparts: Vec<Loc> = cx.arg(c, 0, env).iter().filter_map(|v| v.loc()).collect();
     let mut out = Vals::new();
     for at in cx.arg(c, 1, env).iter().filter_map(|v| v.loc()) {
@@ -101,7 +101,7 @@ fn aligned(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     out
 }
 
-fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let Some(v) = cx.arg(c, 0, env).first().copied() else {
         return Vals::new();
     };
@@ -121,7 +121,7 @@ fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     keys.into_iter().map(Val::Sym).collect()
 }
 
-fn grammar(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn grammar(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let mut out = Vals::new();
     for at in cx.arg(c, 0, env).iter().filter_map(|v| v.loc()) {
         let g = cx.node(at).tree.grammar.clone();

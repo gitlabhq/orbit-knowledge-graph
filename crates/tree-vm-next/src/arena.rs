@@ -109,15 +109,15 @@ unsafe impl<T: Send> Send for Segs<T> {}
 
 impl<T> Drop for Segs<T> {
     fn drop(&mut self) {
-        for seg in 0..self.l.segs {
-            for k in 0..SLABS {
-                let p = *self.slabs[seg * SLABS + k].get_mut();
-                if !p.is_null() {
-                    let raw =
-                        std::ptr::slice_from_raw_parts_mut(p as *mut MaybeUninit<T>, BASE << k);
-                    // SAFETY: allocated by Box::<[T]>::new_uninit_slice(BASE << k) in ensure_slab.
-                    unsafe { drop(Box::from_raw(raw)) };
-                }
+        for (i, cell) in self.slabs.iter_mut().enumerate() {
+            let p = *cell.get_mut();
+            if !p.is_null() {
+                let raw = std::ptr::slice_from_raw_parts_mut(
+                    p as *mut MaybeUninit<T>,
+                    BASE << (i % SLABS),
+                );
+                // SAFETY: allocated by Box::<[T]>::new_uninit_slice(BASE << slab) in ensure_slab.
+                unsafe { drop(Box::from_raw(raw)) };
             }
         }
     }
@@ -134,7 +134,6 @@ impl<T> Segs<T> {
             l,
         }
     }
-
     fn ensure_slab(&self, seg: usize, slab: usize) -> *mut T {
         let cell = &self.slabs[seg * SLABS + slab];
         let p = cell.load(Acquire);
@@ -145,7 +144,6 @@ impl<T> Segs<T> {
         cell.store(raw, Release);
         raw
     }
-
     pub fn append(&self, seg: usize, items: &[T]) -> u32 {
         let start = place(self.lens[seg].load(Relaxed), items.len());
         assert!(
@@ -161,19 +159,15 @@ impl<T> Segs<T> {
         self.lens[seg].store(start + items.len() as u32, Release);
         start
     }
-
     #[inline]
     pub fn push(&self, item: T) -> Id {
         let seg = self.l.writer();
-        let slot = self.append(seg, std::slice::from_ref(&item));
-        self.l.id(seg, slot)
+        self.l.id(seg, self.push_at(seg, item))
     }
-
     #[inline]
     pub fn push_at(&self, seg: usize, item: T) -> u32 {
         self.append(seg, std::slice::from_ref(&item))
     }
-
     #[inline]
     pub fn slice(&self, seg: usize, start: u32, n: usize) -> &[T] {
         if n == 0 {
@@ -186,18 +180,15 @@ impl<T> Segs<T> {
         // SAFETY: append wrote [off, off + n) and published ptr + len with Release.
         unsafe { std::slice::from_raw_parts(p.add(off), n) }
     }
-
     #[inline]
     pub fn get(&self, id: Id) -> &T {
         let (seg, slot) = self.l.split(id);
-        &self.slice(seg, slot, 1)[0]
+        self.get_slot(seg, slot)
     }
-
     #[inline]
     pub fn get_slot(&self, seg: usize, slot: u32) -> &T {
         &self.slice(seg, slot, 1)[0]
     }
-
     #[inline]
     pub fn get_mut_slot(&mut self, seg: usize, slot: u32) -> &mut T {
         debug_assert!(slot < *self.lens[seg].get_mut());
@@ -206,33 +197,27 @@ impl<T> Segs<T> {
         // SAFETY: exclusive &mut self and slot < len guarantees initialized element.
         unsafe { &mut *p.add(off) }
     }
-
     #[inline]
     pub fn len_seg(&self, seg: usize) -> u32 {
         self.lens[seg].load(Acquire)
     }
-
     pub fn len(&self) -> usize {
-        (0..self.l.segs)
-            .map(|s| self.lens[s].load(Acquire) as usize)
-            .sum()
+        self.lens.iter().map(|l| l.load(Acquire) as usize).sum()
     }
-
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-
     pub fn bytes(&self) -> usize {
-        let mut total =
+        let hdr =
             self.slabs.len() * size_of::<AtomicPtr<T>>() + self.lens.len() * size_of::<AtomicU32>();
-        for seg in 0..self.l.segs {
-            for k in 0..SLABS {
-                if !self.slabs[seg * SLABS + k].load(Relaxed).is_null() {
-                    total += (BASE << k) * size_of::<T>();
-                }
-            }
-        }
-        total
+        let data: usize = self
+            .slabs
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.load(Relaxed).is_null())
+            .map(|(i, _)| (BASE << (i % SLABS)) * size_of::<T>())
+            .sum();
+        hdr + data
     }
 }
 
@@ -303,20 +288,6 @@ impl<T> Table<T> {
     pub fn get_mut(&mut self, id: u32) -> &mut T {
         self.vals.get_mut_slot(0, id)
     }
-    fn rehash(&mut self, key_hash: impl Fn(&T) -> u64, alive: impl Fn(&T) -> bool) {
-        let cap = (self.heads.len() * 2).max(64);
-        self.heads.clear();
-        self.heads.resize(cap, NONE);
-        let mask = cap - 1;
-        for i in 0..self.vals.len_seg(0) {
-            let v = self.vals.get_slot(0, i);
-            if alive(v) {
-                let b = (key_hash(v) as usize) & mask;
-                *self.next.get_mut_slot(0, i) = self.heads[b];
-                self.heads[b] = i;
-            }
-        }
-    }
     pub fn push(
         &mut self,
         v: T,
@@ -325,7 +296,17 @@ impl<T> Table<T> {
         alive: impl Fn(&T) -> bool,
     ) -> u32 {
         if self.live >= self.heads.len() * 2 {
-            self.rehash(key_hash, alive);
+            let cap = (self.heads.len() * 2).max(64);
+            self.heads.clear();
+            self.heads.resize(cap, NONE);
+            for i in 0..self.vals.len_seg(0) {
+                let v = self.vals.get_slot(0, i);
+                if alive(v) {
+                    let b = (key_hash(v) as usize) & (cap - 1);
+                    *self.next.get_mut_slot(0, i) = self.heads[b];
+                    self.heads[b] = i;
+                }
+            }
         }
         let b = (h as usize) & (self.heads.len() - 1);
         let id = self.vals.push_at(0, v);

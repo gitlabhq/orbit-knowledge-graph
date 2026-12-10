@@ -472,7 +472,6 @@ pub fn load_plan(
                     name_sym,
                     params,
                     body,
-                    memo: true,
                 }));
             }
         }
@@ -569,7 +568,6 @@ pub fn load_plan(
     let mut bits: Vec<u32> = tags.into_iter().filter(|t| t.1).map(|t| t.0).collect();
     bits.sort_by_key(|&k| resolve(k));
     bits.truncate(29);
-    mark_memo_defines(&prog_scopes, &mut functions);
 
     Ok(Plan {
         bits: bits.into(),
@@ -807,106 +805,4 @@ fn arrange(mut list: Vec<(Pass, Option<String>, Option<String>)>) -> Vec<Pass> {
         }
     }
     list.into_iter().map(|x| x.0).collect()
-}
-
-fn walk_calls<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Call)) {
-    match e {
-        Expr::Lambda(_, b) => walk_calls(b, f),
-        Expr::Or(a) => a.iter().for_each(|x| walk_calls(x, f)),
-        Expr::Call(c) => {
-            f(c);
-            c.args
-                .iter()
-                .chain(c.named.iter().map(|x| &x.1))
-                .for_each(|a| walk_calls(a, f));
-        }
-        Expr::Term(t) => walk_elem(t, f),
-        _ => {}
-    }
-}
-
-fn walk_elem<'a>(e: &'a Elem, f: &mut impl FnMut(&'a Call)) {
-    fn walk_head<'a>(h: &'a Head, f: &mut impl FnMut(&'a Call)) {
-        match h {
-            Head::Hole(x) => walk_calls(x, f),
-            Head::Not(hs) => hs.iter().for_each(|x| walk_head(x, f)),
-            _ => {}
-        }
-    }
-    match e {
-        Elem::Alt(a) => a.iter().for_each(|x| walk_elem(x, f)),
-        Elem::Capture(_, Some((_, t)), _) => walk_elem(t, f),
-        Elem::Hole(x, _) | Elem::Text(Text::Hole(x)) | Elem::Tag(_, Some(Text::Hole(x))) => {
-            walk_calls(x, f)
-        }
-        Elem::Extend(_, items) => items.iter().for_each(|it| walk_elem(&it.elem, f)),
-        Elem::Node(heads, items) => {
-            heads.iter().for_each(|h| walk_head(h, f));
-            items.iter().for_each(|it| walk_elem(&it.elem, f));
-        }
-        _ => {}
-    }
-}
-
-fn mark_memo_defines(scopes: &[Scope], fns: &mut [Function]) {
-    let n = fns.len();
-    let (mut edges, mut memo) = (vec![Vec::new(); n], vec![false; n]);
-    for (fid, func) in fns.iter().enumerate() {
-        let Function::Define(d) = func else { continue };
-        let mut visit = |c: &Call| {
-            let name = resolve(c.f);
-            let heavy = matches!(name, "map" | "find" | "group")
-                || (name == "text" && c.args.len() > 1)
-                || (name == "reach"
-                    && !c.named.iter().any(|(k, _)| resolve(*k) == "field")
-                    && !(matches!(c.args.get(1), Some(Expr::Lit(v)) if v.len() == 1 && matches!(v[0], Val::Sym(s) if matches!(resolve(s), "parent" | "child")))
-                        && matches!(c.args.get(2), Some(Expr::Lit(v)) if v.as_slice() == [Val::Int(1)])));
-            memo[fid] |= heavy;
-            for sc in scopes {
-                if let Some(&t) = sc.names.get(&c.f)
-                    && matches!(fns[t as usize], Function::Define(_))
-                {
-                    edges[fid].push(t);
-                }
-            }
-        };
-        match &d.body {
-            Body::Expr(e) => walk_calls(e, &mut visit),
-            Body::Cases(cs) => cs.iter().for_each(|c| {
-                walk_elem(&c.term, &mut visit);
-                walk_calls(&c.body, &mut visit);
-            }),
-        }
-    }
-    for s in 0..n {
-        if memo[s] || !matches!(fns[s], Function::Define(_)) {
-            continue;
-        }
-        let (mut seen, mut stack) = (FxHashSet::default(), edges[s].clone());
-        while let Some(u) = stack.pop() {
-            if u as usize == s {
-                memo[s] = true;
-                break;
-            }
-            if seen.insert(u) {
-                stack.extend(edges[u as usize].iter().copied());
-            }
-        }
-    }
-    while (0..n).fold(false, |ch, f| {
-        if !memo[f]
-            && matches!(fns[f], Function::Define(_))
-            && edges[f].iter().filter(|&&t| memo[t as usize]).count() >= 2
-        {
-            memo[f] = true;
-            true
-        } else {
-            ch
-        }
-    }) {}
-    for (f, func) in fns.iter_mut().enumerate() {
-        if let Function::Define(d) = func {
-            d.memo = memo[f];
-        }
-    }
 }

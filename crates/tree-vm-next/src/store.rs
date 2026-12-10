@@ -1,5 +1,6 @@
-use std::hash::{BuildHasher, Hash};
+use std::hash::BuildHasher;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -24,9 +25,20 @@ pub enum DepKey {
     Source(u32),
     Tree(u32),
     Tag(u32, u32),
-    Edge(u16, Loc, u16, u32),
+    Edge(Loc, u32),
     Set(u32),
-    Index(u64, u32),
+    Index(u32, u32, u32),
+}
+
+impl DepKey {
+    #[inline]
+    pub fn edge(phase: u16, at: Loc, kind: u16, slot: u32) -> Self {
+        Self::Edge(at, ((phase as u32) << 16) | ((kind as u32) << 8) | slot)
+    }
+    #[inline]
+    pub fn index(id: u64, key: u32) -> Self {
+        Self::Index(id as u32, (id >> 32) as u32, key)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,9 +51,7 @@ pub struct Edge {
 
 #[derive(Clone, Copy)]
 pub struct Memo {
-    pub hash: u64,
-    pub phase: u16,
-    pub func: u32,
+    pub meta: u32,
     pub key: Id,
     pub val: Id,
     pub edges: Id,
@@ -50,12 +60,18 @@ pub struct Memo {
     pub dep_memos: Id,
 }
 
+#[inline]
+fn memo_meta(phase: u16, func: u32) -> u32 {
+    ((phase as u32) << 17) | ((func & 0x8000_0000) >> 15) | (func & 0xFFFF)
+}
+
 const MEMO_SHARDS: usize = 256;
 type MemoShard = RwLock<FxHashMap<u64, SmallVec<[Id; 1]>>>;
 
 pub struct Crag {
     pub memos: Segs<Memo>,
     index: Box<[MemoShard; MEMO_SHARDS]>,
+    has_func: [AtomicU64; 16],
     pub vals: Pool<Val>,
     pub edges: Pool<Edge>,
     pub out: Pool<u8>,
@@ -65,10 +81,17 @@ pub struct Crag {
 
 impl Default for Crag {
     fn default() -> Self {
+        const {
+            assert!(size_of::<DepKey>() == 16);
+            assert!(size_of::<Memo>() == 28);
+            assert!(size_of::<EdgeRec>() == 24);
+            assert!(size_of::<Adj>() == 16);
+        }
         let l = Layout::default();
         Self {
             memos: Segs::new(l),
             index: Box::new(std::array::from_fn(|_| RwLock::default())),
+            has_func: std::array::from_fn(|_| AtomicU64::new(0)),
             vals: Pool::new(l),
             edges: Pool::new(l),
             out: Pool::new(l),
@@ -89,6 +112,11 @@ impl Crag {
         *self = Self::default();
     }
     pub fn find(&self, h: u64, phase: u16, func: u32, key: &[Val]) -> SmallVec<[Id; 4]> {
+        let bit = ((phase as usize) * 37 + (func as usize)) & 1023;
+        if self.has_func[bit >> 6].load(Ordering::Relaxed) & (1u64 << (bit & 63)) == 0 {
+            return SmallVec::new();
+        }
+        let meta = memo_meta(phase, func);
         let g = self.index[(h as usize) & (MEMO_SHARDS - 1)]
             .read()
             .expect("crag");
@@ -99,7 +127,7 @@ impl Crag {
             .copied()
             .filter(|&id| {
                 let m = self.memos.get(id);
-                m.hash == h && m.phase == phase && m.func == func && self.vals.get(m.key) == key
+                m.meta == meta && self.vals.get(m.key) == key
             })
             .collect()
     }
@@ -117,9 +145,7 @@ impl Crag {
         dep_memos: &[u32],
     ) -> Id {
         let id = self.memos.push(Memo {
-            hash: h,
-            phase,
-            func,
+            meta: memo_meta(phase, func),
             key: self.vals.push(key),
             val: self.vals.push(val),
             edges: self.edges.push(wrote),
@@ -135,6 +161,11 @@ impl Crag {
             list.push(id);
         } else {
             list[0] = id;
+        }
+        let bit = ((phase as usize) * 37 + (func as usize)) & 1023;
+        let mask = 1u64 << (bit & 63);
+        if self.has_func[bit >> 6].load(Ordering::Relaxed) & mask == 0 {
+            self.has_func[bit >> 6].fetch_or(mask, Ordering::Relaxed);
         }
         id
     }
@@ -181,64 +212,12 @@ impl Crag {
     }
 }
 
-const CACHE_SHARDS: usize = 64;
-struct GenShard<K, V> {
-    hot: FxHashMap<K, Arc<V>>,
-    cold: FxHashMap<K, Arc<V>>,
-}
-impl<K, V> Default for GenShard<K, V> {
-    fn default() -> Self {
-        Self {
-            hot: Default::default(),
-            cold: Default::default(),
-        }
-    }
-}
-
-pub struct Cache<K, V>(Arc<[RwLock<GenShard<K, V>>; CACHE_SHARDS]>);
-impl<K, V> Default for Cache<K, V> {
-    fn default() -> Self {
-        Self(Arc::new(std::array::from_fn(|_| RwLock::default())))
-    }
-}
-impl<K: Eq + Hash, V> Cache<K, V> {
-    fn shard(&self, k: &K) -> &RwLock<GenShard<K, V>> {
-        &self.0[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
-    }
-    pub fn get(&self, k: &K) -> Option<Arc<V>> {
-        let g = self.shard(k).read().expect("cache");
-        g.hot.get(k).or_else(|| g.cold.get(k)).cloned()
-    }
-    pub fn insert(&self, k: K, v: Arc<V>) {
-        let mut g = self.shard(&k).write().expect("cache");
-        if g.hot.len() >= 4_000 {
-            g.cold = std::mem::take(&mut g.hot);
-        }
-        g.hot.insert(k, v);
-    }
-    pub fn bytes(&self, val_bytes: impl Fn(&V) -> usize) -> usize {
-        self.0
-            .iter()
-            .map(|s| {
-                let g = s.read().expect("cache");
-                map_bytes(&g.hot)
-                    + map_bytes(&g.cold)
-                    + g.hot
-                        .values()
-                        .chain(g.cold.values())
-                        .map(|v| val_bytes(v))
-                        .sum::<usize>()
-            })
-            .sum()
-    }
-}
-
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct TreeSlice {
     pub tree_ver: u32,
-    pub all: Vec<Loc>,
-    pub keys: Vec<u32>,
-    pub extra_deps: Vec<(DepKey, u32)>,
+    pub all: Box<[Loc]>,
+    pub keys: Box<[u32]>,
+    pub extra_deps: Box<[(DepKey, u32)]>,
 }
 
 #[derive(Clone)]
@@ -263,24 +242,6 @@ pub struct SetIndex {
     pub all: Vec<Loc>,
 }
 
-impl SetIndex {
-    pub fn new(query: SetQuery, keyed: bool) -> Self {
-        Self {
-            query,
-            verified_at: 0,
-            built_phase: 0,
-            set_ver: 0,
-            keyed,
-            has_extra: false,
-            built: false,
-            per_tree: FxHashMap::default(),
-            buckets: FxHashMap::default(),
-            all: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone)]
 pub struct SubtreeCache {
     pub tree_ver: u32,
     pub all: Box<[Loc]>,
@@ -288,25 +249,31 @@ pub struct SubtreeCache {
     pub dep_keys: Box<[(DepKey, u32)]>,
 }
 
+const CACHE_SHARDS: usize = 64;
+type SubtreeShard = RwLock<(
+    FxHashMap<u64, Arc<SubtreeCache>>,
+    FxHashMap<u64, Arc<SubtreeCache>>,
+)>;
+
 #[derive(Clone, Copy)]
 struct EdgeRec {
-    phase: u16,
-    kind: u16,
+    phase: u8,
+    kind: u8,
+    refs: u16,
     from: Loc,
     to: Loc,
     attrs: Id,
-    refs: u32,
 }
 
 #[derive(Clone, Copy)]
 struct Adj {
-    kind: u16,
-    slot: u32,
+    kind: u8,
+    slot: u8,
     at: Loc,
     edge: u32,
 }
 
-type EdgeVers = FxHashMap<(u16, u32, Loc), SmallVec<[(u16, u32); 2]>>;
+type EdgeVers = FxHashMap<(u8, u8, Loc), SmallVec<[(u8, u32); 2]>>;
 
 pub struct Rel {
     pub rev: u32,
@@ -319,7 +286,7 @@ pub struct Rel {
     owner_edges: FxHashMap<(u16, u32), Vec<u32>>,
     pub edge_trees: FxHashSet<u32>,
     pub set_indexes: RwLock<FxHashMap<u64, Arc<RwLock<SetIndex>>>>,
-    pub subtrees: Cache<u64, SubtreeCache>,
+    subtrees: Box<[SubtreeShard; CACHE_SHARDS]>,
 }
 
 impl Default for Rel {
@@ -335,7 +302,7 @@ impl Default for Rel {
             owner_edges: FxHashMap::default(),
             edge_trees: FxHashSet::default(),
             set_indexes: Default::default(),
-            subtrees: Default::default(),
+            subtrees: Box::new(std::array::from_fn(|_| RwLock::default())),
         }
     }
 }
@@ -344,7 +311,8 @@ impl Rel {
     #[inline]
     pub fn version(&self, k: DepKey) -> u32 {
         match k {
-            DepKey::Edge(max_p, at, kind, slot) => {
+            DepKey::Edge(at, p) => {
+                let (max_p, kind, slot) = ((p >> 16) as u8, (p >> 8) as u8, p as u8);
                 self.edge_vers.get(&(kind, slot, at)).map_or(0, |v| {
                     v.iter()
                         .filter(|x| x.0 <= max_p)
@@ -368,6 +336,21 @@ impl Rel {
         self.edge_vers.clear();
         self.edge_vers.shrink_to_fit();
     }
+    pub fn subtree_get(&self, k: u64) -> Option<Arc<SubtreeCache>> {
+        let g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
+            .read()
+            .expect("cache");
+        g.0.get(&k).or_else(|| g.1.get(&k)).cloned()
+    }
+    pub fn subtree_insert(&self, k: u64, v: Arc<SubtreeCache>) {
+        let mut g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
+            .write()
+            .expect("cache");
+        if g.0.len() >= 4_000 {
+            g.1 = std::mem::take(&mut g.0);
+        }
+        g.0.insert(k, v);
+    }
     pub fn set_index(&self, id: u64, init: impl FnOnce() -> SetIndex) -> Arc<RwLock<SetIndex>> {
         if let Some(s) = self.set_indexes.read().expect("set_indexes").get(&id) {
             return s.clone();
@@ -386,7 +369,7 @@ impl Rel {
         self.live_edges
     }
     fn intern_edge(&mut self, phase: u16, e: Edge, src_attrs: &[Val]) -> u32 {
-        let key = (phase, e.kind, e.from, e.to);
+        let key = (phase as u8, e.kind as u8, e.from, e.to);
         let h = hash(&key);
         if let Some(id) = self
             .edges
@@ -400,12 +383,12 @@ impl Rel {
         let attrs = self.attrs.push(src_attrs);
         self.edges.push(
             EdgeRec {
-                phase,
-                kind: e.kind,
+                phase: phase as u8,
+                kind: e.kind as u8,
+                refs: 0,
                 from: e.from,
                 to: e.to,
                 attrs,
-                refs: 0,
             },
             h,
             |r| hash(&(r.phase, r.kind, r.from, r.to)),
@@ -425,12 +408,9 @@ impl Rel {
             .map(|&e| self.intern_edge(phase, e, src_vals.get(e.attrs)))
             .filter(|id| seen.insert(*id))
             .collect();
-        let old_ids = self
-            .owner_edges
-            .insert((phase, item), new_ids.clone())
-            .unwrap_or_default();
+        let old_ids = self.owner_edges.remove(&(phase, item)).unwrap_or_default();
         let old_set: FxHashSet<u32> = old_ids.iter().copied().collect();
-        new_ids
+        let deltas = new_ids
             .iter()
             .filter(|id| !old_set.contains(id))
             .map(|&id| (id, true))
@@ -440,7 +420,11 @@ impl Rel {
                     .filter(|id| !seen.contains(id))
                     .map(|&id| (id, false)),
             )
-            .collect()
+            .collect();
+        if !new_ids.is_empty() {
+            self.owner_edges.insert((phase, item), new_ids);
+        }
+        deltas
     }
     pub fn retract_tree(&mut self, tree: u32) -> Vec<(u16, u32)> {
         let mut inv = Vec::new();
@@ -487,23 +471,23 @@ impl Rel {
     fn apply_one(&mut self, id: u32, add: bool) -> bool {
         let e = self.edges.get_mut(id);
         match add {
-            true => e.refs += 1,
+            true => e.refs = e.refs.saturating_add(1),
             false if e.refs > 0 => e.refs -= 1,
             false => return false,
         }
-        if e.refs != add as u32 {
+        if e.refs != add as u16 {
             return false;
         }
-        if add {
-            self.live_edges += 1;
+        self.live_edges = if add {
+            self.live_edges + 1
         } else {
-            self.live_edges -= 1;
-        }
+            self.live_edges - 1
+        };
         let e = *e;
-        let mut slots: SmallVec<[(Loc, u32); 4]> = smallvec::smallvec![(e.from, 0)];
+        let mut slots: SmallVec<[(Loc, u8); 4]> = smallvec::smallvec![(e.from, 0)];
         for (i, v) in self.attrs.get(e.attrs).iter().enumerate() {
             if let Some(l) = v.loc() {
-                slots.push((l, i as u32 + 1));
+                slots.push((l, i as u8 + 1));
             }
         }
         if add {
@@ -554,7 +538,7 @@ impl Rel {
         slot: usize,
         max_p: u16,
     ) -> SmallVec<[(Loc, &[Val]); 4]> {
-        let slot = slot as u32;
+        let (kind, slot, max_p) = (kind as u8, slot as u8, max_p as u8);
         let mut ids: SmallVec<[u32; 8]> = self
             .adj
             .find(hash(&(kind, slot, at)), |a| {
@@ -584,7 +568,7 @@ impl Rel {
                 .edge_vers
                 .values()
                 .filter(|v| v.spilled())
-                .map(|v| v.capacity() * size_of::<(u16, u32)>())
+                .map(|v| v.capacity() * size_of::<(u8, u32)>())
                 .sum::<usize>()
             + map_bytes(&self.versions)
             + self.edge_trees.capacity() * (size_of::<u32>() + 1);
@@ -602,16 +586,29 @@ impl Rel {
                     + idx
                         .per_tree
                         .values()
-                        .map(|s| cap_bytes(&s.all) + cap_bytes(&s.keys) + cap_bytes(&s.extra_deps))
+                        .map(|s| vec_bytes(&s.all) + vec_bytes(&s.keys) + vec_bytes(&s.extra_deps))
                         .sum::<usize>()
             })
             .sum();
-        let sub = self.subtrees.bytes(|c| {
-            vec_bytes(&c.all)
-                + map_bytes(&c.buckets)
-                + c.buckets.values().map(|b| vec_bytes(b)).sum::<usize>()
-                + vec_bytes(&c.dep_keys)
-        });
+        let sub: usize = self
+            .subtrees
+            .iter()
+            .map(|s| {
+                let g = s.read().expect("cache");
+                map_bytes(&g.0)
+                    + map_bytes(&g.1)
+                    + g.0
+                        .values()
+                        .chain(g.1.values())
+                        .map(|c| {
+                            vec_bytes(&c.all)
+                                + map_bytes(&c.buckets)
+                                + c.buckets.values().map(|b| vec_bytes(b)).sum::<usize>()
+                                + vec_bytes(&c.dep_keys)
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
         (edges, adj, self.attrs.bytes(), set_idx + sub)
     }
 }

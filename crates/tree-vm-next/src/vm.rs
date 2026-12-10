@@ -65,7 +65,7 @@ impl EventSink for NoopSink {
     fn on(&self, _: Event<'_>) {}
 }
 
-pub type Native = fn(&mut Cx<'_>, &Call, &Env) -> Vals;
+pub type Native = fn(&mut Cx<'_>, &Call, &mut Env) -> Vals;
 pub type MountFn<'a> = dyn Fn(u32, &str, &str, &str) -> Option<(Tree, u32)> + Sync + 'a;
 
 #[derive(Debug, Clone)]
@@ -84,7 +84,6 @@ pub struct Define {
     pub name_sym: u32,
     pub params: Vec<u32>,
     pub body: Body,
-    pub memo: bool,
 }
 pub enum Function {
     Native(Native),
@@ -466,7 +465,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> SmallVec<[(Loc, &[Val]); 4]> {
-        self.read_key(DepKey::Edge(self.phase_idx, at, kind, slot as u32));
+        self.read_key(DepKey::edge(self.phase_idx, at, kind, slot as u32));
         self.state.rel.edges(kind, at, slot, self.phase_idx)
     }
 
@@ -539,19 +538,49 @@ impl<'a> Cx<'a> {
         }
     }
 
+    pub fn write_out(&mut self, v: Val) {
+        match v {
+            Val::Sym(s) => self.s.out.extend_from_slice(resolve(s).as_bytes()),
+            Val::Tmp(i) => {
+                let (off, len) = self.s.tmp_spans[i as usize];
+                self.s
+                    .out
+                    .extend_from_slice(&self.s.tmp_buf[off as usize..(off + len) as usize]);
+            }
+            Val::Int(i) => {
+                use std::io::Write;
+                let _ = write!(&mut self.s.out, "{i}");
+            }
+            Val::Node(l) | Val::Type(l) => {
+                self.read_key(DepKey::Tree(l.tree));
+                let t = if l.tree == self.cur_item {
+                    self.local_tree
+                        .as_ref()
+                        .unwrap_or(&self.state.items[l.tree as usize].tree)
+                } else {
+                    &self.state.items[l.tree as usize].tree
+                };
+                self.s.out.extend_from_slice(t.text(l.node).as_bytes());
+            }
+            Val::Stop => {}
+        }
+    }
+
+    pub fn node_text_val(&mut self, l: Loc) -> Option<Val> {
+        self.read_key(DepKey::Tree(l.tree));
+        let t = if l.tree == self.cur_item {
+            self.local_tree
+                .as_ref()
+                .unwrap_or(&self.state.items[l.tree as usize].tree)
+        } else {
+            &self.state.items[l.tree as usize].tree
+        };
+        push_str_val(&mut self.s, t.text(l.node))
+    }
+
     #[inline]
     pub fn str_val(&mut self, s: &str) -> Option<Val> {
-        if s.is_empty() {
-            return None;
-        }
-        if !self.s.in_emit {
-            return Some(Val::Sym(intern(s)));
-        }
-        let off = self.s.tmp_buf.len() as u32;
-        self.s.tmp_buf.extend_from_slice(s.as_bytes());
-        let id = self.s.tmp_spans.len() as u32;
-        self.s.tmp_spans.push((off, s.len() as u32));
-        Some(Val::Tmp(id))
+        push_str_val(&mut self.s, s)
     }
 
     pub fn symbol(&mut self, v: Val) -> u32 {
@@ -561,28 +590,29 @@ impl<'a> Cx<'a> {
         }
     }
 
-    pub fn arg(&mut self, c: &Call, i: usize, env: &Env) -> Vals {
+    pub fn arg(&mut self, c: &Call, i: usize, env: &mut Env) -> Vals {
         c.args.get(i).map_or_else(Vals::new, |e| self.eval(e, env))
     }
     pub fn named<'c>(&self, c: &'c Call, name: &str) -> Option<&'c Expr> {
         let n = intern(name);
         c.named.iter().find(|x| x.0 == n).map(|x| &x.1)
     }
-    pub fn sym(&mut self, c: &Call, i: usize, env: &Env) -> &'static str {
+    pub fn sym(&mut self, c: &Call, i: usize, env: &mut Env) -> &'static str {
         let v = self.arg(c, i, env);
         resolve(v.first().map_or(0, |x| self.symbol(*x)))
     }
-    pub fn apply(&mut self, c: &Call, i: usize, env: &Env, x: Vals) -> Vals {
+    pub fn apply(&mut self, c: &Call, i: usize, env: &mut Env, x: Vals) -> Vals {
         c.args
             .get(i)
             .map_or_else(Vals::new, |e| self.apply_expr(e, env, x))
     }
-    pub fn apply_expr(&mut self, e: &Expr, env: &Env, x: Vals) -> Vals {
+    pub fn apply_expr(&mut self, e: &Expr, env: &mut Env, x: Vals) -> Vals {
         match e {
             Expr::Lambda(p, body) => {
-                let mut env = env.clone();
                 env.push((*p, x));
-                self.eval(body, &env)
+                let r = self.eval(body, env);
+                env.pop();
+                r
             }
             other => self.eval(other, env),
         }
@@ -600,20 +630,16 @@ impl<'a> Cx<'a> {
                     t.splice(t.nodes[holder as usize].first, at.node, NONE);
                 }
             }
-            let (mut flags, moved, bits) = {
+            let (mut flags, moved) = {
                 let t = self.local_tree_mut(at.tree);
                 let f = t.nodes[holder as usize].spec.flags & !(NAMED_FLAG | MOUNTED_FLAG | SYNTH);
                 t.nodes[holder as usize].spec.flags &= !f;
-                (
-                    f,
-                    t.tags.remove(&holder).unwrap_or_default(),
-                    t.bits.clone(),
-                )
+                (f, t.tags.remove(&holder).unwrap_or_default())
             };
             while flags != 0 {
                 let b = flags.trailing_zeros();
                 flags &= flags - 1;
-                if let Some(&k) = bits.get((b - 1) as usize) {
+                if let Some(&k) = self.state.bits.get((b - 1) as usize) {
                     self.set_tag(at, k, TRUE);
                 }
             }
@@ -624,7 +650,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    pub fn eval(&mut self, e: &Expr, env: &Env) -> Vals {
+    pub fn eval(&mut self, e: &Expr, env: &mut Env) -> Vals {
         self.s.steps += 1;
         if self.s.steps & 4095 == 0 {
             if self.aborted() {
@@ -789,26 +815,21 @@ impl<'a> Cx<'a> {
     fn eval_body(&mut self, d: &Define, args: &[Vals]) -> Vals {
         let mut env: Env = d.params.iter().copied().zip(args.iter().cloned()).collect();
         match &d.body {
-            Body::Expr(e) => self.eval(e, &env),
+            Body::Expr(e) => self.eval(e, &mut env),
             Body::Cases(cs) => self.cases(cs.iter(), &mut env),
         }
     }
 
     fn call_define(&mut self, d: &Define, f: u32, mut args: SmallVec<[Vals; 4]>) -> Vals {
         if args.is_empty() || args[0].len() == 1 {
-            return if d.memo {
-                self.invoke_define(d, f, &args)
-            } else {
-                self.eval_body(d, &args)
-            };
+            return self.invoke_define(d, f, &args);
         }
         let first = args[0].clone();
-        let bkey = (d.memo && first.len() > 4 && self.track_deps && !self.state.cfg.reference)
-            .then(|| {
-                let k = self.make_key(&args);
-                let h = hash(&(self.phase_idx, f | 0x8000_0000, k.as_slice()));
-                (h, k)
-            });
+        let bkey = (first.len() > 4 && self.track_deps && !self.state.cfg.reference).then(|| {
+            let k = self.make_key(&args);
+            let h = hash(&(self.phase_idx, f | 0x8000_0000, k.as_slice()));
+            (h, k)
+        });
         if let Some((h, ref k)) = bkey
             && let Some(hit) = self.memo_lookup(h, f | 0x8000_0000, k, f)
         {
@@ -828,11 +849,7 @@ impl<'a> Cx<'a> {
         let mut out = Vals::new();
         for v in first {
             args[0] = v.one();
-            out.extend(if d.memo {
-                self.invoke_define(d, f, &args)
-            } else {
-                self.eval_body(d, &args)
-            });
+            out.extend(self.invoke_define(d, f, &args));
         }
         let out = dedup(out);
         if let (Some((h, k)), Some((wm, om, (dkm, dmm, pfk, pfm), saved_low, depth, st))) =
@@ -932,6 +949,21 @@ impl<'a> Cx<'a> {
         env.truncate(mark);
         Vals::new()
     }
+}
+
+#[inline]
+fn push_str_val(s: &mut Scratch, txt: &str) -> Option<Val> {
+    if txt.is_empty() {
+        return None;
+    }
+    if !s.in_emit {
+        return Some(Val::Sym(intern(txt)));
+    }
+    let off = s.tmp_buf.len() as u32;
+    s.tmp_buf.extend_from_slice(txt.as_bytes());
+    let id = s.tmp_spans.len() as u32;
+    s.tmp_spans.push((off, txt.len() as u32));
+    Some(Val::Tmp(id))
 }
 
 fn dedup_by<T: Copy, K: Eq + std::hash::Hash>(

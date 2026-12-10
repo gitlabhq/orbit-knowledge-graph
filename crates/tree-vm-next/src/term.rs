@@ -76,7 +76,7 @@ pub fn get(env: &Env, name: u32) -> Option<&Vals> {
     env.iter().rev().find(|e| e.0 == name).map(|e| &e.1)
 }
 
-fn text_ok(cx: &mut Cx<'_>, t: &Text, v: Val, env: &Env) -> bool {
+fn text_ok(cx: &mut Cx<'_>, t: &Text, v: Val, env: &mut Env) -> bool {
     match t {
         Text::Lit(l) => resolve(*l) == cx.text(v),
         Text::Re(r) => r.is_match(&cx.text(v)),
@@ -87,7 +87,7 @@ fn text_ok(cx: &mut Cx<'_>, t: &Text, v: Val, env: &Env) -> bool {
     }
 }
 
-fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
+fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &mut Env) -> bool {
     heads.iter().any(|hd| match hd {
         Head::Any => true,
         Head::Kind(k) => kind == *k,
@@ -285,7 +285,7 @@ fn kinds(e: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
     }
 }
 
-pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
+pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &mut Env, out: &mut Vec<u32>) {
     match e {
         Elem::Node(heads, items) => {
             let kind = match heads.first() {
@@ -392,7 +392,7 @@ fn place(cx: &mut Cx<'_>, b: Loc, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
     out.push(id);
 }
 
-fn eval_tag(cx: &mut Cx<'_>, v: Option<&Text>, env: &Env) -> Option<Val> {
+fn eval_tag(cx: &mut Cx<'_>, v: Option<&Text>, env: &mut Env) -> Option<Val> {
     match v {
         None => Some(TRUE),
         Some(Text::Lit(s)) => Some(Val::Sym(*s)),
@@ -401,7 +401,7 @@ fn eval_tag(cx: &mut Cx<'_>, v: Option<&Text>, env: &Env) -> Option<Val> {
     }
 }
 
-fn fill(cx: &mut Cx<'_>, b: Loc, id: u32, items: &[Item], env: &Env) {
+fn fill(cx: &mut Cx<'_>, b: Loc, id: u32, items: &[Item], env: &mut Env) {
     for it in items {
         match &it.elem {
             Elem::Text(t) => {

@@ -150,7 +150,7 @@ pub fn functions() -> Vec<(&'static str, Native)> {
     vec![("build", build)]
 }
 
-fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+fn build(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let Some(at) = cx.arg(c, 0, env).first().and_then(|v| v.loc()) else {
         return Vals::new();
     };
