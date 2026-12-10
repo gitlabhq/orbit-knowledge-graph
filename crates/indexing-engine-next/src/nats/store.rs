@@ -10,7 +10,7 @@ use super::resources::DELETED_ENTRY_TTL;
 use crate::api::TaskId;
 use crate::ports::queue::WorkerKey;
 use crate::ports::store::{
-    DeleteOutcome, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
+    DeleteOutcome, PoolPermitKey, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
 };
 
 pub(super) struct NatsVersionedStore<K, V> {
@@ -58,6 +58,23 @@ impl EntryName for WorkerKey {
         for byte in self.key.to_string().bytes() {
             let _ = write!(name, "{byte:02x}");
         }
+        name
+    }
+}
+
+impl EntryName for PoolPermitKey {
+    fn entry_name(&self) -> String {
+        let mut name = format!("{}.", self.pool);
+        match &self.key {
+            Some(key) => {
+                name.push('k');
+                for byte in key.bytes() {
+                    let _ = write!(name, "{byte:02x}");
+                }
+            }
+            None => name.push_str("unknown"),
+        }
+        let _ = write!(name, ".{}", self.seat);
         name
     }
 }

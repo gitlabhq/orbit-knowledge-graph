@@ -205,9 +205,8 @@ local-cli-code-sign:
   extends:
     - .local-cli-release-rules
     - .local-cli-infra-retry
-    - .google-oidc:auth
+    - .code_signer_base
   stage: build
-  image: ${CI_REGISTRY}/gitlab-com/gl-infra/common-ci-tasks-images/code-signer:1.3.0
   tags:
     - saas-linux-medium-amd64
   needs:

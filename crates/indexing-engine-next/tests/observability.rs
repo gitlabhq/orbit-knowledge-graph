@@ -670,3 +670,35 @@ fn non_run_trigger_errors_are_counted_separately_from_trigger_runs() {
         1
     );
 }
+
+#[test]
+fn lane_panics_and_pool_permit_losses_increment_counters() {
+    let metrics = MetricHarness::new();
+    let lane_panic = indexing_engine_next::event::LaneEvent {
+        at: std::time::SystemTime::UNIX_EPOCH,
+        lane: LaneId::new("test.worker", Lane::DEFAULT),
+        step: indexing_engine_next::event::LaneStep::Panicked(Failure {
+            kind: "lane_panicked",
+            message: "queue pull exploded".to_owned(),
+        }),
+    };
+    let pool_lost = indexing_engine_next::event::PoolEvent {
+        pool: "storage".to_owned(),
+        step: indexing_engine_next::event::PoolStep::Lost,
+    };
+    metrics.observer.observe(&EngineEvent::Lane(lane_panic));
+    metrics.observer.observe(&EngineEvent::Pool(pool_lost));
+    metrics.flush();
+
+    assert_eq!(
+        metrics.counter(
+            metric::LANE_PANICS.otel_name,
+            &[("worker", "test.worker"), ("lane", "default")],
+        ),
+        1
+    );
+    assert_eq!(
+        metrics.counter(metric::POOL_PERMIT_LOSSES.otel_name, &[("pool", "storage")],),
+        1
+    );
+}

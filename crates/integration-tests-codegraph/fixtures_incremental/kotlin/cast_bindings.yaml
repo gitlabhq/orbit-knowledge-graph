@@ -1,0 +1,60 @@
+name: "Kotlin: a local assigned from a cast takes the cast type"
+
+fixtures:
+  - path: com/example/App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      fun make(): Any? = null
+
+      fun castCall() {
+          val c = make() as Client
+          c.get()
+      }
+
+      fun castName(x: Any) {
+          val c = x as Client
+          c.get()
+      }
+
+      fun safeCast() {
+          val c = make() as? Client
+          c?.get()
+      }
+
+      fun noCast() {
+          val c = make()
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from as or as? is typed from the cast type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["castCall", "castName", "safeCast"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: castCall, owner: Client } }
+      - { row: { caller: castName, owner: Client } }
+      - { row: { caller: safeCast, owner: Client } }
+
+  - name: "the cast expression's own call still links"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["castCall", "safeCast"] AND callee.name = "make"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+
+  - name: "Control: a local with no cast is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "noCast" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
