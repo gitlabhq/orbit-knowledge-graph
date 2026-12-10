@@ -2,11 +2,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::api::Failure;
+use crate::engine::schedule::time_until;
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
 use crate::ports::observer::{EngineEvent, Observer, TaskStep};
 use crate::ports::queue::{InFlight, TaskMessage, WorkerKey};
-use crate::ports::store::{VersionedStore, WriteOutcome};
+use crate::ports::store::{DeleteOutcome, VersionedStore, WriteOutcome};
 use crate::protocol::lease::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
 
 pub(crate) enum Acquisition {
@@ -14,7 +15,7 @@ pub(crate) enum Acquisition {
     GivenBack,
 }
 
-enum Extension {
+pub(super) enum Extension {
     Extended,
     Lost,
 }
@@ -50,7 +51,15 @@ impl Leases {
     ) -> anyhow::Result<Acquisition> {
         let now = self.clock.now().await;
         let claim = Claim::new(self.holder.clone(), message.task);
-        match self.take_if_free(claim, &message.worker_key(), now).await? {
+        match take_lease_if_free(
+            self.store.as_ref(),
+            &self.rules,
+            claim,
+            &message.worker_key(),
+            now,
+        )
+        .await?
+        {
             Some(hold) => {
                 let acquired = TaskStep::LeaseAcquired(hold.clone());
                 self.observer
@@ -82,10 +91,10 @@ impl Leases {
         let key = message.worker_key();
         let mut now = started_at;
         loop {
-            let wait = hold.renew_at().duration_since(now).unwrap_or_default();
+            let wait = time_until(hold.renew_at(), now);
             self.clock.sleep(wait).await;
             now = self.clock.now().await;
-            match self.extend_if_ours(hold, &key, now).await {
+            match extend_lease_if_ours(self.store.as_ref(), &self.rules, hold, &key, now).await {
                 Ok(Extension::Extended) => {
                     if let Err(error) = in_flight.ack_progress().await {
                         let failure = Failure::new("ack_progress_failed", error);
@@ -126,46 +135,59 @@ impl Leases {
             .await?;
         Ok(matches!(written, WriteOutcome::Written(_)))
     }
+}
 
-    async fn take_if_free(
-        &self,
-        claim: Claim,
-        key: &WorkerKey,
-        now: SystemTime,
-    ) -> anyhow::Result<Option<Hold>> {
-        let entry = self.store.read(key).await?;
-        let Some(lease) = claim.lease_if_free(&self.rules, &entry, now) else {
-            return Ok(None);
-        };
-        let written = self
-            .store
-            .write(key, entry.revision, &Lease::Held(lease.clone()))
-            .await?;
-        let WriteOutcome::Written(written) = written else {
-            return Ok(None);
-        };
-        Ok(Some(claim.into_hold(&self.rules, &lease, written, now)))
-    }
+pub(super) async fn take_lease_if_free<K: Sync>(
+    store: &dyn VersionedStore<K, Lease>,
+    rules: &LeaseRules,
+    claim: Claim,
+    key: &K,
+    now: SystemTime,
+) -> anyhow::Result<Option<Hold>> {
+    let entry = store.read(key).await?;
+    let Some(lease) = claim.lease_if_free(rules, &entry, now) else {
+        return Ok(None);
+    };
+    let written = store
+        .write(key, entry.revision, &Lease::Held(lease.clone()))
+        .await?;
+    let WriteOutcome::Written(written) = written else {
+        return Ok(None);
+    };
+    Ok(Some(claim.into_hold(rules, &lease, written, now)))
+}
 
-    async fn extend_if_ours(
-        &self,
-        hold: &mut Hold,
-        key: &WorkerKey,
-        now: SystemTime,
-    ) -> anyhow::Result<Extension> {
-        let entry = self.store.read(key).await?;
-        let lease = match hold.build_renewal(&self.rules, &entry, now) {
-            Renewal::Extend(lease) => lease,
-            Renewal::Lost => return Ok(Extension::Lost),
-        };
-        let written = self
-            .store
-            .write(key, hold.seen_revision(), &Lease::Held(lease.clone()))
-            .await?;
-        let WriteOutcome::Written(written) = written else {
-            return Ok(Extension::Lost);
-        };
-        hold.record_renewal(&self.rules, &lease, written, now);
-        Ok(Extension::Extended)
+pub(super) async fn extend_lease_if_ours<K: Sync>(
+    store: &dyn VersionedStore<K, Lease>,
+    rules: &LeaseRules,
+    hold: &mut Hold,
+    key: &K,
+    now: SystemTime,
+) -> anyhow::Result<Extension> {
+    let entry = store.read(key).await?;
+    let lease = match hold.build_renewal(rules, &entry, now) {
+        Renewal::Extend(lease) => lease,
+        Renewal::Lost => return Ok(Extension::Lost),
+    };
+    let written = store
+        .write(key, hold.seen_revision(), &Lease::Held(lease.clone()))
+        .await?;
+    let WriteOutcome::Written(written) = written else {
+        return Ok(Extension::Lost);
+    };
+    hold.record_renewal(rules, &lease, written, now);
+    Ok(Extension::Extended)
+}
+
+pub(super) async fn delete_lease_if_ours<K: Sync>(
+    store: &dyn VersionedStore<K, Lease>,
+    hold: &Hold,
+    key: &K,
+) -> anyhow::Result<bool> {
+    let entry = store.read(key).await?;
+    if !hold.still_holds(&entry) {
+        return Ok(false);
     }
+    let deleted = store.delete(key, hold.seen_revision()).await?;
+    Ok(matches!(deleted, DeleteOutcome::Deleted))
 }

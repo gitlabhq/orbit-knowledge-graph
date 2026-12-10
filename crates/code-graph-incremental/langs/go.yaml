@@ -97,6 +97,12 @@ stages:
         replace: '(type_identifier @$T)'
       - match: '(pointer_type $T:type_identifier)'
         replace: '(type_identifier @$T)'
+      - match: '(function_declaration name: $N type_parameters:? $TP parameters: $P result: (parameter_list $F:parameter_declaration) body: $B)'
+        replace: '(function_declaration name: $N type_parameters: $TP parameters: $P result: $F body: $B)'
+      - match: '(method_declaration receiver: $R name: $N parameters: $P result: (parameter_list $F:parameter_declaration) body: $B)'
+        replace: '(method_declaration receiver: $R name: $N parameters: $P result: $F body: $B)'
+      - match: '(method_elem name: $N parameters: $P result: (parameter_list $F:parameter_declaration))'
+        replace: '(method_elem name: $N parameters: $P result: $F)'
 
       - match: '(composite_literal type: $T:type_identifier body: $B)'
         replace: '(__struct_lit @$T $B)'
@@ -182,6 +188,8 @@ stages:
       - match: '(for_statement $$$H body: $B)'
         replace: '(__ssa_loop $$$H $B)'
 
+      - match: '(method_elem name: $N parameters: $P result: (parameter_declaration type: $RT:type_identifier))'
+        replace: '(__def (__defname @$N) (__method) (__ssa_return_type @$RT) $P)'
       - match: '(method_elem name: $N parameters: $P result:? $RT:type_identifier)'
         replace: '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P)'
 
@@ -194,11 +202,17 @@ stages:
       - match: '(type_alias name: $N)'
         replace: '(__def (__defname @$N) (__type_alias))'
 
+      - match: '(function_declaration name: $N parameters: $P result: (parameter_declaration type: $RT:type_identifier) body: $B)'
+        replace: '(__def (__defname @$N) (__function) (__ssa_return_type @$RT) $P $B)'
       - match: '(function_declaration name: $N parameters: $P result:? $RT:type_identifier body: $B)'
         replace: '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
 
+      - match: '(method_declaration receiver: (parameter_list $R:(__binding $T:__ssa_typed)) name: $N parameters: $P result: (parameter_declaration type: $RT:type_identifier) body: $B)'
+        replace: '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type @$RT) $R $P $B))'
       - match: '(method_declaration receiver: (parameter_list $R:(__binding $T:__ssa_typed)) name: $N parameters: $P result:? $RT:type_identifier body: $B)'
         replace: '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $R $P $B))'
+      - match: '(method_declaration receiver: (parameter_list (parameter_declaration type: $T:type_identifier)) name: $N parameters: $P result: (parameter_declaration type: $RT:type_identifier) body: $B)'
+        replace: '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type @$RT) $P $B))'
       - match: '(method_declaration receiver: (parameter_list (parameter_declaration type: $T:type_identifier)) name: $N parameters: $P result:? $RT:type_identifier body: $B)'
         replace: '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P $B))'
 

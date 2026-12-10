@@ -22,6 +22,7 @@ pub(crate) enum FailedRun {
     Error(TaskError),
     TimedOut,
     DeliveredTooOften { delivery_count: u64 },
+    Panicked { message: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +43,7 @@ impl FailedRun {
                 "delivered_too_often",
                 format!("the queue delivered the task {delivery_count} times"),
             ),
+            FailedRun::Panicked { message } => Failure::new("worker_panicked", message),
         }
     }
 }
@@ -74,6 +76,12 @@ impl NextStep {
                 return Self::DeadLetter {
                     class: "poison",
                     reason: format!("the queue delivered the task {delivery_count} times"),
+                };
+            }
+            FailedRun::Panicked { message } => {
+                return Self::DeadLetter {
+                    class: "panicked",
+                    reason: message,
                 };
             }
             FailedRun::Error(error) => error,

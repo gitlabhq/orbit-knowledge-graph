@@ -71,6 +71,8 @@ stages:
         replace: '(__obj $$$F)'
       - match: '(field_expression value: $O:__ivar field: $F)'
         replace: '(__member @$F (__object $O))'
+      - match: '(field_expression value: (call_expression function: (__member "/^(unwrap|unwrap_or_default)$/" $O:__object)) field: $F)'
+        replace: '(__member @$F $O)'
       - match: '(field_expression value: $O field: $F)'
         replace: '(__member @$F (__object @$O $O))'
 
@@ -221,6 +223,15 @@ stages:
         replace: '(unpack_field @$N (__name @$N))'
       - match: '(struct_pattern $$$P:unpack_field)'
         replace: '(unpack_pattern (__object @$ROOT|tree_node_id|prepend("$binding:")) $$$P)'
+
+  - name: wrapper-types
+    rules:
+      - match: '(parameter pattern: $N type: (generic_type type: (type_identifier "/^(Box|Rc|Arc|Option)$/") type_arguments: (type_arguments $T:type_identifier)))'
+        replace: '(parameter pattern: $N type: $T)'
+      - match: '(parameter pattern: $N type: (reference_type type: (generic_type type: (type_identifier "/^(Box|Rc|Arc|Option)$/") type_arguments: (type_arguments $T:type_identifier))))'
+        replace: '(parameter pattern: $N type: (reference_type type: $T))'
+      - match: '(field_declaration $$$V:visibility_modifier name: $N type: (generic_type type: (type_identifier "/^(Box|Rc|Arc|Option)$/") type_arguments: (type_arguments $T:type_identifier)))'
+        replace: '(field_declaration $$$V name: $N type: $T)'
 
   - name: classify
     rules:
