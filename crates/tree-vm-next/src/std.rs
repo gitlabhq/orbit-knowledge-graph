@@ -478,15 +478,13 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         let (entry, was_hit) = match hit {
             Some(e) => (e, true),
             None => {
-                cx.deps_stack.push(Default::default());
+                let frame = cx.push_dep_frame();
                 let (all, map) = build_index(cx, c, env, r, t, want.is_some());
-                let mut deps = cx.deps_stack.pop().unwrap_or_default();
-                cx.state.crag.flatten_deps(&mut deps);
-                let tainted = deps
-                    .keys
+                let mut dep_keys = cx.take_deps(frame);
+                let tainted = dep_keys
                     .keys()
                     .any(|&k| cx.dep_version(k) != cx.state.rel.version(k));
-                deps.keys.remove(&DepKey::Tree(r.tree));
+                dep_keys.remove(&DepKey::Tree(r.tree));
                 let entry = Arc::new(SubtreeCache {
                     tree_ver,
                     all: all.into_boxed_slice(),
@@ -494,7 +492,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                         .into_iter()
                         .map(|(k, ls)| (k, ls.into_boxed_slice()))
                         .collect(),
-                    dep_keys: deps.keys.drain().collect(),
+                    dep_keys: dep_keys.drain().collect(),
                 });
                 if tainted {
                     cx.s.local_subtrees.insert(sub_id, entry.clone());
@@ -624,11 +622,9 @@ fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet
                 &q.elem,
                 keyed,
             );
-            let mut deps = sub.deps_stack.pop().unwrap_or_default();
-            sub.state.crag.flatten_deps(&mut deps);
-            deps.keys
-                .retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
-            (ti, ver, all, map, deps.keys.drain().collect::<Vec<_>>())
+            let mut dep_keys = sub.take_deps((0, 0, 0, 0));
+            dep_keys.retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
+            (ti, ver, all, map, dep_keys.drain().collect::<Vec<_>>())
         };
         let built: Vec<_> = if stale_members.len() >= 64
             && !cx.state.cfg.reference

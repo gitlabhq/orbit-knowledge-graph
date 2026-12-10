@@ -37,24 +37,6 @@ pub struct Edge {
     pub attrs: Id,
 }
 
-#[derive(Clone, Default)]
-pub struct Deps {
-    pub keys: FxHashMap<DepKey, u32>,
-    pub memos: FxHashSet<u32>,
-}
-
-impl Deps {
-    pub fn record_key(&mut self, k: DepKey, ver: u32) {
-        self.keys.entry(k).or_insert(ver);
-    }
-    pub fn merge_from(&mut self, mut other: Deps) {
-        for (k, v) in other.keys.drain() {
-            self.keys.entry(k).or_insert(v);
-        }
-        self.memos.extend(other.memos.drain());
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct Memo {
     pub hash: u64,
@@ -106,8 +88,7 @@ impl Crag {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
-    pub fn find(&self, phase: u16, func: u32, key: &[Val]) -> SmallVec<[Id; 4]> {
-        let h = hash(&(phase, func, key));
+    pub fn find(&self, h: u64, phase: u16, func: u32, key: &[Val]) -> SmallVec<[Id; 4]> {
         let g = self.index[(h as usize) & (MEMO_SHARDS - 1)]
             .read()
             .expect("crag");
@@ -125,17 +106,16 @@ impl Crag {
     #[allow(clippy::too_many_arguments)]
     pub fn push(
         &self,
+        h: u64,
         phase: u16,
         func: u32,
         key: &[Val],
         val: &[Val],
         wrote: &[Edge],
         out: &[u8],
-        deps: &Deps,
+        dep_keys: &[(DepKey, u32)],
+        dep_memos: &[u32],
     ) -> Id {
-        let h = hash(&(phase, func, key));
-        let dk: SmallVec<[(DepKey, u32); 8]> = deps.keys.iter().map(|(&k, &v)| (k, v)).collect();
-        let dm: SmallVec<[u32; 8]> = deps.memos.iter().copied().collect();
         let id = self.memos.push(Memo {
             hash: h,
             phase,
@@ -144,8 +124,8 @@ impl Crag {
             val: self.vals.push(val),
             edges: self.edges.push(wrote),
             out: self.out.push(out),
-            dep_keys: self.dep_keys.push(&dk),
-            dep_memos: self.dep_memos.push(&dm),
+            dep_keys: self.dep_keys.push(dep_keys),
+            dep_memos: self.dep_memos.push(dep_memos),
         });
         let mut g = self.index[(h as usize) & (MEMO_SHARDS - 1)]
             .write()
@@ -158,18 +138,26 @@ impl Crag {
         }
         id
     }
-    pub fn flatten_deps(&self, deps: &mut Deps) {
-        let (mut stack, mut seen): (Vec<u32>, _) =
-            (deps.memos.drain().collect(), FxHashSet::default());
+    pub fn flatten_deps(
+        &self,
+        raw_keys: &[(DepKey, u32)],
+        raw_memos: &[u32],
+    ) -> FxHashMap<DepKey, u32> {
+        let mut keys = FxHashMap::default();
+        for &(k, v) in raw_keys {
+            keys.entry(k).or_insert(v);
+        }
+        let (mut stack, mut seen): (Vec<u32>, _) = (raw_memos.to_vec(), FxHashSet::default());
         while let Some(id) = stack.pop() {
             if seen.insert(id) {
                 let m = self.memos.get(Id(id));
                 for &(k, v) in self.dep_keys.get(m.dep_keys) {
-                    deps.keys.entry(k).or_insert(v);
+                    keys.entry(k).or_insert(v);
                 }
                 stack.extend(self.dep_memos.get(m.dep_memos).iter().copied());
             }
         }
+        keys
     }
     pub fn bytes(&self) -> (usize, usize) {
         let idx: usize = self

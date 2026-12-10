@@ -7,9 +7,9 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::arena::Id;
+use crate::arena::{Id, hash};
 use crate::load::{Pass, Phase, Plan};
-use crate::store::{Crag, DepKey, Deps, Edge, Rel, SubtreeCache, cap_bytes, map_bytes, vec_bytes};
+use crate::store::{Crag, DepKey, Edge, Rel, SubtreeCache, cap_bytes, map_bytes, vec_bytes};
 use crate::term::{self, Call, Elem, Env, Expr};
 use crate::tree::{MOUNTED_FLAG, NAMED_FLAG, NONE, Node, SYNTH, Tree};
 use crate::val::{Loc, TRUE, Val, Vals, dedup, hash_vals_128, intern, live, resolve};
@@ -231,8 +231,12 @@ pub(crate) struct Scratch {
     pub local_rev: u32,
     pub local_subtrees: FxHashMap<u64, Arc<SubtreeCache>>,
     pub verified: FxHashMap<u32, bool>,
-    pub open: FxHashMap<(u32, SmallVec<[Val; 4]>), usize>,
-    pub busy: Vec<(Vals, bool)>,
+    pub busy_hash: Vec<u64>,
+    pub busy: Vec<(u32, SmallVec<[Val; 4]>, Vals, bool)>,
+    pub dep_keys: Vec<(DepKey, u32)>,
+    pub dep_memos: Vec<u32>,
+    pub dk_floor: usize,
+    pub dm_floor: usize,
     pub low: usize,
     pub wrote: Vec<Edge>,
     pub out: Vec<u8>,
@@ -261,7 +265,6 @@ pub struct Cx<'a> {
     pub phase_idx: u16,
     pub scope: usize,
     pub track_deps: bool,
-    pub deps_stack: Vec<Deps>,
     deadline: Option<Instant>,
     pub(crate) s: Scratch,
 }
@@ -284,7 +287,6 @@ impl<'a> Cx<'a> {
             phase_idx,
             scope,
             track_deps,
-            deps_stack: vec![Deps::default()],
             deadline: (cfg.budget_ms > 0)
                 .then(|| Instant::now() + Duration::from_millis(cfg.budget_ms)),
             s: Scratch {
@@ -373,9 +375,33 @@ impl<'a> Cx<'a> {
         {
             return;
         }
-        if let Some(top) = self.deps_stack.last_mut() {
-            top.record_key(k, v);
+        if self.s.dep_keys.len() == self.s.dk_floor || self.s.dep_keys.last() != Some(&(k, v)) {
+            self.s.dep_keys.push((k, v));
         }
+    }
+
+    #[inline]
+    pub(crate) fn push_dep_frame(&mut self) -> (usize, usize, usize, usize) {
+        let (dkm, dmm) = (self.s.dep_keys.len(), self.s.dep_memos.len());
+        let (pfk, pfm) = (
+            std::mem::replace(&mut self.s.dk_floor, dkm),
+            std::mem::replace(&mut self.s.dm_floor, dmm),
+        );
+        (dkm, dmm, pfk, pfm)
+    }
+
+    pub(crate) fn take_deps(
+        &mut self,
+        (dkm, dmm, pfk, pfm): (usize, usize, usize, usize),
+    ) -> FxHashMap<DepKey, u32> {
+        let map = self
+            .state
+            .crag
+            .flatten_deps(&self.s.dep_keys[dkm..], &self.s.dep_memos[dmm..]);
+        self.s.dep_keys.truncate(dkm);
+        self.s.dep_memos.truncate(dmm);
+        (self.s.dk_floor, self.s.dm_floor) = (pfk, pfm);
+        map
     }
 
     #[inline]
@@ -686,17 +712,19 @@ impl<'a> Cx<'a> {
         ok
     }
 
-    fn memo_lookup(&mut self, f: u32, key: &[Val], stat_f: u32) -> Option<Vals> {
+    fn memo_lookup(&mut self, h: u64, f: u32, key: &[Val], stat_f: u32) -> Option<Vals> {
         if !self.track_deps
             || self.state.cfg.reference
             || key.iter().any(|v| matches!(v, Val::Tmp(_)))
         {
             return None;
         }
-        for id in self.state.crag.find(self.phase_idx, f, key) {
+        for id in self.state.crag.find(h, self.phase_idx, f, key) {
             if self.verify_memo(id.0) {
-                if let Some(top) = self.deps_stack.last_mut() {
-                    top.memos.insert(id.0);
+                if self.s.dep_memos.len() == self.s.dm_floor
+                    || self.s.dep_memos.last() != Some(&id.0)
+                {
+                    self.s.dep_memos.push(id.0);
                 }
                 let m = *self.state.crag.memos.get(id);
                 self.s
@@ -712,47 +740,50 @@ impl<'a> Cx<'a> {
 
     fn memo_store(
         &mut self,
+        h: u64,
         f: u32,
         key: &[Val],
         vals: &Vals,
-        (wm, om, depth): (usize, usize, usize),
-        deps: Deps,
+        (wm, om, dkm, dmm, depth): (usize, usize, usize, usize, usize),
         cost: u64,
     ) {
-        let current = !self.track_deps || deps.keys.iter().all(|(&k, &v)| self.dep_version(k) == v);
-        let tainted = self.s.local_rev > 0
-            && deps
-                .keys
-                .keys()
-                .any(|&k| self.dep_version(k) != self.state.rel.version(k));
         let has_tmp = key.iter().any(|v| matches!(v, Val::Tmp(_)))
             || vals.iter().any(|v| matches!(v, Val::Tmp(_)));
-        if self.track_deps
-            && !self.state.cfg.reference
-            && !self.s.cut
-            && !tainted
-            && !has_tmp
-            && self.s.low >= depth
-            && current
-            && (cost >= 8 || !self.s.wrote[wm..].is_empty() || !self.s.out[om..].is_empty())
+        if !self.track_deps
+            || self.state.cfg.reference
+            || self.s.cut
+            || has_tmp
+            || self.s.low < depth
+            || (cost < 8 && self.s.wrote[wm..].is_empty() && self.s.out[om..].is_empty())
         {
-            self.s.low = usize::MAX;
-            let id = self.state.crag.push(
-                self.phase_idx,
-                f,
-                key,
-                vals,
-                &self.s.wrote[wm..],
-                &self.s.out[om..],
-                &deps,
-            );
-            self.s.verified.insert(id.0, true);
-            if let Some(top) = self.deps_stack.last_mut() {
-                top.memos.insert(id.0);
-            }
-        } else if let Some(top) = self.deps_stack.last_mut() {
-            top.merge_from(deps);
+            return;
         }
+        let raw_k = &self.s.dep_keys[dkm..];
+        let tainted = self.s.local_rev > 0
+            && raw_k
+                .iter()
+                .any(|&(k, _)| self.dep_version(k) != self.state.rel.version(k));
+        if tainted || raw_k.iter().any(|&(k, v)| self.dep_version(k) != v) {
+            return;
+        }
+        let dk = dedup_by(raw_k, |&(k, _)| k);
+        let dm = dedup_by(&self.s.dep_memos[dmm..], |&m| m);
+        self.s.low = usize::MAX;
+        let id = self.state.crag.push(
+            h,
+            self.phase_idx,
+            f,
+            key,
+            vals,
+            &self.s.wrote[wm..],
+            &self.s.out[om..],
+            &dk,
+            &dm,
+        );
+        self.s.verified.insert(id.0, true);
+        self.s.dep_keys.truncate(dkm);
+        self.s.dep_memos.truncate(dmm);
+        self.s.dep_memos.push(id.0);
     }
 
     fn eval_body(&mut self, d: &Define, args: &[Vals]) -> Vals {
@@ -773,17 +804,22 @@ impl<'a> Cx<'a> {
         }
         let first = args[0].clone();
         let bkey = (d.memo && first.len() > 4 && self.track_deps && !self.state.cfg.reference)
-            .then(|| self.make_key(&args));
-        if let Some(ref k) = bkey
-            && let Some(hit) = self.memo_lookup(f | 0x8000_0000, k, f)
+            .then(|| {
+                let k = self.make_key(&args);
+                let h = hash(&(self.phase_idx, f | 0x8000_0000, k.as_slice()));
+                (h, k)
+            });
+        if let Some((h, ref k)) = bkey
+            && let Some(hit) = self.memo_lookup(h, f | 0x8000_0000, k, f)
         {
             return hit;
         }
         let saved = bkey.as_ref().map(|_| {
-            self.deps_stack.push(Deps::default());
+            let df = self.push_dep_frame();
             (
                 self.s.wrote.len(),
                 self.s.out.len(),
+                df,
                 std::mem::replace(&mut self.s.low, usize::MAX),
                 self.s.busy.len(),
                 self.s.steps,
@@ -799,14 +835,16 @@ impl<'a> Cx<'a> {
             });
         }
         let out = dedup(out);
-        if let (Some(k), Some((wm, om, saved_low, depth, st))) = (bkey, saved) {
-            let deps = self.deps_stack.pop().unwrap_or_default();
+        if let (Some((h, k)), Some((wm, om, (dkm, dmm, pfk, pfm), saved_low, depth, st))) =
+            (bkey, saved)
+        {
+            (self.s.dk_floor, self.s.dm_floor) = (pfk, pfm);
             self.memo_store(
+                h,
                 f | 0x8000_0000,
                 &k,
                 &out,
-                (wm, om, depth),
-                deps,
+                (wm, om, dkm, dmm, depth),
                 self.s.steps - st,
             );
             self.s.low = self.s.low.min(saved_low);
@@ -816,16 +854,25 @@ impl<'a> Cx<'a> {
 
     fn invoke_define(&mut self, d: &Define, f: u32, args: &[Vals]) -> Vals {
         let key = self.make_key(args);
-        if let Some(&depth) = self.s.open.get(&(f, key.clone())) {
-            self.s.busy[depth].1 = true;
+        let h = hash(&(self.phase_idx, f, key.as_slice()));
+        if let Some((depth, _)) = self
+            .s
+            .busy_hash
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|&(i, &bh)| bh == h && self.s.busy[i].0 == f && self.s.busy[i].1 == key)
+        {
+            self.s.busy[depth].3 = true;
             self.s.low = self.s.low.min(depth);
             self.record_fn(f, Outcome::Cycle, 0);
-            return self.s.busy[depth].0.clone();
+            return self.s.busy[depth].2.clone();
         }
-        if let Some(hit) = self.memo_lookup(f, &key, f) {
+        if let Some(hit) = self.memo_lookup(h, f, &key, f) {
             return hit;
         }
         let t0 = (self.state.cfg.observe && (self.s.misses & 15 == 0)).then(Instant::now);
+        let (dkm, dmm, pfk, pfm) = self.push_dep_frame();
         let (wm, om, saved_low, depth, st) = (
             self.s.wrote.len(),
             self.s.out.len(),
@@ -833,27 +880,28 @@ impl<'a> Cx<'a> {
             self.s.busy.len(),
             self.s.steps,
         );
-        self.s.open.insert((f, key.clone()), depth);
-        self.s.busy.push((Vals::new(), false));
+        self.s.busy_hash.push(h);
+        self.s.busy.push((f, key, Vals::new(), false));
         let mut had_cycle = false;
-        let (vals, deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
+        let vals = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
                 self.s.wrote.truncate(wm);
                 self.s.out.truncate(om);
-                self.deps_stack.push(Deps::default());
+                self.s.dep_keys.truncate(dkm);
+                self.s.dep_memos.truncate(dmm);
                 let got = self.eval_body(d, args);
-                let deps = self.deps_stack.pop().unwrap_or_default();
-                if !self.s.busy[depth].1 || self.s.busy[depth].0 == got || self.s.cut {
-                    break (got, deps);
+                if !self.s.busy[depth].3 || self.s.busy[depth].2 == got || self.s.cut {
+                    break got;
                 }
                 had_cycle = true;
-                self.s.busy[depth] = (got, false);
+                (self.s.busy[depth].2, self.s.busy[depth].3) = (got, false);
             }
         });
-        self.s.busy.pop();
-        self.s.open.remove(&(f, key.clone()));
+        self.s.busy_hash.pop();
+        let (_, key, _, _) = self.s.busy.pop().expect("busy");
+        (self.s.dk_floor, self.s.dm_floor) = (pfk, pfm);
         let cost = if had_cycle { 64 } else { self.s.steps - st };
-        self.memo_store(f, &key, &vals, (wm, om, depth), deps, cost);
+        self.memo_store(h, f, &key, &vals, (wm, om, dkm, dmm, depth), cost);
         self.s.low = self.s.low.min(saved_low);
         self.record_fn(
             f,
@@ -884,6 +932,29 @@ impl<'a> Cx<'a> {
         env.truncate(mark);
         Vals::new()
     }
+}
+
+fn dedup_by<T: Copy, K: Eq + std::hash::Hash>(
+    raw: &[T],
+    key: impl Fn(&T) -> K,
+) -> SmallVec<[T; 8]> {
+    let mut out = SmallVec::new();
+    if raw.len() <= 16 {
+        for &x in raw {
+            let k = key(&x);
+            if !out.iter().any(|y| key(y) == k) {
+                out.push(x);
+            }
+        }
+        return out;
+    }
+    let mut seen = FxHashSet::with_capacity_and_hasher(raw.len(), Default::default());
+    for &x in raw {
+        if seen.insert(key(&x)) {
+            out.push(x);
+        }
+    }
+    out
 }
 
 struct ItemResult {
@@ -948,8 +1019,7 @@ fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -
     } else {
         run_item_regions(&mut cx, plan, mount, f, host, pi, phase);
     }
-    let mut deps = cx.deps_stack.pop().unwrap_or_default();
-    state.crag.flatten_deps(&mut deps);
+    let deps = cx.take_deps((0, 0, 0, 0));
     let mut tree = if cx.s.cut {
         cx.s.wrote.clear();
         cx.s.out.clear();
@@ -968,7 +1038,7 @@ fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -
     ItemResult {
         f,
         tree,
-        deps: deps.keys,
+        deps,
         s: cx.s,
         ms: t0.elapsed().as_millis() as u64,
     }
