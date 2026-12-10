@@ -22,6 +22,8 @@ const JOB_ID_ATTRIBUTE: &str = "cicd.pipeline.task.run.id";
 const PIPELINE_ID_COLUMN: &str = "`attribute_string_cicd$$pipeline$$run$$id`";
 const JOB_ID_COLUMN: &str = "`attribute_string_cicd$$pipeline$$task$$run$$id`";
 const ATTRIBUTE_MAP_ID: &str = "attributes_string[{attribute:String}]";
+const EXPORTED_PIPELINE_SPAN: &str = "startsWith(name, 'pipeline: ')";
+const EXPORTED_JOB_SPAN: &str = "startsWith(name, 'job: ')";
 
 const WINDOW_LEAD: i64 = 3_600;
 const SPAN_WINDOW_TRAIL: i64 = 3_600;
@@ -70,6 +72,15 @@ impl TraceLookup {
                 PIPELINE_ID_COLUMN
             }
             Self::JobSpanId | Self::JobSpanDuration => JOB_ID_COLUMN,
+        }
+    }
+
+    fn exported_span(self) -> &'static str {
+        match self {
+            Self::PipelineTraceId | Self::PipelineTraceDuration | Self::PipelineTraceErrorCount => {
+                EXPORTED_PIPELINE_SPAN
+            }
+            Self::JobSpanId | Self::JobSpanDuration => EXPORTED_JOB_SPAN,
         }
     }
 
@@ -207,8 +218,10 @@ pub fn build_sql(lookup: TraceLookup, source: IdSource) -> String {
          FROM signoz_index_v3 \
          WHERE {bounds} \
          AND {id} IN {{ids:Array(String)}} \
+         AND {exported_span} \
          GROUP BY entity_id",
-        bounds = time_bounds("")
+        bounds = time_bounds(""),
+        exported_span = lookup.exported_span()
     )
 }
 
@@ -219,6 +232,7 @@ fn build_error_count_sql(id: &str) -> String {
            FROM signoz_index_v3 \
            WHERE {bounds} \
            AND {id} IN {{ids:Array(String)}} \
+           AND {exported_span} \
            GROUP BY entity_id, trace_id \
          ) \
          SELECT t.entity_id AS entity_id, toString(uniqExactIf(s.span_id, s.has_error)) AS value \
@@ -227,6 +241,7 @@ fn build_error_count_sql(id: &str) -> String {
          WHERE {span_bounds} \
          GROUP BY entity_id",
         bounds = time_bounds(""),
+        exported_span = TraceLookup::PipelineTraceErrorCount.exported_span(),
         span_bounds = time_bounds("s.")
     )
 }
@@ -671,6 +686,35 @@ mod tests {
             "an unbounded join side scans the whole retention: {sql}"
         );
         assert!(sql.contains("s.ts_bucket_start BETWEEN"), "{sql}");
+    }
+
+    #[test]
+    fn every_lookup_reads_only_the_spans_the_pipeline_export_writes() {
+        for (lookup, exported) in [
+            (
+                TraceLookup::PipelineTraceId,
+                "startsWith(name, 'pipeline: ')",
+            ),
+            (
+                TraceLookup::PipelineTraceDuration,
+                "startsWith(name, 'pipeline: ')",
+            ),
+            (
+                TraceLookup::PipelineTraceErrorCount,
+                "startsWith(name, 'pipeline: ')",
+            ),
+            (TraceLookup::JobSpanId, "startsWith(name, 'job: ')"),
+            (TraceLookup::JobSpanDuration, "startsWith(name, 'job: ')"),
+        ] {
+            for source in [IdSource::AttributeMap, IdSource::PromotedColumn] {
+                let sql = build_sql(lookup, source);
+                assert_eq!(
+                    sql.matches(exported).count(),
+                    1,
+                    "command spans carry the same ids: {sql}"
+                );
+            }
+        }
     }
 
     #[test]
