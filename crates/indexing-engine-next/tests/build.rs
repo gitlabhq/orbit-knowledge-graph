@@ -7,7 +7,7 @@ use indexing_engine_next::backend::Backend;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{
-    BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_TASK_AGE, PoolConfig,
+    BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_LANE_AGE, PoolConfig,
 };
 use support::{DownstreamPlanner, TestPlanner, TestWorker, nonzero};
 
@@ -118,8 +118,14 @@ fn a_config_lane_must_belong_to_a_registered_worker() {
 }
 
 #[test]
-fn a_lane_max_age_must_stay_below_the_max_task_age() {
-    let too_old = MAX_TASK_AGE;
+fn a_lane_max_age_must_not_exceed_the_max_lane_age() {
+    let at_limit = EngineConfig::default().with_lane(
+        LaneId::new("test.worker", Lane::DEFAULT),
+        lane().max_age(MAX_LANE_AGE),
+    );
+    assert_eq!(build_test_flow(at_limit), None);
+
+    let too_old = MAX_LANE_AGE + Duration::from_secs(1);
     let config = EngineConfig::default().with_lane(
         LaneId::new("test.worker", Lane::DEFAULT),
         lane().max_age(too_old),
@@ -127,7 +133,7 @@ fn a_lane_max_age_must_stay_below_the_max_task_age() {
 
     assert_eq!(
         build_test_flow(config),
-        Some(BuildError::LaneOlderThanMaxTaskAge {
+        Some(BuildError::LaneOlderThanMaxLaneAge {
             lane: LaneId::new("test.worker", Lane::DEFAULT),
             max_age: too_old,
         })

@@ -16,7 +16,7 @@ use crate::protocol::lease::{Lease, LeaseRules};
 
 use super::SimulatedKeyValue;
 use super::world::{Actor, SharedWorld, StepKind, ticks_in};
-use crate::testkit::memory::build_timer_store;
+use crate::testkit::memory::{build_pool_permit_store, build_timer_store};
 
 struct SimulatedPorts {
     world: SharedWorld,
@@ -45,6 +45,7 @@ pub(super) fn build_backend(world: &SharedWorld, actor: Actor) -> Backend {
         clock: ports.clone(),
         queue: ports.clone(),
         leases: ports.clone(),
+        pool_permits: build_pool_permit_store(),
         pending: ports.clone(),
         progress: ports,
         timers: build_timer_store(),

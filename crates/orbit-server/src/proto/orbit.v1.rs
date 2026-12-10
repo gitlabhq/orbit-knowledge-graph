@@ -1241,7 +1241,7 @@ pub mod orbit_service_client {
                 .insert(GrpcMethod::new("orbit.v1.OrbitService", "GetQueryDsl"));
             self.inner.unary(req, path, codec).await
         }
-        /// Lists the standalone Orbit Remote skills embedded in this deployment.
+        /// Lists the standalone GitLab Orbit skills embedded in this deployment.
         /// Used by Rails to build GET /api/v4/orbit/skills.
         pub async fn list_skills(
             &mut self,
@@ -1527,7 +1527,7 @@ pub mod orbit_service_server {
             tonic::Response<super::GetQueryDslResponse>,
             tonic::Status,
         >;
-        /// Lists the standalone Orbit Remote skills embedded in this deployment.
+        /// Lists the standalone GitLab Orbit skills embedded in this deployment.
         /// Used by Rails to build GET /api/v4/orbit/skills.
         async fn list_skills(
             &self,

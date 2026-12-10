@@ -180,7 +180,7 @@ install_orbit() {
     local libc="${3:-}"
 
     if [ "$FORCE_INSTALL" = false ] && [ -f "$INSTALL_DIR/orbit" ]; then
-        warning "Orbit local CLI is already installed at $INSTALL_DIR/orbit"
+        warning "GitLab Orbit CLI is already installed at $INSTALL_DIR/orbit"
         echo "To upgrade or reinstall:"
         echo "  - Reinstall same/latest: run with --force"
         echo "  - Install specific:      run with --version vX.Y.Z [and optionally --force]"
@@ -209,7 +209,7 @@ install_orbit() {
         fi
         VERSION="$resolved_tag"
     fi
-    echo "Installing the Orbit local CLI ${VERSION}..."
+    echo "Installing the GitLab Orbit CLI ${VERSION}..."
 
     # Tarballs are published to the project's Generic Package Registry under
     # 'orbit-cli/<version>/<artifact>'. The version segment omits the leading 'v'.
@@ -219,9 +219,9 @@ install_orbit() {
     local checksum_url="${pkg_base}/${artifact_name}.sha256"
 
     local tarball="${TEMP_DIR}/${artifact_name}"
-    echo "Downloading the Orbit local CLI for ${platform}-${arch}${libc:+-${libc}}..."
+    echo "Downloading the GitLab Orbit CLI for ${platform}-${arch}${libc:+-${libc}}..."
     if ! download_file "$download_url" "$tarball"; then
-        error "Failed to download the Orbit local CLI from $download_url. Check your internet connection and the version number."
+        error "Failed to download the GitLab Orbit CLI from $download_url. Check your internet connection and the version number."
     fi
 
     verify_checksum "$tarball" "$checksum_url"
@@ -255,7 +255,7 @@ install_orbit() {
         mv "$orbit_binary" "$INSTALL_DIR/orbit"
     fi
 
-    success "Orbit local CLI has been installed to $INSTALL_DIR/orbit"
+    success "GitLab Orbit CLI has been installed to $INSTALL_DIR/orbit"
 }
 
 update_path() {
@@ -286,7 +286,7 @@ update_path() {
 
         local home_path="${HOME}/.local/bin"
 
-        if grep -Fq "# Added by Orbit local CLI installer" "$shell_rc"; then
+        if grep -Fq "# Added by GitLab Orbit CLI installer" "$shell_rc"; then
             echo "PATH export already exists in $shell_rc"
             continue
         fi
@@ -296,7 +296,7 @@ update_path() {
             echo "PATH export already exists in $shell_rc"
         else
             echo "" >> "$shell_rc"
-            echo "# Added by Orbit local CLI installer" >> "$shell_rc"
+            echo "# Added by GitLab Orbit CLI installer" >> "$shell_rc"
             echo "export PATH=\"\$HOME/.local/bin:\$PATH\"" >> "$shell_rc"
             success "PATH has been updated in $shell_rc"
         fi
@@ -316,7 +316,7 @@ ensure_dependencies() {
 }
 
 main() {
-    echo "=== Orbit local CLI installation ==="
+    echo "=== GitLab Orbit CLI installation ==="
     echo
 
     ensure_dependencies

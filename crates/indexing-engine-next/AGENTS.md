@@ -25,6 +25,7 @@ Register any new top-level `src/` module in `tests/architecture.rs` and `scripts
 - **Clock discipline and determinism:** Read time and sleep through `Backend.clock` in `src/engine/`, and pass `SystemTime` and `Duration` into `src/protocol/`. Inject boundaries; do not rely on ambient globals or unseeded randomness.
 - **Safe cancellation and settlement:** Pass shutdown futures into `Engine::serve(shutdown)`. Await `pull` directly instead of racing it in `tokio::select!`. Nack pulled `InFlight` handles with `Duration::ZERO` on shutdown or mid-batch failure. Settle batches with `join_all` and return the first error (not `try_join_all`). Drop undecodable transport messages individually (`AckKind::Term`).
 - **Flat, single-phase functions:** Split multi-phase loops (initial pull, linger, settle) into focused helpers with guard clauses and one cleanup path. Keep control flow within 3 nesting levels.
+- **Readable control loops without hop-chains:** Put time math in `schedule` helpers and config lookups on config types. Extract observe helpers only when repeated across sites, and keep single-use `tokio::select!` blocks inline. Never reuse one term for two concepts.
 - **Parse at the boundary, keep wire types lean:** Validate names, durations, and config invariants in `FromStr` or `Deserialize`. Keep ledger metadata (`replay_of`) out of queue wire messages (`TaskMessage`).
 - **Concrete, generic naming:** Use concrete verb-plus-object names and avoid vague verbs or suffixes, domain terms, Kubernetes terms (`pod`), code comments, and `ast-grep-ignore`.
 
