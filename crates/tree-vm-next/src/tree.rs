@@ -30,9 +30,6 @@ pub struct NodeData {
     pub prev: u32,
 }
 
-/// Data Structure 1: Per-item attributed tree.
-/// Mutable locally during a `Rewrite` phase; compacted & frozen (preorder + `owner` + `subtree_mask`)
-/// before entering any `Fixpoint` phase.
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub name: String,
@@ -97,10 +94,10 @@ impl Tree {
     }
 
     pub fn kids(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
-        let first = Some(self.nodes[n as usize].first).filter(|&k| k != NONE);
-        std::iter::successors(first, |&k| {
-            Some(self.nodes[k as usize].next).filter(|&k| k != NONE)
-        })
+        std::iter::successors(
+            Some(self.nodes[n as usize].first).filter(|&k| k != NONE),
+            |&k| Some(self.nodes[k as usize].next).filter(|&k| k != NONE),
+        )
     }
 
     fn bit(&self, k: u32) -> u32 {
@@ -254,13 +251,12 @@ impl Tree {
     }
 
     pub fn copy(&mut self, src: Option<&Tree>, n: u32, parent: u32, shift: u32) -> u32 {
-        let parts: Vec<_> = {
-            let s = src.unwrap_or(self);
-            s.order(n)
-                .into_iter()
-                .map(|x| (x, s.nodes[x as usize], s.tags.get(&x).cloned()))
-                .collect()
-        };
+        let s = src.unwrap_or(self);
+        let parts: Vec<_> = s
+            .order(n)
+            .into_iter()
+            .map(|x| (x, s.nodes[x as usize], s.tags.get(&x).cloned()))
+            .collect();
         let mut map = FxHashMap::default();
         for (x, mut nd, tags) in parts {
             (nd.spec.start, nd.spec.end) = (nd.spec.start + shift, nd.spec.end + shift);
@@ -291,29 +287,23 @@ impl Tree {
         self.mounts.push((m, scope));
     }
 
-    /// Precomputes O(1) `owner` (enclosing boundary kind) and `subtree_mask` (bloom filter).
     pub fn freeze(&mut self, scope_kinds: &[u32]) {
         if !self.subtree_mask.is_empty() || self.nodes.is_empty() {
             return;
         }
         let len = self.nodes.len();
-        let mut owner = vec![self.root; len];
-        let mut mask = vec![0u64; len];
-        let mut order = Vec::with_capacity(len);
-        let mut stack = vec![(self.root, self.root)];
-        while let Some((n, cur_owner)) = stack.pop() {
+        let (mut owner, mut mask, mut order, mut stack) = (
+            vec![self.root; len],
+            vec![0u64; len],
+            Vec::with_capacity(len),
+            vec![(self.root, self.root)],
+        );
+        while let Some((n, cur)) = stack.pop() {
             let kind = self.nodes[n as usize].spec.kind;
-            let next_owner = if scope_kinds.contains(&kind) {
-                n
-            } else {
-                cur_owner
-            };
-            owner[n as usize] = next_owner;
-            mask[n as usize] = kind_bit(kind);
+            let next = if scope_kinds.contains(&kind) { n } else { cur };
+            (owner[n as usize], mask[n as usize]) = (next, kind_bit(kind));
             order.push(n);
-            for k in self.kids(n) {
-                stack.push((k, next_owner));
-            }
+            stack.extend(self.kids(n).map(|k| (k, next)));
         }
         for &n in order.iter().rev() {
             let p = self.nodes[n as usize].parent;
@@ -321,12 +311,9 @@ impl Tree {
                 mask[p as usize] |= mask[n as usize];
             }
         }
-        self.kind_mask = mask[self.root as usize];
-        self.subtree_mask = mask;
-        self.owner = owner;
+        (self.kind_mask, self.subtree_mask, self.owner) = (mask[self.root as usize], mask, owner);
     }
 
-    /// Packs live nodes into contiguous preorder and freezes indices (safe before edges exist).
     pub fn compact(&mut self, ti: u32, scope_kinds: &[u32]) {
         if self.nodes.is_empty() || self.free.is_empty() {
             self.freeze(scope_kinds);
@@ -338,7 +325,16 @@ impl Tree {
             remap[old_id as usize] = new_id as u32;
         }
         let map = |id: u32| if id == NONE { NONE } else { remap[id as usize] };
-        let new_nodes: Vec<NodeData> = live
+        if self
+            .tags
+            .values()
+            .flatten()
+            .any(|(_, v)| v.loc().is_some_and(|l| l.tree == ti && map(l.node) == NONE))
+        {
+            self.freeze(scope_kinds);
+            return;
+        }
+        self.nodes = live
             .iter()
             .map(|&old| {
                 let n = self.nodes[old as usize];
@@ -351,33 +347,33 @@ impl Tree {
                 }
             })
             .collect();
-        let mut new_tags = FxHashMap::default();
-        for (old, list) in self.tags.drain() {
-            let nid = remap[old as usize];
-            if nid != NONE {
-                let list = list
-                    .into_iter()
-                    .map(|(k, v)| match v {
-                        Val::Node(l) if l.tree == 0 || l.tree == ti => {
-                            (k, Val::Node(Loc::new(ti, map(l.node))))
-                        }
-                        Val::Type(l) if l.tree == 0 || l.tree == ti => {
-                            (k, Val::Type(Loc::new(ti, map(l.node))))
-                        }
-                        other => (k, other),
-                    })
-                    .collect();
-                new_tags.insert(nid, list);
-            }
-        }
+        self.tags = self
+            .tags
+            .drain()
+            .filter_map(|(old, list)| {
+                let nid = remap[old as usize];
+                (nid != NONE).then(|| {
+                    (
+                        nid,
+                        list.into_iter()
+                            .map(|(k, v)| match v {
+                                Val::Node(l) if l.tree == ti => {
+                                    (k, Val::Node(Loc::new(ti, map(l.node))))
+                                }
+                                Val::Type(l) if l.tree == ti => {
+                                    (k, Val::Type(Loc::new(ti, map(l.node))))
+                                }
+                                other => (k, other),
+                            })
+                            .collect(),
+                    )
+                })
+            })
+            .collect();
         for m in &mut self.mounts {
-            if m.0 != NONE {
-                m.0 = map(m.0);
-            }
+            m.0 = map(m.0);
         }
         self.root = map(self.root);
-        self.nodes = new_nodes;
-        self.tags = new_tags;
         self.free.clear();
         self.born.clear();
         self.invalidate_index();
@@ -389,8 +385,12 @@ impl Tree {
         if s.sym != 0 || s.flags & SYNTH != 0 {
             return resolve(s.sym);
         }
-        let bytes = self.source.get(s.start as usize..s.end as usize);
-        std::str::from_utf8(bytes.unwrap_or_default()).unwrap_or("")
+        std::str::from_utf8(
+            self.source
+                .get(s.start as usize..s.end as usize)
+                .unwrap_or_default(),
+        )
+        .unwrap_or("")
     }
 
     pub fn tag(&self, id: u32, k: u32) -> Option<Val> {
@@ -419,5 +419,79 @@ impl Tree {
         let row = self.lines.partition_point(|&l| l <= at);
         let start = row.checked_sub(1).map_or(0, |r| self.lines[r]);
         [row as i64 + 1, (at - start) as i64 + 1]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Node<'a> {
+    pub tree: &'a Tree,
+    pub id: u32,
+    pub ti: u32,
+}
+
+impl<'a> Node<'a> {
+    fn n(&self) -> &'a NodeData {
+        &self.tree.nodes[self.id as usize]
+    }
+    pub fn loc(&self) -> Loc {
+        Loc::new(self.ti, self.id)
+    }
+    pub fn spec(&self) -> &'a NodeSpec {
+        &self.n().spec
+    }
+    pub fn kind(&self) -> u32 {
+        self.n().spec.kind
+    }
+    pub fn sym(&self) -> u32 {
+        self.sym_opt().unwrap_or(0)
+    }
+    pub fn sym_opt(&self) -> Option<u32> {
+        let n = self.n();
+        if n.spec.sym == 0 && n.spec.flags & SYNTH == 0 && n.first != NONE {
+            return None;
+        }
+        let t = self.text();
+        (!t.is_empty()).then(|| intern(t))
+    }
+    pub fn text(&self) -> &'a str {
+        self.tree.text(self.id)
+    }
+    pub fn at(&self, id: u32) -> Node<'a> {
+        Node { id, ..*self }
+    }
+    pub fn parent(&self) -> Option<Node<'a>> {
+        let p = self.n().parent;
+        (p != NONE).then(|| self.at(p))
+    }
+    pub fn tag(&self, k: u32) -> Option<Val> {
+        self.tree.tag(self.id, k)
+    }
+    pub fn child(&self, kind: u32) -> Option<Node<'a>> {
+        self.children().find(|k| k.kind() == kind)
+    }
+    pub fn child_sym(&self, kind: u32) -> Option<u32> {
+        self.child(kind).and_then(|c| c.sym_opt())
+    }
+    pub fn is(&self, kind: u32) -> bool {
+        self.kind() == kind
+    }
+    pub fn has(&self, kind: u32) -> bool {
+        self.child(kind).is_some()
+    }
+    pub fn has_tag(&self, k: u32) -> bool {
+        self.tag(k).is_some()
+    }
+    pub fn children(self) -> impl Iterator<Item = Node<'a>> + 'a {
+        self.tree.kids(self.id).map(move |k| self.at(k))
+    }
+    pub fn children_of(self, kind: u32) -> impl Iterator<Item = Node<'a>> + 'a {
+        self.children().filter(move |c| c.kind() == kind)
+    }
+    pub fn preorder(self, open: impl Fn(Node<'a>) -> bool) -> Vec<Node<'a>> {
+        preorder(self, |n, s| {
+            if n.id == self.id || open(n) {
+                s.extend(n.children());
+            }
+        })
     }
 }

@@ -4,7 +4,7 @@ use regex::Regex;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::tree::{NAMED_FLAG, NONE, NodeSpec, SYNTH, Tree};
+use crate::tree::{NAMED_FLAG, NONE, NodeSpec, SYNTH};
 use crate::val::{Loc, TRUE, Val, Vals, intern, kind_bit, resolve};
 use crate::vm::Cx;
 
@@ -110,8 +110,7 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                 return false;
             }
             if let Some((neg, t)) = test {
-                let mark = env.len();
-                let ok = matches(cx, t, at, env);
+                let (mark, ok) = (env.len(), matches(cx, t, at, env));
                 if *neg {
                     env.truncate(mark);
                 }
@@ -163,13 +162,15 @@ fn find(cx: &mut Cx<'_>, it: &Item, at: Loc, from: u32, env: &mut Env, keep: boo
     let root = cx.program.root;
     let (mut k, end, anchored) = match get(env, root).map(|v| v.as_slice()) {
         Some([Val::Node(l)]) if l.tree == at.tree && root_guard(&it.elem, root).is_some() => {
-            let t = cx.tree(at.tree);
-            let mut cur = l.node;
+            let (t, mut cur) = (cx.tree(at.tree), l.node);
             while cur != NONE && t.nodes[cur as usize].parent != at.node {
                 cur = t.nodes[cur as usize].parent;
             }
-            let next = t.nodes.get(cur as usize).map_or(NONE, |n| n.next);
-            (cur, next, true)
+            (
+                cur,
+                t.nodes.get(cur as usize).map_or(NONE, |n| n.next),
+                true,
+            )
         }
         _ => (from, NONE, false),
     };
@@ -258,28 +259,30 @@ pub fn root_path(e: &Elem, root: u32, data: &FxHashMap<u32, Vals>) -> (usize, Op
 }
 
 fn kinds(e: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
-    let all = |es: &mut dyn Iterator<Item = Option<Vec<u32>>>| es.collect::<Option<Vec<_>>>();
     match e {
         Elem::Capture(_, Some((false, t)), _) => kinds(t, data),
-        Elem::Alt(a) => all(&mut a.iter().map(|x| kinds(x, data))).map(|k| k.concat()),
-        Elem::Node(heads, _) => all(&mut heads.iter().map(|h| match h {
-            Head::Kind(k) => Some(vec![*k]),
-            Head::Data(n) => Some(
-                data.get(n)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
-                    .collect(),
-            ),
-            _ => None,
-        }))
-        .map(|k| k.concat()),
+        Elem::Alt(a) => a
+            .iter()
+            .map(|x| kinds(x, data))
+            .collect::<Option<Vec<_>>>()
+            .map(|k| k.concat()),
+        Elem::Node(heads, _) => heads
+            .iter()
+            .map(|h| match h {
+                Head::Kind(k) => Some(vec![*k]),
+                Head::Data(n) => Some(
+                    data.get(n)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|k| k.concat()),
         _ => None,
     }
-}
-
-fn tree_raw<'a>(cx: &'a mut Cx<'_>, b: Loc) -> &'a mut Tree {
-    cx.local_tree_mut(b.tree)
 }
 
 pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
@@ -312,25 +315,25 @@ pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
         Elem::Extend(n, items) => {
             let tag_only = items.iter().all(|it| matches!(it.elem, Elem::Tag(..)));
             for v in get(env, *n).cloned().unwrap_or_default() {
-                if let Some(l) = v.loc().filter(|l| l.tree == b.tree) {
-                    if tag_only {
-                        for it in items {
-                            if let Elem::Tag(k, tv) = &it.elem
-                                && let Some(val) = eval_tag_val(cx, tv.as_ref(), env)
-                            {
-                                cx.staged_tags.push((l, *k, val));
-                            }
+                let Some(l) = v.loc().filter(|l| l.tree == b.tree) else {
+                    continue;
+                };
+                if tag_only {
+                    for it in items {
+                        if let Elem::Tag(k, tv) = &it.elem
+                            && let Some(val) = eval_tag(cx, tv.as_ref(), env)
+                        {
+                            cx.staged_tags.push((l, *k, val));
                         }
-                    } else {
-                        let holder = cx
-                            .holders
-                            .pop()
-                            .unwrap_or_else(|| tree_raw(cx, b).add(NONE, NodeSpec::default()));
-                        fill(cx, b, holder, items, env);
-                        cx.staged.push((l, holder));
                     }
-                    out.push(l.node);
+                } else {
+                    let holder = cx.holders.pop().unwrap_or_else(|| {
+                        cx.local_tree_mut(b.tree).add(NONE, NodeSpec::default())
+                    });
+                    fill(cx, b, holder, items, env);
+                    cx.staged.push((l, holder));
                 }
+                out.push(l.node);
             }
         }
         Elem::Text(Text::Lit(s)) => out.push(synth(cx, b, *s, *s, SYNTH)),
@@ -339,61 +342,60 @@ pub fn build(cx: &mut Cx<'_>, b: Loc, e: &Elem, env: &Env, out: &mut Vec<u32>) {
 }
 
 fn synth(cx: &mut Cx<'_>, b: Loc, kind: u32, sym: u32, flags: u32) -> u32 {
-    let base = tree_raw(cx, b).nodes[b.node as usize].spec;
-    let spec = NodeSpec {
-        kind,
-        sym,
-        flags,
-        field: 0,
-        ..base
-    };
-    tree_raw(cx, b).add(NONE, spec)
+    let base = cx.local_tree_mut(b.tree).nodes[b.node as usize].spec;
+    cx.local_tree_mut(b.tree).add(
+        NONE,
+        NodeSpec {
+            kind,
+            sym,
+            flags,
+            field: 0,
+            ..base
+        },
+    )
 }
 
 fn place(cx: &mut Cx<'_>, b: Loc, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
     let id = match v {
         Val::Node(l) if l.tree == b.tree => {
-            let t = tree_raw(cx, b);
+            let t = cx.local_tree_mut(b.tree);
             let mut up = t.nodes[l.node as usize].parent;
             while up != b.node && up != NONE {
                 up = t.nodes[up as usize].parent;
             }
-            let loose = t.nodes[l.node as usize].parent == NONE && l.node != t.root;
-            if up == b.node || loose {
+            if up == b.node || (t.nodes[l.node as usize].parent == NONE && l.node != t.root) {
                 l.node
             } else {
                 t.copy(None, l.node, NONE, 0)
             }
         }
-        Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
-            let s = cx.symbol(v);
-            let named = tree_raw(cx, b).nodes[b.node as usize].spec.flags & NAMED_FLAG;
+        Val::Stop => return,
+        other => {
+            let s = cx.symbol(other);
+            let named = cx.local_tree_mut(b.tree).nodes[b.node as usize].spec.flags & NAMED_FLAG;
             synth(cx, b, s, s, named | SYNTH)
         }
-        Val::Stop => return,
     };
     if let Some(k) = rk {
         let s = cx.symbol(Val::Node(Loc::new(b.tree, id)));
         let t = cx.local_tree_mut(b.tree);
         t.invalidate_index();
         t.kind_mask |= kind_bit(k);
-        let spec = &mut t.nodes[id as usize].spec;
-        spec.kind = k;
-        spec.sym = s;
+        (
+            t.nodes[id as usize].spec.kind,
+            t.nodes[id as usize].spec.sym,
+        ) = (k, s);
         cx.mutated_tree = true;
     }
     out.push(id);
 }
 
-fn eval_tag_val(cx: &mut Cx<'_>, v: Option<&Text>, env: &Env) -> Option<Val> {
+fn eval_tag(cx: &mut Cx<'_>, v: Option<&Text>, env: &Env) -> Option<Val> {
     match v {
         None => Some(TRUE),
         Some(Text::Lit(s)) => Some(Val::Sym(*s)),
-        Some(Text::Hole(x)) => match cx.eval(x, env).first().copied() {
-            Some(Val::Stop) | None => None,
-            Some(v) => Some(v),
-        },
-        Some(_) => None,
+        Some(Text::Hole(x)) => cx.eval(x, env).first().copied().filter(|&v| v != Val::Stop),
+        _ => None,
     }
 }
 
@@ -409,13 +411,12 @@ fn fill(cx: &mut Cx<'_>, b: Loc, id: u32, items: &[Item], env: &Env) {
                     }
                     _ => continue,
                 };
-                let spec = &mut tree_raw(cx, b).nodes[id as usize].spec;
-                spec.sym = sym;
-                spec.flags |= SYNTH;
+                let spec = &mut cx.local_tree_mut(b.tree).nodes[id as usize].spec;
+                (spec.sym, spec.flags) = (sym, spec.flags | SYNTH);
             }
             Elem::Tag(k, v) => {
-                if let Some(val) = eval_tag_val(cx, v.as_ref(), env) {
-                    tree_raw(cx, b).set_tag(id, *k, val);
+                if let Some(val) = eval_tag(cx, v.as_ref(), env) {
+                    cx.local_tree_mut(b.tree).set_tag(id, *k, val);
                 }
             }
             elem => {
@@ -426,7 +427,7 @@ fn fill(cx: &mut Cx<'_>, b: Loc, id: u32, items: &[Item], env: &Env) {
                     && !kids.is_empty()
                     && kids
                         .iter()
-                        .all(|k| tree_raw(cx, b).nodes[*k as usize].first == NONE)
+                        .all(|k| cx.local_tree_mut(b.tree).nodes[*k as usize].first == NONE)
                     && inner
                         .iter()
                         .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
@@ -434,7 +435,7 @@ fn fill(cx: &mut Cx<'_>, b: Loc, id: u32, items: &[Item], env: &Env) {
                     continue;
                 }
                 kids.retain(|k| *k != id);
-                let t = tree_raw(cx, b);
+                let t = cx.local_tree_mut(b.tree);
                 for &k in &kids {
                     if let Some(f) = it.field {
                         t.nodes[k as usize].spec.field = f;

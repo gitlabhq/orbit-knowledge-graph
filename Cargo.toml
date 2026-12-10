@@ -11,6 +11,7 @@ members = [
   "crates/code-graph-incremental/heap-count",
   "crates/tree-vm",
   "crates/tree-vm-next",
+  "crates/cgi-next",
   "crates/clickhouse-client",
   "crates/indexer",
   "crates/indexer/duckdb",

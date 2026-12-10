@@ -1,12 +1,14 @@
-use std::hash::BuildHasher;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::{OnceLock, RwLock};
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
 const SHARDS: usize = 64;
-const SHARD_MASK: usize = SHARDS - 1;
-const SHARD_BITS: u32 = 6;
+pub const NAMED: u32 = 1;
+pub const LABELLED: u32 = 2;
+pub const TRUE: Val = Val::Sym(3);
 
 #[derive(Default)]
 struct Shard {
@@ -14,20 +16,10 @@ struct Shard {
     vec: Vec<&'static str>,
 }
 
-struct Interner {
-    shards: [RwLock<Shard>; SHARDS],
+fn shards() -> &'static [RwLock<Shard>; SHARDS] {
+    static S: OnceLock<[RwLock<Shard>; SHARDS]> = OnceLock::new();
+    S.get_or_init(|| std::array::from_fn(|_| RwLock::new(Shard::default())))
 }
-
-fn interner() -> &'static Interner {
-    static I: OnceLock<Interner> = OnceLock::new();
-    I.get_or_init(|| Interner {
-        shards: std::array::from_fn(|_| RwLock::new(Shard::default())),
-    })
-}
-
-pub const NAMED: u32 = 1;
-pub const LABELLED: u32 = 2;
-pub const TRUE: Val = Val::Sym(3);
 
 #[inline]
 pub fn intern(s: &str) -> u32 {
@@ -38,8 +30,8 @@ pub fn intern(s: &str) -> u32 {
         "true" => return 3,
         _ => {}
     }
-    let si = (FxBuildHasher.hash_one(s) as usize) & SHARD_MASK;
-    let lock = &interner().shards[si];
+    let si = (FxBuildHasher.hash_one(s) as usize) & (SHARDS - 1);
+    let lock = &shards()[si];
     if let Some(&id) = lock.read().expect("intern").map.get(s) {
         return id;
     }
@@ -48,8 +40,7 @@ pub fn intern(s: &str) -> u32 {
         return id;
     }
     let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    let local = g.vec.len() as u32;
-    let id = ((local + 1) << SHARD_BITS) | (si as u32);
+    let id = (((g.vec.len() as u32) + 1) << 6) | (si as u32);
     g.vec.push(leaked);
     g.map.insert(leaked, id);
     id
@@ -63,14 +54,14 @@ pub fn resolve(s: u32) -> &'static str {
         LABELLED => "labelled",
         3 => "true",
         id => {
-            let si = (id as usize) & SHARD_MASK;
-            let local = ((id >> SHARD_BITS) - 1) as usize;
-            interner().shards[si].read().expect("resolve").vec[local]
+            shards()[(id as usize) & (SHARDS - 1)]
+                .read()
+                .expect("resolve")
+                .vec[((id >> 6) - 1) as usize]
         }
     }
 }
 
-/// 1-bit bloom mask per node kind; bitwise-OR is an exact superset filter.
 #[inline]
 pub fn kind_bit(k: u32) -> u64 {
     1u64 << (k.wrapping_mul(0x9E37_79B9) >> 26)
@@ -85,7 +76,7 @@ pub struct Loc {
 impl Loc {
     #[inline]
     pub fn new(tree: u32, node: u32) -> Self {
-        Loc { tree, node }
+        Self { tree, node }
     }
 }
 
@@ -131,14 +122,8 @@ pub fn dedup(v: Vals) -> Vals {
         }
         return out;
     }
-    let mut seen = rustc_hash::FxHashSet::with_capacity_and_hasher(v.len(), Default::default());
-    let mut out = Vals::with_capacity(v.len());
-    for x in v {
-        if seen.insert(x) {
-            out.push(x);
-        }
-    }
-    out
+    let mut seen = FxHashSet::with_capacity_and_hasher(v.len(), Default::default());
+    v.into_iter().filter(|&x| seen.insert(x)).collect()
 }
 
 pub fn live(v: &Vals) -> Vals {
@@ -146,8 +131,7 @@ pub fn live(v: &Vals) -> Vals {
 }
 
 pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T, &mut Vec<T>)) -> Vec<T> {
-    let mut out = Vec::new();
-    let mut stack = vec![start];
+    let (mut out, mut stack) = (Vec::new(), vec![start]);
     while let Some(n) = stack.pop() {
         out.push(n);
         let at = stack.len();
@@ -158,9 +142,7 @@ pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T, &mut Vec<T>)) -> Vec<
 }
 
 pub fn hash_vals_128(vals: &[Val]) -> u128 {
-    use std::hash::{Hash, Hasher};
-    let mut h1 = rustc_hash::FxHasher::default();
-    let mut h2 = std::collections::hash_map::DefaultHasher::new();
+    let (mut h1, mut h2) = (FxHasher::default(), DefaultHasher::new());
     vals.hash(&mut h1);
     vals.hash(&mut h2);
     ((h1.finish() as u128) << 64) | (h2.finish() as u128)

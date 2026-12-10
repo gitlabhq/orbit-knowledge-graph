@@ -1,0 +1,192 @@
+use std::borrow::Cow;
+
+use tree_vm_next::term::{Call, Env};
+use tree_vm_next::val::{Loc, Val, Vals, intern};
+use tree_vm_next::vm::{Cx, Native};
+
+pub fn host_builtins() -> Vec<(&'static str, Native)> {
+    let mut fns: Vec<(&'static str, Native)> = vec![
+        ("instances", instances),
+        ("instance", instance),
+        ("nodes", nodes),
+        ("aligned", aligned),
+        ("map_prefix", |cx, c, env| edit(cx, c, env, 2, map_prefix)),
+        ("prefix_patterns", prefix_patterns),
+        ("keep_last", |cx, c, env| edit(cx, c, env, 3, keep_last)),
+        ("stem", |cx, c, env| edit(cx, c, env, 0, stem)),
+        ("grammar", grammar),
+        ("collapse_index", collapse_index_fn),
+    ];
+    fns.extend(crate::ssa::functions());
+    fns
+}
+
+fn edit(
+    cx: &mut Cx<'_>,
+    c: &Call,
+    env: &Env,
+    n: usize,
+    f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
+) -> Vals {
+    let input = cx.arg(c, 0, env);
+    let opts: Vec<String> = (1..=n).map(|i| cx.sym(c, i, env).to_owned()).collect();
+    let mut out = Vals::new();
+    for v in input {
+        if v == Val::Stop {
+            continue;
+        }
+        let s = cx.text(v);
+        let r = f(&s, &opts);
+        if !r.is_empty() {
+            out.push(Val::Sym(intern(&r)));
+        }
+    }
+    out
+}
+
+fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    let input = cx.arg(c, 0, env);
+    let set = cx.arg(c, 1, env);
+    let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
+    let mut out = Vals::new();
+    for v in input {
+        let s = cx.text(v);
+        out.push(Val::Sym(intern(&collapse_index(&s, &opts))));
+    }
+    out
+}
+
+fn instances(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    cx.arg(c, 0, env)
+        .into_iter()
+        .filter(|v| matches!(v, Val::Type(_)))
+        .collect()
+}
+
+fn instance(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    cx.arg(c, 0, env)
+        .into_iter()
+        .filter_map(|v| v.loc())
+        .map(Val::Type)
+        .collect()
+}
+
+fn nodes(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    cx.arg(c, 0, env)
+        .into_iter()
+        .filter_map(|v| v.loc())
+        .map(Val::Node)
+        .collect()
+}
+
+fn aligned(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    let counterparts: Vec<Loc> = cx.arg(c, 0, env).iter().filter_map(|v| v.loc()).collect();
+    let mut out = Vals::new();
+    for at in cx.arg(c, 1, env).iter().filter_map(|v| v.loc()) {
+        let node = cx.node(at);
+        let Some(parent) = node.parent() else {
+            continue;
+        };
+        let ordinal = parent
+            .children()
+            .filter(|sibling| sibling.kind() == node.kind())
+            .position(|sibling| sibling.loc() == at);
+        let found = ordinal
+            .and_then(|n| counterparts.get(n))
+            .map(|&l| Val::Node(l));
+        if let Some(v) = found.filter(|v| !out.contains(v)) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    let Some(v) = cx.arg(c, 0, env).first().copied() else {
+        return Vals::new();
+    };
+    let path = cx.text(v);
+    let exact = std::iter::once(0)
+        .chain(path.match_indices('/').map(|(at, _)| at))
+        .chain(std::iter::once(path.len()))
+        .map(|at| intern(&path[..at]));
+    let star = path
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(path.len()))
+        .map(|at| intern(&format!("{}*", &path[..at])));
+    let mut keys: Vec<u32> = exact.chain(star).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter().map(Val::Sym).collect()
+}
+
+fn grammar(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
+    let mut out = Vals::new();
+    for at in cx.arg(c, 0, env).iter().filter_map(|v| v.loc()) {
+        let g = cx.node(at).tree.grammar.clone();
+        if !g.is_empty() {
+            out.push(Val::Sym(intern(&g)));
+        }
+    }
+    out
+}
+
+fn map_prefix<'s>(path: &'s str, o: &[String]) -> Cow<'s, str> {
+    let (pattern, to) = (o[0].as_str(), o[1].as_str());
+    let mapped = match (pattern.strip_suffix('*'), to.strip_suffix('*')) {
+        (Some(prefix), Some(target)) => path
+            .strip_prefix(prefix)
+            .map(|rest| format!("{target}{rest}")),
+        _ => path
+            .strip_prefix(pattern)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .map(|rest| format!("{to}{rest}")),
+    };
+    mapped.map_or(Cow::Borrowed(""), Cow::Owned)
+}
+
+fn keep_last<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
+    let sep = o[0].as_str();
+    let (segments, bytes) = (
+        o[1].parse::<usize>().unwrap_or(0),
+        o[2].parse::<usize>().unwrap_or(0),
+    );
+    if sep.is_empty() || segments == 0 {
+        return s.into();
+    }
+    let mut start = s
+        .rmatch_indices(sep)
+        .nth(segments - 1)
+        .map_or(0, |(i, _)| i + sep.len());
+    if s.len() - start > bytes {
+        let min = s.ceil_char_boundary(s.len() - bytes);
+        start = s[min..]
+            .find(sep)
+            .map(|i| min + i + sep.len())
+            .filter(|&i| i < s.len())
+            .unwrap_or(min);
+    }
+    s[start..].into()
+}
+
+fn stem<'s>(s: &'s str, _: &[String]) -> Cow<'s, str> {
+    std::path::Path::new(s)
+        .with_extension("")
+        .to_string_lossy()
+        .into_owned()
+        .into()
+}
+
+fn collapse_index<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
+    for name in o {
+        let name = name.as_str();
+        if let Some(dir) = s.strip_suffix(name).and_then(|p| p.strip_suffix('/')) {
+            return dir.into();
+        }
+        if s == name {
+            return "".into();
+        }
+    }
+    s.into()
+}

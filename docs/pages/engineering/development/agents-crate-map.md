@@ -29,7 +29,8 @@ Single binary: `gkg-server` (5 modes: Webserver, Indexer, DispatchIndexing, Heal
 | `code-graph-incremental` | Incremental code graph engine: YAML rewrite rules per language under `langs/`, typed `Pipeline<T>` (parse, rewrite, link, resolve, export), snapshots and reindex. Suites under `integration-tests-codegraph/fixtures_incremental/` |
 | `code-graph-incremental/heap-count` | Heap profiling helper binary for `code-graph-incremental` |
 | `tree-vm` | Tree rewrite and rule engine the incremental code graph runs on: trees, patterns, phases, indexes, sessions and snapshots |
-| `tree-vm-next` | Parallel zero-`unsafe` Red-Green CRAG and stratified Z-set incremental tree-rewriting VM with raw byte output and TSV observability sinks |
+| `tree-vm-next` | Parallel zero-`unsafe` Red-Green CRAG and stratified Z-set incremental tree-rewriting VM with raw byte output and event sinks |
+| `cgi-next` | Code-graph client built on `tree-vm-next`: tree-sitter frontend, lexical SSA/code host builtins, TSV/file sinks, and CLI runner |
 | `orbit-migrations` | Schema migrations |
 | `orbit-versions` | Typed access to the pins in `config/versions.yaml` (`Versions`, `VERSIONS`); depends only on serde so build scripts can use it |
 | `utils` | Shared SQL parameter types (`ScalarType`, `SqlType`), ClickHouse encoding helpers, strict-mode YAML parse/serialize helpers (`yaml`) |
