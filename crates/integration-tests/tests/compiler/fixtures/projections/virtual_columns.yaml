@@ -214,29 +214,33 @@ cases:
                 virtual_columns: [{ column_name: content, service: gitaly, lookup: blob_content }]
                 filter_injected_columns: []
 
-  - name: A wildcard search on a pipeline leaves the disabled observability columns out
+  - name: A wildcard search on a pipeline leaves the disabled GitLab Observability columns out
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"columns":"*"}],"limit":5}
       gql: |
         MATCH (p:Pipeline {id: 1}) RETURN properties(p) LIMIT 5
+    logical:
+      expect: ["(Project p.id, ... (_))"]
+      reject: ["(Project ..., p.gitlab_observability_trace_error_count (_))"]
     physical:
       clickhouse:
         sql:
           not_contains: [observability_]
         hydration: none
 
-  - name: A filter on a disabled observability column is rejected as unknown
+  - name: A filter on a disabled GitLab Observability column is rejected as unknown, without listing the other disabled columns
     query:
       json: |
-        {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"filters":{"observability_trace_id":"abc"}}]}
+        {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"filters":{"gitlab_observability_trace_id":"abc"}}]}
       gql: |
-        MATCH (p:Pipeline {id: 1}) WHERE p.observability_trace_id = 'abc' RETURN p
+        MATCH (p:Pipeline {id: 1}) WHERE p.gitlab_observability_trace_id = 'abc' RETURN p
     physical:
       clickhouse:
         rejected:
           phase: { json: json_dsl_parse, gql: validate }
           reason: ontology
           contains:
-            json: [observability_trace_id, /nodes/0/filters, Valid values]
-            gql: ['field "observability_trace_id" does not exist on node type "Pipeline"']
+            json: [gitlab_observability_trace_id, /nodes/0/filters, Valid values]
+            gql: ['field "gitlab_observability_trace_id" does not exist on node type "Pipeline"']
+          not_contains: [gitlab_observability_trace_duration_nano, gitlab_observability_trace_error_count]
