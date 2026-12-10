@@ -1,0 +1,140 @@
+name: "TypeScript: ??= and ||= type a field or a variable from the new value"
+
+fixtures:
+  - path: src/models.ts
+    content: |
+      export class Client {
+        get() {}
+      }
+
+      export class Other {
+        get() {}
+      }
+
+      export function makeOther(): Other {
+        return new Other();
+      }
+
+  - path: src/probe.ts
+    content: |
+      import { Client, Other, makeOther } from "./models";
+
+      class TsHolder {
+        private bare;
+        private declared: Other;
+
+        load() {
+          this.bare ??= new Client();
+          this.declared ??= new Client();
+        }
+
+        fromBare() {
+          this.bare.get();
+        }
+
+        fromDeclared() {
+          this.declared.get();
+        }
+      }
+
+      function fromNull() {
+        let c = null;
+        c ??= new Client();
+        c.get();
+      }
+
+      function keepsPrior() {
+        let c = makeOther();
+        c ??= new Client();
+        c.get();
+      }
+
+      function keepsPriorOr() {
+        let c = makeOther();
+        c ||= new Client();
+        c.get();
+      }
+
+  - path: src/probe.js
+    content: |
+      class Client {
+        get() {}
+      }
+
+      export class Holder {
+        build(x) {
+          this.a ??= new Client();
+          this.b ||= new Client();
+          this.c &&= new Client();
+          this.n += new Client();
+        }
+
+        fromNullish() {
+          this.a.get();
+        }
+
+        fromOr() {
+          this.b.get();
+        }
+
+        fromAnd() {
+          this.c.get();
+        }
+
+        fromPlus() {
+          this.n.get();
+        }
+      }
+
+      function orLocal() {
+        let d;
+        d ||= new Client();
+        d.get();
+      }
+
+      function andLocal(x) {
+        let e = x;
+        e &&= new Client();
+        e.get();
+      }
+
+      function plusLocal() {
+        let f = 0;
+        f += new Client();
+        f.get();
+      }
+
+tests:
+  - name: "a field or a variable assigned with ??= or ||= is typed from the new value"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromBare", "fromNullish", "fromOr", "fromNull", "keepsPrior", "keepsPriorOr", "orLocal"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 9 }
+      - { row: { caller: fromBare, owner: Client } }
+      - { row: { caller: fromNullish, owner: Client } }
+      - { row: { caller: fromOr, owner: Client } }
+      - { row: { caller: fromNull, owner: Client } }
+      - { row: { caller: keepsPrior, owner: Other } }
+      - { row: { caller: keepsPrior, owner: Client } }
+      - { row: { caller: keepsPriorOr, owner: Other } }
+      - { row: { caller: keepsPriorOr, owner: Client } }
+      - { row: { caller: orLocal, owner: Client } }
+
+  - name: "a declared field type still wins"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "fromDeclared" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Other } }
+
+  - name: "Control: &&= and += do not type the field or the variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["fromAnd", "fromPlus", "andLocal", "plusLocal"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }

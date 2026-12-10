@@ -194,6 +194,7 @@ mod tests {
                 realm: "SaaS".into(),
                 user_id: user.into(),
                 root_namespace_id: String::new(),
+                billing_entity: None,
                 instance_id: String::new(),
                 unique_instance_id: String::new(),
                 event_type: "orbit_workflow_completion".into(),

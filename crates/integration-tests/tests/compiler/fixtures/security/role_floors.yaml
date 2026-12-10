@@ -5,8 +5,6 @@ cases:
         - { path: "1/100/", access_level: 20 }
         - { path: "1/101/", access_level: 30 }
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"p","entity":"Project","node_ids":[1000]},{"id":"v","entity":"Vulnerability"}],"relationships":[{"type":"IN_PROJECT","from":"v","to":"p"}],"limit":10}
       gql: |
         MATCH (p:Project {id: 1000})<-[:IN_PROJECT]-(v:Vulnerability) RETURN p, v LIMIT 10
     physical:
@@ -22,8 +20,6 @@ cases:
       authorized_paths:
         - { path: "1/100/", access_level: 20 }
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"v","entity":"Vulnerability","node_ids":[1]}],"limit":10}
       gql: |
         MATCH (v:Vulnerability {id: 1}) RETURN v LIMIT 10
     physical:
@@ -41,8 +37,6 @@ cases:
         - { path: "1/100/200/", access_level: 30 }
         - { path: "1/300/", access_level: 30 }
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"p","entity":"Project","node_ids":[1000]}],"limit":10}
       gql: |
         MATCH (p:Project {id: 1000}) RETURN p LIMIT 10
     physical:
@@ -55,8 +49,6 @@ cases:
   - name: Path filters go on scoped tables and edges, never on the global User table
     security: { paths: [1/9970/, 1/6543/] }
     query:
-      json: |
-        {"query_type":"aggregation","nodes":[{"id":"u","entity":"User","node_ids":[1]},{"id":"mr","entity":"MergeRequest"}],"relationships":[{"type":"AUTHORED","from":"u","to":"mr"}],"aggregations":[{"count":"mr","as":"c"}],"limit":10}
       gql: |
         MATCH (u:User {id: 1})-[:AUTHORED]->(mr:MergeRequest) RETURN count(mr) AS c LIMIT 10
     physical:

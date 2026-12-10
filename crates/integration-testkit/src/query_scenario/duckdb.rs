@@ -85,7 +85,7 @@ impl Engine for DuckdbEngine<'_> {
         server_extensions.insert(Arc::clone(&self.data_model));
         let mut ctx = QueryPipelineContext {
             frontend,
-            query_json: query.to_owned(),
+            query: query.to_owned(),
             compiled: None,
             ontology: Arc::clone(&self.ontology),
             security_context: None,
