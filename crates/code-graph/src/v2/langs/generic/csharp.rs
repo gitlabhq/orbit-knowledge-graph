@@ -48,6 +48,7 @@ impl DslLanguage for CSharpDsl {
         LanguageHooks {
             return_kinds: &["return_statement"],
             adopt_sibling_refs: &["attribute_list"],
+            on_scope: Some(csharp_on_scope),
             on_import: Some(csharp_extract_alias_using),
             ..LanguageHooks::default()
         }
@@ -134,7 +135,10 @@ impl DslLanguage for CSharpDsl {
                 .name_from(field("name"))
                 .receiver_via(field("expression"))
                 .when(
-                    !parent_is("invocation_expression").and(!parent_is("member_access_expression")),
+                    (!parent_is("invocation_expression"))
+                        .and(!parent_is("member_access_expression"))
+                        .and(!(parent_is("assignment_expression").and(!has_named_prev_sibling())))
+                        .and(!field_kind("expression", &["this"])),
                 ),
             reference("object_creation_expression").name_from(field("type")),
             reference("type_identifier")
@@ -263,6 +267,56 @@ impl DslLanguage for CSharpDsl {
             ..Default::default()
         }
     }
+}
+
+fn csharp_on_scope(
+    node: &N<'_>,
+    defs: &mut Vec<crate::v2::types::CanonicalDefinition>,
+    scope_stack: &[std::sync::Arc<str>],
+    sep: &'static str,
+) -> bool {
+    let nk = node.kind();
+    if !matches!(nk.as_ref(), "field_declaration" | "event_field_declaration") {
+        return false;
+    }
+    let Some(var_decl) = node
+        .children()
+        .find(|c| c.kind().as_ref() == "variable_declaration")
+    else {
+        return false;
+    };
+    let definition_type = defs.last().map_or("Field", |d| d.definition_type);
+    let type_annotation = (nk.as_ref() == "field_declaration")
+        .then(|| var_decl.field("type").map(|t| t.text().to_string()))
+        .flatten();
+    for declarator in var_decl
+        .children()
+        .filter(|c| c.kind().as_ref() == "variable_declarator")
+        .skip(1)
+    {
+        let Some(name_node) = declarator.field("name") else {
+            continue;
+        };
+        let name = name_node.text().to_string();
+        let fqn = crate::v2::types::Fqn::from_scope(scope_stack, &name, sep);
+        defs.push(crate::v2::types::CanonicalDefinition {
+            definition_type,
+            kind: DefKind::Property,
+            name,
+            fqn,
+            range: crate::v2::dsl::utils::canonical_range(&crate::utils::node_to_range(
+                &declarator,
+            )),
+            is_top_level: scope_stack.is_empty(),
+            metadata: type_annotation.as_ref().map(|ta| {
+                Box::new(crate::v2::types::DefinitionMetadata {
+                    type_annotation: Some(ta.clone()),
+                    ..Default::default()
+                })
+            }),
+        });
+    }
+    false
 }
 
 fn csharp_extract_alias_using(node: &N<'_>, imports: &mut Vec<CanonicalImport>) -> bool {
@@ -493,6 +547,36 @@ mod tests {
         let changed = find("Changed");
         assert_eq!(changed.definition_type, "Event");
         assert_eq!(changed.fqn.to_string(), "App.Config.Changed");
+    }
+
+    #[test]
+    fn multi_declarator_fields_and_constants() {
+        let result = parse(
+            "namespace App {\n    public class Multi {\n        public const int A = 1, B = 2, C = 3;\n        public int X, Y;\n        public event System.Action Started, Stopped;\n    }\n}\n",
+        )
+        .unwrap();
+        let find = |name: &str| {
+            result
+                .definitions
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap_or_else(|| panic!("missing definition {name}"))
+        };
+        for name in ["A", "B", "C"] {
+            let def = find(name);
+            assert_eq!(def.definition_type, "Constant");
+            assert_eq!(def.fqn.to_string(), format!("App.Multi.{name}"));
+        }
+        for name in ["X", "Y"] {
+            let def = find(name);
+            assert_eq!(def.definition_type, "Field");
+            assert_eq!(def.fqn.to_string(), format!("App.Multi.{name}"));
+        }
+        for name in ["Started", "Stopped"] {
+            let def = find(name);
+            assert_eq!(def.definition_type, "Event");
+            assert_eq!(def.fqn.to_string(), format!("App.Multi.{name}"));
+        }
     }
 
     #[test]

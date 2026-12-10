@@ -151,16 +151,22 @@ stages:
       - match: '$M:(cs_member $$$C)'
         replace: '(__member @$M $$$C)'
 
+  - name: split-multi-fields
+    repeat: true
+    rules:
+      - match: '(field_declaration $$$PRE (variable_declaration type: $T $D1:variable_declarator $D2:variable_declarator $$$REST))'
+        replace: '(cs_field_group (field_declaration $$$PRE (variable_declaration type: $T $D1)) (field_declaration $$$PRE (variable_declaration type: $T $D2 $$$REST)))'
+
   - name: classify-fields
     rules:
       - match: '(field_declaration $$$PRE (modifier "const") $$$MID (variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $$$V)))'
-        replace: '(__def (__defname @$N) (__constant) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $$$V)'
+        replace: '(cs_field (__def (__defname @$N) (__constant) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T))))) $$$V)'
       - match: '(field_declaration $$$PRE (modifier "const") $$$MID (variable_declaration (variable_declarator name: $N:identifier $$$V)))'
-        replace: '(__def (__defname @$N) (__constant) $$$V)'
+        replace: '(cs_field (__def (__defname @$N) (__constant)) $$$V)'
       - match: '(field_declaration $$$PRE (variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $$$V)))'
-        replace: '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $$$V)'
+        replace: '(cs_field (__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T))))) $$$V)'
       - match: '(field_declaration $$$PRE (variable_declaration (variable_declarator name: $N:identifier $$$V)))'
-        replace: '(__def (__defname @$N) (__field_def) $$$V)'
+        replace: '(cs_field (__def (__defname @$N) (__field_def)) $$$V)'
 
   - name: classify
     rules:
