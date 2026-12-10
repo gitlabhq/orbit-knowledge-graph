@@ -168,16 +168,26 @@ fn key(entity_id: &str) -> traces::TraceKey {
     }
 }
 
-async fn seed_span(
-    ctx: &TenantDatabase,
+struct Span<'a> {
     unix: i64,
-    trace_id: &str,
-    span_id: &str,
-    name: &str,
+    trace_id: &'a str,
+    span_id: &'a str,
+    name: &'a str,
     duration_nano: u64,
     has_error: bool,
-    attributes: &[(&str, &str)],
-) {
+    attributes: &'a [(&'a str, &'a str)],
+}
+
+async fn seed_span(ctx: &TenantDatabase, span: Span<'_>) {
+    let Span {
+        unix,
+        trace_id,
+        span_id,
+        name,
+        duration_nano,
+        has_error,
+        attributes,
+    } = span;
     let map = attributes
         .iter()
         .map(|(k, v)| format!("'{k}', '{v}'"))
@@ -204,24 +214,28 @@ async fn seeded_pipeline_on(ddl: &str, trace_id: &str) -> TenantDatabase {
 
     seed_span(
         &ctx,
-        pipeline_started(),
-        trace_id,
-        "00f067aa0ba902b7",
-        "pipeline: main",
-        412_000_000,
-        false,
-        &[("cicd.pipeline.run.id", "3000")],
+        Span {
+            unix: pipeline_started(),
+            trace_id,
+            span_id: "00f067aa0ba902b7",
+            name: "pipeline: main",
+            duration_nano: 412_000_000,
+            has_error: false,
+            attributes: &[("cicd.pipeline.run.id", "3000")],
+        },
     )
     .await;
     seed_span(
         &ctx,
-        pipeline_started() + 10,
-        trace_id,
-        "00f067aa0ba902b8",
-        "job: rspec",
-        118_000_000,
-        true,
-        &[("cicd.pipeline.task.run.id", "4000")],
+        Span {
+            unix: pipeline_started() + 10,
+            trace_id,
+            span_id: "00f067aa0ba902b8",
+            name: "job: rspec",
+            duration_nano: 118_000_000,
+            has_error: true,
+            attributes: &[("cicd.pipeline.task.run.id", "4000")],
+        },
     )
     .await;
 
@@ -277,16 +291,18 @@ async fn resolves_a_job_span_by_its_own_attribute() {
 async fn seed_command_span(ctx: &TenantDatabase, span_id: &str, pipeline_id: &str, job_id: &str) {
     seed_span(
         ctx,
-        pipeline_started() + 15,
-        "4bf92f3577b34da6a3ce929d0e0e4736",
-        span_id,
-        "bundle exec rspec",
-        900_000_000,
-        true,
-        &[
-            ("cicd.pipeline.run.id", pipeline_id),
-            ("cicd.pipeline.task.run.id", job_id),
-        ],
+        Span {
+            unix: pipeline_started() + 15,
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id,
+            name: "bundle exec rspec",
+            duration_nano: 900_000_000,
+            has_error: true,
+            attributes: &[
+                ("cicd.pipeline.run.id", pipeline_id),
+                ("cicd.pipeline.task.run.id", job_id),
+            ],
+        },
     )
     .await;
 }
@@ -350,13 +366,15 @@ async fn every_requested_id_is_resolved_in_one_query() {
     let ctx = seeded_pipeline().await;
     seed_span(
         &ctx,
-        pipeline_started() + 20,
-        "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
-        "11a2b3c4d5e6f708",
-        "pipeline: main",
-        90_000_000,
-        false,
-        &[("cicd.pipeline.run.id", "3001")],
+        Span {
+            unix: pipeline_started() + 20,
+            trace_id: "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+            span_id: "11a2b3c4d5e6f708",
+            name: "pipeline: main",
+            duration_nano: 90_000_000,
+            has_error: false,
+            attributes: &[("cicd.pipeline.run.id", "3001")],
+        },
     )
     .await;
 
