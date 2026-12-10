@@ -1,12 +1,11 @@
-use std::hash::BuildHasher;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::arena::{Id, Layout, NONE, Pool, Segs, Table, cap_bytes, hash, map_bytes, vec_bytes};
+use crate::arena::{HeapBytes, Id, Layout, NONE, Pool, Segs, Shards, Table, hash};
 use crate::ir::{Call, Elem, Env};
 use crate::tree::Tree;
 use crate::val::{Loc, TRUE, Val, intern, symbol_bytes};
@@ -20,6 +19,8 @@ pub enum DepKey {
     Set(u32),
     Index(u32, u32, u32),
 }
+
+impl HeapBytes for DepKey {}
 
 impl DepKey {
     #[inline]
@@ -56,12 +57,15 @@ fn memo_meta(phase: u16, func: u32) -> u32 {
     ((phase as u32) << 17) | ((func & 0x8000_0000) >> 15) | (func & 0xFFFF)
 }
 
-const MEMO_SHARDS: usize = 256;
-type MemoShard = RwLock<FxHashMap<u64, SmallVec<[Id; 1]>>>;
+#[inline]
+fn func_bit(phase: u16, func: u32) -> (usize, u64) {
+    let bit = ((phase as usize) * 37 + (func as usize)) & 1023;
+    (bit >> 6, 1u64 << (bit & 63))
+}
 
 pub struct Crag {
     pub memos: Segs<Memo>,
-    index: Box<[MemoShard; MEMO_SHARDS]>,
+    index: Shards<FxHashMap<u64, SmallVec<[Id; 1]>>, 256>,
     has_func: [AtomicU64; 16],
     pub vals: Pool<Val>,
     pub edges: Pool<Edge>,
@@ -81,7 +85,7 @@ impl Default for Crag {
         let l = Layout::default();
         Self {
             memos: Segs::new(l),
-            index: Box::new(std::array::from_fn(|_| RwLock::default())),
+            index: Shards::default(),
             has_func: std::array::from_fn(|_| AtomicU64::new(0)),
             vals: Pool::new(l),
             edges: Pool::new(l),
@@ -103,15 +107,14 @@ impl Crag {
         *self = Self::default();
     }
     pub fn find(&self, h: u64, phase: u16, func: u32, key: &[Val]) -> SmallVec<[Id; 4]> {
-        let bit = ((phase as usize) * 37 + (func as usize)) & 1023;
-        if self.has_func[bit >> 6].load(Ordering::Relaxed) & (1u64 << (bit & 63)) == 0 {
+        let (word, mask) = func_bit(phase, func);
+        if self.has_func[word].load(Ordering::Relaxed) & mask == 0 {
             return SmallVec::new();
         }
         let meta = memo_meta(phase, func);
-        let g = self.index[(h as usize) & (MEMO_SHARDS - 1)]
-            .read()
-            .expect("crag");
-        g.get(&h)
+        self.index
+            .read(h)
+            .get(&h)
             .into_iter()
             .flatten()
             .rev()
@@ -144,19 +147,16 @@ impl Crag {
             dep_keys: self.dep_keys.push(dep_keys),
             dep_memos: self.dep_memos.push(dep_memos),
         });
-        let mut g = self.index[(h as usize) & (MEMO_SHARDS - 1)]
-            .write()
-            .expect("crag");
+        let mut g = self.index.write(h);
         let list = g.entry(h).or_default();
         if list.len() < 4 {
             list.push(id);
         } else {
             list[0] = id;
         }
-        let bit = ((phase as usize) * 37 + (func as usize)) & 1023;
-        let mask = 1u64 << (bit & 63);
-        if self.has_func[bit >> 6].load(Ordering::Relaxed) & mask == 0 {
-            self.has_func[bit >> 6].fetch_or(mask, Ordering::Relaxed);
+        let (word, mask) = func_bit(phase, func);
+        if self.has_func[word].load(Ordering::Relaxed) & mask == 0 {
+            self.has_func[word].fetch_or(mask, Ordering::Relaxed);
         }
         id
     }
@@ -182,30 +182,29 @@ impl Crag {
         keys
     }
     pub fn bytes(&self) -> (usize, usize) {
-        let idx: usize = self
-            .index
-            .iter()
-            .map(|s| {
-                let g = s.read().expect("crag");
-                map_bytes(&g)
-                    + g.values()
-                        .filter(|v| v.spilled())
-                        .map(|v| v.capacity() * size_of::<Id>())
-                        .sum::<usize>()
-            })
-            .sum();
-        let pools = self.vals.bytes()
-            + self.edges.bytes()
-            + self.out.bytes()
-            + self.dep_keys.bytes()
-            + self.dep_memos.bytes();
-        (self.memos.bytes() + idx, pools)
+        (
+            self.memos.heap_bytes() + self.index.heap_bytes(),
+            self.vals.heap_bytes()
+                + self.edges.heap_bytes()
+                + self.out.heap_bytes()
+                + self.dep_keys.heap_bytes()
+                + self.dep_memos.heap_bytes(),
+        )
     }
 }
 
 pub enum Bucket<K> {
     All(Box<[Loc]>),
     Keyed(K),
+}
+
+impl<K: HeapBytes> HeapBytes for Bucket<K> {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::All(a) => a.heap_bytes(),
+            Self::Keyed(k) => k.heap_bytes(),
+        }
+    }
 }
 
 pub struct Slice<K> {
@@ -218,6 +217,12 @@ impl<K> Slice<K> {
     #[inline]
     pub fn valid(&self, tree_ver: u32, mut ver: impl FnMut(DepKey) -> u32) -> bool {
         self.tree_ver == tree_ver && self.deps.iter().all(|&(k, v)| ver(k) == v)
+    }
+}
+
+impl<K: HeapBytes> HeapBytes for Slice<K> {
+    fn heap_bytes(&self) -> usize {
+        self.deps.heap_bytes() + self.data.heap_bytes()
     }
 }
 
@@ -240,30 +245,99 @@ pub struct SetIndex {
     pub set_ver: u32,
     pub keyed: bool,
     pub has_extra: bool,
-    pub built: bool,
     pub per_tree: FxHashMap<u32, SetSlice>,
     pub buckets: FxHashMap<u32, Vec<Loc>>,
     pub all: Vec<Loc>,
 }
 
-const CACHE_SHARDS: usize = 64;
-type SubtreeShard = RwLock<(
-    FxHashMap<u64, Arc<SubtreeSlice>>,
-    FxHashMap<u64, Arc<SubtreeSlice>>,
-)>;
-
-pub struct Indexes {
-    pub sets: RwLock<FxHashMap<u64, Arc<RwLock<SetIndex>>>>,
-    subtrees: Box<[SubtreeShard; CACHE_SHARDS]>,
-}
-
-impl Default for Indexes {
-    fn default() -> Self {
+impl SetIndex {
+    pub fn new(query: SetQuery, keyed: bool) -> Self {
         Self {
-            sets: Default::default(),
-            subtrees: Box::new(std::array::from_fn(|_| RwLock::default())),
+            query,
+            verified_at: 0,
+            built_phase: u16::MAX,
+            set_ver: 0,
+            keyed,
+            has_extra: false,
+            per_tree: FxHashMap::default(),
+            buckets: FxHashMap::default(),
+            all: Vec::new(),
         }
     }
+    #[inline]
+    pub fn is_built(&self) -> bool {
+        self.built_phase != u16::MAX
+    }
+    #[inline]
+    pub fn is_fresh(&self, rev: u32, phase: u16, set_ver: u32) -> bool {
+        self.is_built()
+            && !(self.has_extra && self.built_phase != phase)
+            && (self.verified_at == rev || (self.set_ver == set_ver && !self.has_extra))
+    }
+    pub fn drop_tree(&mut self, ti: u32, touched: &mut FxHashSet<u32>) -> bool {
+        let Some(old) = self.per_tree.remove(&ti) else {
+            return false;
+        };
+        if let Bucket::Keyed(keys) = &old.data {
+            for &k in keys {
+                touched.insert(k);
+                if let Some(b) = self.buckets.get_mut(&k) {
+                    b.retain(|l| l.tree != ti);
+                    if b.is_empty() {
+                        self.buckets.remove(&k);
+                    }
+                }
+            }
+        }
+        true
+    }
+    pub fn put_tree(
+        &mut self,
+        ti: u32,
+        tree_ver: u32,
+        all: Vec<Loc>,
+        map: FxHashMap<u32, Vec<Loc>>,
+        deps: Box<[(DepKey, u32)]>,
+        touched: &mut FxHashSet<u32>,
+    ) {
+        self.drop_tree(ti, touched);
+        let data = if self.keyed {
+            let mut keys = Vec::with_capacity(map.len());
+            for (k, ls) in map {
+                touched.insert(k);
+                keys.push(k);
+                self.buckets.entry(k).or_default().extend(ls);
+            }
+            Bucket::Keyed(keys.into_boxed_slice())
+        } else {
+            Bucket::All(all.into_boxed_slice())
+        };
+        self.per_tree.insert(
+            ti,
+            SetSlice {
+                tree_ver,
+                deps,
+                data,
+            },
+        );
+    }
+}
+
+impl HeapBytes for SetIndex {
+    fn heap_bytes(&self) -> usize {
+        self.all.heap_bytes() + self.buckets.heap_bytes() + self.per_tree.heap_bytes()
+    }
+}
+
+type SubtreeGen = (
+    FxHashMap<u64, Arc<SubtreeSlice>>,
+    FxHashMap<u64, Arc<SubtreeSlice>>,
+);
+
+#[derive(Default)]
+pub struct Indexes {
+    pub sets: RwLock<FxHashMap<u64, Arc<RwLock<SetIndex>>>>,
+    subtrees: Shards<SubtreeGen, 64>,
 }
 
 impl Indexes {
@@ -279,69 +353,21 @@ impl Indexes {
             .clone()
     }
     pub fn subtree_get(&self, k: u64) -> Option<Arc<SubtreeSlice>> {
-        let g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
-            .read()
-            .expect("cache");
+        let g = self.subtrees.read(hash(&k));
         g.0.get(&k).or_else(|| g.1.get(&k)).cloned()
     }
     pub fn subtree_insert(&self, k: u64, v: Arc<SubtreeSlice>) {
-        let mut g = self.subtrees[(FxBuildHasher.hash_one(k) as usize) & (CACHE_SHARDS - 1)]
-            .write()
-            .expect("cache");
+        let mut g = self.subtrees.write(hash(&k));
         if g.0.len() >= 4_000 {
             g.1 = std::mem::take(&mut g.0);
         }
         g.0.insert(k, v);
     }
-    pub fn bytes(&self) -> usize {
-        let set_idx: usize = self
-            .sets
-            .read()
-            .expect("set_indexes")
-            .values()
-            .map(|slot| {
-                let idx = slot.read().expect("set_index");
-                cap_bytes(&idx.all)
-                    + map_bytes(&idx.buckets)
-                    + idx.buckets.values().map(cap_bytes).sum::<usize>()
-                    + map_bytes(&idx.per_tree)
-                    + idx
-                        .per_tree
-                        .values()
-                        .map(|s| {
-                            vec_bytes(&s.deps)
-                                + match &s.data {
-                                    Bucket::All(a) => vec_bytes(a),
-                                    Bucket::Keyed(k) => vec_bytes(k),
-                                }
-                        })
-                        .sum::<usize>()
-            })
-            .sum();
-        let sub: usize = self
-            .subtrees
-            .iter()
-            .map(|s| {
-                let g = s.read().expect("cache");
-                map_bytes(&g.0)
-                    + map_bytes(&g.1)
-                    + g.0
-                        .values()
-                        .chain(g.1.values())
-                        .map(|c| {
-                            vec_bytes(&c.deps)
-                                + match &c.data {
-                                    Bucket::All(a) => vec_bytes(a),
-                                    Bucket::Keyed(m) => {
-                                        map_bytes(m)
-                                            + m.values().map(|b| vec_bytes(b)).sum::<usize>()
-                                    }
-                                }
-                        })
-                        .sum::<usize>()
-            })
-            .sum();
-        set_idx + sub
+}
+
+impl HeapBytes for Indexes {
+    fn heap_bytes(&self) -> usize {
+        self.sets.heap_bytes() + self.subtrees.heap_bytes()
     }
 }
 
@@ -621,20 +647,15 @@ impl Rel {
         out
     }
     pub fn bytes(&self) -> (usize, usize, usize, usize) {
-        let edges = self.edges.bytes()
-            + map_bytes(&self.owner_edges)
-            + self.owner_edges.values().map(cap_bytes).sum::<usize>();
-        let adj = self.adj.bytes()
-            + map_bytes(&self.edge_vers)
-            + self
-                .edge_vers
-                .values()
-                .filter(|v| v.spilled())
-                .map(|v| v.capacity() * size_of::<(u8, u32)>())
-                .sum::<usize>()
-            + map_bytes(&self.versions)
-            + self.edge_trees.capacity() * (size_of::<u32>() + 1);
-        (edges, adj, self.attrs.bytes(), self.indexes.bytes())
+        (
+            self.edges.heap_bytes() + self.owner_edges.heap_bytes(),
+            self.adj.heap_bytes()
+                + self.edge_vers.heap_bytes()
+                + self.versions.heap_bytes()
+                + self.edge_trees.heap_bytes(),
+            self.attrs.heap_bytes(),
+            self.indexes.heap_bytes(),
+        )
     }
 }
 
@@ -741,16 +762,15 @@ impl State {
     }
 
     pub fn bytes(&self) -> [(&'static str, usize); 11] {
-        let (nodes, tags) = self.items.iter().fold((cap_bytes(&self.items), 0), |a, i| {
-            let (n, t) = i.tree.bytes();
-            (a.0 + n, a.1 + t)
-        });
+        let (nodes, tags) =
+            self.items
+                .iter()
+                .fold((self.items.capacity() * size_of::<Entry>(), 0), |a, i| {
+                    let (n, t) = i.tree.bytes();
+                    (a.0 + n, a.1 + t)
+                });
         let (edges, adj, attrs, indexes) = self.rel.bytes();
         let (memos, memo_pools) = self.crag.bytes();
-        let item_deps = map_bytes(&self.item_deps)
-            + self.item_deps.values().map(|d| vec_bytes(d)).sum::<usize>();
-        let item_out =
-            map_bytes(&self.item_out) + self.item_out.values().map(|b| vec_bytes(b)).sum::<usize>();
         [
             ("nodes", nodes),
             ("tags", tags),
@@ -761,8 +781,8 @@ impl State {
             ("symbols", symbol_bytes()),
             ("memos", memos),
             ("memo_pools", memo_pools),
-            ("item_deps", item_deps),
-            ("item_out", item_out),
+            ("item_deps", self.item_deps.heap_bytes()),
+            ("item_out", self.item_out.heap_bytes()),
         ]
     }
 }

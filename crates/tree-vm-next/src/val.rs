@@ -1,12 +1,11 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{BuildHasher, Hash, Hasher};
-use std::mem::size_of;
 use std::sync::{OnceLock, RwLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
-use crate::arena::{Layout, Segs};
+use crate::arena::{HeapBytes, Layout, Segs};
 
 const SHARDS: usize = 64;
 pub const NAMED: u32 = 1;
@@ -77,12 +76,7 @@ pub fn resolve(s: u32) -> &'static str {
 pub fn symbol_bytes() -> usize {
     shards()
         .iter()
-        .map(|s| {
-            let m = s.map.read().expect("intern");
-            s.buf.bytes()
-                + s.vec.bytes()
-                + m.capacity() * (size_of::<&str>() + size_of::<u32>() + 1)
-        })
+        .map(|s| s.buf.heap_bytes() + s.vec.heap_bytes() + s.map.heap_bytes())
         .sum()
 }
 
@@ -115,6 +109,9 @@ pub enum Val {
 }
 
 pub type Vals = SmallVec<[Val; 2]>;
+
+impl HeapBytes for Loc {}
+impl HeapBytes for Val {}
 
 impl Val {
     #[inline]

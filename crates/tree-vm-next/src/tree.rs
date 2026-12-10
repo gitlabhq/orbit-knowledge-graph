@@ -3,8 +3,8 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::arena::HeapBytes;
 pub use crate::arena::NONE;
-use crate::arena::{cap_bytes, map_bytes};
 use crate::val::{LABELLED, Loc, NAMED, TRUE, Val, intern, kind_bit, preorder, resolve};
 
 pub const NAMED_FLAG: u32 = 1;
@@ -30,6 +30,8 @@ pub struct NodeData {
     pub next: u32,
     pub prev: u32,
 }
+
+impl HeapBytes for NodeData {}
 
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
@@ -415,24 +417,17 @@ impl Tree {
     }
 
     pub fn bytes(&self) -> (usize, usize) {
-        let nodes = cap_bytes(&self.nodes)
-            + cap_bytes(&self.lines)
-            + cap_bytes(&self.mounts)
-            + cap_bytes(&self.free)
-            + cap_bytes(&self.born)
-            + cap_bytes(&self.subtree_mask)
-            + cap_bytes(&self.owner)
+        let nodes = self.nodes.heap_bytes()
+            + self.lines.heap_bytes()
+            + self.mounts.heap_bytes()
+            + self.free.heap_bytes()
+            + self.born.heap_bytes()
+            + self.subtree_mask.heap_bytes()
+            + self.owner.heap_bytes()
             + self.source.len()
-            + self.name.capacity()
-            + self.grammar.capacity();
-        let tags = map_bytes(&self.tags)
-            + self
-                .tags
-                .values()
-                .filter(|v| v.spilled())
-                .map(|v| v.capacity() * std::mem::size_of::<(u32, Val)>())
-                .sum::<usize>();
-        (nodes, tags)
+            + self.name.heap_bytes()
+            + self.grammar.heap_bytes();
+        (nodes, self.tags.heap_bytes())
     }
 
     pub fn position(&self, at: u32, end: bool) -> [i64; 2] {

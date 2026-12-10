@@ -64,7 +64,6 @@ pub(crate) struct Scratch {
     pub cut: bool,
     pub cut_reason: &'static str,
     pub eval_stats: Vec<[u64; 6]>,
-    pub reach_stats: [u64; 4],
 }
 
 pub struct Cx<'a> {
@@ -139,7 +138,7 @@ impl<'a> Cx<'a> {
             s: Scratch {
                 low: usize::MAX,
                 eval_stats: if cfg.observe {
-                    vec![[0; 6]; program.functions.len()]
+                    vec![[0; 6]; program.functions.len() + 1]
                 } else {
                     Vec::new()
                 },
@@ -160,7 +159,7 @@ impl<'a> Cx<'a> {
     }
 
     #[inline]
-    pub fn record_fn(&mut self, f: u32, outcome: Outcome, ns: u64) {
+    pub(crate) fn record(&mut self, slot: u32, outcome: Outcome, ns: u64) {
         let idx = match outcome {
             Outcome::Hit => {
                 self.s.hits += 1;
@@ -175,18 +174,26 @@ impl<'a> Cx<'a> {
                 4
             }
         };
-        if let Some(row) = self.s.eval_stats.get_mut(f as usize) {
+        if let Some(row) = self.s.eval_stats.get_mut(slot as usize) {
             (row[idx], row[idx + 1]) = (row[idx] + 1, row[idx + 1] + ns);
         }
     }
 
-    #[inline]
-    pub fn record_reach(&mut self, hit: bool) {
-        if hit {
-            (self.s.hits, self.s.reach_stats[0]) = (self.s.hits + 1, self.s.reach_stats[0] + 1);
-        } else {
-            (self.s.misses, self.s.reach_stats[2]) = (self.s.misses + 1, self.s.reach_stats[2] + 1);
+    pub(crate) fn roots(&self, set: &[Val]) -> Vec<Loc> {
+        let sees = &self.program.scopes[self.scope].sees;
+        let mut out = Vec::new();
+        for &v in set {
+            match v {
+                Val::Node(l) | Val::Type(l) => out.push(l),
+                Val::Sym(s) => out.extend(
+                    self.state
+                        .set_members(s, sees)
+                        .map(|(ti, root, _)| Loc::new(ti, root)),
+                ),
+                _ => {}
+            }
         }
+        out
     }
 
     #[inline]
@@ -362,15 +369,16 @@ impl<'a> Cx<'a> {
         Loc::new(at.tree, n)
     }
 
+    #[inline]
+    fn tmp_bytes(&self, i: u32) -> &[u8] {
+        let (off, len) = self.s.tmp_spans[i as usize];
+        &self.s.tmp_buf[off as usize..(off + len) as usize]
+    }
+
     pub fn text(&mut self, v: Val) -> Cow<'_, str> {
         match v {
             Val::Sym(s) => resolve(s).into(),
-            Val::Tmp(i) => {
-                let (off, len) = self.s.tmp_spans[i as usize];
-                std::str::from_utf8(&self.s.tmp_buf[off as usize..(off + len) as usize])
-                    .unwrap_or("")
-                    .into()
-            }
+            Val::Tmp(i) => std::str::from_utf8(self.tmp_bytes(i)).unwrap_or("").into(),
             Val::Int(i) => i.to_string().into(),
             Val::Node(l) | Val::Type(l) => {
                 self.read_key(DepKey::Tree(l.tree));
@@ -575,7 +583,7 @@ impl<'a> Cx<'a> {
                     .wrote
                     .extend_from_slice(self.state.crag.edges.get(m.edges));
                 self.s.out.extend_from_slice(self.state.crag.out.get(m.out));
-                self.record_fn(stat_f, Outcome::Hit, 0);
+                self.record(stat_f, Outcome::Hit, 0);
                 return Some(Vals::from_slice(self.state.crag.vals.get(m.val)));
             }
         }
@@ -699,7 +707,7 @@ impl<'a> Cx<'a> {
         {
             self.s.busy[depth].3 = true;
             self.s.low = self.s.low.min(depth);
-            self.record_fn(f, Outcome::Cycle, 0);
+            self.record(f, Outcome::Cycle, 0);
             return self.s.busy[depth].2.clone();
         }
         if let Some(hit) = self.memo_lookup(h, f, &key, f) {
@@ -728,7 +736,7 @@ impl<'a> Cx<'a> {
         self.s.busy_hash.pop();
         let (_, key, _, _) = self.s.busy.pop().expect("busy");
         self.end_memo(fr, h, f, &key, &vals, had_cycle);
-        self.record_fn(
+        self.record(
             f,
             Outcome::Miss,
             t0.map_or(0, |t| (t.elapsed().as_nanos() as u64) * 16),

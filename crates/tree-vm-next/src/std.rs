@@ -53,20 +53,25 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let (from, to) = (live(&cx.arg(c, 1, env)), live(&cx.arg(c, 2, env)));
     for t in &to {
         let Some(tl) = t.loc() else { continue };
-        let mut rows = vec![Vec::new()];
+        let mut rows: Vec<Vec<Val>> = vec![Vec::new()];
         for name in &cx.program.attrs {
-            let vals = live(
+            let mut vals = live(
                 &cx.named(c, name)
                     .map_or_else(Vals::new, |e| cx.apply_expr(e, env, t.one())),
             );
-            let vals = if vals.is_empty() {
-                Val::Stop.one()
-            } else {
-                vals
-            };
+            if vals.is_empty() {
+                vals.push(Val::Stop);
+            }
             rows = rows
                 .iter()
-                .flat_map(|r| vals.iter().map(|v| [&r[..], &[*v]].concat()))
+                .flat_map(|r| {
+                    vals.iter().map(move |&v| {
+                        let mut next = Vec::with_capacity(r.len() + 1);
+                        next.extend_from_slice(r);
+                        next.push(v);
+                        next
+                    })
+                })
                 .collect();
         }
         for fl in from.iter().filter_map(|f| f.loc()) {
@@ -260,23 +265,6 @@ fn lit(cx: &mut Cx<'_>, e: Option<&Expr>) -> Option<u32> {
     }
 }
 
-fn roots(cx: &Cx<'_>, set: &Vals) -> Vec<Loc> {
-    let sees = &cx.program.scopes[cx.scope].sees;
-    let mut out = Vec::new();
-    for v in set {
-        match v {
-            Val::Node(l) | Val::Type(l) => out.push(*l),
-            Val::Sym(s) => out.extend(
-                cx.state
-                    .set_members(*s, sees)
-                    .map(|(ti, root, _)| Loc::new(ti, root)),
-            ),
-            _ => {}
-        }
-    }
-    out
-}
-
 fn reach(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let from = cx.arg(c, 0, env);
     if let Some(t) = term_arg(c, 1) {
@@ -291,7 +279,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let slot = attr_at(attr).map_or(0, |i| i + 1);
     let without = lit(cx, cx.named(c, "without")).and_then(|x| attr_at(resolve(x)));
     let (mut level, mut seen, mut out, mark) = (
-        roots(cx, &from),
+        cx.roots(&from),
         FxHashSet::default(),
         Vals::new(),
         env.len(),
@@ -397,15 +385,11 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
             cx.str_val(&s)
         }
     };
-    let push_opt = |cx: &mut Cx<'_>, v: Val, repl: Option<String>| match repl {
-        Some(r) => cx.str_val(&r),
-        None => keep(cx, v),
-    };
     let (mut out, mut parts) = (Vals::new(), String::new());
     for v in input {
-        match (op, fast_byte, &re) {
-            ("", ..) => out.extend(keep(cx, v)),
-            ("join", ..) => {
+        match op {
+            "" => out.extend(keep(cx, v)),
+            "join" => {
                 let s = cx.text(v);
                 if !s.is_empty() {
                     if !parts.is_empty() {
@@ -414,51 +398,43 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
                     parts += &s;
                 }
             }
-            ("length", ..) => out.push(Val::Int(cx.text(v).len() as i64)),
-            ("match", _, Some(re)) => {
-                if re.is_match(&cx.text(v)) {
+            "length" => out.push(Val::Int(cx.text(v).len() as i64)),
+            "match" => {
+                if re.as_ref().is_some_and(|r| r.is_match(&cx.text(v))) {
                     out.push(v);
                 }
             }
-            ("regex", Some(needle), _) => {
-                let repl = {
-                    let s = cx.text(v);
-                    s.as_bytes()
-                        .contains(&needle)
-                        .then(|| s.replace(needle as char, b))
-                };
-                out.extend(push_opt(cx, v, repl));
-            }
-            ("regex", None, None) if b.is_empty() => out.extend(keep(cx, v)),
-            ("regex", None, None) => {
-                let r = {
-                    let s = cx.text(v);
-                    if pat == "^" {
-                        format!("{b}{s}")
-                    } else {
-                        format!("{s}{b}")
-                    }
-                };
-                out.extend(cx.str_val(&r));
-            }
-            ("regex", None, Some(re)) => {
-                let repl = match re.replace_all(&cx.text(v), b) {
-                    Cow::Borrowed(_) => None,
-                    Cow::Owned(r) => Some(r),
-                };
-                out.extend(push_opt(cx, v, repl));
-            }
-            ("lower", ..) => {
-                let r = cx.text(v).to_lowercase();
-                out.extend(cx.str_val(&r));
-            }
-            ("strip", ..) => {
-                let stripped = cx.text(v).strip_prefix(a).map(str::to_owned);
-                out.extend(push_opt(cx, v, stripped));
-            }
-            ("split", ..) => {
+            "split" => {
                 let s = cx.text(v).into_owned();
                 out.extend(s.split(a).filter_map(|p| cx.str_val(p)));
+            }
+            "regex" | "lower" | "strip" => {
+                let repl = match (op, fast_byte, &re) {
+                    ("lower", ..) => Some(cx.text(v).to_lowercase()),
+                    ("strip", ..) => cx.text(v).strip_prefix(a).map(str::to_owned),
+                    ("regex", Some(n), _) => {
+                        let s = cx.text(v);
+                        s.as_bytes().contains(&n).then(|| s.replace(n as char, b))
+                    }
+                    ("regex", None, None) if b.is_empty() => None,
+                    ("regex", None, None) => {
+                        let s = cx.text(v);
+                        Some(if pat == "^" {
+                            format!("{b}{s}")
+                        } else {
+                            format!("{s}{b}")
+                        })
+                    }
+                    ("regex", None, Some(r)) => match r.replace_all(&cx.text(v), b) {
+                        Cow::Borrowed(_) => None,
+                        Cow::Owned(s) => Some(s),
+                    },
+                    _ => None,
+                };
+                out.extend(match repl {
+                    Some(r) => cx.str_val(&r),
+                    None => keep(cx, v),
+                });
             }
             _ => {}
         }

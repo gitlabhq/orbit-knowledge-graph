@@ -108,8 +108,7 @@ fn run_phase(
 ) {
     let (phase, t0, n) = (&plan.phases[pi], Instant::now(), state.items.len());
     let (mut laps, mut total_items, mut hits, mut misses, mut cycles) = (0, 0, 0u64, 0u64, 0u64);
-    let (mut phase_evals, mut phase_reach) =
-        (vec![[0u64; 6]; plan.program.functions.len()], [0; 4]);
+    let mut phase_evals = vec![[0u64; 6]; plan.program.functions.len() + 1];
     let memo_cap = if state.cfg.max_memos > 0 {
         state.cfg.max_memos
     } else if state.cfg.drop_memos {
@@ -199,7 +198,6 @@ fn run_phase(
                 for (dst, src) in phase_evals.iter_mut().zip(res.s.eval_stats) {
                     (0..6).for_each(|i| dst[i] += src[i]);
                 }
-                (0..4).for_each(|i| phase_reach[i] += res.s.reach_stats[i]);
                 if stream_out {
                     if !res.s.out.is_empty() {
                         out_sink.write_bytes(&res.s.out);
@@ -245,14 +243,20 @@ fn run_phase(
         }
     }
     if state.cfg.observe {
+        let reach_slot = plan.program.functions.len();
         let rows: Vec<(u32, u8, u64, u64)> = phase_evals
             .iter()
             .enumerate()
-            .filter_map(|(fi, s)| match &plan.program.functions[fi] {
-                Function::Define(d) => Some((d.name_sym, s.as_slice())),
-                _ => None,
+            .filter_map(|(fi, s)| {
+                let sym = if fi == reach_slot {
+                    intern("reach")
+                } else if let Function::Define(d) = &plan.program.functions[fi] {
+                    d.name_sym
+                } else {
+                    return None;
+                };
+                Some((sym, s))
             })
-            .chain([(intern("reach"), phase_reach.as_slice())])
             .flat_map(|(sym, s)| {
                 s.as_chunks::<2>()
                     .0

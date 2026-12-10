@@ -502,18 +502,16 @@ pub fn load_plan(
                         _ => vec![*p],
                     }) {
                         let mut groups = Vec::new();
+                        let mut rctx = RuleCtx {
+                            lists: &lists,
+                            sc: &sc,
+                            fns: &functions,
+                            root,
+                            compiled: &mut compiled,
+                            tags: &mut tags,
+                        };
                         for r in pass.get("rules").map(Y::list).unwrap_or_default() {
-                            collect_rules(
-                                r,
-                                &lists,
-                                &sc,
-                                &functions,
-                                root,
-                                &mut compiled,
-                                &mut tags,
-                                &mut groups,
-                                0,
-                            )?;
+                            rctx.collect(r, &mut groups, 0)?;
                         }
                         let field = |k: &str| pass.get(k).map(|v| v.s().to_owned());
                         let (by_kind, any_kind) = index_by_kind(&groups, root, &sc.data);
@@ -703,69 +701,64 @@ fn index_by_kind(groups: &[Arc<Vec<Case>>], root: u32, data: &FxHashMap<u32, Val
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_rules(
-    r: &Y,
-    lists: &FxHashMap<String, &Y>,
-    sc: &Scope,
-    fns: &[Function],
+struct RuleCtx<'a> {
+    lists: &'a FxHashMap<String, &'a Y>,
+    sc: &'a Scope,
+    fns: &'a [Function],
     root: u32,
-    compiled: &mut FxHashMap<usize, Arc<Vec<Case>>>,
-    tags: &mut Tags,
-    out: &mut Vec<Arc<Vec<Case>>>,
-    depth: usize,
-) -> Result<(), String> {
-    if depth > 16 {
-        return Ok(());
-    }
-    match r {
-        Y::Object(_) if let Some(x) = r.get("rules") => {
-            let mut inner = Vec::new();
-            collect_rules(
-                x,
-                lists,
-                sc,
-                fns,
-                root,
-                compiled,
-                tags,
-                &mut inner,
-                depth + 1,
-            )?;
-            out.push(Arc::new(
-                inner.iter().flat_map(|g| g.iter().cloned()).collect(),
-            ));
+    compiled: &'a mut FxHashMap<usize, Arc<Vec<Case>>>,
+    tags: &'a mut Tags,
+}
+
+impl RuleCtx<'_> {
+    fn collect(
+        &mut self,
+        r: &Y,
+        out: &mut Vec<Arc<Vec<Case>>>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 16 {
+            return Ok(());
         }
-        Y::Object(m) => {
-            let key = r as *const Y as usize;
-            let c = match compiled.get(&key) {
-                Some(c) => c.clone(),
-                None => {
-                    let c = Arc::new(parse_cases(m, root, tags)?);
-                    compiled.insert(key, c.clone());
-                    c
+        match r {
+            Y::Object(_) if let Some(x) = r.get("rules") => {
+                let mut inner = Vec::new();
+                self.collect(x, &mut inner, depth + 1)?;
+                out.push(Arc::new(
+                    inner.iter().flat_map(|g| g.iter().cloned()).collect(),
+                ));
+            }
+            Y::Object(m) => {
+                let key = r as *const Y as usize;
+                let c = match self.compiled.get(&key) {
+                    Some(c) => c.clone(),
+                    None => {
+                        let c = Arc::new(parse_cases(m, self.root, self.tags)?);
+                        self.compiled.insert(key, c.clone());
+                        c
+                    }
+                };
+                out.push(c);
+            }
+            Y::String(name) => {
+                if let Some(y) = self.lists.get(name) {
+                    self.collect(y, out, depth + 1)?;
+                } else if let Some(&f) = self.sc.names.get(&intern(name))
+                    && let Function::Define(d) = &self.fns[f as usize]
+                    && let Body::Cases(c) = &d.body
+                {
+                    out.push(Arc::new(c.clone()));
                 }
-            };
-            out.push(c);
-        }
-        Y::String(name) => {
-            if let Some(y) = lists.get(name) {
-                collect_rules(y, lists, sc, fns, root, compiled, tags, out, depth + 1)?;
-            } else if let Some(&f) = sc.names.get(&intern(name))
-                && let Function::Define(d) = &fns[f as usize]
-                && let Body::Cases(c) = &d.body
-            {
-                out.push(Arc::new(c.clone()));
             }
-        }
-        Y::Array(l) => {
-            for x in l {
-                collect_rules(x, lists, sc, fns, root, compiled, tags, out, depth + 1)?;
+            Y::Array(l) => {
+                for x in l {
+                    self.collect(x, out, depth + 1)?;
+                }
             }
+            _ => {}
         }
-        _ => {}
+        Ok(())
     }
-    Ok(())
 }
 
 fn arrange(mut list: Vec<(Pass, Option<String>, Option<String>)>) -> Vec<Pass> {

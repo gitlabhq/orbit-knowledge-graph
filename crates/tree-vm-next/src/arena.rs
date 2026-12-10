@@ -1,9 +1,13 @@
 #![allow(unsafe_code)]
 
 use std::hash::{BuildHasher, Hash};
-use std::mem::{MaybeUninit, size_of};
+use std::mem::{MaybeUninit, needs_drop, size_of, size_of_val};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::{Array, SmallVec};
 
 pub const NONE: u32 = u32::MAX;
 const MIN_SHIFT: u32 = 6;
@@ -77,19 +81,125 @@ pub fn hash<T: Hash + ?Sized>(t: &T) -> u64 {
     rustc_hash::FxBuildHasher.hash_one(t)
 }
 
-#[inline]
-pub fn vec_bytes<T>(v: &[T]) -> usize {
-    std::mem::size_of_val(v)
+pub trait HeapBytes {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
 }
 
-#[inline]
-pub fn cap_bytes<T>(v: &Vec<T>) -> usize {
-    v.capacity() * size_of::<T>()
+macro_rules! flat_bytes {
+    ($($t:ty),* $(,)?) => {
+        $(impl HeapBytes for $t {})*
+    };
 }
 
-#[inline]
-pub fn map_bytes<K, V>(m: &rustc_hash::FxHashMap<K, V>) -> usize {
-    m.capacity() * (size_of::<K>() + size_of::<V>() + 1)
+flat_bytes!(u8, u16, u32, u64, usize, i64, bool, Id, &'static str);
+
+impl<A: HeapBytes, B: HeapBytes> HeapBytes for (A, B) {
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes() + self.1.heap_bytes()
+    }
+}
+
+impl HeapBytes for String {
+    fn heap_bytes(&self) -> usize {
+        self.capacity()
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for Vec<T> {
+    fn heap_bytes(&self) -> usize {
+        let inner = if needs_drop::<T>() {
+            self.iter().map(HeapBytes::heap_bytes).sum()
+        } else {
+            0
+        };
+        self.capacity() * size_of::<T>() + inner
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for Box<[T]> {
+    fn heap_bytes(&self) -> usize {
+        let inner = if needs_drop::<T>() {
+            self.iter().map(HeapBytes::heap_bytes).sum()
+        } else {
+            0
+        };
+        size_of_val(&**self) + inner
+    }
+}
+
+impl<A: Array> HeapBytes for SmallVec<A>
+where
+    A::Item: HeapBytes,
+{
+    fn heap_bytes(&self) -> usize {
+        let buf = if self.spilled() {
+            self.capacity() * size_of::<A::Item>()
+        } else {
+            0
+        };
+        let inner = if needs_drop::<A::Item>() {
+            self.iter().map(HeapBytes::heap_bytes).sum()
+        } else {
+            0
+        };
+        buf + inner
+    }
+}
+
+impl<K, V: HeapBytes> HeapBytes for FxHashMap<K, V> {
+    fn heap_bytes(&self) -> usize {
+        let inner = if needs_drop::<V>() {
+            self.values().map(HeapBytes::heap_bytes).sum()
+        } else {
+            0
+        };
+        self.capacity() * (size_of::<K>() + size_of::<V>() + 1) + inner
+    }
+}
+
+impl<K> HeapBytes for FxHashSet<K> {
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * (size_of::<K>() + 1)
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for Arc<T> {
+    fn heap_bytes(&self) -> usize {
+        (**self).heap_bytes()
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for RwLock<T> {
+    fn heap_bytes(&self) -> usize {
+        self.read().expect("lock").heap_bytes()
+    }
+}
+
+pub struct Shards<T, const N: usize>(Box<[RwLock<T>; N]>);
+
+impl<T: Default, const N: usize> Default for Shards<T, N> {
+    fn default() -> Self {
+        Self(Box::new(std::array::from_fn(|_| RwLock::default())))
+    }
+}
+
+impl<T, const N: usize> Shards<T, N> {
+    #[inline]
+    pub fn read(&self, h: u64) -> RwLockReadGuard<'_, T> {
+        self.0[(h as usize) & (N - 1)].read().expect("shard")
+    }
+    #[inline]
+    pub fn write(&self, h: u64) -> RwLockWriteGuard<'_, T> {
+        self.0[(h as usize) & (N - 1)].write().expect("shard")
+    }
+}
+
+impl<T: HeapBytes, const N: usize> HeapBytes for Shards<T, N> {
+    fn heap_bytes(&self) -> usize {
+        self.0.iter().map(HeapBytes::heap_bytes).sum()
+    }
 }
 
 #[inline]
@@ -236,6 +346,12 @@ impl<T> Segs<T> {
     }
 }
 
+impl<T> HeapBytes for Segs<T> {
+    fn heap_bytes(&self) -> usize {
+        self.bytes()
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Span(u32, u32);
 
@@ -270,8 +386,11 @@ impl<T: Copy + Send + Sync> Pool<T> {
         self.elems
             .slice(self.elems.l.split(id).0, start, len as usize)
     }
-    pub fn bytes(&self) -> usize {
-        self.elems.bytes() + self.spans.bytes()
+}
+
+impl<T: Copy + Send + Sync> HeapBytes for Pool<T> {
+    fn heap_bytes(&self) -> usize {
+        self.elems.heap_bytes() + self.spans.heap_bytes()
     }
 }
 
@@ -366,7 +485,10 @@ impl<T> Table<T> {
         })
         .filter(move |&id| same(self.vals.get_slot(0, id)))
     }
-    pub fn bytes(&self) -> usize {
-        self.vals.bytes() + self.next.bytes() + self.heads.capacity() * size_of::<u32>()
+}
+
+impl<T> HeapBytes for Table<T> {
+    fn heap_bytes(&self) -> usize {
+        self.vals.heap_bytes() + self.next.heap_bytes() + self.heads.heap_bytes()
     }
 }
