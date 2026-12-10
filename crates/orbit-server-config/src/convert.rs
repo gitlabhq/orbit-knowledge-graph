@@ -117,7 +117,7 @@ impl TryFrom<proto::Config> for AppConfig {
             features: features(config.features),
             object_storage: object_storage(present(config.object_storage))?,
             engine_next: config.engine_next.map(engine_next).transpose()?,
-            observability: observability(present(config.observability)),
+            observability: observability(present(config.gitlab_observability)),
         })
     }
 }
@@ -648,7 +648,7 @@ fn features(value: HashMap<String, proto::FeatureScope>) -> FeaturesConfig {
         .collect()
 }
 
-fn observability(value: proto::Observability) -> ObservabilityConfig {
+fn observability(value: proto::GitlabObservability) -> ObservabilityConfig {
     ObservabilityConfig {
         provisioner_url: value.provisioner_url,
         provisioner_api_key: value.provisioner_api_key,

@@ -671,7 +671,7 @@ mod listed_fields_tests {
 
     fn virtual_source(disabled: bool) -> FieldSource {
         FieldSource::Virtual(VirtualSource {
-            service: "observability".to_string(),
+            service: "gitlab_observability".to_string(),
             lookup: "pipeline_trace_id".to_string(),
             disabled,
             depends_on: Vec::new(),
@@ -693,7 +693,7 @@ mod listed_fields_tests {
     fn a_disabled_virtual_field_is_not_listed() {
         let node = node_with(vec![
             field("id", FieldSource::DatabaseColumn("id".to_string())),
-            field("observability_trace_id", virtual_source(true)),
+            field("gitlab_observability_trace_id", virtual_source(true)),
         ]);
 
         let listed: Vec<&str> = node.listed_fields().map(|f| f.name.as_str()).collect();
