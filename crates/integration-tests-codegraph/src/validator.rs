@@ -142,13 +142,8 @@ fn execute_cypher(
     ontology: &Arc<Ontology>,
 ) -> anyhow::Result<(RecordBatch, bool)> {
     let (clean_query, aliases) = rewrite_query(cypher);
-    if !aliases.is_empty() {
-        eprintln!("  ALIASES: {aliases:?}");
-        eprintln!("  REWRITTEN: {clean_query}");
-    }
     let compiled = compile_local(&clean_query, Frontend::Gql, ontology)?;
     let sql = compiled.base.render();
-    eprintln!("  SQL: {sql}");
     let batches = client.query_arrow(&sql)?;
     let batch = if batches.is_empty() {
         let schema = Arc::new(arrow::datatypes::Schema::empty());

@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::arena::{Id, Layout, NONE, Pool, Segs, hash};
+use crate::arena::{Id, Layout, NONE, Pool, Segs, Table, hash};
 use crate::term::{Call, Elem, Env};
 use crate::val::{Loc, Val};
 
@@ -175,7 +175,14 @@ impl Crag {
         let idx: usize = self
             .index
             .iter()
-            .map(|s| map_bytes(&s.read().expect("crag")))
+            .map(|s| {
+                let g = s.read().expect("crag");
+                map_bytes(&g)
+                    + g.values()
+                        .filter(|v| v.spilled())
+                        .map(|v| v.capacity() * size_of::<Id>())
+                        .sum::<usize>()
+            })
             .sum();
         let pools = self.vals.bytes()
             + self.edges.bytes()
@@ -183,97 +190,6 @@ impl Crag {
             + self.dep_keys.bytes()
             + self.dep_memos.bytes();
         (self.memos.bytes() + idx, pools)
-    }
-}
-
-struct Table<T> {
-    vals: Vec<T>,
-    next: Vec<u32>,
-    heads: Vec<u32>,
-    live: usize,
-}
-
-impl<T> Default for Table<T> {
-    fn default() -> Self {
-        Self {
-            vals: Vec::new(),
-            next: Vec::new(),
-            heads: Vec::new(),
-            live: 0,
-        }
-    }
-}
-
-impl<T> Table<T> {
-    fn rehash(&mut self, key_hash: impl Fn(&T) -> u64, alive: impl Fn(&T) -> bool) {
-        let cap = (self.heads.len() * 2).max(64);
-        self.heads.clear();
-        self.heads.resize(cap, NONE);
-        let mask = cap - 1;
-        for (i, v) in self.vals.iter().enumerate() {
-            if alive(v) {
-                let b = (key_hash(v) as usize) & mask;
-                self.next[i] = self.heads[b];
-                self.heads[b] = i as u32;
-            }
-        }
-    }
-    fn push(
-        &mut self,
-        v: T,
-        h: u64,
-        key_hash: impl Fn(&T) -> u64,
-        alive: impl Fn(&T) -> bool,
-    ) -> u32 {
-        if self.live >= self.heads.len() * 2 {
-            self.rehash(key_hash, alive);
-        }
-        let id = self.vals.len() as u32;
-        let b = (h as usize) & (self.heads.len() - 1);
-        self.vals.push(v);
-        self.next.push(self.heads[b]);
-        self.heads[b] = id;
-        self.live += 1;
-        id
-    }
-    fn remove(&mut self, id: u32, h: u64) {
-        if self.heads.is_empty() {
-            return;
-        }
-        let b = (h as usize) & (self.heads.len() - 1);
-        let (mut prev, mut cur) = (NONE, self.heads[b]);
-        while cur != NONE {
-            let nxt = self.next[cur as usize];
-            if cur == id {
-                if prev == NONE {
-                    self.heads[b] = nxt;
-                } else {
-                    self.next[prev as usize] = nxt;
-                }
-                self.live -= 1;
-                return;
-            }
-            (prev, cur) = (cur, nxt);
-        }
-    }
-    fn find<'a>(
-        &'a self,
-        h: u64,
-        same: impl Fn(&T) -> bool + 'a,
-    ) -> impl Iterator<Item = u32> + 'a {
-        let start = if self.heads.is_empty() {
-            NONE
-        } else {
-            self.heads[(h as usize) & (self.heads.len() - 1)]
-        };
-        std::iter::successors((start != NONE).then_some(start), move |&id| {
-            let n = self.next[id as usize];
-            (n != NONE).then_some(n)
-        })
-        .filter(move |&id| same(&self.vals[id as usize]))
-    }
-    fn bytes(&self) -> usize {
-        cap_bytes(&self.vals) + cap_bytes(&self.next) + cap_bytes(&self.heads)
     }
 }
 
@@ -427,7 +343,7 @@ impl Default for Rel {
             edges: Table::default(),
             live_edges: 0,
             adj: Table::default(),
-            attrs: Pool::new(Layout::default()),
+            attrs: Pool::new(Layout::single()),
             owner_edges: FxHashMap::default(),
             edge_trees: FxHashSet::default(),
             set_indexes: Default::default(),
@@ -550,7 +466,7 @@ impl Rel {
             }
             let (mut kept, mut hit) = (Vec::with_capacity(ids.len()), false);
             for id in ids {
-                let e = self.edges.vals[id as usize];
+                let e = *self.edges.get(id);
                 let touches = e.from.tree == tree
                     || e.to.tree == tree
                     || self
@@ -581,7 +497,7 @@ impl Rel {
             .count()
     }
     fn apply_one(&mut self, id: u32, add: bool) -> bool {
-        let e = &mut self.edges.vals[id as usize];
+        let e = self.edges.get_mut(id);
         match add {
             true => e.refs += 1,
             false if e.refs > 0 => e.refs -= 1,
@@ -630,7 +546,7 @@ impl Rel {
                     })
                     .next();
                 if let Some(aid) = aid {
-                    self.adj.vals[aid as usize].edge = NONE;
+                    self.adj.get_mut(aid).edge = NONE;
                     self.adj.remove(aid, h);
                 }
             }
@@ -660,7 +576,7 @@ impl Rel {
         ids.reverse();
         let mut out: SmallVec<[(Loc, &[Val]); 4]> = SmallVec::new();
         for aid in ids {
-            let e = self.edges.vals[self.adj.vals[aid as usize].edge as usize];
+            let e = *self.edges.get(self.adj.get(aid).edge);
             if e.phase <= max_p {
                 let row = (e.to, self.attrs.get(e.attrs));
                 if !out.contains(&row) {
@@ -671,8 +587,19 @@ impl Rel {
         out
     }
     pub fn bytes(&self) -> (usize, usize, usize, usize) {
-        let edges = self.edges.bytes() + map_bytes(&self.owner_edges);
-        let adj = self.adj.bytes() + map_bytes(&self.edge_vers) + map_bytes(&self.versions);
+        let edges = self.edges.bytes()
+            + map_bytes(&self.owner_edges)
+            + self.owner_edges.values().map(cap_bytes).sum::<usize>();
+        let adj = self.adj.bytes()
+            + map_bytes(&self.edge_vers)
+            + self
+                .edge_vers
+                .values()
+                .filter(|v| v.spilled())
+                .map(|v| v.capacity() * size_of::<(u16, u32)>())
+                .sum::<usize>()
+            + map_bytes(&self.versions)
+            + self.edge_trees.capacity() * (size_of::<u32>() + 1);
         let set_idx: usize = self
             .set_indexes
             .read()
@@ -684,6 +611,11 @@ impl Rel {
                     + map_bytes(&idx.buckets)
                     + idx.buckets.values().map(cap_bytes).sum::<usize>()
                     + map_bytes(&idx.per_tree)
+                    + idx
+                        .per_tree
+                        .values()
+                        .map(|s| cap_bytes(&s.all) + cap_bytes(&s.keys) + cap_bytes(&s.extra_deps))
+                        .sum::<usize>()
             })
             .sum();
         let sub = self.subtrees.bytes(|c| {

@@ -195,7 +195,7 @@ impl State {
         (item.alive, item.version) = (false, item.version + 1);
     }
 
-    pub fn bytes(&self) -> [(&'static str, usize); 10] {
+    pub fn bytes(&self) -> [(&'static str, usize); 11] {
         let (nodes, tags) = self.items.iter().fold((cap_bytes(&self.items), 0), |a, i| {
             let (n, t) = i.tree.bytes();
             (a.0 + n, a.1 + t)
@@ -213,6 +213,7 @@ impl State {
             ("adj", adj),
             ("attrs", attrs),
             ("indexes", indexes),
+            ("symbols", crate::val::symbol_bytes()),
             ("memos", memos),
             ("memo_pools", memo_pools),
             ("item_deps", item_deps),
@@ -235,6 +236,9 @@ pub(crate) struct Scratch {
     pub low: usize,
     pub wrote: Vec<Edge>,
     pub out: Vec<u8>,
+    pub in_emit: bool,
+    pub tmp_buf: Vec<u8>,
+    pub tmp_spans: Vec<(u32, u32)>,
     pub staged: Vec<(Loc, u32)>,
     pub staged_tags: Vec<(Loc, u32, Val)>,
     pub holders: Vec<u32>,
@@ -422,6 +426,10 @@ impl<'a> Cx<'a> {
     }
 
     pub fn set_tag(&mut self, at: Loc, k: u32, v: Val) {
+        let v = match v {
+            Val::Tmp(_) => Val::Sym(self.symbol(v)),
+            other => other,
+        };
         let local = self.local_tree_mut(at.tree);
         if local.tag(at.node, k) != Some(v) {
             local.set_tag(at.node, k, v);
@@ -437,7 +445,18 @@ impl<'a> Cx<'a> {
     }
 
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
-        let attrs = self.state.crag.vals.push(attrs);
+        let attrs = if attrs.iter().any(|v| matches!(v, Val::Tmp(_))) {
+            let clean: SmallVec<[Val; 4]> = attrs
+                .iter()
+                .map(|&v| match v {
+                    Val::Tmp(_) => Val::Sym(self.symbol(v)),
+                    other => other,
+                })
+                .collect();
+            self.state.crag.vals.push(&clean)
+        } else {
+            self.state.crag.vals.push(attrs)
+        };
         self.s.wrote.push(Edge {
             kind,
             from,
@@ -479,6 +498,12 @@ impl<'a> Cx<'a> {
     pub fn text(&mut self, v: Val) -> Cow<'_, str> {
         match v {
             Val::Sym(s) => resolve(s).into(),
+            Val::Tmp(i) => {
+                let (off, len) = self.s.tmp_spans[i as usize];
+                std::str::from_utf8(&self.s.tmp_buf[off as usize..(off + len) as usize])
+                    .unwrap_or("")
+                    .into()
+            }
             Val::Int(i) => i.to_string().into(),
             Val::Node(l) | Val::Type(l) => {
                 self.read_key(DepKey::Tree(l.tree));
@@ -486,6 +511,21 @@ impl<'a> Cx<'a> {
             }
             Val::Stop => "".into(),
         }
+    }
+
+    #[inline]
+    pub fn str_val(&mut self, s: &str) -> Option<Val> {
+        if s.is_empty() {
+            return None;
+        }
+        if !self.s.in_emit {
+            return Some(Val::Sym(intern(s)));
+        }
+        let off = self.s.tmp_buf.len() as u32;
+        self.s.tmp_buf.extend_from_slice(s.as_bytes());
+        let id = self.s.tmp_spans.len() as u32;
+        self.s.tmp_spans.push((off, s.len() as u32));
+        Some(Val::Tmp(id))
     }
 
     pub fn symbol(&mut self, v: Val) -> u32 {
@@ -647,7 +687,10 @@ impl<'a> Cx<'a> {
     }
 
     fn memo_lookup(&mut self, f: u32, key: &[Val], stat_f: u32) -> Option<Vals> {
-        if !self.track_deps || self.state.cfg.reference {
+        if !self.track_deps
+            || self.state.cfg.reference
+            || key.iter().any(|v| matches!(v, Val::Tmp(_)))
+        {
             return None;
         }
         for id in self.state.crag.find(self.phase_idx, f, key) {
@@ -682,10 +725,13 @@ impl<'a> Cx<'a> {
                 .keys
                 .keys()
                 .any(|&k| self.dep_version(k) != self.state.rel.version(k));
+        let has_tmp = key.iter().any(|v| matches!(v, Val::Tmp(_)))
+            || vals.iter().any(|v| matches!(v, Val::Tmp(_)));
         if self.track_deps
             && !self.state.cfg.reference
             && !self.s.cut
             && !tainted
+            && !has_tmp
             && self.s.low >= depth
             && current
             && (cost >= 8 || !self.s.wrote[wm..].is_empty() || !self.s.out[om..].is_empty())

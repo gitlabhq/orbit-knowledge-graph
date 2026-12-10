@@ -1,24 +1,38 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{BuildHasher, Hash, Hasher};
+use std::mem::size_of;
 use std::sync::{OnceLock, RwLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
+
+use crate::arena::{Layout, Segs};
 
 const SHARDS: usize = 64;
 pub const NAMED: u32 = 1;
 pub const LABELLED: u32 = 2;
 pub const TRUE: Val = Val::Sym(3);
 
-#[derive(Default)]
-struct Shard {
-    map: FxHashMap<&'static str, u32>,
-    vec: Vec<&'static str>,
+struct InternShard {
+    buf: Segs<u8>,
+    vec: Segs<&'static str>,
+    map: RwLock<FxHashMap<&'static str, u32>>,
 }
 
-fn shards() -> &'static [RwLock<Shard>; SHARDS] {
-    static S: OnceLock<[RwLock<Shard>; SHARDS]> = OnceLock::new();
-    S.get_or_init(|| std::array::from_fn(|_| RwLock::new(Shard::default())))
+impl InternShard {
+    fn new() -> Self {
+        let l = Layout::single();
+        Self {
+            buf: Segs::new(l),
+            vec: Segs::new(l),
+            map: RwLock::default(),
+        }
+    }
+}
+
+fn shards() -> &'static [InternShard; SHARDS] {
+    static S: OnceLock<[InternShard; SHARDS]> = OnceLock::new();
+    S.get_or_init(|| std::array::from_fn(|_| InternShard::new()))
 }
 
 #[inline]
@@ -31,18 +45,19 @@ pub fn intern(s: &str) -> u32 {
         _ => {}
     }
     let si = (FxBuildHasher.hash_one(s) as usize) & (SHARDS - 1);
-    let lock = &shards()[si];
-    if let Some(&id) = lock.read().expect("intern").map.get(s) {
+    let shard = &shards()[si];
+    if let Some(&id) = shard.map.read().expect("intern").get(s) {
         return id;
     }
-    let mut g = lock.write().expect("intern");
-    if let Some(&id) = g.map.get(s) {
+    let mut g = shard.map.write().expect("intern");
+    if let Some(&id) = g.get(s) {
         return id;
     }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    let id = (((g.vec.len() as u32) + 1) << 6) | (si as u32);
-    g.vec.push(leaked);
-    g.map.insert(leaked, id);
+    let start = shard.buf.append(0, s.as_bytes());
+    let text = std::str::from_utf8(shard.buf.slice(0, start, s.len())).expect("utf8");
+    let slot = shard.vec.push_at(0, text);
+    let id = ((slot + 1) << 6) | (si as u32);
+    g.insert(text, id);
     id
 }
 
@@ -53,13 +68,22 @@ pub fn resolve(s: u32) -> &'static str {
         NAMED => "named",
         LABELLED => "labelled",
         3 => "true",
-        id => {
-            shards()[(id as usize) & (SHARDS - 1)]
-                .read()
-                .expect("resolve")
-                .vec[((id >> 6) - 1) as usize]
-        }
+        id => shards()[(id as usize) & (SHARDS - 1)]
+            .vec
+            .get_slot(0, (id >> 6) - 1),
     }
+}
+
+pub fn symbol_bytes() -> usize {
+    shards()
+        .iter()
+        .map(|s| {
+            let m = s.map.read().expect("intern");
+            s.buf.bytes()
+                + s.vec.bytes()
+                + m.capacity() * (size_of::<&str>() + size_of::<u32>() + 1)
+        })
+        .sum()
 }
 
 #[inline]
@@ -85,6 +109,7 @@ pub enum Val {
     Node(Loc),
     Type(Loc),
     Sym(u32),
+    Tmp(u32),
     Int(i64),
     Stop,
 }

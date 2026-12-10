@@ -34,6 +34,12 @@ impl Default for Layout {
 }
 
 impl Layout {
+    pub fn single() -> Self {
+        Self {
+            segs: 1,
+            slot_bits: 32,
+        }
+    }
     pub fn new(threads: usize) -> Self {
         let segs = threads + 1;
         Self {
@@ -57,6 +63,9 @@ impl Layout {
     }
     #[inline]
     pub fn writer(self) -> usize {
+        if self.segs == 1 {
+            return 0;
+        }
         let w = rayon::current_thread_index().map_or(0, |i| i + 1);
         assert!(w < self.segs, "writer thread past store layout");
         w
@@ -93,7 +102,7 @@ pub struct Segs<T> {
     l: Layout,
 }
 
-// SAFETY: each segment has one writer (its rayon worker); readers only access slots below the release-published len.
+// SAFETY: each segment has one writer (its rayon worker or lock holder); readers only access slots below the release-published len.
 unsafe impl<T: Send + Sync> Sync for Segs<T> {}
 // SAFETY: Segs owns its T values like Vec<T>.
 unsafe impl<T: Send> Send for Segs<T> {}
@@ -161,6 +170,11 @@ impl<T> Segs<T> {
     }
 
     #[inline]
+    pub fn push_at(&self, seg: usize, item: T) -> u32 {
+        self.append(seg, std::slice::from_ref(&item))
+    }
+
+    #[inline]
     pub fn slice(&self, seg: usize, start: u32, n: usize) -> &[T] {
         if n == 0 {
             return &[];
@@ -177,6 +191,25 @@ impl<T> Segs<T> {
     pub fn get(&self, id: Id) -> &T {
         let (seg, slot) = self.l.split(id);
         &self.slice(seg, slot, 1)[0]
+    }
+
+    #[inline]
+    pub fn get_slot(&self, seg: usize, slot: u32) -> &T {
+        &self.slice(seg, slot, 1)[0]
+    }
+
+    #[inline]
+    pub fn get_mut_slot(&mut self, seg: usize, slot: u32) -> &mut T {
+        debug_assert!(slot < *self.lens[seg].get_mut());
+        let (slab, off, _) = slab_of(slot);
+        let p = *self.slabs[seg * SLABS + slab].get_mut();
+        // SAFETY: exclusive &mut self and slot < len guarantees initialized element.
+        unsafe { &mut *p.add(off) }
+    }
+
+    #[inline]
+    pub fn len_seg(&self, seg: usize) -> u32 {
+        self.lens[seg].load(Acquire)
     }
 
     pub fn len(&self) -> usize {
@@ -225,7 +258,8 @@ impl<T: Copy + Send + Sync> Pool<T> {
         }
         let seg = self.elems.l.writer();
         let start = self.elems.append(seg, run);
-        self.spans.push(Span(start, run.len() as u32))
+        let slot = self.spans.push_at(seg, Span(start, run.len() as u32));
+        self.spans.l.id(seg, slot)
     }
     #[inline]
     pub fn get(&self, id: Id) -> &[T] {
@@ -238,5 +272,105 @@ impl<T: Copy + Send + Sync> Pool<T> {
     }
     pub fn bytes(&self) -> usize {
         self.elems.bytes() + self.spans.bytes()
+    }
+}
+
+pub struct Table<T> {
+    vals: Segs<T>,
+    next: Segs<u32>,
+    heads: Vec<u32>,
+    live: usize,
+}
+
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        let l = Layout::single();
+        Self {
+            vals: Segs::new(l),
+            next: Segs::new(l),
+            heads: Vec::new(),
+            live: 0,
+        }
+    }
+}
+
+impl<T> Table<T> {
+    #[inline]
+    pub fn get(&self, id: u32) -> &T {
+        self.vals.get_slot(0, id)
+    }
+    #[inline]
+    pub fn get_mut(&mut self, id: u32) -> &mut T {
+        self.vals.get_mut_slot(0, id)
+    }
+    fn rehash(&mut self, key_hash: impl Fn(&T) -> u64, alive: impl Fn(&T) -> bool) {
+        let cap = (self.heads.len() * 2).max(64);
+        self.heads.clear();
+        self.heads.resize(cap, NONE);
+        let mask = cap - 1;
+        for i in 0..self.vals.len_seg(0) {
+            let v = self.vals.get_slot(0, i);
+            if alive(v) {
+                let b = (key_hash(v) as usize) & mask;
+                *self.next.get_mut_slot(0, i) = self.heads[b];
+                self.heads[b] = i;
+            }
+        }
+    }
+    pub fn push(
+        &mut self,
+        v: T,
+        h: u64,
+        key_hash: impl Fn(&T) -> u64,
+        alive: impl Fn(&T) -> bool,
+    ) -> u32 {
+        if self.live >= self.heads.len() * 2 {
+            self.rehash(key_hash, alive);
+        }
+        let b = (h as usize) & (self.heads.len() - 1);
+        let id = self.vals.push_at(0, v);
+        self.next.push_at(0, self.heads[b]);
+        self.heads[b] = id;
+        self.live += 1;
+        id
+    }
+    pub fn remove(&mut self, id: u32, h: u64) {
+        if self.heads.is_empty() {
+            return;
+        }
+        let b = (h as usize) & (self.heads.len() - 1);
+        let (mut prev, mut cur) = (NONE, self.heads[b]);
+        while cur != NONE {
+            let nxt = *self.next.get_slot(0, cur);
+            if cur == id {
+                if prev == NONE {
+                    self.heads[b] = nxt;
+                } else {
+                    *self.next.get_mut_slot(0, prev) = nxt;
+                }
+                self.live -= 1;
+                return;
+            }
+            (prev, cur) = (cur, nxt);
+        }
+    }
+    pub fn find<'a>(
+        &'a self,
+        h: u64,
+        same: impl Fn(&T) -> bool + 'a,
+    ) -> impl Iterator<Item = u32> + 'a {
+        let start = if self.heads.is_empty() {
+            NONE
+        } else {
+            self.heads[(h as usize) & (self.heads.len() - 1)]
+        };
+        std::iter::successors((start != NONE).then_some(start), move |&id| {
+            let n = *self.next.get_slot(0, id);
+            (n != NONE).then_some(n)
+        })
+        .filter(move |&id| same(self.vals.get_slot(0, id)))
+    }
+    pub fn bytes(&self) -> usize {
+        self.vals.bytes() + self.next.bytes() + self.heads.capacity() * size_of::<u32>()
     }
 }

@@ -30,7 +30,10 @@ pub struct FileSink(Mutex<BufWriter<File>>);
 
 impl FileSink {
     pub fn create(path: &Path) -> io::Result<Self> {
-        Ok(Self(Mutex::new(BufWriter::new(File::create(path)?))))
+        Ok(Self(Mutex::new(BufWriter::with_capacity(
+            256 * 1024,
+            File::create(path)?,
+        ))))
     }
     pub fn flush(&self) -> io::Result<()> {
         self.0.lock().expect("sink").flush()

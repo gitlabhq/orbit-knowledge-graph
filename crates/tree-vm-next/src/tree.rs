@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::store::{cap_bytes, map_bytes, vec_bytes};
+use crate::store::{cap_bytes, map_bytes};
 use crate::val::{LABELLED, Loc, NAMED, TRUE, Val, intern, kind_bit, preorder, resolve};
 
 pub const NONE: u32 = u32::MAX;
@@ -286,6 +286,7 @@ impl Tree {
     }
 
     pub fn freeze(&mut self, scope_kinds: &[u32]) {
+        self.born = Vec::new();
         if !self.subtree_mask.is_empty() || self.nodes.is_empty() {
             return;
         }
@@ -371,8 +372,8 @@ impl Tree {
             m.0 = map(m.0);
         }
         self.root = map(self.root);
-        self.free.clear();
-        self.born.clear();
+        self.free = Vec::new();
+        self.born = Vec::new();
         self.invalidate_index();
         self.freeze(scope_kinds);
     }
@@ -408,13 +409,15 @@ impl Tree {
             + cap_bytes(&self.born)
             + cap_bytes(&self.subtree_mask)
             + cap_bytes(&self.owner)
-            + self.source.len();
+            + self.source.len()
+            + self.name.capacity()
+            + self.grammar.capacity();
         let tags = map_bytes(&self.tags)
             + self
                 .tags
                 .values()
                 .filter(|v| v.spilled())
-                .map(|v| vec_bytes(v))
+                .map(|v| v.capacity() * std::mem::size_of::<(u32, Val)>())
                 .sum::<usize>();
         (nodes, tags)
     }

@@ -83,10 +83,19 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
 }
 
 fn emit(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
-    for v in live(&cx.arg(c, 0, env)) {
+    let (was_emit, buf_mark, span_mark) = (
+        std::mem::replace(&mut cx.s.in_emit, true),
+        cx.s.tmp_buf.len(),
+        cx.s.tmp_spans.len(),
+    );
+    let vals = live(&cx.arg(c, 0, env));
+    for v in vals {
         let s = cx.text(v).into_owned();
         cx.s.out.extend_from_slice(s.as_bytes());
     }
+    cx.s.tmp_buf.truncate(buf_mark);
+    cx.s.tmp_spans.truncate(span_mark);
+    cx.s.in_emit = was_emit;
     Val::Stop.one()
 }
 
@@ -790,40 +799,80 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         cx.sym(c, 2, env),
         cx.sym(c, 3, env),
     );
-    let sym = |t: &str| (!t.is_empty()).then(|| Val::Sym(intern(t)));
-    let keep = |v: Val, s: &str| match v {
-        Val::Sym(_) if !s.is_empty() => Some(v),
-        _ => sym(s),
+    let pat = a.trim_matches('"');
+    let literal = (op == "regex" && !b.contains('$'))
+        .then_some(pat)
+        .and_then(|p| match p {
+            "\\\\" => Some(b'\\'),
+            "\\t" => Some(b'\t'),
+            "\\n" => Some(b'\n'),
+            "\\r" => Some(b'\r'),
+            _ => None,
+        });
+    let anchor = op == "regex" && matches!(pat, "^" | "$") && !b.contains('$');
+    let re =
+        (!anchor && literal.is_none() && matches!(op, "regex" | "match")).then(|| compile_regex(a));
+    let keep = |cx: &mut Cx<'_>, v: Val, s: &str| match v {
+        Val::Sym(_) | Val::Tmp(_) if !s.is_empty() => Some(v),
+        _ => cx.str_val(s),
     };
-    let anchor = op == "regex" && matches!(a.trim_matches('"'), "^" | "$") && !b.contains('$');
-    let re = (!anchor && matches!(op, "regex" | "match")).then(|| compile_regex(a));
     let (mut out, mut parts) = (Vals::new(), String::new());
     for v in input {
-        let s = cx.text(v);
-        match (op, &re) {
-            ("", _) => out.extend(keep(v, &s)),
-            ("join", _) if !s.is_empty() => {
+        if op == "join" {
+            let s = cx.text(v);
+            if !s.is_empty() {
                 if !parts.is_empty() {
                     parts += a;
                 }
                 parts += &s;
             }
-            ("regex", None) if b.is_empty() => out.extend(keep(v, &s)),
-            ("regex", None) if a.trim_matches('"') == "^" => out.extend(sym(&format!("{b}{s}"))),
-            ("regex", None) => out.extend(sym(&format!("{s}{b}"))),
+            continue;
+        }
+        if let Some(needle) = literal {
+            let hit = {
+                let s = cx.text(v);
+                s.as_bytes()
+                    .contains(&needle)
+                    .then(|| s.replace(needle as char, b))
+            };
+            match hit {
+                Some(r) => out.extend(cx.str_val(&r)),
+                None => {
+                    let s = cx.text(v);
+                    if !s.is_empty() {
+                        if matches!(v, Val::Sym(_) | Val::Tmp(_)) {
+                            out.push(v);
+                        } else {
+                            let owned = s.into_owned();
+                            out.extend(cx.str_val(&owned));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let s = cx.text(v).into_owned();
+        match (op, &re) {
+            ("", _) => out.extend(keep(cx, v, &s)),
+            ("regex", None) if b.is_empty() => out.extend(keep(cx, v, &s)),
+            ("regex", None) if pat == "^" => out.extend(cx.str_val(&format!("{b}{s}"))),
+            ("regex", None) => out.extend(cx.str_val(&format!("{s}{b}"))),
             ("regex", Some(re)) => match re.replace_all(&s, b) {
-                Cow::Borrowed(_) => out.extend(keep(v, &s)),
-                Cow::Owned(r) => out.extend(sym(&r)),
+                Cow::Borrowed(_) => out.extend(keep(cx, v, &s)),
+                Cow::Owned(r) => out.extend(cx.str_val(&r)),
             },
             ("match", Some(re)) if re.is_match(&s) => out.push(v),
-            ("lower", _) => out.extend(sym(&s.to_lowercase())),
+            ("lower", _) => out.extend(cx.str_val(&s.to_lowercase())),
             ("length", _) => out.push(Val::Int(s.len() as i64)),
-            ("strip", _) => out.extend(s.strip_prefix(a).map_or_else(|| keep(v, &s), sym)),
-            ("split", _) => out.extend(s.split(a).filter_map(sym)),
+            ("strip", _) => out.extend(match s.strip_prefix(a) {
+                Some(r) => cx.str_val(r),
+                None => keep(cx, v, &s),
+            }),
+            ("split", _) => out.extend(s.split(a).filter_map(|p| cx.str_val(p))),
             _ => {}
         }
     }
-    out.extend(sym(&parts));
+    out.extend(cx.str_val(&parts));
     if matches!(op, "match" | "length") {
         out
     } else {
@@ -847,8 +896,8 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             match name {
                 "kind" => Some(Val::Sym(s.kind)),
                 "text" => {
-                    let txt = t.text(l.node);
-                    (!txt.is_empty()).then(|| Val::sym(txt))
+                    let txt = t.text(l.node).to_owned();
+                    cx.str_val(&txt)
                 }
                 "start_line" => Some(Val::Int(t.position(s.start, false)[0])),
                 "end_line" => Some(Val::Int(t.position(s.end, true)[0])),
@@ -857,9 +906,9 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 "start_byte" => Some(Val::Int(s.start as i64)),
                 "end_byte" => Some(Val::Int(s.end as i64)),
                 "id" => Some(Val::Int(l.node as i64)),
-                "ref" => Some(Val::sym(&format!("{}:{}", l.tree, l.node))),
+                "ref" => cx.str_val(&format!("{}:{}", l.tree, l.node)),
                 "tree" => Some(Val::sym(&t.name)),
-                "span" => Some(Val::sym(&format!("{}:{}", s.start, s.end))),
+                "span" => cx.str_val(&format!("{}:{}", s.start, s.end)),
                 "sibling" => (nd.parent != crate::tree::NONE).then(|| {
                     let n = t
                         .kids(nd.parent)

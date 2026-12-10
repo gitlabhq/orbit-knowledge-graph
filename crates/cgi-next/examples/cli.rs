@@ -283,14 +283,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let mem = state.bytes();
-    let total_mb = mem.iter().map(|(_, b)| *b).sum::<usize>() as f64 / (1024.0 * 1024.0);
+    let total_bytes: usize = mem.iter().map(|(_, b)| *b).sum();
+    let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
     let breakdown: Vec<String> = mem
         .iter()
-        .map(|(k, b)| format!("{k}={:.1}MB", *b as f64 / (1024.0 * 1024.0)))
+        .map(|(k, b)| format!("{k}={:.1}MB", mb(*b)))
         .collect();
     let _ = writeln!(
         std::io::stderr(),
-        "MEMORY ({total_mb:.1}MB attributed): {}",
+        "MEMORY (attributed={:.1}MB | os_rss={}MB): {}",
+        mb(total_bytes),
+        rss_mb(),
         breakdown.join(" ")
     );
     let _ = writeln!(
