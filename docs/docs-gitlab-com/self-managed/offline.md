@@ -8,15 +8,18 @@ title: Run GitLab Orbit offline
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab Self-Managed
 
 {{< /details >}}
 
-To run GitLab Orbit on a network with no internet access, mirror its images and charts, verify the chart signature with a local trust file, and use a license file that includes the GitLab Orbit add-on.
+GitLab Orbit can run on a network with no route to the internet.
+An offline installation pulls its images and charts from a registry mirror, verifies the GitLab Orbit chart signature with a local trust file, and gets GitLab Orbit access from a license file.
+Without an online cloud license, GitLab Orbit does not report usage or check GitLab Credits, so the webserver does not connect to GitLab billing services.
 
-Follow these steps in place of the chart install in [Set up data replication](data-replication.md) and [Set up GitLab Orbit](orbit-setup.md#install-gitlab-orbit).
-Prepare the values files from those pages first.
+Before you start, complete [Set up data replication](data-replication.md) and [Set up GitLab Orbit](orbit-setup.md) up to their install steps.
+Save `siphon-values.yaml` and `orbit-values.yaml` from those pages, but do not run their install commands.
+The steps on this page replace them.
 
 ## Mirror the images and charts
 
@@ -24,16 +27,15 @@ Prerequisites:
 
 - A host that can reach your registry, `registry.gitlab.com`, `gitlab.com`, and `docker.io` for the NATS and Gateway images.
   With `splitTables.volumeMode: initCopy` in the Siphon chart, the host must also reach `gcr.io`.
-- [Helm](https://helm.sh/docs/intro/install/) 3 or later and [skopeo](https://github.com/containers/skopeo/blob/main/install.md).
+- [Helm](https://helm.sh/docs/intro/install/) 3.8 or later and [skopeo](https://github.com/containers/skopeo/blob/main/install.md).
 - A registry that serves HTTPS.
+  Over HTTP, the chart that Helm downloads can differ from the one that `cosign` verified.
   If its certificate comes from a private certificate authority, add the authority's certificate to the host's trust store.
   Or pass the certificate to each tool that contacts the mirror:
   - `skopeo copy`: `--dest-cert-dir <ca_directory>`.
     The directory holds the certificate as a `.crt` file and no `.key` file, because `skopeo` reads a `.key` file as a client key.
   - `cosign verify`: `--registry-cacert <ca_certificate>`.
   - `helm upgrade --install`: `--ca-file <ca_certificate>`.
-
-  Without the certificate, each tool fails with `x509: certificate signed by unknown authority`.
 
 To mirror the images and charts:
 
@@ -60,8 +62,12 @@ To mirror the images and charts:
    ```
 
    Do the same for the [NATS Helm chart](https://github.com/nats-io/k8s/tree/main/helm/charts/nats) with your NATS values, and for any object storage chart that you deploy.
-   The NATS chart images carry no registry, so they come from `docker.io`.
+   The NATS chart images print without a registry, such as `nats:2.15.3-alpine`, and come from `docker.io`.
+   Prefix them with `docker.io/library/` or `docker.io/` when you run `skopeo copy`.
+   Pull the NATS chart from its [Helm repository](https://github.com/nats-io/k8s/tree/main/helm/charts/nats) in the same way as the Siphon chart, and copy it into the network.
+   Object storage must be an S3-compatible service that your network can reach.
    To point them at your mirror, set `global.image.registry` in the NATS values.
+   With `splitTables.volumeMode: initCopy`, the command does not list every Siphon image. See [Siphon with `splitTables.volumeMode: initCopy`](#siphon-with-splittablesvolumemode-initcopy).
 
 1. Copy each listed image to your registry.
    Replace `<mirror>` with the host and port of your registry, and `<path>` with the image path without its registry:
@@ -71,7 +77,9 @@ To mirror the images and charts:
    ```
 
 1. Copy the GitLab Orbit chart and its signature.
-   The registry stores the signature under the tag `sha256-<chart_digest>`:
+   The registry stores the signature under the tag `sha256-<chart_digest>`.
+   Copy the chart unchanged.
+   If you repackage it, for example with `helm pull` and `helm push`, the digest changes and the signature no longer verifies:
 
    ```shell
    CHART=gitlab-org/orbit/orbit-helm-charts/orbit
@@ -81,7 +89,6 @@ To mirror the images and charts:
    ```
 
 1. Copy `siphon-<siphon_chart_version>.tgz` into the offline network.
-   The Siphon chart is not an OCI chart.
 
 1. Point each image setting in your values files at the mirror:
 
@@ -92,7 +99,7 @@ To mirror the images and charts:
    | Gateway, if `gateway.enabled: true` | `orbit-values.yaml` | `gateway.image.repository` |
    | Siphon | `siphon-values.yaml` | `image.repository` |
    | `gitlab-siphon-tables` | `siphon-values.yaml` | `splitTables.image.registry`, `splitTables.image.repository` |
-   | `kubectl`, for the migration check, which is on by default in split mode | `siphon-values.yaml` | `waitForMigrations.image.repository` |
+   | `kubectl`, if `waitForMigrations.enabled: true` | `siphon-values.yaml` | `waitForMigrations.image.repository` |
    | `kubectl`, if `dashboards.source: image` | `siphon-values.yaml` | `dashboards.image.repository` |
 
    If the mirror needs credentials, set `imagePullSecrets` in `orbit-values.yaml` and `podSpec.imagePullSecrets` in `siphon-values.yaml`.
@@ -120,6 +127,8 @@ To verify and install the charts:
 
 1. On a host with internet access, run `cosign initialize`.
    Copy `~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json` into the offline network.
+   The file is a snapshot.
+   Copy it again when Sigstore rotates its keys.
 1. Verify the chart in the mirror:
 
    ```shell
@@ -131,6 +140,7 @@ To verify and install the charts:
    ```
 
    The command exits with `0` when the signature is valid.
+   If the command fails, do not install the chart.
 
 1. Install Siphon from the file:
 
@@ -138,8 +148,7 @@ To verify and install the charts:
    helm upgrade --install siphon ./siphon-<siphon_chart_version>.tgz --namespace siphon --values siphon-values.yaml
    ```
 
-1. Install GitLab Orbit from the mirror.
-   Serve the mirror over HTTPS. Over HTTP, the chart that Helm downloads can differ from the one that `cosign` verified:
+1. Install GitLab Orbit from the mirror:
 
    ```shell
    helm upgrade --install orbit oci://<mirror>/gitlab-org/orbit/orbit-helm-charts/orbit \
@@ -200,6 +209,12 @@ The **Admin** area GitLab Orbit page shows **Get GitLab Orbit for this instance*
 The instance has no active GitLab Orbit add-on.
 
 To resolve this issue, confirm that the license file has an unexpired add-on, then add the license again.
+
+### Error: `x509: certificate signed by unknown authority`
+
+A tool that contacts your mirror does not trust the certificate authority that signed the mirror's certificate.
+
+To resolve this issue, add the authority's certificate to the host's trust store, or pass it to the tool as described in [Mirror the images and charts](#mirror-the-images-and-charts).
 
 ### Error: `setting trusted material: getting trusted root from TUF`
 

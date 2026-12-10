@@ -42,6 +42,8 @@ To resolve this issue, turn on cross-zone load balancing in the webserver Servic
 
 This issue occurs when the GitLab Orbit webserver cannot verify your subscription with `customers.gitlab.com`, for example when a firewall blocks the connection.
 
+This applies to online cloud licenses. With an offline cloud license that includes the GitLab Orbit add-on, the webserver does not contact `customers.gitlab.com`.
+
 To resolve this issue, allow outbound HTTPS from the webserver to `customers.gitlab.com`.
 For more information, see [Billing connections](networking.md#billing-connections).
 
