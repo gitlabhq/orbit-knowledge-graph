@@ -21,6 +21,7 @@ pub(super) fn command_summaries() -> Vec<(&'static str, &'static str)> {
             "get_response_format",
             prompt("tools/get_response_format").summary(),
         ),
+        ("get_orbit_skill", prompt("tools/get_orbit_skill").summary()),
     ]
 }
 
@@ -131,6 +132,24 @@ pub(super) mod params {
         })
     }
 
+    pub fn get_orbit_skill_parameters() -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Skill name (e.g. \"orbit\"). Omit to list skills."
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Skill file path (e.g. \"references/gql.md\"). Omit for SKILL.md."
+                },
+                "format": format()
+            },
+            "additionalProperties": false
+        })
+    }
+
     pub fn command_names() -> Value {
         json!({
             "type": "array",
@@ -212,6 +231,7 @@ impl CommandRegistry {
             Self::query_graph(),
             Self::get_graph_schema(),
             Self::get_response_format(),
+            Self::get_orbit_skill(),
         ]
     }
 
@@ -257,6 +277,14 @@ impl CommandRegistry {
                 },
                 "additionalProperties": false
             }),
+        }
+    }
+
+    fn get_orbit_skill() -> ToolDefinition {
+        ToolDefinition {
+            name: "get_orbit_skill".into(),
+            description: prompt("tools/get_orbit_skill").description().into(),
+            parameters: params::get_orbit_skill_parameters(),
         }
     }
 }
@@ -322,7 +350,12 @@ mod tests {
         let names: Vec<String> = all_commands().into_iter().map(|t| t.name).collect();
         assert_eq!(
             names,
-            ["query_graph", "get_graph_schema", "get_response_format"]
+            [
+                "query_graph",
+                "get_graph_schema",
+                "get_response_format",
+                "get_orbit_skill",
+            ]
         );
     }
 
@@ -430,7 +463,7 @@ mod tests {
         assert!(catalog < 4096, "inlined catalog is {catalog} B");
         let full = inline_description().len();
         assert!(
-            full < 8192,
+            full < 8704,
             "inlined catalog with relationships is {full} B"
         );
     }

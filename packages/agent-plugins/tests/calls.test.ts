@@ -106,6 +106,9 @@ test('Orbit MCP tools map to the same labels', () => {
   expect(describeOrbitCall('mcp__gitlab-orbit__invoke_command', { command_name: 'get_graph_schema' })?.label).toBe(
     'Read Orbit schema',
   )
+  expect(describeOrbitCall('mcp__gitlab-orbit__invoke_command', { command_name: 'get_orbit_skill' })?.label).toBe(
+    'Read Orbit guide',
+  )
   expect(describeOrbitCall('mcp__gitlab-orbit__list_commands', {})?.label).toBe('Listed Orbit tools')
 })
 

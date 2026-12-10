@@ -1,0 +1,6 @@
+name: get_orbit_skill
+version: 1.0.0
+summary: List Orbit skills or read a skill file.
+description: >-
+  List Orbit skills or read a file from one.
+  Omit name to list skills, pass name for SKILL.md, or add path for a reference file.

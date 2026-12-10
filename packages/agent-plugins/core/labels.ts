@@ -32,6 +32,7 @@ export default {
     "query_graph": { "done": "Explored Orbit", "running": "Exploring Orbit" },
     "get_graph_schema": { "done": "Read Orbit schema", "running": "Reading Orbit schema" },
     "get_response_format": { "done": "Read response format", "running": "Reading response format" },
+    "get_orbit_skill": { "done": "Read Orbit guide", "running": "Reading Orbit guide" },
     "list_commands": { "done": "Listed Orbit tools", "running": "Listing Orbit tools" }
   }
 }
