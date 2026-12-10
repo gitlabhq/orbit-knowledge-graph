@@ -313,8 +313,8 @@ impl<'a> Node<'a> {
     }
     pub fn tag(&self, k: u32) -> Option<Val> {
         match k {
-            NAMED => (self.spec().flags & NAMED_FLAG != 0).then(|| TRUE),
-            LABELLED => (self.spec().flags & SYNTH != 0 && self.spec().sym != 0).then(|| TRUE),
+            NAMED => (self.spec().flags & NAMED_FLAG != 0).then_some(TRUE),
+            LABELLED => (self.spec().flags & SYNTH != 0 && self.spec().sym != 0).then_some(TRUE),
             _ if self.spec().flags & self.tree.bit(k) != 0 => Some(TRUE),
             _ => (self.tree.tags.get(&self.id)?.iter())
                 .find(|t| t.0 == k)

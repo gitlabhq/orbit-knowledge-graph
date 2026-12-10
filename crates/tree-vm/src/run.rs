@@ -457,7 +457,9 @@ fn run_pass(
         };
     }
     let ns = cx.spent(timer);
-    observer.map(|o| o.on(Event::Span([&phase.name, &pass.name], ns, visited)));
+    if let Some(o) = observer {
+        o.on(Event::Span([&phase.name, &pass.name], ns, visited));
+    }
     let cases = pass
         .groups
         .iter()
