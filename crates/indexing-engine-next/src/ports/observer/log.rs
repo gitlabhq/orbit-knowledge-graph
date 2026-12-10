@@ -163,6 +163,13 @@ fn log_lane_event(event: &LaneEvent) {
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "the pull of a lane failed"
         ),
+        LaneStep::Panicked(failure) => orbit_log_fields::error!(
+            safe(TASK) = event.lane.worker(),
+            safe(LANE) = event.lane.lane().as_str(),
+            safe(ERROR_TYPE) = failure.kind,
+            expanded(ERROR_MESSAGE) = failure.message.as_str(),
+            "a lane loop panicked and will restart"
+        ),
     }
 }
 
@@ -179,6 +186,10 @@ fn log_pool_event(event: &PoolEvent) {
             safe(POOL) = event.pool.as_str(),
             safe(WAIT_DURATION_S) = waited.as_secs_f64(),
             "a task timed out waiting for a pool permit"
+        ),
+        PoolStep::Lost => orbit_log_fields::warn!(
+            safe(POOL) = event.pool.as_str(),
+            "a shared pool permit lost its lease"
         ),
         PoolStep::Acquired { .. } | PoolStep::Released => {}
     }

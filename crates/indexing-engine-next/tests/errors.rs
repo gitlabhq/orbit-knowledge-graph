@@ -12,7 +12,7 @@ use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{Engine, EngineConfig, TaskId};
-use indexing_engine_next::{LaneConfig, LaneId, MAX_TASK_AGE};
+use indexing_engine_next::{LaneConfig, LaneId, MAX_LANE_AGE};
 use parking_lot::Mutex;
 
 use support::{
@@ -435,8 +435,8 @@ async fn a_task_older_than_its_max_age_dead_letters_as_expired() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_task_deferred_for_almost_the_max_task_age_still_dead_letters() {
-    let max_age = MAX_TASK_AGE - HOUR;
+async fn a_task_deferred_for_almost_the_max_lane_age_still_dead_letters() {
+    let max_age = MAX_LANE_AGE;
     let lane = LaneConfig::new(nonzero(1), MINUTE).max_age(max_age);
     let not_ready = || Run::Error(TaskError::defer(max_age - MINUTE, "not_ready"));
     let worker = TestWorker::default().runs(1, (0..5).map(|_| not_ready()));

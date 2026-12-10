@@ -49,7 +49,7 @@ pub struct PoolRequest<'a> {
 }
 
 pub struct Permit {
-    _held: OwnedSemaphorePermit,
+    _held: Option<OwnedSemaphorePermit>,
     on_release: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
@@ -72,7 +72,14 @@ impl Permit {
         on_release: impl FnOnce() + Send + Sync + 'static,
     ) -> Self {
         Self {
-            _held: held,
+            _held: Some(held),
+            on_release: Some(Box::new(on_release)),
+        }
+    }
+
+    pub(crate) fn from_release(on_release: impl FnOnce() + Send + Sync + 'static) -> Self {
+        Self {
+            _held: None,
             on_release: Some(Box::new(on_release)),
         }
     }

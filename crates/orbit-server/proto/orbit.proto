@@ -65,7 +65,7 @@ service OrbitService {
   // command catalog and InvokeAgentCommand instead.
   rpc GetQueryDsl(GetQueryDslRequest) returns (GetQueryDslResponse);
 
-  // Lists the standalone Orbit Remote skills embedded in this deployment.
+  // Lists the standalone GitLab Orbit skills embedded in this deployment.
   // Used by Rails to build GET /api/v4/orbit/skills.
   rpc ListSkills(ListSkillsRequest) returns (ListSkillsResponse);
 
@@ -257,7 +257,7 @@ message GetQueryDslResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Skills — unary, returns embedded Orbit Remote skill artifacts
+// Skills — unary, returns embedded GitLab Orbit skill artifacts
 // ---------------------------------------------------------------------------
 
 // Request for the embedded skill catalog.
