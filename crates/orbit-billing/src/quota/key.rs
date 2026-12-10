@@ -16,8 +16,7 @@ pub(crate) struct CacheKey {
     pub realm: String,
     pub user_id: String,
     pub root_namespace_id: String,
-    pub billing_entity_type: Option<String>,
-    pub billing_entity_id: Option<String>,
+    pub billing_entity: Option<(&'static str, String)>,
     pub instance_id: String,
     pub unique_instance_id: String,
     pub event_type: String,
@@ -50,19 +49,22 @@ impl CdotRequest {
             return Err(RequestBuildError::MissingRequiredFields);
         }
 
-        let (billing_entity_type, billing_entity_id) = if is_saas {
+        let billing_entity = if is_saas {
             match (&inputs.billing_entity_type, inputs.billing_entity_id) {
-                (None, None) => (None, None),
+                (None, None) => None,
                 (Some(entity_type), Some(entity_id))
-                    if ALLOWED_BILLING_ENTITY_TYPES.contains(&entity_type.as_str())
-                        && (1..=i64::from(i32::MAX)).contains(&entity_id) =>
+                    if (1..=i64::from(i32::MAX)).contains(&entity_id) =>
                 {
-                    (Some(entity_type.clone()), Some(entity_id.to_string()))
+                    let &canonical = ALLOWED_BILLING_ENTITY_TYPES
+                        .iter()
+                        .find(|&&allowed| allowed == entity_type)
+                        .ok_or(RequestBuildError::InvalidBillingEntityPair)?;
+                    Some((canonical, entity_id.to_string()))
                 }
                 _ => return Err(RequestBuildError::InvalidBillingEntityPair),
             }
         } else {
-            (None, None)
+            None
         };
 
         Ok(Self {
@@ -73,8 +75,7 @@ impl CdotRequest {
                     .root_namespace_id
                     .map(|n| n.to_string())
                     .unwrap_or_default(),
-                billing_entity_type,
-                billing_entity_id,
+                billing_entity,
                 instance_id: inputs.instance_id.clone().unwrap_or_default(),
                 unique_instance_id: inputs.unique_instance_id.clone().unwrap_or_default(),
                 event_type: constants::EVENT_TYPE.to_string(),
@@ -103,12 +104,9 @@ impl CdotRequest {
             ),
             ("correlation_id", self.correlation_id.as_str()),
         ];
-        if let (Some(entity_type), Some(entity_id)) = (
-            self.key.billing_entity_type.as_deref(),
-            self.key.billing_entity_id.as_deref(),
-        ) {
+        if let Some((entity_type, entity_id)) = &self.key.billing_entity {
             params.push(("billing_entity_type", entity_type));
-            params.push(("billing_entity_id", entity_id));
+            params.push(("billing_entity_id", entity_id.as_str()));
         }
         params
     }
@@ -252,10 +250,9 @@ mod tests {
         let get = |key: &str| params.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
 
         assert_eq!(
-            req.key.billing_entity_type.as_deref(),
-            Some("top_level_group")
+            req.key.billing_entity,
+            Some(("top_level_group", "42".into()))
         );
-        assert_eq!(req.key.billing_entity_id.as_deref(), Some("42"));
         assert_eq!(get("billing_entity_type"), Some("top_level_group"));
         assert_eq!(get("billing_entity_id"), Some("42"));
     }
@@ -266,6 +263,7 @@ mod tests {
         let req = CdotRequest::from_inputs(&inputs, "").unwrap();
         let params = req.as_query_params();
 
+        assert!(req.key.billing_entity.is_none());
         assert!(params.iter().all(|(k, _)| *k != "billing_entity_type"));
         assert!(params.iter().all(|(k, _)| *k != "billing_entity_id"));
     }
@@ -279,8 +277,8 @@ mod tests {
 
             let req = CdotRequest::from_inputs(&inputs, "").unwrap();
             assert_eq!(
-                req.key.billing_entity_id.as_deref(),
-                Some(id.to_string().as_str())
+                req.key.billing_entity,
+                Some(("top_level_group", id.to_string()))
             );
         }
     }
@@ -314,23 +312,31 @@ mod tests {
     #[test]
     fn billing_entity_pair_is_ignored_off_saas() {
         for realm in ["self-managed", "SM", "Dedicated"] {
-            let mut inputs = inputs_with(Some(realm), None, Some("uid-1"), None);
-            inputs.billing_entity_type = Some("top_level_group".into());
-            inputs.billing_entity_id = Some(42);
+            for (entity_type, entity_id) in [
+                (Some("top_level_group"), Some(42)),
+                (Some("organization"), None),
+                (Some("top_level_group"), Some(0)),
+            ] {
+                let mut inputs = inputs_with(Some(realm), None, Some("uid-1"), None);
+                inputs.billing_entity_type = entity_type.map(Into::into);
+                inputs.billing_entity_id = entity_id;
 
-            let req = CdotRequest::from_inputs(&inputs, "").unwrap();
-            let params = req.as_query_params();
+                let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+                let params = req.as_query_params();
 
-            assert!(req.key.billing_entity_type.is_none(), "realm {realm}");
-            assert!(req.key.billing_entity_id.is_none(), "realm {realm}");
-            assert!(
-                params.iter().all(|(k, _)| *k != "billing_entity_type"),
-                "realm {realm}"
-            );
-            assert!(
-                params.iter().all(|(k, _)| *k != "billing_entity_id"),
-                "realm {realm}"
-            );
+                assert!(
+                    req.key.billing_entity.is_none(),
+                    "realm {realm} pair ({entity_type:?}, {entity_id:?})"
+                );
+                assert!(
+                    params.iter().all(|(k, _)| *k != "billing_entity_type"),
+                    "realm {realm} pair ({entity_type:?}, {entity_id:?})"
+                );
+                assert!(
+                    params.iter().all(|(k, _)| *k != "billing_entity_id"),
+                    "realm {realm} pair ({entity_type:?}, {entity_id:?})"
+                );
+            }
         }
     }
 }

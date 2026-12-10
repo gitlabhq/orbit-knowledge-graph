@@ -418,9 +418,8 @@ mod tests {
         assert_eq!(requests.load(Ordering::Relaxed), 1);
     }
 
-    #[tokio::test]
-    async fn billing_observer_emits_billing_entity_pair_in_wire_payload() {
-        let captured = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    async fn capturing_collector() -> (String, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = captured.clone();
         let app = Router::new().route(
             labkit_events::AUTH_COLLECTOR_PATH,
@@ -433,10 +432,11 @@ mod tests {
                 }
             }),
         );
-        let url = serve(app).await;
-        let tracker = Arc::new(tracker_for(url));
+        (serve(app).await, captured)
+    }
 
-        let inputs = crate::inputs::BillingInputs {
+    fn saas_billing_inputs() -> crate::inputs::BillingInputs {
+        crate::inputs::BillingInputs {
             realm: Some("SaaS".into()),
             user_id: 123,
             source_type: "mcp".into(),
@@ -454,73 +454,56 @@ mod tests {
             orbit_quota_exempt: Some(false),
             coding_agent: None,
             has_license_checksum: false,
-        };
-        let mut obs = crate::observer::BillingObserver::new(Some(tracker.clone()), inputs);
+        }
+    }
+
+    fn billing_context(batch: &serde_json::Value) -> serde_json::Value {
+        let co_str = batch["data"][0]["co"].as_str().unwrap();
+        let co: serde_json::Value = serde_json::from_str(co_str).unwrap();
+        co["data"][0].clone()
+    }
+
+    #[tokio::test]
+    async fn billing_observer_emits_billing_entity_pair_in_wire_payload() {
+        let (url, captured) = capturing_collector().await;
+        let tracker = Arc::new(tracker_for(url));
+
+        let mut obs =
+            crate::observer::BillingObserver::new(Some(tracker.clone()), saas_billing_inputs());
         pipeline::PipelineObserver::set_query_type(&mut obs, "traversal");
         pipeline::PipelineObserver::finish(&obs, 1, 0);
         tracker.shutdown().await;
 
         let batches = captured.lock().unwrap();
         assert_eq!(batches.len(), 1);
-        let co_str = batches[0]["data"][0]["co"].as_str().unwrap();
-        let co: serde_json::Value = serde_json::from_str(co_str).unwrap();
+        let ctx = billing_context(&batches[0]);
         assert_eq!(
-            co["data"][0]["schema"],
+            ctx["schema"],
             "iglu:com.gitlab/billable_usage/jsonschema/1-0-4"
         );
-        assert_eq!(co["data"][0]["data"]["root_namespace_id"], 9970);
-        assert_eq!(
-            co["data"][0]["data"]["billing_entity_type"],
-            "top_level_group"
-        );
-        assert_eq!(co["data"][0]["data"]["billing_entity_id"], 42);
+        assert_eq!(ctx["data"]["root_namespace_id"], 9970);
+        assert_eq!(ctx["data"]["billing_entity_type"], "top_level_group");
+        assert_eq!(ctx["data"]["billing_entity_id"], 42);
     }
 
     #[tokio::test]
     async fn billing_observer_omits_billing_entity_pair_off_saas_and_when_absent_on_saas() {
-        let captured = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
-        let sink = captured.clone();
-        let app = Router::new().route(
-            labkit_events::AUTH_COLLECTOR_PATH,
-            post(move |body: Bytes| {
-                let sink = sink.clone();
-                async move {
-                    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                    sink.lock().unwrap().push(payload);
-                    StatusCode::OK
-                }
-            }),
-        );
-        let url = serve(app).await;
+        let (url, captured) = capturing_collector().await;
         let tracker = Arc::new(tracker_for(url));
 
         let sm_with_valid_pair = crate::inputs::BillingInputs {
             realm: Some("SM".into()),
-            user_id: 123,
-            source_type: "mcp".into(),
             organization_id: None,
-            instance_id: Some("inst-1".into()),
-            unique_instance_id: Some("uid-1".into()),
-            instance_version: Some("19.7.0".into()),
-            global_user_id: Some("guser-1".into()),
             host_name: Some("sm.example.com".into()),
             root_namespace_id: None,
-            billing_entity_type: Some("top_level_group".into()),
-            billing_entity_id: Some(42),
             deployment_type: Some("self-managed".into()),
-            is_gitlab_team_member: Some(false),
-            orbit_quota_exempt: Some(false),
-            coding_agent: None,
             has_license_checksum: true,
+            ..saas_billing_inputs()
         };
         let saas_without_pair = crate::inputs::BillingInputs {
-            realm: Some("SaaS".into()),
-            root_namespace_id: Some(9970),
             billing_entity_type: None,
             billing_entity_id: None,
-            deployment_type: Some(".com".into()),
-            has_license_checksum: false,
-            ..sm_with_valid_pair.clone()
+            ..saas_billing_inputs()
         };
 
         for inputs in [sm_with_valid_pair, saas_without_pair] {
@@ -533,9 +516,7 @@ mod tests {
         let batches = captured.lock().unwrap();
         assert_eq!(batches.len(), 2);
         for batch in batches.iter() {
-            let co_str = batch["data"][0]["co"].as_str().unwrap();
-            let co: serde_json::Value = serde_json::from_str(co_str).unwrap();
-            let data = &co["data"][0]["data"];
+            let data = &billing_context(batch)["data"];
             assert!(data.get("billing_entity_type").is_none());
             assert!(data.get("billing_entity_id").is_none());
         }
