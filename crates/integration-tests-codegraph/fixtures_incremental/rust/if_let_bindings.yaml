@@ -1,0 +1,131 @@
+name: "Rust: if let Some(x) and Ok(x) bind the unwrapped value"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "if_let_bindings"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub struct Client;
+
+      impl Client {
+          pub fn get(&self) {}
+      }
+
+      pub struct Other;
+
+      impl Other {
+          pub fn new() -> Other {
+              Other
+          }
+          pub fn get(&self) {}
+          pub fn done(&self) {}
+      }
+
+      fn find() -> Option<Client> {
+          None
+      }
+
+      fn load() -> Result<Client, String> {
+          Err(String::new())
+      }
+
+      pub fn param(o: Option<Client>) {
+          if let Some(c) = o {
+              c.get();
+          }
+      }
+
+      pub fn call() {
+          if let Some(c) = find() {
+              c.get();
+          }
+      }
+
+      pub fn result() {
+          if let Ok(c) = load() {
+              c.get();
+          }
+      }
+
+      pub fn local() {
+          let o = find();
+          if let Some(c) = o {
+              c.get();
+          }
+      }
+
+      pub fn other_param(o: Option<Other>) {
+          if let Some(c) = o {
+              c.get();
+          }
+      }
+
+      pub fn with_else(o: Option<Client>) {
+          if let Some(c) = o {
+              c.get();
+          } else {
+              Other::new().done();
+          }
+      }
+
+      pub fn err_branch() {
+          if let Err(e) = load() {
+              e.get(0..1);
+          }
+      }
+
+      pub fn err_local() {
+          let r = load();
+          if let Err(e) = r {
+              e.get(0..1);
+          }
+      }
+
+      pub fn shadowed_call() {
+          let c = Other::new();
+          if let Some(c) = find() {
+              c.get();
+          }
+          c.done();
+      }
+
+      pub fn shadowed(o: Option<Client>) {
+          let c = Other::new();
+          if let Some(c) = o {
+              c.get();
+          }
+          c.done();
+      }
+
+tests:
+  - name: "a name bound by if let Some or Ok is typed from the value, and Err binds nothing"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 8 }
+      - { row: { caller: param, target: "Client::get" } }
+      - { row: { caller: call, target: "Client::get" } }
+      - { row: { caller: result, target: "Client::get" } }
+      - { row: { caller: local, target: "Client::get" } }
+      - { row: { caller: other_param, target: "Other::get" } }
+      - { row: { caller: with_else, target: "Client::get" } }
+      - { row: { caller: shadowed, target: "Client::get" } }
+      - { row: { caller: shadowed_call, target: "Client::get" } }
+
+  - name: "the else branch and the code after the if keep their own names"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'done'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: with_else, target: "Other::done" } }
+      - { row: { caller: shadowed, target: "Other::done" } }
+      - { row: { caller: shadowed_call, target: "Other::done" } }
