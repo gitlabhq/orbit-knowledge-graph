@@ -1,0 +1,219 @@
+name: "Dockerfile: stage names match case-insensitively"
+
+fixtures:
+  - path: basic/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      FROM builder AS app
+      COPY --from=BUILDER /a /b
+
+  - path: from_upper/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      FROM BUILDER AS app1
+      FROM Builder AS app2
+
+  - path: self_copy/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      COPY --from=builder /a /b
+      COPY --from=Builder /c /d
+
+  - path: onbuild/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      FROM alpine:3.19 AS user
+      ONBUILD COPY --from=BUILDER /a /b
+
+  - path: duplicate/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      FROM alpine:3.19 AS builder
+      FROM builder AS app
+      COPY --from=BUILDER /a /b
+
+  - path: tagged_digested/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      FROM builder:1.0 AS pinned
+      FROM builder@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS digested
+
+  - path: self_named/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Alpine
+      FROM alpine AS app
+
+  - path: nested_fqn/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      ENV FOO=1
+      EXPOSE 8080
+      CMD ["echo"]
+
+  - path: unnamed/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Base
+      FROM base
+      COPY --from=BASE /a /b
+
+tests:
+  - name: "mixed-case stage aliases normalize to lowercase and resolve FROM and COPY --from"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'basic/Dockerfile' AND d.definition_type = 'Class'
+      RETURN d.name AS name, d.fqn AS fqn
+      ORDER BY name
+    assert:
+      - { row_count: 2 }
+      - { row: { name: "app", fqn: "Dockerfile.app" } }
+      - { row: { name: "builder", fqn: "Dockerfile.builder" } }
+
+  - name: "basic mixed-case FROM does not emit a stage name as an image import"
+    query: |
+      MATCH (i:ImportedSymbol)
+      WHERE i.file_path = 'basic/Dockerfile'
+      RETURN i.import_path AS image
+    assert:
+      - { row_count: 1 }
+      - { row: { image: "alpine" } }
+
+  - name: "basic mixed-case stage calls the normalized stage definition"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'basic/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { column_values: { field: from_stage, values: ["app"] } }
+      - { column_values: { field: to_stage, values: ["builder"] } }
+
+  - name: "uppercase FROM stays an image import and does not call a stage"
+    query: |
+      MATCH (i:ImportedSymbol)
+      WHERE i.file_path = 'from_upper/Dockerfile'
+      RETURN i.import_path AS image
+      ORDER BY image
+    assert:
+      - { row_count: 3 }
+      - { row: { image: "BUILDER" } }
+      - { row: { image: "Builder" } }
+      - { row: { image: "alpine" } }
+
+  - name: "uppercase FROM produces no stage-to-stage CALLS edge"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'from_upper/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { empty: true }
+
+  - name: "mixed-case COPY --from naming its own stage is suppressed"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'self_copy/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { empty: true }
+
+  - name: "mixed-case ONBUILD COPY --from calls the normalized stage"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'onbuild/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { row_count: 1 }
+      - { row: { from_stage: "user", to_stage: "builder" } }
+
+  - name: "duplicate stage aliases differing only in case normalize to lowercase and resolve"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'duplicate/Dockerfile' AND d.definition_type = 'Class'
+      RETURN d.name AS name
+      ORDER BY name
+    assert:
+      - { row_count: 3 }
+      - { column_values: { field: name, values: ["app", "builder"] } }
+
+  - name: "stage referencing duplicate mixed-case stage calls builder"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'duplicate/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { column_values: { field: from_stage, values: ["app"] } }
+      - { column_values: { field: to_stage, values: ["builder"] } }
+
+  - name: "tagged or digested FROM matching an earlier mixed-case stage stays an image import"
+    query: |
+      MATCH (i:ImportedSymbol)
+      WHERE i.file_path = 'tagged_digested/Dockerfile'
+      RETURN i.import_path AS image, i.import_tag AS tag, i.import_digest AS digest
+      ORDER BY image, tag, digest
+    assert:
+      - { row_count: 3 }
+      - { row: { image: "alpine", tag: "3.19", digest: "" } }
+      - { row: { image: "builder", tag: "", digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" } }
+      - { row: { image: "builder", tag: "1.0", digest: "" } }
+
+  - name: "tagged or digested FROM produces no stage-to-stage CALLS edge"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'tagged_digested/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { empty: true }
+
+  - name: "mixed-case alias matching its own base image resolves later lowercase FROM as a stage"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'self_named/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { row_count: 1 }
+      - { row: { from_stage: "app", to_stage: "alpine" } }
+
+  - name: "mixed-case alias matching its own base image imports the base image only once"
+    query: |
+      MATCH (i:ImportedSymbol)
+      WHERE i.file_path = 'self_named/Dockerfile'
+      RETURN i.import_path AS image
+    assert:
+      - { row_count: 1 }
+      - { row: { image: "alpine" } }
+
+  - name: "child definitions inherit the lowercased stage FQN"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'nested_fqn/Dockerfile' AND d.definition_type <> 'Class'
+      RETURN d.definition_type AS kind, d.fqn AS fqn
+      ORDER BY fqn
+    assert:
+      - { row_count: 3 }
+      - { row: { kind: "Port", fqn: "Dockerfile.builder.8080" } }
+      - { row: { kind: "Command", fqn: "Dockerfile.builder.CMD" } }
+      - { row: { kind: "Variable", fqn: "Dockerfile.builder.FOO" } }
+
+  - name: "unnamed stage links to an earlier mixed-case stage"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'unnamed/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { column_values: { field: from_stage, values: ["stage:base#1"] } }
+      - { column_values: { field: to_stage, values: ["base"] } }
+
+  - name: "unnamed stage referencing an earlier mixed-case stage does not emit a second image import"
+    query: |
+      MATCH (i:ImportedSymbol)
+      WHERE i.file_path = 'unnamed/Dockerfile'
+      RETURN i.import_path AS image
+    assert:
+      - { row_count: 1 }
+      - { row: { image: "alpine" } }

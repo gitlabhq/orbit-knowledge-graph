@@ -77,6 +77,11 @@ stages:
       - match: '(env_pair name: $N value:? $V)'
         replace: '(__def (__defname @$N) (__variable) $V)'
 
+  - name: lowercase-stage-names
+    rules:
+      - match: '$A:image_alias'
+        replace: '(image_alias @$A|lowercase)'
+
   - name: from-heads
     rules:
       - match: '(from_instruction (image_spec name: $N tag: $G:(image_tag $$$T) digest:? $D) as: $A)'
@@ -109,7 +114,7 @@ stages:
   - name: copy-from
     rules:
       - match: '(copy_instruction $P:(param "^--from="))'
-        replace: '(__stage_call (__callee @$P|strip_prefix("--from=") $P))'
+        replace: '(__stage_call (__callee @$P|strip_prefix("--from=")|lowercase $P))'
 
   - name: group-stages
     repeat: true

@@ -174,7 +174,7 @@ impl<'a> DockerfileParser<'a> {
             .field("digest")
             .map(|n| truncate_name(strip_one(&n.text(), '@')));
         let name = match instruction.field("as") {
-            Some(alias) => truncate_name(&alias.text()),
+            Some(alias) => truncate_name(&alias.text()).to_lowercase(),
             None => format!("stage:{image}#{index}"),
         };
         let range = canonical_range(&node_to_range(instruction));
@@ -330,7 +330,12 @@ impl<'a> DockerfileParser<'a> {
             let target = copy
                 .children()
                 .filter(|n| n.kind() == "param")
-                .find_map(|param| param.text().strip_prefix("--from=").map(truncate_name));
+                .find_map(|param| {
+                    param
+                        .text()
+                        .strip_prefix("--from=")
+                        .map(|source| truncate_name(source).to_lowercase())
+                });
             if let Some(target) = target
                 && self.copy_sources.len() < MAX_REFERENCES_PER_FILE
             {
@@ -737,6 +742,34 @@ mod tests {
         let result =
             parse("FROM img AS builder\nFROM img AS user\nONBUILD COPY --from=builder /a /b\n");
         assert!(refs(&result).contains(&edge("Dockerfile.user", "builder", "Dockerfile.builder")));
+    }
+
+    #[test]
+    fn stage_aliases_and_copy_from_match_case_insensitively() {
+        let result = parse(
+            "FROM alpine:3.19 AS Builder\nCOPY --from=builder /x /y\nFROM builder AS app\nCOPY --from=BUILDER /a /b\nFROM Builder AS upper\n",
+        );
+        let stage_names: Vec<_> = result
+            .definitions
+            .iter()
+            .map(|d| (d.name.as_str(), d.fqn.to_string()))
+            .collect();
+        assert_eq!(
+            stage_names,
+            [
+                ("builder", "Dockerfile.builder".to_string()),
+                ("app", "Dockerfile.app".to_string()),
+                ("upper", "Dockerfile.upper".to_string()),
+            ]
+        );
+        assert_eq!(
+            refs(&result),
+            [
+                edge("Dockerfile.builder", "image:alpine", "import:alpine"),
+                edge("Dockerfile.app", "builder", "Dockerfile.builder"),
+                edge("Dockerfile.upper", "image:Builder", "import:Builder"),
+            ]
+        );
     }
 
     #[test]
