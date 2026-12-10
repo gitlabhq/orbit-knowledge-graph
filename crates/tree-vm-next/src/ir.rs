@@ -4,7 +4,7 @@ use regex::Regex;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::val::{Val, Vals};
+use crate::val::{Val, Vals, intern};
 
 #[derive(Debug, Clone)]
 pub enum Expr {
@@ -22,6 +22,13 @@ pub struct Call {
     pub args: Vec<Expr>,
     pub named: Vec<(u32, Expr)>,
     pub free: Vec<u32>,
+}
+
+impl Call {
+    pub fn named(&self, name: &str) -> Option<&Expr> {
+        let n = intern(name);
+        self.named.iter().find(|x| x.0 == n).map(|x| &x.1)
+    }
 }
 
 #[derive(Debug, Clone)]

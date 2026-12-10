@@ -16,12 +16,37 @@ pub fn builtins() -> Vec<(&'static str, Native)> {
         ("edge", edge),
         ("emit", emit),
         ("parse", parse),
-        ("if", if_),
-        ("union", union),
+        ("if", |cx, c, env| {
+            let i = if live(&cx.arg(c, 0, env)).is_empty() {
+                2
+            } else {
+                1
+            };
+            cx.arg(c, i, env)
+        }),
+        ("union", |cx, c, env| {
+            let mut out = Vals::new();
+            (0..c.args.len()).for_each(|i| out.extend(cx.arg(c, i, env)));
+            settle(out)
+        }),
         ("intersect", |cx, c, env| filter(cx, c, env, true)),
         ("difference", |cx, c, env| filter(cx, c, env, false)),
-        ("map", map),
-        ("find", find),
+        ("map", |cx, c, env| {
+            let mut out = Vals::new();
+            for v in live(&cx.arg(c, 0, env)) {
+                out.extend(cx.apply(c.args.get(1), env, v.one()));
+            }
+            settle(out)
+        }),
+        ("find", |cx, c, env| {
+            for v in live(&cx.arg(c, 0, env)) {
+                let got = live(&cx.apply(c.args.get(1), env, v.one()));
+                if !got.is_empty() {
+                    return got;
+                }
+            }
+            Vals::new()
+        }),
         ("group", group),
         ("count", |cx, c, env| {
             Val::Int(live(&cx.arg(c, 0, env)).len() as i64).one()
@@ -45,6 +70,29 @@ pub fn builtins() -> Vec<(&'static str, Native)> {
     ]
 }
 
+fn settle(out: Vals) -> Vals {
+    let stop = out.contains(&Val::Stop);
+    let mut out = dedup(live(&out));
+    if out.is_empty() && stop {
+        out.push(Val::Stop);
+    }
+    out
+}
+
+fn term_arg(c: &Call, i: usize) -> Option<&Arc<Elem>> {
+    match c.args.get(i) {
+        Some(Expr::Term(t)) => Some(t),
+        _ => None,
+    }
+}
+
+fn lit(cx: &mut Cx<'_>, e: Option<&Expr>) -> Option<u32> {
+    match e {
+        Some(Expr::Lit(v)) => v.first().map(|x| cx.symbol(*x)),
+        _ => None,
+    }
+}
+
 fn edge(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let kind = cx.sym(c, 0, env);
     let Some(k) = cx.program.edges.iter().position(|e| e == kind) else {
@@ -55,24 +103,19 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
         let Some(tl) = t.loc() else { continue };
         let mut rows: Vec<Vec<Val>> = vec![Vec::new()];
         for name in &cx.program.attrs {
-            let mut vals = live(
-                &cx.named(c, name)
-                    .map_or_else(Vals::new, |e| cx.apply_expr(e, env, t.one())),
-            );
+            let mut vals = live(&cx.apply(c.named(name), env, t.one()));
             if vals.is_empty() {
                 vals.push(Val::Stop);
             }
-            rows = rows
-                .iter()
-                .flat_map(|r| {
-                    vals.iter().map(move |&v| {
-                        let mut next = Vec::with_capacity(r.len() + 1);
-                        next.extend_from_slice(r);
-                        next.push(v);
-                        next
-                    })
-                })
-                .collect();
+            let mut next = Vec::with_capacity(rows.len() * vals.len());
+            for r in &rows {
+                for &v in &vals {
+                    let mut row = r.clone();
+                    row.push(v);
+                    next.push(row);
+                }
+            }
+            rows = next;
         }
         for fl in from.iter().filter_map(|f| f.loc()) {
             rows.iter().for_each(|r| cx.link(k as u16, fl, tl, r));
@@ -107,37 +150,6 @@ fn parse(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     Val::Stop.one()
 }
 
-fn if_(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    let i = if live(&cx.arg(c, 0, env)).is_empty() {
-        2
-    } else {
-        1
-    };
-    cx.arg(c, i, env)
-}
-
-fn settle(out: Vals) -> Vals {
-    let stop = out.contains(&Val::Stop);
-    let mut out = dedup(live(&out));
-    if out.is_empty() && stop {
-        out.push(Val::Stop);
-    }
-    out
-}
-
-fn union(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    let mut out = Vals::new();
-    (0..c.args.len()).for_each(|i| out.extend(cx.arg(c, i, env)));
-    settle(out)
-}
-
-fn term_arg(c: &Call, i: usize) -> Option<&Arc<Elem>> {
-    match c.args.get(i) {
-        Some(Expr::Term(t)) => Some(t),
-        _ => None,
-    }
-}
-
 fn filter(cx: &mut Cx<'_>, c: &Call, env: &mut Env, keep: bool) -> Vals {
     let mut a = dedup(live(&cx.arg(c, 0, env)));
     for i in 1..c.args.len() {
@@ -159,8 +171,8 @@ fn filter(cx: &mut Cx<'_>, c: &Call, env: &mut Env, keep: bool) -> Vals {
             None => {
                 let b = cx.arg(c, i, env);
                 if b.len() > 16 {
-                    let bset: FxHashSet<Val> = b.iter().copied().collect();
-                    a.into_iter().filter(|v| bset.contains(v) == keep).collect()
+                    let s: FxHashSet<Val> = b.iter().copied().collect();
+                    a.into_iter().filter(|v| s.contains(v) == keep).collect()
                 } else {
                     a.into_iter().filter(|v| b.contains(v) == keep).collect()
                 }
@@ -170,28 +182,10 @@ fn filter(cx: &mut Cx<'_>, c: &Call, env: &mut Env, keep: bool) -> Vals {
     a
 }
 
-fn map(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    let mut out = Vals::new();
-    for v in live(&cx.arg(c, 0, env)) {
-        out.extend(cx.apply(c, 1, env, v.one()));
-    }
-    settle(out)
-}
-
-fn find(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    for v in live(&cx.arg(c, 0, env)) {
-        let got = live(&cx.apply(c, 1, env, v.one()));
-        if !got.is_empty() {
-            return got;
-        }
-    }
-    Vals::new()
-}
-
 fn group(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let mut groups: Vec<(String, Vals)> = Vec::new();
     for v in live(&cx.arg(c, 0, env)) {
-        for k in cx.apply(c, 1, env, v.one()) {
+        for k in cx.apply(c.args.get(1), env, v.one()) {
             let key = cx.text(k).into_owned();
             if key.is_empty() {
                 continue;
@@ -237,7 +231,7 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
 fn pick(cx: &mut Cx<'_>, c: &Call, env: &mut Env, max: bool) -> Vals {
     let mut best: Option<(Option<Val>, Val)> = None;
     for v in live(&cx.arg(c, 0, env)) {
-        let k = cx.apply(c, 1, env, v.one()).first().copied();
+        let k = cx.apply(c.args.get(1), env, v.one()).first().copied();
         let better = best.is_none_or(|(b, _)| {
             let o = match (k, b) {
                 (Some(Val::Int(x)), Some(Val::Int(y))) => x.cmp(&y),
@@ -258,26 +252,19 @@ fn pick(cx: &mut Cx<'_>, c: &Call, env: &mut Env, max: bool) -> Vals {
     best.map(|b| b.1.one()).unwrap_or_default()
 }
 
-fn lit(cx: &mut Cx<'_>, e: Option<&Expr>) -> Option<u32> {
-    match e {
-        Some(Expr::Lit(v)) => v.first().map(|x| cx.symbol(*x)),
-        _ => None,
-    }
-}
-
 fn reach(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let from = cx.arg(c, 0, env);
     if let Some(t) = term_arg(c, 1) {
         return lookup(cx, c, env, &from, t);
     }
-    let field = cx.named(c, "field").map(|f| lit(cx, Some(f)).unwrap_or(0));
+    let field = c.named("field").map(|f| lit(cx, Some(f)).unwrap_or(0));
     let step = lit(cx, c.args.get(1)).map_or("", resolve);
-    let (lambda, depth, stop) = options(c, field.map_or(usize::MAX, |_| 1));
+    let (lam, depth, stop) = options(c, field.map_or(usize::MAX, |_| 1));
     let (edge, attr) = step.split_once('.').unwrap_or((step, ""));
     let kind = cx.program.edges.iter().position(|e| e == edge);
     let attr_at = |a: &str| cx.program.attrs.iter().position(|x| x == a);
     let slot = attr_at(attr).map_or(0, |i| i + 1);
-    let without = lit(cx, cx.named(c, "without")).and_then(|x| attr_at(resolve(x)));
+    let without = lit(cx, c.named("without")).and_then(|x| attr_at(resolve(x)));
     let (mut level, mut seen, mut out, mark) = (
         cx.roots(&from),
         FxHashSet::default(),
@@ -330,9 +317,9 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
             break;
         }
         let vals: Vals = next.iter().map(|&l| Val::Node(l)).collect();
-        match lambda {
+        match lam {
             Some(e) => {
-                let got = live(&cx.apply_expr(e, env, vals));
+                let got = live(&cx.apply(Some(e), env, vals));
                 if !got.is_empty() {
                     return got;
                 }
@@ -341,7 +328,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
         }
         level = next;
     }
-    if lambda.is_some() { Vals::new() } else { out }
+    if lam.is_some() { Vals::new() } else { out }
 }
 
 fn compile_regex(pat: &str) -> Arc<Regex> {
@@ -449,7 +436,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
 
 fn attr(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let input = live(&cx.arg(c, 0, env));
-    let tag = cx.named(c, "tag").map(|e| lit(cx, Some(e)).unwrap_or(0));
+    let tag = c.named("tag").map(|e| lit(cx, Some(e)).unwrap_or(0));
     let name = if tag.is_none() { cx.sym(c, 1, env) } else { "" };
     let mut out = Vals::new();
     for l in input.iter().filter_map(|v| v.loc()) {

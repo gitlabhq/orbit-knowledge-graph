@@ -46,17 +46,15 @@ pub fn run_pipeline(
         drop(cx);
         for f in files {
             if state.items[f as usize].scope != base + mask {
-                let set = state.items[f as usize].set;
-                state.invalidate(f, set);
+                state.invalidate(f, state.items[f as usize].set);
                 state.items[f as usize].scope = base + mask;
             }
         }
     }
     for pi in 0..plan.phases.len() {
-        if state.aborted() {
-            break;
+        if !state.aborted() {
+            run_phase(plan, pi, state, mount, out_sink, events);
         }
-        run_phase(plan, pi, state, mount, out_sink, events);
     }
 }
 
@@ -68,10 +66,35 @@ fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -
     );
     let mut cx = Cx::new(&plan.program, state, f, pi as u16, host, true);
     cx.read_key(DepKey::Source(f));
-    if cx.aborted() {
+    if cx.state.aborted() {
         (cx.s.cut, cx.s.cut_reason) = (true, "abort");
     } else {
-        run_item_regions(&mut cx, plan, mount, f, host, pi, phase);
+        let (mut regions, mut ran, mut i) = (vec![(NONE, host, None)], FxHashSet::default(), 0);
+        while let Some(&(start, scope, outer)) = regions.get(i) {
+            let at = Loc::new(f, start);
+            for (sc, m) in outer.map(|o| (o, true)).into_iter().chain([(scope, false)]) {
+                for pass in plan.passes[sc][pi]
+                    .iter()
+                    .filter(|p| p.mounted == m && ran.insert((start, &p.name)))
+                {
+                    cx.scope = sc;
+                    while !cx.s.cut
+                        && run_pass(&mut cx, plan, mount, at, pass, phase)
+                        && pass.repeat
+                    {}
+                }
+            }
+            if i == 0 {
+                regions.extend(
+                    cx.tree(f)
+                        .mounts
+                        .clone()
+                        .into_iter()
+                        .map(|(m, s)| (m, s as usize, Some(host))),
+                );
+            }
+            i += 1;
+        }
     }
     let deps = cx.take_deps((0, 0, 0, 0));
     let mut tree = if cx.s.cut {
@@ -160,7 +183,6 @@ fn run_phase(
                     .map(exec)
                     .collect()
             };
-
             for mut res in results {
                 let f = res.f;
                 if let Some(tree) = res.tree {
@@ -180,9 +202,10 @@ fn run_phase(
                         ms: res.ms,
                     });
                 }
-                for &k in res.s.local_tag_vers.keys() {
-                    state.rel.bump(DepKey::Tag(f, k));
-                }
+                res.s
+                    .local_tag_vers
+                    .keys()
+                    .for_each(|&k| state.rel.bump(DepKey::Tag(f, k)));
                 res.deps.retain(|k, _| match *k {
                     DepKey::Tree(t) if t == f => !phase.exclusive,
                     DepKey::Tag(t, tag) if t == f => {
@@ -273,7 +296,7 @@ fn run_phase(
             });
         }
     }
-    let memos_now = state.crag.len();
+    let memos = state.crag.len();
     if state.cfg.drop_memos {
         state.crag.reset();
         state.rel.clear_ephemeral();
@@ -290,41 +313,12 @@ fn run_phase(
         items: total_items,
         laps,
         edges: state.rel.edge_count(),
-        memos: memos_now,
+        memos,
         hits,
         misses,
         cycles,
         ns: t0.elapsed().as_nanos() as u64,
     });
-}
-
-fn run_item_regions(
-    cx: &mut Cx<'_>,
-    plan: &Plan,
-    mount: &MountFn<'_>,
-    f: u32,
-    host: usize,
-    pi: usize,
-    phase: &Phase,
-) {
-    let (mut regions, mut ran, mut i) = (vec![(NONE, host, None)], FxHashSet::default(), 0);
-    while let Some(&(start, scope, outer)) = regions.get(i) {
-        let at = Loc::new(f, start);
-        for (sc, m) in outer.map(|o| (o, true)).into_iter().chain([(scope, false)]) {
-            for pass in plan.passes[sc][pi]
-                .iter()
-                .filter(|p| p.mounted == m && ran.insert((start, &p.name)))
-            {
-                cx.scope = sc;
-                while !cx.s.cut && run_pass(cx, plan, mount, at, pass, phase) && pass.repeat {}
-            }
-        }
-        if i == 0 {
-            let mounts = cx.tree(f).mounts.clone();
-            regions.extend(mounts.into_iter().map(|(m, s)| (m, s as usize, Some(host))));
-        }
-        i += 1;
-    }
 }
 
 fn run_pass(

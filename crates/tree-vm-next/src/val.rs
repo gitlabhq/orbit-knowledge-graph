@@ -5,7 +5,7 @@ use std::sync::{OnceLock, RwLock};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
-use crate::arena::{HeapBytes, Layout, Segs};
+use crate::arena::{Layout, Segs, map_bytes};
 
 const SHARDS: usize = 64;
 pub const NAMED: u32 = 1;
@@ -18,20 +18,15 @@ struct InternShard {
     map: RwLock<FxHashMap<&'static str, u32>>,
 }
 
-impl InternShard {
-    fn new() -> Self {
-        let l = Layout::single();
-        Self {
-            buf: Segs::new(l),
-            vec: Segs::new(l),
-            map: RwLock::default(),
-        }
-    }
-}
-
 fn shards() -> &'static [InternShard; SHARDS] {
     static S: OnceLock<[InternShard; SHARDS]> = OnceLock::new();
-    S.get_or_init(|| std::array::from_fn(|_| InternShard::new()))
+    S.get_or_init(|| {
+        std::array::from_fn(|_| InternShard {
+            buf: Segs::new(Layout::single()),
+            vec: Segs::new(Layout::single()),
+            map: RwLock::default(),
+        })
+    })
 }
 
 #[inline]
@@ -54,8 +49,7 @@ pub fn intern(s: &str) -> u32 {
     }
     let start = shard.buf.append(0, s.as_bytes());
     let text = std::str::from_utf8(shard.buf.slice(0, start, s.len())).expect("utf8");
-    let slot = shard.vec.push_at(0, text);
-    let id = ((slot + 1) << 6) | (si as u32);
+    let id = ((shard.vec.push_at(0, text) + 1) << 6) | (si as u32);
     g.insert(text, id);
     id
 }
@@ -76,7 +70,7 @@ pub fn resolve(s: u32) -> &'static str {
 pub fn symbol_bytes() -> usize {
     shards()
         .iter()
-        .map(|s| s.buf.heap_bytes() + s.vec.heap_bytes() + s.map.heap_bytes())
+        .map(|s| s.buf.bytes() + s.vec.bytes() + map_bytes(&s.map.read().expect("intern")))
         .sum()
 }
 
@@ -90,7 +84,6 @@ pub struct Loc {
     pub tree: u32,
     pub node: u32,
 }
-
 impl Loc {
     #[inline]
     pub fn new(tree: u32, node: u32) -> Self {
@@ -110,9 +103,6 @@ pub enum Val {
 
 pub type Vals = SmallVec<[Val; 2]>;
 
-impl HeapBytes for Loc {}
-impl HeapBytes for Val {}
-
 impl Val {
     #[inline]
     pub fn one(self) -> Vals {
@@ -131,11 +121,12 @@ impl Val {
     }
 }
 
-pub fn dedup_by<A, K>(raw: &[A::Item], key: impl Fn(&A::Item) -> K) -> SmallVec<A>
+pub fn dedup_by<A: smallvec::Array, K: Eq + Hash>(
+    raw: &[A::Item],
+    key: impl Fn(&A::Item) -> K,
+) -> SmallVec<A>
 where
-    A: smallvec::Array,
     A::Item: Copy,
-    K: Eq + Hash,
 {
     let mut out = SmallVec::new();
     if raw.len() <= 16 {
@@ -148,19 +139,16 @@ where
         return out;
     }
     let mut seen = FxHashSet::with_capacity_and_hasher(raw.len(), Default::default());
-    for &x in raw {
-        if seen.insert(key(&x)) {
-            out.push(x);
-        }
-    }
+    out.extend(raw.iter().copied().filter(|x| seen.insert(key(x))));
     out
 }
 
 pub fn dedup(v: Vals) -> Vals {
     if v.len() <= 1 {
-        return v;
+        v
+    } else {
+        dedup_by(&v, |&x| x)
     }
-    dedup_by(&v, |&x| x)
 }
 
 pub fn live(v: &Vals) -> Vals {

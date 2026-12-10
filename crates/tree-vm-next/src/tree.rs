@@ -3,8 +3,8 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::arena::HeapBytes;
 pub use crate::arena::NONE;
+use crate::arena::{cap_bytes, map_bytes};
 use crate::val::{LABELLED, Loc, NAMED, TRUE, Val, intern, kind_bit, preorder, resolve};
 
 pub const NAMED_FLAG: u32 = 1;
@@ -30,8 +30,6 @@ pub struct NodeData {
     pub next: u32,
     pub prev: u32,
 }
-
-impl HeapBytes for NodeData {}
 
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
@@ -126,9 +124,7 @@ impl Tree {
                 out.push((k, TRUE));
             }
         }
-        if let Some(extra) = self.tags.remove(&id) {
-            out.extend(extra);
-        }
+        out.extend(self.tags.remove(&id).into_iter().flatten());
         out
     }
 
@@ -283,14 +279,13 @@ impl Tree {
 
     pub fn graft(&mut self, seat: u32, kind: u32, sub: &Tree, scope: u32) {
         let at = self.nodes[seat as usize].spec;
-        let flags = (at.flags & NAMED_FLAG) | SYNTH | MOUNTED_FLAG;
         let m = self.add(
             seat,
             NodeSpec {
                 kind,
                 field: 0,
                 sym: 0,
-                flags,
+                flags: (at.flags & NAMED_FLAG) | SYNTH | MOUNTED_FLAG,
                 ..at
             },
         );
@@ -306,12 +301,12 @@ impl Tree {
             return;
         }
         let len = self.nodes.len();
-        let (mut owner, mut mask, mut order) = (
+        let (mut owner, mut mask, mut order, mut stack) = (
             vec![self.root; len],
             vec![0u64; len],
             Vec::with_capacity(len),
+            vec![(self.root, self.root)],
         );
-        let mut stack = vec![(self.root, self.root)];
         while let Some((n, cur)) = stack.pop() {
             let kind = self.nodes[n as usize].spec.kind;
             let next = if scope_kinds.contains(&kind) { n } else { cur };
@@ -330,23 +325,21 @@ impl Tree {
 
     pub fn compact(&mut self, ti: u32, scope_kinds: &[u32]) {
         if self.nodes.is_empty() || self.free.is_empty() {
-            self.freeze(scope_kinds);
-            return;
+            return self.freeze(scope_kinds);
         }
         let live = preorder(self.root, |n, s| s.extend(self.kids(n)));
         let mut remap = vec![NONE; self.nodes.len()];
-        for (i, &old) in live.iter().enumerate() {
-            remap[old as usize] = i as u32;
-        }
+        live.iter()
+            .enumerate()
+            .for_each(|(i, &old)| remap[old as usize] = i as u32);
         let map = |id: u32| if id == NONE { NONE } else { remap[id as usize] };
-        let dead_ref = self
+        if self
             .tags
             .values()
             .flatten()
-            .any(|(_, v)| v.loc().is_some_and(|l| l.tree == ti && map(l.node) == NONE));
-        if dead_ref {
-            self.freeze(scope_kinds);
-            return;
+            .any(|(_, v)| v.loc().is_some_and(|l| l.tree == ti && map(l.node) == NONE))
+        {
+            return self.freeze(scope_kinds);
         }
         self.nodes = live
             .iter()
@@ -367,28 +360,30 @@ impl Tree {
             .filter_map(|(old, list)| {
                 let nid = remap[old as usize];
                 (nid != NONE).then(|| {
-                    let list = list
-                        .into_iter()
-                        .map(|(k, v)| match v {
-                            Val::Node(l) if l.tree == ti => {
-                                (k, Val::Node(Loc::new(ti, map(l.node))))
-                            }
-                            Val::Type(l) if l.tree == ti => {
-                                (k, Val::Type(Loc::new(ti, map(l.node))))
-                            }
-                            other => (k, other),
-                        })
-                        .collect();
-                    (nid, list)
+                    (
+                        nid,
+                        list.into_iter()
+                            .map(|(k, v)| {
+                                (
+                                    k,
+                                    match v {
+                                        Val::Node(l) if l.tree == ti => {
+                                            Val::Node(Loc::new(ti, map(l.node)))
+                                        }
+                                        Val::Type(l) if l.tree == ti => {
+                                            Val::Type(Loc::new(ti, map(l.node)))
+                                        }
+                                        other => other,
+                                    },
+                                )
+                            })
+                            .collect(),
+                    )
                 })
             })
             .collect();
-        for m in &mut self.mounts {
-            m.0 = map(m.0);
-        }
-        self.root = map(self.root);
-        self.free = Vec::new();
-        self.born = Vec::new();
+        self.mounts.iter_mut().for_each(|m| m.0 = map(m.0));
+        (self.root, self.free, self.born) = (map(self.root), Vec::new(), Vec::new());
         self.invalidate_index();
         self.freeze(scope_kinds);
     }
@@ -398,11 +393,12 @@ impl Tree {
         if s.sym != 0 || s.flags & SYNTH != 0 {
             return resolve(s.sym);
         }
-        let bytes = self
-            .source
-            .get(s.start as usize..s.end as usize)
-            .unwrap_or_default();
-        std::str::from_utf8(bytes).unwrap_or("")
+        std::str::from_utf8(
+            self.source
+                .get(s.start as usize..s.end as usize)
+                .unwrap_or_default(),
+        )
+        .unwrap_or("")
     }
 
     pub fn tag(&self, id: u32, k: u32) -> Option<Val> {
@@ -417,17 +413,24 @@ impl Tree {
     }
 
     pub fn bytes(&self) -> (usize, usize) {
-        let nodes = self.nodes.heap_bytes()
-            + self.lines.heap_bytes()
-            + self.mounts.heap_bytes()
-            + self.free.heap_bytes()
-            + self.born.heap_bytes()
-            + self.subtree_mask.heap_bytes()
-            + self.owner.heap_bytes()
+        let nodes = cap_bytes(&self.nodes)
+            + cap_bytes(&self.lines)
+            + cap_bytes(&self.mounts)
+            + cap_bytes(&self.free)
+            + cap_bytes(&self.born)
+            + cap_bytes(&self.subtree_mask)
+            + cap_bytes(&self.owner)
             + self.source.len()
-            + self.name.heap_bytes()
-            + self.grammar.heap_bytes();
-        (nodes, self.tags.heap_bytes())
+            + self.name.capacity()
+            + self.grammar.capacity();
+        let tags = map_bytes(&self.tags)
+            + self
+                .tags
+                .values()
+                .filter(|v| v.spilled())
+                .map(|v| v.capacity() * std::mem::size_of::<(u32, Val)>())
+                .sum::<usize>();
+        (nodes, tags)
     }
 
     pub fn position(&self, at: u32, end: bool) -> [i64; 2] {
@@ -438,8 +441,10 @@ impl Tree {
             _ => at,
         };
         let row = self.lines.partition_point(|&l| l <= at);
-        let start = row.checked_sub(1).map_or(0, |r| self.lines[r]);
-        [row as i64 + 1, (at - start) as i64 + 1]
+        [
+            row as i64 + 1,
+            (at - row.checked_sub(1).map_or(0, |r| self.lines[r])) as i64 + 1,
+        ]
     }
 }
 
@@ -481,8 +486,7 @@ impl<'a> Node<'a> {
         Node { id, ..*self }
     }
     pub fn parent(&self) -> Option<Node<'a>> {
-        let p = self.n().parent;
-        (p != NONE).then(|| self.at(p))
+        (self.n().parent != NONE).then(|| self.at(self.n().parent))
     }
     pub fn tag(&self, k: u32) -> Option<Val> {
         self.tree.tag(self.id, k)

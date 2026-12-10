@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::io::Write;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
@@ -9,10 +11,11 @@ use crate::ir::{
     Body, Call, Case, Define, Elem, Env, Expr, Head, Item, Outcome, Quant, Scope, Text, env_get,
     root_guard,
 };
-use crate::store::{DepKey, Edge, Entry, State, SubtreeSlice};
+use crate::store::{DepKey, Edge, State, SubSlice};
 use crate::tree::{NAMED_FLAG, NONE, Node, NodeSpec, SYNTH, Tree};
 use crate::val::{
-    Loc, TRUE, Val, Vals, dedup, dedup_by, hash_vals_128, intern, kind_bit, live, resolve,
+    LABELLED, Loc, NAMED, TRUE, Val, Vals, dedup, dedup_by, hash_vals_128, intern, kind_bit, live,
+    resolve,
 };
 
 pub type Native = fn(&mut Cx<'_>, &Call, &mut Env) -> Vals;
@@ -36,34 +39,34 @@ pub struct Program {
 pub(crate) struct Scratch {
     pub anchor: Loc,
     pub mutated_tree: bool,
-    pub local_tree_rev: u32,
     pub local_tag_vers: FxHashMap<u32, u32>,
-    pub local_rev: u32,
-    pub local_subtrees: FxHashMap<u64, std::sync::Arc<SubtreeSlice>>,
-    pub verified: FxHashMap<u32, bool>,
-    pub busy_hash: Vec<u64>,
-    pub busy: Vec<(u32, SmallVec<[Val; 4]>, Vals, bool)>,
-    pub dep_keys: Vec<(DepKey, u32)>,
-    pub dep_memos: Vec<u32>,
-    pub dk_floor: usize,
-    pub dm_floor: usize,
-    pub low: usize,
+    pub local_subtrees: FxHashMap<u64, Arc<SubSlice>>,
     pub wrote: Vec<Edge>,
     pub out: Vec<u8>,
     pub in_emit: bool,
     pub tmp_buf: Vec<u8>,
     pub tmp_spans: Vec<(u32, u32)>,
-    pub staged: Vec<(Loc, u32)>,
-    pub staged_tags: Vec<(Loc, u32, Val)>,
-    pub holders: Vec<u32>,
     pub mounts: Vec<(Loc, String, String)>,
     pub hits: u64,
     pub misses: u64,
     pub cycles: u64,
-    pub steps: u64,
     pub cut: bool,
     pub cut_reason: &'static str,
     pub eval_stats: Vec<[u64; 6]>,
+    local_tree_rev: u32,
+    local_rev: u32,
+    verified: FxHashMap<u32, bool>,
+    busy_hash: Vec<u64>,
+    busy: Vec<(u32, SmallVec<[Val; 4]>, Vals, bool)>,
+    dep_keys: Vec<(DepKey, u32)>,
+    dep_memos: Vec<u32>,
+    dk_floor: usize,
+    dm_floor: usize,
+    low: usize,
+    staged: Vec<(Loc, u32)>,
+    staged_tags: Vec<(Loc, u32, Val)>,
+    holders: Vec<u32>,
+    steps: u64,
 }
 
 pub struct Cx<'a> {
@@ -78,39 +81,25 @@ pub struct Cx<'a> {
     pub(crate) s: Scratch,
 }
 
-struct MemoFrame {
-    wm: usize,
-    om: usize,
-    dkm: usize,
-    dmm: usize,
-    pfk: usize,
-    pfm: usize,
-    saved_low: usize,
-    depth: usize,
-    steps: u64,
+fn is_flat(it: &Item) -> bool {
+    matches!(it.elem, Elem::Tag(..) | Elem::Text(_))
 }
 
-#[inline]
-fn tree_of<'a>(local: &'a Option<Tree>, cur: u32, items: &'a [Entry], ti: u32) -> &'a Tree {
-    if ti == cur
-        && let Some(t) = local
-    {
-        return t;
+fn push_u<T: PartialEq>(v: &mut Vec<T>, floor: usize, x: T) {
+    if v.len() == floor || v.last() != Some(&x) {
+        v.push(x);
     }
-    &items[ti as usize].tree
 }
 
-#[inline]
-fn push_str_val(s: &mut Scratch, txt: &str) -> Option<Val> {
+fn push_str(s: &mut Scratch, txt: &str) -> Option<Val> {
     if txt.is_empty() {
         return None;
     }
     if !s.in_emit {
         return Some(Val::Sym(intern(txt)));
     }
-    let off = s.tmp_buf.len() as u32;
+    let (off, id) = (s.tmp_buf.len() as u32, s.tmp_spans.len() as u32);
     s.tmp_buf.extend_from_slice(txt.as_bytes());
-    let id = s.tmp_spans.len() as u32;
     s.tmp_spans.push((off, txt.len() as u32));
     Some(Val::Tmp(id))
 }
@@ -125,7 +114,14 @@ impl<'a> Cx<'a> {
         track_deps: bool,
     ) -> Self {
         let cfg = &state.cfg;
-        Cx {
+        let eval_stats = if cfg.observe {
+            vec![[0; 6]; program.functions.len() + 1]
+        } else {
+            Vec::new()
+        };
+        let deadline =
+            (cfg.budget_ms > 0).then(|| Instant::now() + Duration::from_millis(cfg.budget_ms));
+        Self {
             program,
             state,
             local_tree: None,
@@ -133,22 +129,13 @@ impl<'a> Cx<'a> {
             phase_idx,
             scope,
             track_deps,
-            deadline: (cfg.budget_ms > 0)
-                .then(|| Instant::now() + Duration::from_millis(cfg.budget_ms)),
+            deadline,
             s: Scratch {
                 low: usize::MAX,
-                eval_stats: if cfg.observe {
-                    vec![[0; 6]; program.functions.len() + 1]
-                } else {
-                    Vec::new()
-                },
+                eval_stats,
                 ..Default::default()
             },
         }
-    }
-
-    pub fn aborted(&self) -> bool {
-        self.state.aborted()
     }
 
     pub fn mark_mutated(&mut self) {
@@ -158,24 +145,15 @@ impl<'a> Cx<'a> {
         self.s.verified.clear();
     }
 
-    #[inline]
     pub(crate) fn record(&mut self, slot: u32, outcome: Outcome, ns: u64) {
-        let idx = match outcome {
-            Outcome::Hit => {
-                self.s.hits += 1;
-                0
-            }
-            Outcome::Miss => {
-                self.s.misses += 1;
-                2
-            }
-            Outcome::Cycle => {
-                self.s.cycles += 1;
-                4
-            }
+        let (i, c) = match outcome {
+            Outcome::Hit => (0, &mut self.s.hits),
+            Outcome::Miss => (2, &mut self.s.misses),
+            Outcome::Cycle => (4, &mut self.s.cycles),
         };
-        if let Some(row) = self.s.eval_stats.get_mut(slot as usize) {
-            (row[idx], row[idx + 1]) = (row[idx] + 1, row[idx + 1] + ns);
+        *c += 1;
+        if let Some(r) = self.s.eval_stats.get_mut(slot as usize) {
+            (r[i], r[i + 1]) = (r[i] + 1, r[i + 1] + ns);
         }
     }
 
@@ -188,7 +166,7 @@ impl<'a> Cx<'a> {
                 Val::Sym(s) => out.extend(
                     self.state
                         .set_members(s, sees)
-                        .map(|(ti, root, _)| Loc::new(ti, root)),
+                        .map(|(t, r, _)| Loc::new(t, r)),
                 ),
                 _ => {}
             }
@@ -196,28 +174,26 @@ impl<'a> Cx<'a> {
         out
     }
 
-    #[inline]
     pub fn dep_version(&self, k: DepKey) -> u32 {
         let base = self.state.rel.version(k);
         if self.s.local_rev == 0 {
             return base;
         }
-        let delta = match k {
+        let d = match k {
             DepKey::Tree(t) if t == self.cur_item => self.s.local_tree_rev,
-            DepKey::Tag(t, tag) if t == self.cur_item => self
+            DepKey::Tag(t, k) if t == self.cur_item => self
                 .s
                 .local_tree_rev
-                .wrapping_add(self.s.local_tag_vers.get(&tag).copied().unwrap_or(0)),
+                .wrapping_add(self.s.local_tag_vers.get(&k).copied().unwrap_or(0)),
             _ => 0,
         };
-        if delta > 0 {
-            base.wrapping_add(0x8000_0000).wrapping_add(delta)
+        if d > 0 {
+            base.wrapping_add(0x8000_0000).wrapping_add(d)
         } else {
             base
         }
     }
 
-    #[inline]
     pub fn read_key(&mut self, k: DepKey) {
         if !self.track_deps {
             return;
@@ -229,41 +205,40 @@ impl<'a> Cx<'a> {
         {
             return;
         }
-        if self.s.dep_keys.len() == self.s.dk_floor || self.s.dep_keys.last() != Some(&(k, v)) {
-            self.s.dep_keys.push((k, v));
-        }
+        push_u(&mut self.s.dep_keys, self.s.dk_floor, (k, v));
     }
 
-    #[inline]
     pub(crate) fn push_dep_frame(&mut self) -> (usize, usize, usize, usize) {
-        let (dkm, dmm) = (self.s.dep_keys.len(), self.s.dep_memos.len());
-        let (pfk, pfm) = (
-            std::mem::replace(&mut self.s.dk_floor, dkm),
-            std::mem::replace(&mut self.s.dm_floor, dmm),
-        );
-        (dkm, dmm, pfk, pfm)
+        let (dk, dm) = (self.s.dep_keys.len(), self.s.dep_memos.len());
+        (
+            dk,
+            dm,
+            std::mem::replace(&mut self.s.dk_floor, dk),
+            std::mem::replace(&mut self.s.dm_floor, dm),
+        )
     }
 
     pub(crate) fn take_deps(
         &mut self,
-        (dkm, dmm, pfk, pfm): (usize, usize, usize, usize),
+        (dk, dm, pk, pm): (usize, usize, usize, usize),
     ) -> FxHashMap<DepKey, u32> {
         let map = self
             .state
             .crag
-            .flatten_deps(&self.s.dep_keys[dkm..], &self.s.dep_memos[dmm..]);
-        self.s.dep_keys.truncate(dkm);
-        self.s.dep_memos.truncate(dmm);
-        (self.s.dk_floor, self.s.dm_floor) = (pfk, pfm);
+            .flatten_deps(&self.s.dep_keys[dk..], &self.s.dep_memos[dm..]);
+        self.s.dep_keys.truncate(dk);
+        self.s.dep_memos.truncate(dm);
+        (self.s.dk_floor, self.s.dm_floor) = (pk, pm);
         map
     }
 
-    #[inline]
     pub fn tree(&self, ti: u32) -> &Tree {
-        tree_of(&self.local_tree, self.cur_item, &self.state.items, ti)
+        self.local_tree
+            .as_ref()
+            .filter(|_| ti == self.cur_item)
+            .unwrap_or(&self.state.items[ti as usize].tree)
     }
 
-    #[inline]
     pub fn node(&mut self, at: Loc) -> Node<'_> {
         self.read_key(DepKey::Tree(at.tree));
         Node {
@@ -273,26 +248,17 @@ impl<'a> Cx<'a> {
         }
     }
 
-    #[inline]
     pub fn local_tree_mut(&mut self, ti: u32) -> &mut Tree {
         debug_assert_eq!(ti, self.cur_item);
-        let items = &self.state.items;
         self.local_tree.get_or_insert_with(|| {
-            let mut t = items[ti as usize].tree.clone();
+            let mut t = self.state.items[ti as usize].tree.clone();
             t.born = vec![0; t.nodes.len() / 64 + 1];
             t
         })
     }
 
-    #[inline]
-    pub fn node_kind(&mut self, at: Loc) -> u32 {
-        self.read_key(DepKey::Tree(at.tree));
-        self.tree(at.tree).nodes[at.node as usize].spec.kind
-    }
-
-    #[inline]
     pub fn node_tag(&mut self, at: Loc, k: u32) -> Option<Val> {
-        self.read_key(if k == crate::val::NAMED || k == crate::val::LABELLED {
+        self.read_key(if k == NAMED || k == LABELLED {
             DepKey::Tree(at.tree)
         } else {
             DepKey::Tag(at.tree, k)
@@ -300,16 +266,16 @@ impl<'a> Cx<'a> {
         self.tree(at.tree).tag(at.node, k)
     }
 
-    #[inline]
-    fn intern_val(&mut self, v: Val) -> Val {
-        match v {
-            Val::Tmp(_) => Val::Sym(self.symbol(v)),
-            other => other,
+    fn clean(&mut self, v: Val) -> Val {
+        if matches!(v, Val::Tmp(_)) {
+            Val::Sym(self.symbol(v))
+        } else {
+            v
         }
     }
 
     pub fn set_tag(&mut self, at: Loc, k: u32, v: Val) {
-        let v = self.intern_val(v);
+        let v = self.clean(v);
         let local = self.local_tree_mut(at.tree);
         if local.tag(at.node, k) != Some(v) {
             local.set_tag(at.node, k, v);
@@ -325,9 +291,9 @@ impl<'a> Cx<'a> {
     }
 
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
-        let attrs = if attrs.iter().any(|v| matches!(v, Val::Tmp(_))) {
-            let clean: SmallVec<[Val; 4]> = attrs.iter().map(|&v| self.intern_val(v)).collect();
-            self.state.crag.vals.push(&clean)
+        let attrs = if self.s.in_emit && attrs.iter().any(|v| matches!(v, Val::Tmp(_))) {
+            let c: SmallVec<[Val; 4]> = attrs.iter().map(|&v| self.clean(v)).collect();
+            self.state.crag.vals.push(&c)
         } else {
             self.state.crag.vals.push(attrs)
         };
@@ -340,8 +306,8 @@ impl<'a> Cx<'a> {
     }
 
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
-        self.read_key(DepKey::Tree(at.tree));
-        let (t, mut cur) = (self.tree(at.tree), at.node);
+        let t = self.node(at).tree;
+        let mut cur = at.node;
         for _ in 0..depth {
             cur = t.nodes[cur as usize].parent;
             if cur == NONE {
@@ -353,106 +319,97 @@ impl<'a> Cx<'a> {
 
     pub fn owner(&mut self, at: Loc) -> Loc {
         self.read_key(DepKey::Tree(at.tree));
-        let t = self.tree(at.tree);
+        let (t, kinds) = (self.tree(at.tree), &self.program.scope_kinds);
         if let Some(&o) = t.owner.get(at.node as usize) {
             return Loc::new(at.tree, o);
         }
         let mut n = at.node;
-        while !self
-            .program
-            .scope_kinds
-            .contains(&t.nodes[n as usize].spec.kind)
-            && t.nodes[n as usize].parent != NONE
+        while !kinds.contains(&t.nodes[n as usize].spec.kind) && t.nodes[n as usize].parent != NONE
         {
             n = t.nodes[n as usize].parent;
         }
         Loc::new(at.tree, n)
     }
 
-    #[inline]
-    fn tmp_bytes(&self, i: u32) -> &[u8] {
-        let (off, len) = self.s.tmp_spans[i as usize];
-        &self.s.tmp_buf[off as usize..(off + len) as usize]
-    }
-
     pub fn text(&mut self, v: Val) -> Cow<'_, str> {
         match v {
             Val::Sym(s) => resolve(s).into(),
-            Val::Tmp(i) => std::str::from_utf8(self.tmp_bytes(i)).unwrap_or("").into(),
-            Val::Int(i) => i.to_string().into(),
-            Val::Node(l) | Val::Type(l) => {
-                self.read_key(DepKey::Tree(l.tree));
-                self.tree(l.tree).text(l.node).into()
+            Val::Tmp(i) => {
+                let (o, n) = self.s.tmp_spans[i as usize];
+                std::str::from_utf8(&self.s.tmp_buf[o as usize..(o + n) as usize])
+                    .unwrap_or("")
+                    .into()
             }
+            Val::Int(i) => i.to_string().into(),
+            Val::Node(l) | Val::Type(l) => self.node(l).text().into(),
             Val::Stop => "".into(),
         }
     }
 
     pub fn write_out(&mut self, v: Val) {
         match v {
+            Val::Int(i) => {
+                let _ = write!(&mut self.s.out, "{i}");
+            }
+            Val::Stop => {}
             Val::Sym(s) => self.s.out.extend_from_slice(resolve(s).as_bytes()),
             Val::Tmp(i) => {
-                let (off, len) = self.s.tmp_spans[i as usize];
+                let (o, n) = self.s.tmp_spans[i as usize];
                 self.s
                     .out
-                    .extend_from_slice(&self.s.tmp_buf[off as usize..(off + len) as usize]);
-            }
-            Val::Int(i) => {
-                use std::io::Write;
-                let _ = write!(&mut self.s.out, "{i}");
+                    .extend_from_slice(&self.s.tmp_buf[o as usize..(o + n) as usize]);
             }
             Val::Node(l) | Val::Type(l) => {
                 self.read_key(DepKey::Tree(l.tree));
-                let t = tree_of(&self.local_tree, self.cur_item, &self.state.items, l.tree);
+                let t = self
+                    .local_tree
+                    .as_ref()
+                    .filter(|_| l.tree == self.cur_item)
+                    .unwrap_or(&self.state.items[l.tree as usize].tree);
                 self.s.out.extend_from_slice(t.text(l.node).as_bytes());
             }
-            Val::Stop => {}
         }
     }
 
     pub fn node_text_val(&mut self, l: Loc) -> Option<Val> {
         self.read_key(DepKey::Tree(l.tree));
-        let t = tree_of(&self.local_tree, self.cur_item, &self.state.items, l.tree);
-        push_str_val(&mut self.s, t.text(l.node))
+        let t = self
+            .local_tree
+            .as_ref()
+            .filter(|_| l.tree == self.cur_item)
+            .unwrap_or(&self.state.items[l.tree as usize].tree);
+        push_str(&mut self.s, t.text(l.node))
     }
 
-    #[inline]
-    pub fn str_val(&mut self, s: &str) -> Option<Val> {
-        push_str_val(&mut self.s, s)
+    pub fn str_val(&mut self, txt: &str) -> Option<Val> {
+        push_str(&mut self.s, txt)
     }
 
     pub fn symbol(&mut self, v: Val) -> u32 {
-        match v {
-            Val::Sym(s) => s,
-            other => intern(&self.text(other)),
+        if let Val::Sym(s) = v {
+            s
+        } else {
+            intern(&self.text(v))
         }
     }
 
     pub fn arg(&mut self, c: &Call, i: usize, env: &mut Env) -> Vals {
         c.args.get(i).map_or_else(Vals::new, |e| self.eval(e, env))
     }
-    pub fn named<'c>(&self, c: &'c Call, name: &str) -> Option<&'c Expr> {
-        let n = intern(name);
-        c.named.iter().find(|x| x.0 == n).map(|x| &x.1)
-    }
     pub fn sym(&mut self, c: &Call, i: usize, env: &mut Env) -> &'static str {
         let v = self.arg(c, i, env);
         resolve(v.first().map_or(0, |x| self.symbol(*x)))
     }
-    pub fn apply(&mut self, c: &Call, i: usize, env: &mut Env, x: Vals) -> Vals {
-        c.args
-            .get(i)
-            .map_or_else(Vals::new, |e| self.apply_expr(e, env, x))
-    }
-    pub fn apply_expr(&mut self, e: &Expr, env: &mut Env, x: Vals) -> Vals {
+    pub fn apply(&mut self, e: Option<&Expr>, env: &mut Env, x: Vals) -> Vals {
         match e {
-            Expr::Lambda(p, body) => {
+            Some(Expr::Lambda(p, body)) => {
                 env.push((*p, x));
                 let r = self.eval(body, env);
                 env.pop();
                 r
             }
-            other => self.eval(other, env),
+            Some(other) => self.eval(other, env),
+            None => Vals::new(),
         }
     }
 
@@ -460,32 +417,36 @@ impl<'a> Cx<'a> {
         for (at, k, v) in std::mem::take(&mut self.s.staged_tags) {
             self.set_tag(at, k, v);
         }
-        for (at, holder) in std::mem::take(&mut self.s.staged) {
-            if self.tree(at.tree).nodes[holder as usize].first != NONE {
+        for (at, h) in std::mem::take(&mut self.s.staged) {
+            if self.tree(at.tree).nodes[h as usize].first != NONE {
                 self.mark_mutated();
                 let t = self.local_tree_mut(at.tree);
-                while t.nodes[holder as usize].first != NONE {
-                    t.splice(t.nodes[holder as usize].first, at.node, NONE);
+                while t.nodes[h as usize].first != NONE {
+                    t.splice(t.nodes[h as usize].first, at.node, NONE);
                 }
             }
-            let moved = self.local_tree_mut(at.tree).drain_tags(holder);
-            for (k, v) in moved {
+            for (k, v) in self.local_tree_mut(at.tree).drain_tags(h) {
                 self.set_tag(at, k, v);
             }
-            self.s.holders.push(holder);
+            self.s.holders.push(h);
         }
     }
 
     pub fn eval(&mut self, e: &Expr, env: &mut Env) -> Vals {
         self.s.steps += 1;
         if self.s.steps & 4095 == 0 {
-            if self.aborted() {
-                (self.s.cut, self.s.cut_reason) = (true, "abort");
+            let r = if self.state.aborted() {
+                "abort"
             } else if self.deadline.is_some_and(|d| Instant::now() >= d) {
-                (self.s.cut, self.s.cut_reason) = (true, "timeout");
+                "timeout"
             } else if self.state.cfg.max_edges > 0 && self.s.wrote.len() > self.state.cfg.max_edges
             {
-                (self.s.cut, self.s.cut_reason) = (true, "edges");
+                "edges"
+            } else {
+                ""
+            };
+            if !r.is_empty() {
+                (self.s.cut, self.s.cut_reason) = (true, r);
             }
         }
         if self.s.cut {
@@ -523,225 +484,174 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn make_key(&self, args: &[Vals]) -> SmallVec<[Val; 4]> {
-        let mut flat: SmallVec<[Val; 4]> = SmallVec::from_elem(Val::Int(self.scope as i64), 1);
+    fn verify_memo(&mut self, id: u32) -> bool {
+        if let Some(&ok) = self.s.verified.get(&id) {
+            return ok;
+        }
+        let crag = &self.state.crag;
+        let m = *crag.memos.get(Id(id));
+        let ok = crag
+            .dep_keys
+            .get(m.dep_keys)
+            .iter()
+            .all(|&(k, v)| self.dep_version(k) == v)
+            && crag
+                .dep_memos
+                .get(m.dep_memos)
+                .iter()
+                .all(|&c| stacker::maybe_grow(1 << 16, 1 << 22, || self.verify_memo(c)));
+        self.s.verified.insert(id, ok);
+        ok
+    }
+
+    fn memo(
+        &mut self,
+        stat_f: u32,
+        memo_f: u32,
+        args: &[Vals],
+        mut body: impl FnMut(&mut Self) -> Vals,
+    ) -> Vals {
+        let mut key: SmallVec<[Val; 4]> = SmallVec::from_elem(Val::Int(self.scope as i64), 1);
         for a in args {
             if a.len() <= 4 {
-                flat.extend_from_slice(a);
+                key.extend_from_slice(a);
             } else {
                 let h = hash_vals_128(a);
-                flat.extend_from_slice(&[
+                key.extend_from_slice(&[
                     Val::Node(Loc::new(u32::MAX, a.len() as u32)),
                     Val::Int(h as i64),
                     Val::Int((h >> 64) as i64),
                 ]);
             }
-            flat.push(Val::Stop);
+            key.push(Val::Stop);
         }
-        flat
-    }
-
-    fn verify_memo(&mut self, id: u32) -> bool {
-        if let Some(&ok) = self.s.verified.get(&id) {
-            return ok;
-        }
-        let m = *self.state.crag.memos.get(Id(id));
-        let ok = self
-            .state
-            .crag
-            .dep_keys
-            .get(m.dep_keys)
-            .iter()
-            .all(|&(k, v)| self.dep_version(k) == v)
-            && self
-                .state
-                .crag
-                .dep_memos
-                .get(m.dep_memos)
-                .iter()
-                .all(|&cid| stacker::maybe_grow(1 << 16, 1 << 22, || self.verify_memo(cid)));
-        self.s.verified.insert(id, ok);
-        ok
-    }
-
-    fn memo_lookup(&mut self, h: u64, f: u32, key: &[Val], stat_f: u32) -> Option<Vals> {
-        if !self.track_deps
-            || self.state.cfg.reference
-            || key.iter().any(|v| matches!(v, Val::Tmp(_)))
-        {
-            return None;
-        }
-        for id in self.state.crag.find(h, self.phase_idx, f, key) {
-            if self.verify_memo(id.0) {
-                if self.s.dep_memos.len() == self.s.dm_floor
-                    || self.s.dep_memos.last() != Some(&id.0)
-                {
-                    self.s.dep_memos.push(id.0);
-                }
-                let m = *self.state.crag.memos.get(id);
-                self.s
-                    .wrote
-                    .extend_from_slice(self.state.crag.edges.get(m.edges));
-                self.s.out.extend_from_slice(self.state.crag.out.get(m.out));
-                self.record(stat_f, Outcome::Hit, 0);
-                return Some(Vals::from_slice(self.state.crag.vals.get(m.val)));
-            }
-        }
-        None
-    }
-
-    fn begin_memo(&mut self) -> MemoFrame {
-        let (dkm, dmm, pfk, pfm) = self.push_dep_frame();
-        MemoFrame {
-            wm: self.s.wrote.len(),
-            om: self.s.out.len(),
-            dkm,
-            dmm,
-            pfk,
-            pfm,
-            saved_low: std::mem::replace(&mut self.s.low, usize::MAX),
-            depth: self.s.busy.len(),
-            steps: self.s.steps,
-        }
-    }
-
-    fn end_memo(
-        &mut self,
-        fr: MemoFrame,
-        h: u64,
-        f: u32,
-        key: &[Val],
-        vals: &Vals,
-        had_cycle: bool,
-    ) {
-        (self.s.dk_floor, self.s.dm_floor) = (fr.pfk, fr.pfm);
-        let cost = if had_cycle {
-            64
-        } else {
-            self.s.steps - fr.steps
-        };
-        let has_tmp = key.iter().any(|v| matches!(v, Val::Tmp(_)))
-            || vals.iter().any(|v| matches!(v, Val::Tmp(_)));
-        let can_store = self.track_deps
-            && !self.state.cfg.reference
-            && !self.s.cut
-            && !has_tmp
-            && self.s.low >= fr.depth
-            && (cost >= 8 || !self.s.wrote[fr.wm..].is_empty() || !self.s.out[fr.om..].is_empty());
-        if can_store {
-            let raw_k = &self.s.dep_keys[fr.dkm..];
-            let tainted = self.s.local_rev > 0
-                && raw_k
-                    .iter()
-                    .any(|&(k, _)| self.dep_version(k) != self.state.rel.version(k));
-            if !tainted && raw_k.iter().all(|&(k, v)| self.dep_version(k) == v) {
-                let dk: SmallVec<[_; 8]> = dedup_by(raw_k, |&(k, _)| k);
-                let dm: SmallVec<[_; 8]> = dedup_by(&self.s.dep_memos[fr.dmm..], |&m| m);
-                self.s.low = usize::MAX;
-                let id = self.state.crag.push(
-                    h,
-                    self.phase_idx,
-                    f,
-                    key,
-                    vals,
-                    &self.s.wrote[fr.wm..],
-                    &self.s.out[fr.om..],
-                    &dk,
-                    &dm,
-                );
-                self.s.verified.insert(id.0, true);
-                self.s.dep_keys.truncate(fr.dkm);
-                self.s.dep_memos.truncate(fr.dmm);
-                self.s.dep_memos.push(id.0);
-            }
-        }
-        self.s.low = self.s.low.min(fr.saved_low);
-    }
-
-    fn eval_body(&mut self, d: &Define, args: &[Vals]) -> Vals {
-        let mut env: Env = d.params.iter().copied().zip(args.iter().cloned()).collect();
-        match &d.body {
-            Body::Expr(e) => self.eval(e, &mut env),
-            Body::Cases(cs) => self.cases(cs.iter(), &mut env),
-        }
-    }
-
-    fn call_define(&mut self, d: &Define, f: u32, mut args: SmallVec<[Vals; 4]>) -> Vals {
-        if args.is_empty() || args[0].len() == 1 {
-            return self.invoke_define(d, f, &args);
-        }
-        let bkey = (args[0].len() > 4 && self.track_deps && !self.state.cfg.reference).then(|| {
-            let k = self.make_key(&args);
-            let h = hash(&(self.phase_idx, f | 0x8000_0000, k.as_slice()));
-            (h, k)
-        });
-        if let Some((h, ref k)) = bkey
-            && let Some(hit) = self.memo_lookup(h, f | 0x8000_0000, k, f)
-        {
-            return hit;
-        }
-        let frame = bkey.as_ref().map(|_| self.begin_memo());
-        let first = std::mem::take(&mut args[0]);
-        let mut out = Vals::new();
-        for v in first {
-            args[0] = v.one();
-            out.extend(self.invoke_define(d, f, &args));
-        }
-        let out = dedup(out);
-        if let (Some((h, k)), Some(fr)) = (bkey, frame) {
-            self.end_memo(fr, h, f | 0x8000_0000, &k, &out, false);
-        }
-        out
-    }
-
-    fn invoke_define(&mut self, d: &Define, f: u32, args: &[Vals]) -> Vals {
-        let key = self.make_key(args);
-        let h = hash(&(self.phase_idx, f, key.as_slice()));
-        if let Some((depth, _)) = self
+        let h = hash(&(self.phase_idx, memo_f, key.as_slice()));
+        let active = self
             .s
             .busy_hash
             .iter()
             .enumerate()
             .rev()
-            .find(|&(i, &bh)| bh == h && self.s.busy[i].0 == f && self.s.busy[i].1 == key)
-        {
-            self.s.busy[depth].3 = true;
-            self.s.low = self.s.low.min(depth);
-            self.record(f, Outcome::Cycle, 0);
-            return self.s.busy[depth].2.clone();
+            .find(|&(i, &bh)| bh == h && self.s.busy[i].0 == memo_f && self.s.busy[i].1 == key);
+        if let Some((d, _)) = active {
+            (self.s.busy[d].3, self.s.low) = (true, self.s.low.min(d));
+            self.record(stat_f, Outcome::Cycle, 0);
+            return self.s.busy[d].2.clone();
         }
-        if let Some(hit) = self.memo_lookup(h, f, &key, f) {
-            return hit;
+        let cache = self.track_deps
+            && !self.state.cfg.reference
+            && !(self.s.in_emit && key.iter().any(|v| matches!(v, Val::Tmp(_))));
+        if cache {
+            for id in self.state.crag.find(h, self.phase_idx, memo_f, &key) {
+                if self.verify_memo(id.0) {
+                    push_u(&mut self.s.dep_memos, self.s.dm_floor, id.0);
+                    let (crag, m) = (&self.state.crag, *self.state.crag.memos.get(id));
+                    self.s.wrote.extend_from_slice(crag.edges.get(m.edges));
+                    self.s.out.extend_from_slice(crag.out.get(m.out));
+                    self.record(stat_f, Outcome::Hit, 0);
+                    return Vals::from_slice(crag.vals.get(m.val));
+                }
+            }
         }
-        let t0 = (self.state.cfg.observe && (self.s.misses & 15 == 0)).then(Instant::now);
-        let fr = self.begin_memo();
-        let depth = fr.depth;
+        let t0 = (memo_f == stat_f && self.state.cfg.observe && self.s.misses & 15 == 0)
+            .then(Instant::now);
+        let (dkm, dmm, pfk, pfm) = self.push_dep_frame();
+        let (wm, om, saved_low, depth, st) = (
+            self.s.wrote.len(),
+            self.s.out.len(),
+            std::mem::replace(&mut self.s.low, usize::MAX),
+            self.s.busy.len(),
+            self.s.steps,
+        );
         self.s.busy_hash.push(h);
-        self.s.busy.push((f, key, Vals::new(), false));
-        let mut had_cycle = false;
+        self.s.busy.push((memo_f, key, Vals::new(), false));
+        let mut cyc = false;
         let vals = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
-                self.s.wrote.truncate(fr.wm);
-                self.s.out.truncate(fr.om);
-                self.s.dep_keys.truncate(fr.dkm);
-                self.s.dep_memos.truncate(fr.dmm);
-                let got = self.eval_body(d, args);
+                self.s.wrote.truncate(wm);
+                self.s.out.truncate(om);
+                self.s.dep_keys.truncate(dkm);
+                self.s.dep_memos.truncate(dmm);
+                let got = body(self);
                 if !self.s.busy[depth].3 || self.s.busy[depth].2 == got || self.s.cut {
                     break got;
                 }
-                had_cycle = true;
+                cyc = true;
                 (self.s.busy[depth].2, self.s.busy[depth].3) = (got, false);
             }
         });
         self.s.busy_hash.pop();
-        let (_, key, _, _) = self.s.busy.pop().expect("busy");
-        self.end_memo(fr, h, f, &key, &vals, had_cycle);
-        self.record(
-            f,
-            Outcome::Miss,
-            t0.map_or(0, |t| (t.elapsed().as_nanos() as u64) * 16),
-        );
+        let key = self.s.busy.pop().expect("busy").1;
+        (self.s.dk_floor, self.s.dm_floor) = (pfk, pfm);
+        let raw_k = &self.s.dep_keys[dkm..];
+        let cost = if cyc { 64 } else { self.s.steps - st };
+        let store = cache
+            && !self.s.cut
+            && !(self.s.in_emit && vals.iter().any(|v| matches!(v, Val::Tmp(_))))
+            && self.s.low >= depth
+            && (cost >= 8 || !self.s.wrote[wm..].is_empty() || !self.s.out[om..].is_empty())
+            && !(self.s.local_rev > 0
+                && raw_k
+                    .iter()
+                    .any(|&(k, _)| self.dep_version(k) != self.state.rel.version(k)))
+            && raw_k.iter().all(|&(k, v)| self.dep_version(k) == v);
+        if store {
+            let dk: SmallVec<[_; 8]> = dedup_by(raw_k, |&(k, _)| k);
+            let dm: SmallVec<[_; 8]> = dedup_by(&self.s.dep_memos[dmm..], |&m| m);
+            self.s.low = usize::MAX;
+            let id = self.state.crag.push(
+                h,
+                self.phase_idx,
+                memo_f,
+                &key,
+                &vals,
+                &self.s.wrote[wm..],
+                &self.s.out[om..],
+                &dk,
+                &dm,
+            );
+            self.s.verified.insert(id.0, true);
+            self.s.dep_keys.truncate(dkm);
+            self.s.dep_memos.truncate(dmm);
+            self.s.dep_memos.push(id.0);
+        }
+        self.s.low = self.s.low.min(saved_low);
+        if memo_f == stat_f {
+            self.record(
+                stat_f,
+                Outcome::Miss,
+                t0.map_or(0, |t| (t.elapsed().as_nanos() as u64) * 16),
+            );
+        }
         vals
+    }
+
+    fn call_define(&mut self, d: &Define, f: u32, args: SmallVec<[Vals; 4]>) -> Vals {
+        let one = |cx: &mut Self, a: &[Vals]| {
+            cx.memo(f, f, a, |cx| {
+                let mut env: Env = d.params.iter().copied().zip(a.iter().cloned()).collect();
+                match &d.body {
+                    Body::Expr(e) => cx.eval(e, &mut env),
+                    Body::Cases(cs) => cx.cases(cs.iter(), &mut env),
+                }
+            })
+        };
+        if args.is_empty() || args[0].len() == 1 {
+            return one(self, &args);
+        }
+        let batch = |cx: &mut Self, mut a: SmallVec<[Vals; 4]>| {
+            let mut out = Vals::new();
+            for v in std::mem::take(&mut a[0]) {
+                a[0] = v.one();
+                out.extend(one(cx, &a));
+            }
+            dedup(out)
+        };
+        if args[0].len() > 4 && self.track_deps && !self.state.cfg.reference {
+            self.memo(f, f | 0x8000_0000, &args, |cx| batch(cx, args.clone()))
+        } else {
+            batch(self, args)
+        }
     }
 
     pub fn cases<'c>(&mut self, cases: impl IntoIterator<Item = &'c Case>, env: &mut Env) -> Vals {
@@ -814,18 +724,16 @@ impl<'a> Cx<'a> {
                 true
             }
             Elem::Node(heads, items) => {
-                let kind = self.node_kind(at);
+                let kind = self.node(at).kind();
                 if !self.head_ok(heads, kind, env) {
                     return false;
                 }
                 let mark = env.len();
-                let (flat, seq): (SmallVec<[&Item; 4]>, SmallVec<[&Item; 4]>) = items
+                let ok = items
                     .iter()
-                    .partition(|it| matches!(it.elem, Elem::Tag(..) | Elem::Text(_)));
-                let ok = flat
-                    .iter()
+                    .filter(|it| is_flat(it))
                     .all(|it| self.matches(&it.elem, at, env) != it.neg)
-                    && self.sequence(&seq, at, env);
+                    && self.sequence(items, at, env);
                 if !ok {
                     env.truncate(mark);
                 }
@@ -842,86 +750,85 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn fits(&mut self, it: &Item, k: Loc, env: &mut Env) -> bool {
-        it.field
-            .is_none_or(|f| f == self.tree(k.tree).nodes[k.node as usize].spec.field)
-            && self.matches(&it.elem, k, env)
-    }
-
-    fn find_kid(&mut self, it: &Item, at: Loc, from: u32, env: &mut Env, keep: bool) -> u32 {
+    fn scan_kid(
+        &mut self,
+        it: &Item,
+        at: Loc,
+        from: u32,
+        end: u32,
+        env: &mut Env,
+        keep: bool,
+    ) -> (u32, Vals) {
         let root = self.program.root;
-        let (mut k, end, anchored) = match env_get(env, root).map(SmallVec::as_slice) {
-            Some([Val::Node(l)]) if l.tree == at.tree && root_guard(&it.elem, root).is_some() => {
+        let (mut k, end) = match env_get(env, root).map(SmallVec::as_slice) {
+            Some([Val::Node(l)])
+                if it.quant != Quant::Star
+                    && l.tree == at.tree
+                    && root_guard(&it.elem, root).is_some() =>
+            {
                 let (t, mut cur) = (self.tree(at.tree), l.node);
                 while cur != NONE && t.nodes[cur as usize].parent != at.node {
                     cur = t.nodes[cur as usize].parent;
                 }
-                (
-                    cur,
-                    t.nodes.get(cur as usize).map_or(NONE, |n| n.next),
-                    true,
-                )
+                if cur == NONE || !t.kids(at.node).skip_while(|&x| x != from).any(|x| x == cur) {
+                    return (NONE, Vals::new());
+                }
+                (cur, t.nodes[cur as usize].next)
             }
-            _ => (from, NONE, false),
+            _ => (from, end),
         };
-        let mark = env.len();
+        let (mark, mut got) = (env.len(), Vals::new());
         while k != end {
-            let ok = self.fits(it, Loc::new(at.tree, k), env)
-                && (!anchored
-                    || self
-                        .tree(at.tree)
-                        .kids(at.node)
-                        .skip_while(|&x| x != from)
-                        .any(|x| x == k));
-            if !keep || !ok {
+            let l = Loc::new(at.tree, k);
+            let ok = it
+                .field
+                .is_none_or(|f| f == self.tree(at.tree).nodes[k as usize].spec.field)
+                && self.matches(&it.elem, l, env);
+            if !keep || !ok || it.quant == Quant::Star {
                 env.truncate(mark);
             }
             if ok {
-                return k;
+                if it.quant != Quant::Star {
+                    return (k, got);
+                }
+                got.push(Val::Node(l));
             }
             k = self.tree(at.tree).nodes[k as usize].next;
         }
-        NONE
+        (NONE, got)
     }
 
-    fn sequence(&mut self, items: &[&Item], at: Loc, env: &mut Env) -> bool {
+    fn sequence(&mut self, items: &[Item], at: Loc, env: &mut Env) -> bool {
         let first = self.tree(at.tree).nodes[at.node as usize].first;
         let mut pos = first;
         for (i, it) in items.iter().enumerate() {
-            if it.neg {
-                if self.find_kid(it, at, first, env, false) != NONE {
-                    return false;
-                }
+            if is_flat(it) {
                 continue;
             }
-            if it.quant == Quant::Star {
+            if it.neg {
+                if self.scan_kid(it, at, first, NONE, env, false).0 != NONE {
+                    return false;
+                }
+            } else if it.quant == Quant::Star {
                 let end = items[i + 1..]
                     .iter()
-                    .find(|x| !x.neg && x.quant != Quant::Star)
-                    .map_or(NONE, |n| self.find_kid(n, at, pos, env, false));
-                let (mut got, mut k, mark) = (Vals::new(), pos, env.len());
-                while k != end {
-                    let l = Loc::new(at.tree, k);
-                    if self.fits(it, l, env) {
-                        got.push(Val::Node(l));
-                    }
-                    env.truncate(mark);
-                    k = self.tree(at.tree).nodes[k as usize].next;
-                }
+                    .find(|x| !is_flat(x) && !x.neg && x.quant != Quant::Star)
+                    .map_or(NONE, |n| self.scan_kid(n, at, pos, NONE, env, false).0);
+                let got = self.scan_kid(it, at, pos, end, env, false).1;
                 if let Elem::Capture(n, ..) = it.elem {
                     env.push((n, got));
                 }
                 pos = end;
-                continue;
-            }
-            match self.find_kid(it, at, pos, env, true) {
-                NONE if it.quant == Quant::Opt => {
-                    if let Elem::Capture(n, ..) = it.elem {
-                        env.push((n, Vals::new()));
+            } else {
+                match self.scan_kid(it, at, pos, NONE, env, true).0 {
+                    NONE if it.quant == Quant::Opt => {
+                        if let Elem::Capture(n, ..) = it.elem {
+                            env.push((n, Vals::new()));
+                        }
                     }
+                    NONE => return false,
+                    j => pos = self.tree(at.tree).nodes[j as usize].next,
                 }
-                NONE => return false,
-                j => pos = self.tree(at.tree).nodes[j as usize].next,
             }
         }
         true
@@ -973,11 +880,11 @@ impl<'a> Cx<'a> {
                             }
                         }
                     } else {
-                        let holder = self.s.holders.pop().unwrap_or_else(|| {
+                        let h = self.s.holders.pop().unwrap_or_else(|| {
                             self.local_tree_mut(b.tree).add(NONE, NodeSpec::default())
                         });
-                        self.fill(b, holder, items, env);
-                        self.s.staged.push((l, holder));
+                        self.fill(b, h, items, env);
+                        self.s.staged.push((l, h));
                     }
                     out.push(l.node);
                 }
@@ -1010,8 +917,7 @@ impl<'a> Cx<'a> {
                 while up != b.node && up != NONE {
                     up = t.nodes[up as usize].parent;
                 }
-                let loose = t.nodes[l.node as usize].parent == NONE && l.node != t.root;
-                if up == b.node || loose {
+                if up == b.node || (t.nodes[l.node as usize].parent == NONE && l.node != t.root) {
                     l.node
                 } else {
                     t.copy(None, l.node, NONE, 0)
@@ -1020,10 +926,7 @@ impl<'a> Cx<'a> {
             Val::Stop => return,
             other => {
                 let s = self.symbol(other);
-                let named = self.local_tree_mut(b.tree).nodes[b.node as usize]
-                    .spec
-                    .flags
-                    & NAMED_FLAG;
+                let named = self.tree(b.tree).nodes[b.node as usize].spec.flags & NAMED_FLAG;
                 self.synth(b, s, s, named | SYNTH)
             }
         };
@@ -1061,12 +964,10 @@ impl<'a> Cx<'a> {
                     let sym = match t {
                         Text::Lit(s) => *s,
                         Text::Hole(x) => {
-                            let s: String = self
-                                .eval(x, env)
-                                .into_iter()
-                                .filter(|v| *v != Val::Stop)
-                                .map(|v| self.text(v).into_owned())
-                                .collect();
+                            let mut s = String::new();
+                            for v in live(&self.eval(x, env)) {
+                                s.push_str(&self.text(v));
+                            }
                             intern(&s)
                         }
                         _ => continue,
@@ -1082,16 +983,13 @@ impl<'a> Cx<'a> {
                 elem => {
                     let mut kids = Vec::new();
                     self.build(b, elem, env, &mut kids);
-                    if it.quant == Quant::Opt
-                        && let Elem::Node(_, inner) = elem
+                    let empty_opt = it.quant == Quant::Opt
+                        && matches!(elem, Elem::Node(_, inner) if inner.iter().any(|i| !is_flat(i)))
                         && !kids.is_empty()
                         && kids
                             .iter()
-                            .all(|k| self.local_tree_mut(b.tree).nodes[*k as usize].first == NONE)
-                        && inner
-                            .iter()
-                            .any(|i| !matches!(i.elem, Elem::Text(_) | Elem::Tag(..)))
-                    {
+                            .all(|k| self.tree(b.tree).nodes[*k as usize].first == NONE);
+                    if empty_opt {
                         continue;
                     }
                     kids.retain(|k| *k != id);
