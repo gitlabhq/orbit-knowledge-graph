@@ -143,7 +143,9 @@ fn filter(cx: &mut Cx<'_>, c: &Call, env: &Env, keep: bool) -> Vals {
         a = match term_arg(c, i).cloned() {
             Some(t) => a
                 .into_iter()
-                .filter(|v| matches!(v, Val::Node(l) if term::matches(cx, &t, *l, &mut env.clone()) == keep))
+                .filter(|v| {
+                    matches!(v, Val::Node(l) if term::matches(cx, &t, *l, &mut env.clone()) == keep)
+                })
                 .collect(),
             None => {
                 let b = cx.arg(c, i, env);
@@ -203,12 +205,19 @@ fn group(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 let args = std::iter::once(Expr::Lit(g))
                     .chain(args.iter().cloned())
                     .collect();
-                let call = Call {
-                    f: *f,
-                    args,
-                    ..Default::default()
-                };
-                out.extend(cx.eval(&Expr::Call(call.into()), env));
+                out.extend(
+                    cx.eval(
+                        &Expr::Call(
+                            Call {
+                                f: *f,
+                                args,
+                                ..Default::default()
+                            }
+                            .into(),
+                        ),
+                        env,
+                    ),
+                );
             }
             None => out.extend(g),
         }
@@ -249,7 +258,8 @@ fn roots(cx: &Cx<'_>, set: &Vals) -> Vec<Loc> {
         match v {
             Val::Node(l) | Val::Type(l) => out.push(*l),
             Val::Sym(s) => out.extend(
-                cx.items
+                cx.state
+                    .items
                     .iter()
                     .enumerate()
                     .filter(|(_, f)| f.alive && f.set == *s && sees.contains(&f.scope))
@@ -286,15 +296,16 @@ fn within(
                 || stop.is_some_and(|t| term::matches(cx, t, p, &mut e)));
         if !shut {
             let t = cx.tree(p.tree);
-            for k in t.kids(p.node) {
-                if want_mask == 0
-                    || t.subtree_mask
-                        .get(k as usize)
-                        .is_none_or(|&m| m & want_mask != 0)
-                {
-                    s.push(Loc::new(p.tree, k));
-                }
-            }
+            s.extend(
+                t.kids(p.node)
+                    .filter(|&k| {
+                        want_mask == 0
+                            || t.subtree_mask
+                                .get(k as usize)
+                                .is_none_or(|&m| m & want_mask != 0)
+                    })
+                    .map(|k| Loc::new(p.tree, k)),
+            );
         }
     })
 }
@@ -397,14 +408,19 @@ fn call_sig(cx: &Cx<'_>, c: &Call, env: &Env, head: Val) -> u64 {
     FxBuildHasher.hash_one(&sig)
 }
 
-fn emit_bucket(out: &mut Vals, want: Option<&[u32]>, all: &[Loc], map: &FxHashMap<u32, Vec<Loc>>) {
+fn emit_bucket<S: AsRef<[Loc]>>(
+    out: &mut Vals,
+    want: Option<&[u32]>,
+    all: &[Loc],
+    map: &FxHashMap<u32, S>,
+) {
     match want {
         None => out.extend(all.iter().map(|&l| Val::Node(l))),
         Some(ks) => out.extend(
             ks.iter()
                 .flat_map(|k| map.get(k))
-                .flatten()
-                .map(|&l| Val::Node(l)),
+                .flat_map(|s| s.as_ref().iter().copied())
+                .map(Val::Node),
         ),
     }
 }
@@ -419,7 +435,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     let mut out = Vals::new();
     for v in live(from) {
         if let Val::Sym(set_sym) = v
-            && !cx.cfg.reference
+            && !cx.state.cfg.reference
             && cx.track_deps
         {
             lookup_set(cx, c, env, set_sym, t, want.as_deref(), &mut out);
@@ -432,7 +448,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             }
             continue;
         };
-        if cx.cfg.reference || !cx.track_deps {
+        if cx.state.cfg.reference || !cx.track_deps {
             let (all, map) = build_index(cx, c, env, r, t, want.is_some());
             emit_bucket(&mut out, want.as_deref(), &all, &map);
             continue;
@@ -449,22 +465,22 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                 .get(&sub_id)
                 .cloned()
                 .filter(&valid)
-                .or_else(|| cx.rel.subtrees.get(&sub_id).filter(&valid));
+                .or_else(|| cx.state.rel.subtrees.get(&sub_id).filter(&valid));
         let (entry, was_hit) = match hit {
             Some(e) => (e, true),
             None => {
                 cx.deps_stack.push(Default::default());
-                let (all_locs, map) = build_index(cx, c, env, r, t, want.is_some());
+                let (all, map) = build_index(cx, c, env, r, t, want.is_some());
                 let mut deps = cx.deps_stack.pop().unwrap_or_default();
-                cx.crag.flatten_deps(&mut deps);
+                cx.state.crag.flatten_deps(&mut deps);
                 let tainted = deps
                     .keys
                     .keys()
-                    .any(|&k| cx.dep_version(k) != cx.rel.version(k));
+                    .any(|&k| cx.dep_version(k) != cx.state.rel.version(k));
                 deps.keys.remove(&DepKey::Tree(r.tree));
                 let entry = Arc::new(SubtreeCache {
                     tree_ver,
-                    all: all_locs.into_iter().map(Val::Node).collect(),
+                    all: all.into_boxed_slice(),
                     buckets: map
                         .into_iter()
                         .map(|(k, ls)| (k, ls.into_boxed_slice()))
@@ -474,7 +490,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                 if tainted {
                     cx.s.local_subtrees.insert(sub_id, entry.clone());
                 } else {
-                    cx.rel.subtrees.insert(sub_id, entry.clone());
+                    cx.state.rel.subtrees.insert(sub_id, entry.clone());
                 }
                 (entry, false)
             }
@@ -484,15 +500,7 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             cx.read_key(k);
         }
         cx.record_reach(was_hit);
-        match &want {
-            None => out.extend(entry.all.iter().copied()),
-            Some(ks) => out.extend(
-                ks.iter()
-                    .flat_map(|k| entry.buckets.get(k))
-                    .flatten()
-                    .map(|&l| Val::Node(l)),
-            ),
-        }
+        emit_bucket(&mut out, want.as_deref(), &entry.all, &entry.buckets);
     }
     dedup(out)
 }
@@ -515,33 +523,24 @@ fn purge_tree(
 }
 
 pub fn sync_stale_indexes(plan: &Plan, pi: usize, state: &mut State) {
-    let keys: Vec<(u64, SetQuery, bool)> = state
+    let slots: Vec<(u64, Arc<RwLock<SetIndex>>, usize)> = state
         .rel
         .set_indexes
         .read()
         .expect("set_indexes")
         .iter()
-        .filter(|(_, idx)| {
-            (idx.verified_at != state.rel.rev || idx.built_phase != pi as u16)
+        .filter_map(|(&id, slot)| {
+            let idx = slot.read().expect("set_index");
+            let stale = (idx.verified_at != state.rel.rev || idx.built_phase != pi as u16)
                 && (idx.set_ver != state.rel.version(DepKey::Set(idx.query.set_sym))
-                    || idx.has_extra)
+                    || idx.has_extra);
+            stale.then(|| (id, slot.clone(), idx.query.scope))
         })
-        .map(|(&id, idx)| (id, idx.query.clone(), idx.keyed))
         .collect();
-    for (idx_id, q, keyed) in keys {
-        let (_, _, touched) = {
-            let mut cx = Cx::new(
-                &plan.program,
-                &state.items,
-                &state.rel,
-                &state.crag,
-                u32::MAX,
-                pi as u16,
-                q.scope,
-                true,
-                &state.cfg,
-            );
-            sync_set_index(&mut cx, idx_id, &q.call, &q.env, q.set_sym, &q.elem, keyed)
+    for (idx_id, slot, scope) in slots {
+        let touched = {
+            let mut cx = Cx::new(&plan.program, state, u32::MAX, pi as u16, scope, true);
+            sync_set_index(&mut cx, &slot).1
         };
         for k in touched {
             state.rel.bump(DepKey::Index(idx_id, k));
@@ -549,88 +548,52 @@ pub fn sync_stale_indexes(plan: &Plan, pi: usize, state: &mut State) {
     }
 }
 
-fn sync_set_index(
-    cx: &mut Cx<'_>,
-    idx_id: u64,
-    c: &Call,
-    env: &Env,
-    set_sym: u32,
-    t: &Elem,
-    keyed: bool,
-) -> (Arc<SetIndex>, usize, FxHashSet<u32>) {
-    let (rev, set_ver) = (cx.rel.rev, cx.rel.version(DepKey::Set(set_sym)));
+fn sync_set_index(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet<u32>) {
+    let rev = cx.state.rel.rev;
     let fresh = |i: &SetIndex| {
-        !(i.has_extra && i.built_phase != cx.phase_idx)
-            && (i.verified_at == rev || (i.set_ver == set_ver && !i.has_extra))
+        i.built
+            && !(i.has_extra && i.built_phase != cx.phase_idx)
+            && (i.verified_at == rev
+                || (i.set_ver == cx.state.rel.version(DepKey::Set(i.query.set_sym))
+                    && !i.has_extra))
     };
-    if let Some(i) = cx
-        .rel
-        .set_indexes
-        .read()
-        .expect("set_indexes")
-        .get(&idx_id)
-        .filter(|i| fresh(i))
-        .cloned()
-    {
-        return (i, 0, FxHashSet::default());
+    if fresh(&slot.read().expect("set_index")) {
+        return (0, FxHashSet::default());
     }
-    let lock = cx.rel.index_lock(idx_id);
-    let _guard = lock.lock().expect("index_lock");
-    let existing = cx
-        .rel
-        .set_indexes
-        .read()
-        .expect("set_indexes")
-        .get(&idx_id)
-        .cloned();
-    if let Some(i) = existing.as_ref().filter(|i| fresh(i)) {
-        return (i.clone(), 0, FxHashSet::default());
+    let mut idx = slot.write().expect("set_index");
+    if fresh(&idx) {
+        return (0, FxHashSet::default());
     }
+    let set_sym = idx.query.set_sym;
+    let set_ver = cx.state.rel.version(DepKey::Set(set_sym));
     let sees = &cx.program.scopes[cx.scope].sees;
     let members: Vec<_> = cx
+        .state
         .items
         .iter()
         .enumerate()
         .filter(|(_, f)| f.alive && f.set == set_sym && sees.contains(&f.scope))
         .map(|(i, f)| (i as u32, f.tree.root, f.version))
         .collect();
-    let stale = |cx: &Cx<'_>, i: &SetIndex, ti: u32, ver: u32| {
+    let stale = |i: &SetIndex, ti: u32, ver: u32| {
         i.per_tree.get(&ti).is_none_or(|s| {
             s.tree_ver != ver || s.extra_deps.iter().any(|&(k, v)| cx.dep_version(k) != v)
         })
     };
-    let existed = existing.is_some();
-    let mut idx = existing.map(|a| (*a).clone()).unwrap_or_else(|| SetIndex {
-        query: SetQuery {
-            set_sym,
-            scope: cx.scope,
-            call: c.clone(),
-            elem: t.clone(),
-            env: env.clone(),
-        },
-        verified_at: 0,
-        built_phase: 0,
-        set_ver: 0,
-        keyed,
-        has_extra: false,
-        per_tree: FxHashMap::default(),
-        buckets: FxHashMap::default(),
-        all: Vec::new(),
-    });
-    let (mut rebuilt, mut touched) = (0usize, FxHashSet::default());
+    let (existed, mut rebuilt, mut touched) = (idx.built, 0usize, FxHashSet::default());
     if !existed
         || idx.set_ver != set_ver
         || idx.per_tree.len() != members.len()
-        || (idx.has_extra && members.iter().any(|&(ti, _, ver)| stale(cx, &idx, ti, ver)))
+        || (idx.has_extra && members.iter().any(|&(ti, _, ver)| stale(&idx, ti, ver)))
     {
         let live: FxHashSet<u32> = members.iter().map(|&(ti, _, _)| ti).collect();
-        for ti in idx
+        let dead: Vec<u32> = idx
             .per_tree
             .keys()
             .copied()
             .filter(|ti| !live.contains(ti))
-            .collect::<Vec<_>>()
-        {
+            .collect();
+        for ti in dead {
             if let Some(old) = idx.per_tree.remove(&ti) {
                 rebuilt += 1;
                 purge_tree(&mut idx.buckets, &old.keys, ti, &mut touched);
@@ -639,41 +602,39 @@ fn sync_set_index(
         let stale_members: Vec<(u32, u32, u32)> = members
             .iter()
             .copied()
-            .filter(|&(ti, _, ver)| stale(cx, &idx, ti, ver))
+            .filter(|&(ti, _, ver)| stale(&idx, ti, ver))
             .collect();
-        let build_one = |ti: u32, root_id: u32, ver: u32| {
-            let mut sub = Cx::new(
-                cx.program,
-                cx.items,
-                cx.rel,
-                cx.crag,
-                u32::MAX,
-                cx.phase_idx,
-                cx.scope,
-                true,
-                cx.cfg,
+        let (q, keyed) = (&idx.query, idx.keyed);
+        let build_one = |&(ti, root_id, ver): &(u32, u32, u32)| {
+            let mut sub = Cx::new(cx.program, cx.state, u32::MAX, cx.phase_idx, cx.scope, true);
+            let (all, map) = build_index(
+                &mut sub,
+                &q.call,
+                &q.env,
+                Loc::new(ti, root_id),
+                &q.elem,
+                keyed,
             );
-            let (all, map) = build_index(&mut sub, c, env, Loc::new(ti, root_id), t, keyed);
             let mut deps = sub.deps_stack.pop().unwrap_or_default();
-            sub.crag.flatten_deps(&mut deps);
+            sub.state.crag.flatten_deps(&mut deps);
             deps.keys
                 .retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
             (ti, ver, all, map, deps.keys.drain().collect::<Vec<_>>())
         };
         let built: Vec<_> = if stale_members.len() >= 64
-            && !cx.cfg.reference
+            && !cx.state.cfg.reference
             && rayon::current_thread_index().is_none()
         {
             stale_members
                 .par_iter()
                 .filter(|_| !cx.aborted())
-                .map(|&(ti, root_id, ver)| build_one(ti, root_id, ver))
+                .map(build_one)
                 .collect()
         } else {
             stale_members
                 .iter()
                 .take_while(|_| !cx.aborted() && !cx.s.cut)
-                .map(|&(ti, root_id, ver)| build_one(ti, root_id, ver))
+                .map(build_one)
                 .collect()
         };
         for (ti, ver, all, map, extra_deps) in built {
@@ -710,15 +671,8 @@ fn sync_set_index(
             set_ver,
         );
     }
-    idx.verified_at = rev;
-    let arc = Arc::new(idx);
-    cx.rel
-        .set_indexes
-        .write()
-        .expect("set_indexes")
-        .insert(idx_id, arc.clone());
+    (idx.verified_at, idx.built) = (rev, true);
     (
-        arc,
         rebuilt,
         if existed {
             touched
@@ -738,21 +692,27 @@ fn lookup_set(
     out: &mut Vals,
 ) {
     let idx_id = call_sig(cx, c, env, Val::Sym(set_sym));
-    let (idx, rebuilt, _) = sync_set_index(cx, idx_id, c, env, set_sym, t, want.is_some());
+    let slot = cx.state.rel.set_index(idx_id, || {
+        SetIndex::new(
+            SetQuery {
+                set_sym,
+                scope: cx.scope,
+                call: c.clone(),
+                elem: t.clone(),
+                env: env.clone(),
+            },
+            want.is_some(),
+        )
+    });
+    let (rebuilt, _) = sync_set_index(cx, &slot);
     match want {
-        None => {
-            cx.read_key(DepKey::Set(set_sym));
-            out.extend(idx.all.iter().map(|&l| Val::Node(l)));
-        }
-        Some(keys) => {
-            for &w in keys {
-                cx.read_key(DepKey::Index(idx_id, w));
-                if let Some(ls) = idx.buckets.get(&w) {
-                    out.extend(ls.iter().map(|&l| Val::Node(l)));
-                }
-            }
-        }
+        None => cx.read_key(DepKey::Set(set_sym)),
+        Some(keys) => keys
+            .iter()
+            .for_each(|&w| cx.read_key(DepKey::Index(idx_id, w))),
     }
+    let idx = slot.read().expect("set_index");
+    emit_bucket(out, want, &idx.all, &idx.buckets);
     cx.record_reach(rebuilt == 0);
 }
 
@@ -858,10 +818,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             ("match", Some(re)) if re.is_match(&s) => out.push(v),
             ("lower", _) => out.extend(sym(&s.to_lowercase())),
             ("length", _) => out.push(Val::Int(s.len() as i64)),
-            ("strip", _) => out.extend(match s.strip_prefix(a) {
-                Some(r) => sym(r),
-                None => keep(v, &s),
-            }),
+            ("strip", _) => out.extend(s.strip_prefix(a).map_or_else(|| keep(v, &s), sym)),
             ("split", _) => out.extend(s.split(a).filter_map(sym)),
             _ => {}
         }

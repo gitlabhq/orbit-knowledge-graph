@@ -88,13 +88,12 @@ fn one_or<T>(mut v: Vec<T>, alt: fn(Vec<T>) -> T) -> T {
 fn unquote(s: &str) -> &str {
     &s[1..s.len() - 1]
 }
-fn parse_rekind(p: Option<Pair<'_, Rule>>) -> Option<u32> {
+fn rekind(p: Option<Pair<'_, Rule>>) -> Option<u32> {
     p.map(|r| intern(r.into_inner().next().expect("kind").as_str()))
 }
 
 fn parse_pattern(src: &str, tags: &mut Tags) -> Result<Elem, String> {
-    let p = parse_rule(Rule::pattern, src, tags)?;
-    let alts = p
+    let alts = parse_rule(Rule::pattern, src, tags)?
         .into_inner()
         .filter(|x| x.as_rule() == Rule::item)
         .map(|x| parse_item(x).elem)
@@ -103,8 +102,12 @@ fn parse_pattern(src: &str, tags: &mut Tags) -> Result<Elem, String> {
 }
 
 fn parse_value(src: &str, tags: &mut Tags) -> Result<Expr, String> {
-    let p = parse_rule(Rule::value, src, tags)?;
-    Ok(parse_expr(p.into_inner().next().expect("expr")))
+    Ok(parse_expr(
+        parse_rule(Rule::value, src, tags)?
+            .into_inner()
+            .next()
+            .expect("expr"),
+    ))
 }
 
 fn parse_sig(src: &str) -> Result<(bool, String, Vec<u32>), String> {
@@ -210,10 +213,7 @@ fn parse_elem(p: Pair<'_, Rule>) -> Elem {
         }
         Rule::hole => {
             let mut it = p.into_inner();
-            Elem::Hole(
-                parse_expr(it.next().expect("expr")),
-                parse_rekind(it.next()),
-            )
+            Elem::Hole(parse_expr(it.next().expect("expr")), rekind(it.next()))
         }
         Rule::extend => {
             let mut it = p.into_inner();
@@ -236,7 +236,7 @@ fn parse_elem(p: Pair<'_, Rule>) -> Elem {
                             Box::new(parse_term(x.into_inner().next().expect("t"))),
                         ))
                     }
-                    Rule::rekind => rk = parse_rekind(Some(x)),
+                    Rule::rekind => rk = rekind(Some(x)),
                     _ => {}
                 }
             }
@@ -328,15 +328,13 @@ fn parse_expr(p: Pair<'_, Rule>) -> Expr {
     let pipes = p
         .into_inner()
         .filter(|x| x.as_rule() == Rule::pipe)
-        .map(parse_pipe)
+        .map(|pipe| {
+            let mut it = pipe.into_inner();
+            let init = parse_atom(it.next().expect("atom"));
+            it.fold(init, |acc, c| parse_call(c, Some(acc)))
+        })
         .collect();
     one_or(pipes, Expr::Or)
-}
-
-fn parse_pipe(p: Pair<'_, Rule>) -> Expr {
-    let mut it = p.into_inner();
-    let init = parse_atom(it.next().expect("atom"));
-    it.fold(init, |acc, c| parse_call(c, Some(acc)))
 }
 
 fn parse_cases(
@@ -349,7 +347,6 @@ fn parse_cases(
             let term = parse_pattern(k, tags)?;
             let depth = root_path(&term, root, &FxHashMap::default()).0;
             Ok(Case {
-                name: k.clone(),
                 term,
                 depth,
                 body: parse_value(v.s(), tags)?,
@@ -360,8 +357,6 @@ fn parse_cases(
 
 pub struct Pass {
     pub name: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
     pub repeat: bool,
     pub mounted: bool,
     pub groups: Vec<Arc<Vec<Case>>>,
@@ -373,7 +368,6 @@ pub struct Pass {
 pub struct Phase {
     pub name: String,
     pub walks: Vec<u32>,
-    pub reads: Vec<u32>,
     pub bottom_up: bool,
     pub exclusive: bool,
 }
@@ -409,9 +403,6 @@ pub fn load_plan(
     scopes: &[(String, Vec<String>)],
 ) -> Result<Plan, String> {
     let p = parse_yaml("pipeline.yaml", pipeline)?;
-    let edges = p.get("edges").map(Y::strs).unwrap_or_default();
-    let attrs = p.get("edge_attributes").map(Y::strs).unwrap_or_default();
-    let scope_kinds = p.get("scopes").map(Y::syms).unwrap_or_default();
     let phases: Vec<Phase> = p
         .get("phases")
         .map(Y::list)
@@ -420,13 +411,11 @@ pub fn load_plan(
         .map(|ph| {
             let walks = ph.get("walks").map(Y::syms).unwrap_or_default();
             let reads = ph.get("reads").map(Y::syms).unwrap_or_default();
-            let exclusive = !reads.iter().any(|r| walks.contains(r));
             Phase {
                 name: ph.get("name").map_or("", Y::s).to_owned(),
+                exclusive: !reads.iter().any(|r| walks.contains(r)),
                 walks,
-                reads,
                 bottom_up: ph.get("order").is_some_and(|o| o.s() == "bottom_up"),
-                exclusive,
             }
         })
         .collect();
@@ -478,9 +467,8 @@ pub fn load_plan(
                 }
                 .map_err(|e| format!("{}: {name}: {e}", m.name))?;
                 let name_sym = intern(&name);
-                out.push((name.clone(), Named::Fn(functions.len() as u32, ov)));
+                out.push((name, Named::Fn(functions.len() as u32, ov)));
                 functions.push(Function::Define(Define {
-                    name,
                     name_sym,
                     params,
                     body,
@@ -530,31 +518,35 @@ pub fn load_plan(
                         _ => vec![*p],
                     }) {
                         let mut groups = Vec::new();
-                        let mut ctx = RuleCtx {
-                            lists: &lists,
-                            sc: &sc,
-                            fns: &functions,
-                            root,
-                            compiled: &mut compiled,
-                            tags: &mut tags,
-                        };
                         for r in pass.get("rules").map(Y::list).unwrap_or_default() {
-                            ctx.collect(r, &mut groups, 0)?;
+                            collect_rules(
+                                r,
+                                &lists,
+                                &sc,
+                                &functions,
+                                root,
+                                &mut compiled,
+                                &mut tags,
+                                &mut groups,
+                                0,
+                            )?;
                         }
                         let field = |k: &str| pass.get(k).map(|v| v.s().to_owned());
                         let (by_kind, any_kind) = index_by_kind(&groups, root, &sc.data);
                         let kind_mask = by_kind.keys().fold(0u64, |m, &k| m | kind_bit(k));
-                        list.push(Pass {
-                            name: field("name").unwrap_or_default(),
-                            before: field("before"),
-                            after: field("after"),
-                            repeat: field("repeat").is_some_and(|v| v == "true"),
-                            mounted: field("mounted").is_some_and(|v| v == "true"),
-                            groups,
-                            by_kind,
-                            any_kind,
-                            kind_mask,
-                        });
+                        list.push((
+                            Pass {
+                                name: field("name").unwrap_or_default(),
+                                repeat: field("repeat").is_some_and(|v| v == "true"),
+                                mounted: field("mounted").is_some_and(|v| v == "true"),
+                                groups,
+                                by_kind,
+                                any_kind,
+                                kind_mask,
+                            },
+                            field("before"),
+                            field("after"),
+                        ));
                     }
                 }
                 per_phase.push(arrange(list));
@@ -574,17 +566,9 @@ pub fn load_plan(
             .collect();
     }
 
-    tags.retain(|_, b| *b);
-    let mut bits: Vec<u32> = tags.into_keys().collect();
+    let mut bits: Vec<u32> = tags.into_iter().filter(|t| t.1).map(|t| t.0).collect();
     bits.sort_by_key(|&k| resolve(k));
     bits.truncate(29);
-
-    let sets: FxHashMap<String, u32> = p
-        .get("tree_sets")
-        .into_iter()
-        .flat_map(Y::map)
-        .map(|(n, r)| (r.s().to_owned(), intern(n)))
-        .collect();
     mark_memo_defines(&prog_scopes, &mut functions);
 
     Ok(Plan {
@@ -592,9 +576,9 @@ pub fn load_plan(
         program: Program {
             functions,
             scopes: prog_scopes,
-            edges,
-            attrs,
-            scope_kinds,
+            edges: p.get("edges").map(Y::strs).unwrap_or_default(),
+            attrs: p.get("edge_attributes").map(Y::strs).unwrap_or_default(),
+            scope_kinds: p.get("scopes").map(Y::syms).unwrap_or_default(),
             root,
         },
         phases,
@@ -603,7 +587,12 @@ pub fn load_plan(
         variants,
         mount_kind: intern(p.pointer("/modules/core/kinds/mount").map_or("", Y::s)),
         settings,
-        sets,
+        sets: p
+            .get("tree_sets")
+            .into_iter()
+            .flat_map(Y::map)
+            .map(|(n, r)| (r.s().to_owned(), intern(n)))
+            .collect(),
     })
 }
 
@@ -690,12 +679,14 @@ fn build_scope<'a>(
             }
         }
     }
-    let mut set = FxHashMap::default();
-    for (k, v) in &raw {
-        sc.data
-            .insert(intern(k), v.iter().map(|x| Val::sym(x.s())).collect());
-        set.insert(k.clone(), v.iter().map(Y::strs).collect());
-    }
+    let set = raw
+        .iter()
+        .map(|(k, v)| {
+            sc.data
+                .insert(intern(k), v.iter().map(|x| Val::sym(x.s())).collect());
+            (k.clone(), v.iter().map(Y::strs).collect())
+        })
+        .collect();
     (sc, lists, set)
 }
 
@@ -729,92 +720,93 @@ fn index_by_kind(groups: &[Arc<Vec<Case>>], root: u32, data: &FxHashMap<u32, Val
     )
 }
 
-struct RuleCtx<'a> {
-    lists: &'a FxHashMap<String, &'a Y>,
-    sc: &'a Scope,
-    fns: &'a [Function],
+#[allow(clippy::too_many_arguments)]
+fn collect_rules(
+    r: &Y,
+    lists: &FxHashMap<String, &Y>,
+    sc: &Scope,
+    fns: &[Function],
     root: u32,
-    compiled: &'a mut FxHashMap<usize, Arc<Vec<Case>>>,
-    tags: &'a mut Tags,
-}
-
-impl RuleCtx<'_> {
-    fn collect(
-        &mut self,
-        r: &Y,
-        out: &mut Vec<Arc<Vec<Case>>>,
-        depth: usize,
-    ) -> Result<(), String> {
-        if depth > 16 {
-            return Ok(());
-        }
-        match r {
-            Y::Object(_) if let Some(x) = r.get("rules") => {
-                let mut inner = Vec::new();
-                self.collect(x, &mut inner, depth + 1)?;
-                out.push(Arc::new(
-                    inner.iter().flat_map(|g| g.iter().cloned()).collect(),
-                ));
-            }
-            Y::Object(m) => {
-                let key = r as *const Y as usize;
-                let c = match self.compiled.get(&key) {
-                    Some(c) => c.clone(),
-                    None => {
-                        let c = Arc::new(parse_cases(m, self.root, self.tags)?);
-                        self.compiled.insert(key, c.clone());
-                        c
-                    }
-                };
-                out.push(c);
-            }
-            Y::String(name) => {
-                if let Some(y) = self.lists.get(name) {
-                    self.collect(y, out, depth + 1)?;
-                } else if let Some(&f) = self.sc.names.get(&intern(name))
-                    && let Function::Define(d) = &self.fns[f as usize]
-                    && let Body::Cases(c) = &d.body
-                {
-                    out.push(Arc::new(c.clone()));
-                }
-            }
-            Y::Array(l) => {
-                for x in l {
-                    self.collect(x, out, depth + 1)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
+    compiled: &mut FxHashMap<usize, Arc<Vec<Case>>>,
+    tags: &mut Tags,
+    out: &mut Vec<Arc<Vec<Case>>>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 16 {
+        return Ok(());
     }
+    match r {
+        Y::Object(_) if let Some(x) = r.get("rules") => {
+            let mut inner = Vec::new();
+            collect_rules(
+                x,
+                lists,
+                sc,
+                fns,
+                root,
+                compiled,
+                tags,
+                &mut inner,
+                depth + 1,
+            )?;
+            out.push(Arc::new(
+                inner.iter().flat_map(|g| g.iter().cloned()).collect(),
+            ));
+        }
+        Y::Object(m) => {
+            let key = r as *const Y as usize;
+            let c = match compiled.get(&key) {
+                Some(c) => c.clone(),
+                None => {
+                    let c = Arc::new(parse_cases(m, root, tags)?);
+                    compiled.insert(key, c.clone());
+                    c
+                }
+            };
+            out.push(c);
+        }
+        Y::String(name) => {
+            if let Some(y) = lists.get(name) {
+                collect_rules(y, lists, sc, fns, root, compiled, tags, out, depth + 1)?;
+            } else if let Some(&f) = sc.names.get(&intern(name))
+                && let Function::Define(d) = &fns[f as usize]
+                && let Body::Cases(c) = &d.body
+            {
+                out.push(Arc::new(c.clone()));
+            }
+        }
+        Y::Array(l) => {
+            for x in l {
+                collect_rules(x, lists, sc, fns, root, compiled, tags, out, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
-fn arrange(mut list: Vec<Pass>) -> Vec<Pass> {
+fn arrange(mut list: Vec<(Pass, Option<String>, Option<String>)>) -> Vec<Pass> {
     for i in 0..list.len() {
-        let (before, after, name) = (
-            list[i].before.clone(),
-            list[i].after.clone(),
-            list[i].name.clone(),
-        );
-        let Some(at) = list.iter().position(|p| p.name == name) else {
+        let (name, before, after) = (list[i].0.name.clone(), list[i].1.clone(), list[i].2.clone());
+        let Some(at) = list.iter().position(|p| p.0.name == name) else {
             continue;
         };
         if let Some(b) = before
-            && let Some(j) = list.iter().position(|p| p.name == b)
+            && let Some(j) = list.iter().position(|p| p.0.name == b)
             && j < at
         {
             let p = list.remove(at);
             list.insert(j, p);
         }
         if let Some(a) = after
-            && let Some(j) = list.iter().rposition(|p| p.name == a)
+            && let Some(j) = list.iter().rposition(|p| p.0.name == a)
             && j > at
         {
             let p = list.remove(at);
             list.insert(j, p);
         }
     }
-    list
+    list.into_iter().map(|x| x.0).collect()
 }
 
 fn walk_calls<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Call)) {
@@ -823,32 +815,34 @@ fn walk_calls<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Call)) {
         Expr::Or(a) => a.iter().for_each(|x| walk_calls(x, f)),
         Expr::Call(c) => {
             f(c);
-            c.args.iter().for_each(|a| walk_calls(a, f));
-            c.named.iter().for_each(|(_, a)| walk_calls(a, f));
+            c.args
+                .iter()
+                .chain(c.named.iter().map(|x| &x.1))
+                .for_each(|a| walk_calls(a, f));
         }
-        Expr::Term(t) => walk_elem_calls(t, f),
+        Expr::Term(t) => walk_elem(t, f),
         _ => {}
     }
 }
 
-fn walk_elem_calls<'a>(e: &'a Elem, f: &mut impl FnMut(&'a Call)) {
+fn walk_elem<'a>(e: &'a Elem, f: &mut impl FnMut(&'a Call)) {
+    fn walk_head<'a>(h: &'a Head, f: &mut impl FnMut(&'a Call)) {
+        match h {
+            Head::Hole(x) => walk_calls(x, f),
+            Head::Not(hs) => hs.iter().for_each(|x| walk_head(x, f)),
+            _ => {}
+        }
+    }
     match e {
-        Elem::Alt(a) => a.iter().for_each(|x| walk_elem_calls(x, f)),
-        Elem::Capture(_, Some((_, t)), _) => walk_elem_calls(t, f),
+        Elem::Alt(a) => a.iter().for_each(|x| walk_elem(x, f)),
+        Elem::Capture(_, Some((_, t)), _) => walk_elem(t, f),
         Elem::Hole(x, _) | Elem::Text(Text::Hole(x)) | Elem::Tag(_, Some(Text::Hole(x))) => {
             walk_calls(x, f)
         }
-        Elem::Extend(_, items) => items.iter().for_each(|it| walk_elem_calls(&it.elem, f)),
+        Elem::Extend(_, items) => items.iter().for_each(|it| walk_elem(&it.elem, f)),
         Elem::Node(heads, items) => {
-            fn wh<'a>(h: &'a Head, f: &mut impl FnMut(&'a Call)) {
-                match h {
-                    Head::Hole(x) => walk_calls(x, f),
-                    Head::Not(hs) => hs.iter().for_each(|x| wh(x, f)),
-                    _ => {}
-                }
-            }
-            heads.iter().for_each(|h| wh(h, f));
-            items.iter().for_each(|it| walk_elem_calls(&it.elem, f));
+            heads.iter().for_each(|h| walk_head(h, f));
+            items.iter().for_each(|it| walk_elem(&it.elem, f));
         }
         _ => {}
     }
@@ -856,37 +850,30 @@ fn walk_elem_calls<'a>(e: &'a Elem, f: &mut impl FnMut(&'a Call)) {
 
 fn mark_memo_defines(scopes: &[Scope], fns: &mut [Function]) {
     let n = fns.len();
-    let (mut callees, mut call_edges, mut memo) = (
-        vec![FxHashSet::default(); n],
-        vec![Vec::new(); n],
-        vec![false; n],
-    );
+    let (mut edges, mut memo) = (vec![Vec::new(); n], vec![false; n]);
     for (fid, func) in fns.iter().enumerate() {
         let Function::Define(d) = func else { continue };
         let mut visit = |c: &Call| {
             let name = resolve(c.f);
-            if matches!(name, "map" | "find" | "group") || (name == "text" && c.args.len() > 1) {
-                memo[fid] = true;
-            } else if name == "reach" {
-                let simple = matches!(c.args.get(1), Some(Expr::Lit(v)) if v.len() == 1 && matches!(v[0], Val::Sym(s) if matches!(resolve(s), "parent" | "child")))
-                    && matches!(c.args.get(2), Some(Expr::Lit(v)) if v.as_slice() == [Val::Int(1)]);
-                if !simple && !c.named.iter().any(|(k, _)| resolve(*k) == "field") {
-                    memo[fid] = true;
-                }
-            }
+            let heavy = matches!(name, "map" | "find" | "group")
+                || (name == "text" && c.args.len() > 1)
+                || (name == "reach"
+                    && !c.named.iter().any(|(k, _)| resolve(*k) == "field")
+                    && !(matches!(c.args.get(1), Some(Expr::Lit(v)) if v.len() == 1 && matches!(v[0], Val::Sym(s) if matches!(resolve(s), "parent" | "child")))
+                        && matches!(c.args.get(2), Some(Expr::Lit(v)) if v.as_slice() == [Val::Int(1)])));
+            memo[fid] |= heavy;
             for sc in scopes {
                 if let Some(&t) = sc.names.get(&c.f)
                     && matches!(fns[t as usize], Function::Define(_))
                 {
-                    callees[fid].insert(t);
-                    call_edges[fid].push(t);
+                    edges[fid].push(t);
                 }
             }
         };
         match &d.body {
             Body::Expr(e) => walk_calls(e, &mut visit),
             Body::Cases(cs) => cs.iter().for_each(|c| {
-                walk_elem_calls(&c.term, &mut visit);
+                walk_elem(&c.term, &mut visit);
                 walk_calls(&c.body, &mut visit);
             }),
         }
@@ -895,22 +882,21 @@ fn mark_memo_defines(scopes: &[Scope], fns: &mut [Function]) {
         if memo[s] || !matches!(fns[s], Function::Define(_)) {
             continue;
         }
-        let (mut seen, mut stack): (_, Vec<u32>) =
-            (FxHashSet::default(), callees[s].iter().copied().collect());
+        let (mut seen, mut stack) = (FxHashSet::default(), edges[s].clone());
         while let Some(u) = stack.pop() {
             if u as usize == s {
                 memo[s] = true;
                 break;
             }
             if seen.insert(u) {
-                stack.extend(callees[u as usize].iter().copied());
+                stack.extend(edges[u as usize].iter().copied());
             }
         }
     }
     while (0..n).fold(false, |ch, f| {
         if !memo[f]
             && matches!(fns[f], Function::Define(_))
-            && call_edges[f].iter().filter(|&&t| memo[t as usize]).count() >= 2
+            && edges[f].iter().filter(|&&t| memo[t as usize]).count() >= 2
         {
             memo[f] = true;
             true

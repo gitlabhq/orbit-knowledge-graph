@@ -75,14 +75,12 @@ pub enum Body {
 }
 #[derive(Debug, Clone)]
 pub struct Case {
-    pub name: String,
     pub term: Elem,
     pub depth: usize,
     pub body: Expr,
 }
 #[derive(Debug, Clone)]
 pub struct Define {
-    pub name: String,
     pub name_sym: u32,
     pub params: Vec<u32>,
     pub body: Body,
@@ -149,6 +147,12 @@ impl State {
             .is_some_and(|a| a.load(Ordering::Relaxed))
     }
 
+    fn bump_tree(&mut self, id: u32, set: u32) {
+        self.rel.bump(DepKey::Source(id));
+        self.rel.bump(DepKey::Tree(id));
+        self.rel.bump(DepKey::Set(set));
+    }
+
     pub fn add_tree(&mut self, mut tree: Tree, set: u32, scope: u32) -> u32 {
         let id = self.items.len() as u32;
         tree.bits = self.bits.clone();
@@ -161,9 +165,7 @@ impl State {
             version: 1,
             alive: true,
         });
-        self.rel.bump(DepKey::Source(id));
-        self.rel.bump(DepKey::Tree(id));
-        self.rel.bump(DepKey::Set(set));
+        self.bump_tree(id, set);
         id
     }
 
@@ -173,9 +175,7 @@ impl State {
         }
         self.item_deps.retain(|&(_, f), _| f != id);
         self.item_out.retain(|&(_, f), _| f != id);
-        self.rel.bump(DepKey::Source(id));
-        self.rel.bump(DepKey::Tree(id));
-        self.rel.bump(DepKey::Set(set));
+        self.bump_tree(id, set);
     }
 
     pub fn replace_tree(&mut self, id: u32, mut tree: Tree) {
@@ -196,11 +196,10 @@ impl State {
     }
 
     pub fn bytes(&self) -> [(&'static str, usize); 10] {
-        let (mut nodes, mut tags) = (cap_bytes(&self.items), 0usize);
-        for it in &self.items {
-            let (n, t) = it.tree.bytes();
-            (nodes, tags) = (nodes + n, tags + t);
-        }
+        let (nodes, tags) = self.items.iter().fold((cap_bytes(&self.items), 0), |a, i| {
+            let (n, t) = i.tree.bytes();
+            (a.0 + n, a.1 + t)
+        });
         let (edges, adj, attrs, indexes) = self.rel.bytes();
         let (memos, memo_pools) = self.crag.bytes();
         let item_deps = map_bytes(&self.item_deps)
@@ -252,11 +251,8 @@ pub(crate) struct Scratch {
 
 pub struct Cx<'a> {
     pub program: &'a Program,
-    pub items: &'a [Item],
-    pub rel: &'a Rel,
-    pub crag: &'a Crag,
+    pub state: &'a State,
     local_tree: Option<Tree>,
-    pub cfg: &'a Config,
     pub cur_item: u32,
     pub phase_idx: u16,
     pub scope: usize,
@@ -267,25 +263,19 @@ pub struct Cx<'a> {
 }
 
 impl<'a> Cx<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         program: &'a Program,
-        items: &'a [Item],
-        rel: &'a Rel,
-        crag: &'a Crag,
+        state: &'a State,
         cur_item: u32,
         phase_idx: u16,
         scope: usize,
         track_deps: bool,
-        cfg: &'a Config,
     ) -> Self {
+        let cfg = &state.cfg;
         Cx {
             program,
-            items,
-            rel,
-            crag,
+            state,
             local_tree: None,
-            cfg,
             cur_item,
             phase_idx,
             scope,
@@ -306,10 +296,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn aborted(&self) -> bool {
-        self.cfg
-            .abort
-            .as_ref()
-            .is_some_and(|a| a.load(Ordering::Relaxed))
+        self.state.aborted()
     }
 
     pub fn mark_mutated(&mut self) {
@@ -336,45 +323,38 @@ impl<'a> Cx<'a> {
             }
         };
         if let Some(row) = self.s.eval_stats.get_mut(f as usize) {
-            row[idx] += 1;
-            row[idx + 1] += ns;
+            (row[idx], row[idx + 1]) = (row[idx] + 1, row[idx + 1] + ns);
         }
     }
 
     #[inline]
     pub fn record_reach(&mut self, hit: bool) {
         if hit {
-            self.s.hits += 1;
-            self.s.reach_stats[0] += 1;
+            (self.s.hits, self.s.reach_stats[0]) = (self.s.hits + 1, self.s.reach_stats[0] + 1);
         } else {
-            self.s.misses += 1;
-            self.s.reach_stats[2] += 1;
+            (self.s.misses, self.s.reach_stats[2]) = (self.s.misses + 1, self.s.reach_stats[2] + 1);
         }
     }
 
     #[inline]
     pub fn dep_version(&self, k: DepKey) -> u32 {
-        let base = self.rel.version(k);
-        if self.s.local_rev > 0 {
-            match k {
-                DepKey::Tree(t) if t == self.cur_item && self.s.local_tree_rev > 0 => {
-                    return base
-                        .wrapping_add(0x8000_0000)
-                        .wrapping_add(self.s.local_tree_rev);
-                }
-                DepKey::Tag(t, tag) if t == self.cur_item => {
-                    let tv = self.s.local_tag_vers.get(&tag).copied().unwrap_or(0);
-                    if self.s.local_tree_rev > 0 || tv > 0 {
-                        return base
-                            .wrapping_add(0x8000_0000)
-                            .wrapping_add(self.s.local_tree_rev)
-                            .wrapping_add(tv);
-                    }
-                }
-                _ => {}
-            }
+        let base = self.state.rel.version(k);
+        if self.s.local_rev == 0 {
+            return base;
         }
-        base
+        let delta = match k {
+            DepKey::Tree(t) if t == self.cur_item => self.s.local_tree_rev,
+            DepKey::Tag(t, tag) if t == self.cur_item => self
+                .s
+                .local_tree_rev
+                .wrapping_add(self.s.local_tag_vers.get(&tag).copied().unwrap_or(0)),
+            _ => 0,
+        };
+        if delta > 0 {
+            base.wrapping_add(0x8000_0000).wrapping_add(delta)
+        } else {
+            base
+        }
     }
 
     #[inline]
@@ -382,13 +362,13 @@ impl<'a> Cx<'a> {
         if !self.track_deps {
             return;
         }
-        if self.cfg.drop_memos
+        let v = self.dep_version(k);
+        if self.state.cfg.drop_memos
             && !matches!(k, DepKey::Edge(..))
-            && (self.s.local_rev == 0 || self.dep_version(k) == self.rel.version(k))
+            && (self.s.local_rev == 0 || v == self.state.rel.version(k))
         {
             return;
         }
-        let v = self.dep_version(k);
         if let Some(top) = self.deps_stack.last_mut() {
             top.record_key(k, v);
         }
@@ -401,7 +381,7 @@ impl<'a> Cx<'a> {
         {
             return local;
         }
-        &self.items[ti as usize].tree
+        &self.state.items[ti as usize].tree
     }
 
     #[inline]
@@ -417,7 +397,7 @@ impl<'a> Cx<'a> {
     #[inline]
     pub fn local_tree_mut(&mut self, ti: u32) -> &mut Tree {
         debug_assert_eq!(ti, self.cur_item);
-        let items = self.items;
+        let items = &self.state.items;
         self.local_tree.get_or_insert_with(|| {
             let mut t = items[ti as usize].tree.clone();
             t.born = vec![0; t.nodes.len() / 64 + 1];
@@ -433,11 +413,11 @@ impl<'a> Cx<'a> {
 
     #[inline]
     pub fn node_tag(&mut self, at: Loc, k: u32) -> Option<Val> {
-        if k == crate::val::NAMED || k == crate::val::LABELLED {
-            self.read_key(DepKey::Tree(at.tree));
+        self.read_key(if k == crate::val::NAMED || k == crate::val::LABELLED {
+            DepKey::Tree(at.tree)
         } else {
-            self.read_key(DepKey::Tag(at.tree, k));
-        }
+            DepKey::Tag(at.tree, k)
+        });
         self.tree(at.tree).tag(at.node, k)
     }
 
@@ -452,13 +432,12 @@ impl<'a> Cx<'a> {
     }
 
     pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> SmallVec<[(Loc, &[Val]); 4]> {
-        let max_p = self.phase_idx;
-        self.read_key(DepKey::Edge(max_p, at, kind, slot as u32));
-        self.rel.edges(kind, at, slot, max_p)
+        self.read_key(DepKey::Edge(self.phase_idx, at, kind, slot as u32));
+        self.state.rel.edges(kind, at, slot, self.phase_idx)
     }
 
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
-        let attrs = self.crag.vals.push(attrs);
+        let attrs = self.state.crag.vals.push(attrs);
         self.s.wrote.push(Edge {
             kind,
             from,
@@ -586,7 +565,8 @@ impl<'a> Cx<'a> {
                 (self.s.cut, self.s.cut_reason) = (true, "abort");
             } else if self.deadline.is_some_and(|d| Instant::now() >= d) {
                 (self.s.cut, self.s.cut_reason) = (true, "timeout");
-            } else if self.cfg.max_edges > 0 && self.s.wrote.len() > self.cfg.max_edges {
+            } else if self.state.cfg.max_edges > 0 && self.s.wrote.len() > self.state.cfg.max_edges
+            {
                 (self.s.cut, self.s.cut_reason) = (true, "edges");
             }
         }
@@ -647,17 +627,16 @@ impl<'a> Cx<'a> {
         if let Some(&ok) = self.s.verified.get(&id) {
             return ok;
         }
-        if !self.crag.memos.is_live(Id(id)) {
-            return false;
-        }
-        let m = *self.crag.memos.get(Id(id));
+        let m = *self.state.crag.memos.get(Id(id));
         let ok = self
+            .state
             .crag
             .dep_keys
             .get(m.dep_keys)
             .iter()
             .all(|&(k, v)| self.dep_version(k) == v)
             && self
+                .state
                 .crag
                 .dep_memos
                 .get(m.dep_memos)
@@ -668,20 +647,21 @@ impl<'a> Cx<'a> {
     }
 
     fn memo_lookup(&mut self, f: u32, key: &[Val], stat_f: u32) -> Option<Vals> {
-        if !self.track_deps || self.cfg.reference {
+        if !self.track_deps || self.state.cfg.reference {
             return None;
         }
-        let found = self.crag.find(self.phase_idx, f, key);
-        for id in found {
+        for id in self.state.crag.find(self.phase_idx, f, key) {
             if self.verify_memo(id.0) {
                 if let Some(top) = self.deps_stack.last_mut() {
-                    top.record_memo(id.0);
+                    top.memos.insert(id.0);
                 }
-                let m = *self.crag.memos.get(id);
-                self.s.wrote.extend_from_slice(self.crag.edges.get(m.edges));
-                self.s.out.extend_from_slice(self.crag.out.get(m.out));
+                let m = *self.state.crag.memos.get(id);
+                self.s
+                    .wrote
+                    .extend_from_slice(self.state.crag.edges.get(m.edges));
+                self.s.out.extend_from_slice(self.state.crag.out.get(m.out));
                 self.record_fn(stat_f, Outcome::Hit, 0);
-                return Some(Vals::from_slice(self.crag.vals.get(m.val)));
+                return Some(Vals::from_slice(self.state.crag.vals.get(m.val)));
             }
         }
         None
@@ -692,27 +672,26 @@ impl<'a> Cx<'a> {
         f: u32,
         key: &[Val],
         vals: &Vals,
-        marks: (usize, usize, usize),
+        (wm, om, depth): (usize, usize, usize),
         deps: Deps,
         cost: u64,
     ) {
-        let (wm, om, depth) = marks;
         let current = !self.track_deps || deps.keys.iter().all(|(&k, &v)| self.dep_version(k) == v);
-        let local_tainted = self.s.local_rev > 0
+        let tainted = self.s.local_rev > 0
             && deps
                 .keys
                 .keys()
-                .any(|&k| self.dep_version(k) != self.rel.version(k));
+                .any(|&k| self.dep_version(k) != self.state.rel.version(k));
         if self.track_deps
-            && !self.cfg.reference
+            && !self.state.cfg.reference
             && !self.s.cut
-            && !local_tainted
+            && !tainted
             && self.s.low >= depth
             && current
             && (cost >= 8 || !self.s.wrote[wm..].is_empty() || !self.s.out[om..].is_empty())
         {
             self.s.low = usize::MAX;
-            let id = self.crag.push(
+            let id = self.state.crag.push(
                 self.phase_idx,
                 f,
                 key,
@@ -723,7 +702,7 @@ impl<'a> Cx<'a> {
             );
             self.s.verified.insert(id.0, true);
             if let Some(top) = self.deps_stack.last_mut() {
-                top.record_memo(id.0);
+                top.memos.insert(id.0);
             }
         } else if let Some(top) = self.deps_stack.last_mut() {
             top.merge_from(deps);
@@ -739,15 +718,7 @@ impl<'a> Cx<'a> {
     }
 
     fn call_define(&mut self, d: &Define, f: u32, mut args: SmallVec<[Vals; 4]>) -> Vals {
-        if !d.memo || args.is_empty() || args[0].len() == 1 {
-            if !d.memo && !args.is_empty() && args[0].len() > 1 {
-                let (first, mut out) = (args[0].clone(), Vals::new());
-                for v in first {
-                    args[0] = v.one();
-                    out.extend(self.eval_body(d, &args));
-                }
-                return dedup(out);
-            }
+        if args.is_empty() || args[0].len() == 1 {
             return if d.memo {
                 self.invoke_define(d, f, &args)
             } else {
@@ -755,7 +726,7 @@ impl<'a> Cx<'a> {
             };
         }
         let first = args[0].clone();
-        let bkey = (first.len() > 4 && self.track_deps && !self.cfg.reference)
+        let bkey = (d.memo && first.len() > 4 && self.track_deps && !self.state.cfg.reference)
             .then(|| self.make_key(&args));
         if let Some(ref k) = bkey
             && let Some(hit) = self.memo_lookup(f | 0x8000_0000, k, f)
@@ -775,7 +746,11 @@ impl<'a> Cx<'a> {
         let mut out = Vals::new();
         for v in first {
             args[0] = v.one();
-            out.extend(self.invoke_define(d, f, &args));
+            out.extend(if d.memo {
+                self.invoke_define(d, f, &args)
+            } else {
+                self.eval_body(d, &args)
+            });
         }
         let out = dedup(out);
         if let (Some(k), Some((wm, om, saved_low, depth, st))) = (bkey, saved) {
@@ -804,7 +779,7 @@ impl<'a> Cx<'a> {
         if let Some(hit) = self.memo_lookup(f, &key, f) {
             return hit;
         }
-        let t0 = (self.cfg.observe && (self.s.misses & 15 == 0)).then(Instant::now);
+        let t0 = (self.state.cfg.observe && (self.s.misses & 15 == 0)).then(Instant::now);
         let (wm, om, saved_low, depth, st) = (
             self.s.wrote.len(),
             self.s.out.len(),
@@ -863,55 +838,13 @@ impl<'a> Cx<'a> {
         env.truncate(mark);
         Vals::new()
     }
-
-    fn into_result(mut self, f: u32, t0: Instant, plan: &Plan) -> ItemResult {
-        let (mut deps, cut) = (self.deps_stack.pop().unwrap_or_default(), self.s.cut);
-        self.crag.flatten_deps(&mut deps);
-        let mut tree = if cut { None } else { self.local_tree };
-        if let Some(ref mut tr) = tree {
-            if self.s.mutated_tree && !self.rel.has_edge_refs(f) {
-                tr.compact(f, &plan.program.scope_kinds);
-            } else {
-                tr.freeze(&plan.program.scope_kinds);
-            }
-        }
-        ItemResult {
-            f,
-            tree,
-            deps: deps.keys,
-            wrote: if cut { Vec::new() } else { self.s.wrote },
-            out: if cut { Vec::new() } else { self.s.out },
-            touched_tags: if cut {
-                Default::default()
-            } else {
-                self.s.local_tag_vers.into_keys().collect()
-            },
-            eval_stats: self.s.eval_stats,
-            reach_stats: self.s.reach_stats,
-            hits: self.s.hits,
-            misses: self.s.misses,
-            cycles: self.s.cycles,
-            mutated_tree: self.s.mutated_tree,
-            cut_reason: self.s.cut_reason,
-            ms: t0.elapsed().as_millis() as u64,
-        }
-    }
 }
 
 struct ItemResult {
     f: u32,
     tree: Option<Tree>,
     deps: FxHashMap<DepKey, u32>,
-    wrote: Vec<Edge>,
-    out: Vec<u8>,
-    touched_tags: FxHashSet<u32>,
-    eval_stats: Vec<[u64; 6]>,
-    reach_stats: [u64; 4],
-    hits: u64,
-    misses: u64,
-    cycles: u64,
-    mutated_tree: bool,
-    cut_reason: &'static str,
+    s: Scratch,
     ms: u64,
 }
 
@@ -928,21 +861,8 @@ pub fn run_pipeline(
                 state.items[f as usize].alive && state.items[f as usize].base_scope == base
             })
             .collect();
-        let (mut mask, mut cx) = (
-            0u32,
-            Cx::new(
-                &plan.program,
-                &state.items,
-                &state.rel,
-                &state.crag,
-                u32::MAX,
-                0,
-                base as usize,
-                false,
-                &state.cfg,
-            ),
-        );
-        for (b, terms) in conds.iter().enumerate() {
+        let mut cx = Cx::new(&plan.program, state, u32::MAX, 0, base as usize, false);
+        let mask = conds.iter().enumerate().fold(0u32, |m, (b, terms)| {
             let hit = files.iter().any(|&f| {
                 cx.tree(f).order(cx.tree(f).root).into_iter().any(|n| {
                     terms
@@ -950,8 +870,8 @@ pub fn run_pipeline(
                         .any(|t| term::matches(&mut cx, t, Loc::new(f, n), &mut Default::default()))
                 })
             });
-            mask |= (hit as u32) << b;
-        }
+            m | ((hit as u32) << b)
+        });
         drop(cx);
         for f in files {
             if state.items[f as usize].scope != base + mask {
@@ -969,37 +889,43 @@ pub fn run_pipeline(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_one(
-    plan: &Plan,
-    pi: usize,
-    phase: &Phase,
-    f: u32,
-    items: &[Item],
-    rel: &Rel,
-    crag: &Crag,
-    cfg: &Config,
-    mount: &MountFn<'_>,
-) -> ItemResult {
-    let (t0, host) = (Instant::now(), items[f as usize].scope as usize);
-    let mut cx = Cx::new(
-        &plan.program,
-        items,
-        rel,
-        crag,
-        f,
-        pi as u16,
-        host,
-        true,
-        cfg,
+fn run_one(plan: &Plan, pi: usize, state: &State, f: u32, mount: &MountFn<'_>) -> ItemResult {
+    let (t0, host, phase) = (
+        Instant::now(),
+        state.items[f as usize].scope as usize,
+        &plan.phases[pi],
     );
+    let mut cx = Cx::new(&plan.program, state, f, pi as u16, host, true);
     cx.read_key(DepKey::Source(f));
     if cx.aborted() {
         (cx.s.cut, cx.s.cut_reason) = (true, "abort");
     } else {
         run_item_regions(&mut cx, plan, mount, f, host, pi, phase);
     }
-    cx.into_result(f, t0, plan)
+    let mut deps = cx.deps_stack.pop().unwrap_or_default();
+    state.crag.flatten_deps(&mut deps);
+    let mut tree = if cx.s.cut {
+        cx.s.wrote.clear();
+        cx.s.out.clear();
+        cx.s.local_tag_vers.clear();
+        None
+    } else {
+        cx.local_tree
+    };
+    if let Some(ref mut tr) = tree {
+        if cx.s.mutated_tree && !state.rel.has_edge_refs(f) {
+            tr.compact(f, &plan.program.scope_kinds);
+        } else {
+            tr.freeze(&plan.program.scope_kinds);
+        }
+    }
+    ItemResult {
+        f,
+        tree,
+        deps: deps.keys,
+        s: cx.s,
+        ms: t0.elapsed().as_millis() as u64,
+    }
 }
 
 fn run_phase(
@@ -1012,12 +938,12 @@ fn run_phase(
 ) {
     let (phase, t0, n) = (&plan.phases[pi], Instant::now(), state.items.len());
     let (mut laps, mut total_items, mut hits, mut misses, mut cycles) = (0, 0, 0u64, 0u64, 0u64);
-    let mut phase_evals = vec![[0u64; 6]; plan.program.functions.len()];
-    let mut phase_reach = [0u64; 4];
+    let (mut phase_evals, mut phase_reach) =
+        (vec![[0u64; 6]; plan.program.functions.len()], [0; 4]);
     let memo_cap = if state.cfg.max_memos > 0 {
         state.cfg.max_memos
     } else if state.cfg.drop_memos {
-        1_500_000
+        1_000_000
     } else {
         0
     };
@@ -1028,65 +954,48 @@ fn run_phase(
         if !state.cfg.reference {
             crate::std::sync_stale_indexes(plan, pi, state);
         }
-        let (rel, items, deps, reference) = (
-            &state.rel,
-            &state.items,
-            &state.item_deps,
-            state.cfg.reference,
-        );
         let stale: Vec<u32> = (0..n as u32)
             .into_par_iter()
             .filter(|&f| {
-                items[f as usize].alive
-                    && phase.walks.contains(&items[f as usize].set)
-                    && (reference
-                        || deps
+                let it = &state.items[f as usize];
+                it.alive
+                    && phase.walks.contains(&it.set)
+                    && (state.cfg.reference
+                        || state
+                            .item_deps
                             .get(&(pi, f))
-                            .is_none_or(|d| d.iter().any(|&(k, v)| rel.version(k) != v)))
+                            .is_none_or(|d| d.iter().any(|&(k, v)| state.rel.version(k) != v)))
             })
             .collect();
         if stale.is_empty() {
             break;
         }
         total_items += stale.len();
-        let mut deltas = Vec::new();
-        let parallel = stale.len() >= 16 && !state.cfg.reference;
-        let stream_out = state.cfg.drop_memos && laps == 1;
+        let (mut deltas, parallel, stream_out) = (
+            Vec::new(),
+            stale.len() >= 16 && !state.cfg.reference,
+            state.cfg.drop_memos && laps == 1,
+        );
 
         for chunk in stale.chunks(2048) {
             if state.aborted() {
                 break;
             }
+            let exec = |&f| run_one(plan, pi, state, f, mount);
             let results: Vec<ItemResult> = if parallel {
-                let (items, rel, crag, cfg) = (&state.items, &state.rel, &state.crag, &state.cfg);
-                chunk
-                    .par_iter()
-                    .map(|&f| run_one(plan, pi, phase, f, items, rel, crag, cfg, mount))
-                    .collect()
+                chunk.par_iter().map(exec).collect()
             } else {
                 chunk
                     .iter()
                     .take_while(|_| !state.aborted())
-                    .map(|&f| {
-                        run_one(
-                            plan,
-                            pi,
-                            phase,
-                            f,
-                            &state.items,
-                            &state.rel,
-                            &state.crag,
-                            &state.cfg,
-                            mount,
-                        )
-                    })
+                    .map(exec)
                     .collect()
             };
 
             for mut res in results {
                 let f = res.f;
                 if let Some(tree) = res.tree {
-                    if res.mutated_tree {
+                    if res.s.mutated_tree {
                         state.items[f as usize].version += 1;
                         let set = state.items[f as usize].set;
                         state.rel.bump(DepKey::Tree(f));
@@ -1094,54 +1003,51 @@ fn run_phase(
                     }
                     state.items[f as usize].tree = tree;
                 }
-                if !res.cut_reason.is_empty() && res.cut_reason != "abort" {
+                if !res.s.cut_reason.is_empty() && res.s.cut_reason != "abort" {
                     events.on(Event::ItemCut {
                         phase: &phase.name,
                         file: &state.items[f as usize].tree.name,
-                        reason: res.cut_reason,
+                        reason: res.s.cut_reason,
                         ms: res.ms,
                     });
                 }
-                for &k in &res.touched_tags {
+                for &k in res.s.local_tag_vers.keys() {
                     state.rel.bump(DepKey::Tag(f, k));
                 }
-                if phase.exclusive {
-                    res.deps.retain(
-                        |k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == f),
-                    );
-                } else {
-                    res.deps.retain(|k, _| {
-                        !matches!(*k, DepKey::Tag(t, tag) if t == f && res.touched_tags.contains(&tag))
-                    });
-                }
-                (hits, misses, cycles) =
-                    (hits + res.hits, misses + res.misses, cycles + res.cycles);
-                for (dst, src) in phase_evals.iter_mut().zip(res.eval_stats) {
-                    for i in 0..6 {
-                        dst[i] += src[i];
+                res.deps.retain(|k, _| match *k {
+                    DepKey::Tree(t) if t == f => !phase.exclusive,
+                    DepKey::Tag(t, tag) if t == f => {
+                        !phase.exclusive && !res.s.local_tag_vers.contains_key(&tag)
                     }
+                    _ => true,
+                });
+                (hits, misses, cycles) = (
+                    hits + res.s.hits,
+                    misses + res.s.misses,
+                    cycles + res.s.cycles,
+                );
+                for (dst, src) in phase_evals.iter_mut().zip(res.s.eval_stats) {
+                    (0..6).for_each(|i| dst[i] += src[i]);
                 }
-                for i in 0..4 {
-                    phase_reach[i] += res.reach_stats[i];
-                }
+                (0..4).for_each(|i| phase_reach[i] += res.s.reach_stats[i]);
                 if stream_out {
-                    if !res.out.is_empty() {
-                        out_sink.write_bytes(&res.out);
+                    if !res.s.out.is_empty() {
+                        out_sink.write_bytes(&res.s.out);
                     }
-                } else if !res.out.is_empty() || state.item_out.contains_key(&(pi, f)) {
-                    state.item_out.insert((pi, f), res.out.into_boxed_slice());
+                } else if !res.s.out.is_empty() || state.item_out.contains_key(&(pi, f)) {
+                    state.item_out.insert((pi, f), res.s.out.into_boxed_slice());
                 }
                 deltas.extend(
                     state
                         .rel
-                        .diff_item(pi as u16, f, &res.wrote, &state.crag.vals),
+                        .diff_item(pi as u16, f, &res.s.wrote, &state.crag.vals),
                 );
                 state
                     .item_deps
                     .insert((pi, f), res.deps.into_iter().collect());
             }
             if memo_cap > 0 && state.crag.len() >= memo_cap {
-                state.crag.clear();
+                state.crag.reset();
             }
         }
 
@@ -1169,22 +1075,23 @@ fn run_phase(
         }
     }
     if state.cfg.observe {
-        let mut rows = Vec::new();
-        for (fi, s) in phase_evals.iter().enumerate() {
-            if let Function::Define(d) = &plan.program.functions[fi] {
-                for (o, pair) in s.as_chunks::<2>().0.iter().enumerate() {
-                    if pair[0] > 0 {
-                        rows.push((d.name_sym, o as u8, pair[0], pair[1]));
-                    }
-                }
-            }
-        }
-        let rsym = intern("reach");
-        for (o, pair) in phase_reach.as_chunks::<2>().0.iter().enumerate() {
-            if pair[0] > 0 {
-                rows.push((rsym, o as u8, pair[0], pair[1]));
-            }
-        }
+        let rows: Vec<(u32, u8, u64, u64)> = phase_evals
+            .iter()
+            .enumerate()
+            .filter_map(|(fi, s)| match &plan.program.functions[fi] {
+                Function::Define(d) => Some((d.name_sym, s.as_slice())),
+                _ => None,
+            })
+            .chain([(intern("reach"), phase_reach.as_slice())])
+            .flat_map(|(sym, s)| {
+                s.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p[0] > 0)
+                    .map(move |(o, p)| (sym, o as u8, p[0], p[1]))
+            })
+            .collect();
         if !rows.is_empty() {
             events.on(Event::EvalSummary {
                 phase: &phase.name,
@@ -1194,7 +1101,7 @@ fn run_phase(
     }
     let memos_now = state.crag.len();
     if state.cfg.drop_memos {
-        state.crag.clear();
+        state.crag.reset();
         state.rel.clear_ephemeral();
         state.item_deps.clear();
         state.item_out.clear();
