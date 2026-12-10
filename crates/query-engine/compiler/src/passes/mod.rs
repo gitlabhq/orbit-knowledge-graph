@@ -2,6 +2,7 @@ pub mod codegen;
 mod errors;
 pub mod frontend;
 pub mod hydrate;
+pub mod internal_visibility;
 pub mod lower;
 pub mod normalize;
 pub mod page;

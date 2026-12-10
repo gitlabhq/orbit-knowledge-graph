@@ -29,6 +29,7 @@ use crate::ast::visit::{visit_queries_mut, visit_relations};
 use crate::ast::{Expr, Function, Node, TableRef};
 use crate::constants::{GL_TABLE_PREFIX, TRAVERSAL_PATH_COLUMN};
 use crate::error::Result;
+use crate::input::QueryType;
 pub use crate::types::SecurityContext;
 use orbit_utils::traversal_path::{TraversalPath, TraversalPathTrie};
 
@@ -39,6 +40,15 @@ pub fn apply_security_context(
     ctx: &SecurityContext,
     model: &(impl query_data_model::OrbitQueryModel + ?Sized),
 ) -> Result<()> {
+    apply_security_context_for_query(node, ctx, model, None)
+}
+
+pub fn apply_security_context_for_query(
+    node: &mut Node,
+    ctx: &SecurityContext,
+    model: &(impl query_data_model::OrbitQueryModel + ?Sized),
+    query_type: Option<QueryType>,
+) -> Result<()> {
     // An entirely empty security context is treated as a fail-closed bug:
     // the caller forgot to populate traversal paths. Emitting `Bool(false)`
     // here would silently return empty results, which is indistinguishable
@@ -47,7 +57,7 @@ pub fn apply_security_context(
     // alias — in that case the user has paths, just none at the required
     // role, and returning zero rows for the protected entity is the
     // intended behavior.
-    if ctx.traversal_paths.is_empty() {
+    if ctx.traversal_paths.is_empty() && !super::internal_visibility::is_active(ctx) {
         return Err(crate::error::QueryError::Security(
             "security context has no traversal_path entries; refusing to compile \
              because every gl_* alias would fall back to Bool(false) and hide \
@@ -75,7 +85,15 @@ pub fn apply_security_context(
         let security_conditions = aliased_tables.iter().map(|(alias, table)| {
             let min_role = model.table_minimum_access_level(table);
             let eligible = ctx.paths_at_least(min_role);
-            build_path_filter(alias, &eligible)
+            let member_filter = build_path_filter(alias, &eligible);
+            super::internal_visibility::widen_filter_for_table(
+                ctx,
+                query_type,
+                alias,
+                table,
+                min_role,
+                member_filter,
+            )
         });
         query.where_clause = Expr::and_all(
             security_conditions

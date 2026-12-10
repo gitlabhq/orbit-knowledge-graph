@@ -97,6 +97,9 @@ pub enum Function {
     Unnest,
     TupleElement,
     ArgMaxOrNull,
+    DictGetOrDefault,
+    BitAnd,
+    ToInt64,
 }
 
 impl Function {
@@ -110,8 +113,10 @@ impl Function {
             | Self::ToJson
             | Self::ByteLength
             | Self::ArrayReverse
-            | Self::Unnest => count == 1,
+            | Self::Unnest
+            | Self::ToInt64 => count == 1,
             Self::If | Self::Substring => count == 3,
+            Self::DictGetOrDefault => count == 4,
             _ => count == 2,
         }
     }

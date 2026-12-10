@@ -221,6 +221,26 @@ impl Context {
                     self.error = Some(format!("{name} does not accept {} arguments", args.len()));
                     return String::new();
                 }
+                if *name == Function::DictGetOrDefault {
+                    let (
+                        Expr::Literal(Value::String(dict_name)),
+                        Expr::Literal(Value::String(attr_name)),
+                    ) = (&args[0], &args[1])
+                    else {
+                        self.error = Some(
+                            "dictGetOrDefault requires constant string literals for dictionary and attribute names".into(),
+                        );
+                        return String::new();
+                    };
+                    let dict_lit = orbit_utils::clickhouse::quote_sql_literal(dict_name);
+                    let attr_lit = orbit_utils::clickhouse::quote_sql_literal(attr_name);
+                    let key_sql = self.emit_expr(&args[2]);
+                    let default_sql = self.emit_expr(&args[3]);
+                    return format!(
+                        "{}({dict_lit}, {attr_lit}, {key_sql}, {default_sql})",
+                        function_name(*name)
+                    );
+                }
                 let name = function_name(*name);
                 let args: Vec<_> = args.iter().map(|a| self.emit_expr(a)).collect();
                 format!("{}({})", name, args.join(", "))
@@ -443,6 +463,9 @@ pub(crate) fn function_name(function: Function) -> &'static str {
         Function::Unnest => "arrayJoin",
         Function::TupleElement => "tupleElement",
         Function::ArgMaxOrNull => "argMaxOrNull",
+        Function::DictGetOrDefault => "dictGetOrDefault",
+        Function::BitAnd => "bitAnd",
+        Function::ToInt64 => "toInt64",
     }
 }
 

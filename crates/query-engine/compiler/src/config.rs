@@ -139,11 +139,12 @@ compiler_pipeline_macros::define_compiler_ctx! {
         }
         security {
             reads_env: [security_ctx, data_model]
+            reads_state: [input]
             mutates: [node]
         }
         security_check {
             reads_env: [security_ctx, data_model]
-            reads_state: [node]
+            reads_state: [input, node]
         }
         codegen {
             reads_state: [input]
@@ -341,7 +342,13 @@ where
 {
     let security_ctx = ctx.security_ctx().clone();
     let mut node = require(ctx.take_node(), "node")?;
-    security::apply_security_context(&mut node, &security_ctx, ctx.data_model())?;
+    let query_type = ctx.input().as_ref().map(|input| input.query_type);
+    security::apply_security_context_for_query(
+        &mut node,
+        &security_ctx,
+        ctx.data_model(),
+        query_type,
+    )?;
     ctx.set_node(node);
     Ok(())
 }
@@ -361,7 +368,8 @@ where
     C::Model: query_data_model::OrbitQueryModel,
 {
     let node = require(ctx.node().clone(), "node")?;
-    security_check::verify(&node, ctx.security_ctx(), ctx.data_model())
+    let query_type = ctx.input().as_ref().map(|input| input.query_type);
+    security_check::verify_for_query(&node, ctx.security_ctx(), ctx.data_model(), query_type)
 }
 
 fn hydrate_plan<C>(ctx: &mut C) -> Result<()>

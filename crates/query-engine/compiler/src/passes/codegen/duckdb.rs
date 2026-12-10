@@ -336,7 +336,10 @@ impl Context {
             | Function::ArrayContainsAny
             | Function::ArrayMap
             | Function::ArrayExists
-            | Function::ArgMaxOrNull => {
+            | Function::ArgMaxOrNull
+            | Function::DictGetOrDefault
+            | Function::BitAnd
+            | Function::ToInt64 => {
                 self.error = Some(format!("{name} is not supported by the DuckDB backend"));
                 return String::new();
             }

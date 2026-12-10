@@ -4,6 +4,7 @@ use serde_json::Value;
 use crate::ast::visit::{visit_queries, visit_relations};
 use crate::ast::{Expr, Function, Node, Op, Query, TableRef};
 use crate::error::{QueryError, Result};
+use crate::input::QueryType;
 use crate::types::SecurityContext;
 
 pub fn verify(
@@ -11,14 +12,24 @@ pub fn verify(
     ctx: &SecurityContext,
     model: &(impl query_data_model::OrbitQueryModel + ?Sized),
 ) -> Result<()> {
+    verify_for_query(node, ctx, model, None)
+}
+
+pub fn verify_for_query(
+    node: &Node,
+    ctx: &SecurityContext,
+    model: &(impl query_data_model::OrbitQueryModel + ?Sized),
+    query_type: Option<QueryType>,
+) -> Result<()> {
     let Node::Query(q) = node;
-    visit_queries(q, &mut |query| check_query(query, ctx, model))
+    visit_queries(q, &mut |query| check_query(query, ctx, model, query_type))
 }
 
 fn check_query(
     q: &Query,
     ctx: &SecurityContext,
     model: &(impl query_data_model::OrbitQueryModel + ?Sized),
+    query_type: Option<QueryType>,
 ) -> Result<()> {
     let mut error = None;
     visit_relations(&q.from, &mut |relation| {
@@ -45,7 +56,11 @@ fn check_query(
                     q.where_clause.as_ref(),
                     alias,
                     &column.name,
+                    table,
+                    access_level,
+                    query_type,
                     &eligible_paths,
+                    ctx,
                 ) {
                     error = Some(QueryError::Security(format!(
                         "post-check failed: column '{alias}.{}' missing valid traversal_path filter at access level {access_level}",
@@ -59,13 +74,29 @@ fn check_query(
     error.map_or(Ok(()), Err)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn has_valid_path_filter(
     expr: Option<&Expr>,
     alias: &str,
     column: &str,
+    table: &str,
+    access_level: u32,
+    query_type: Option<QueryType>,
     eligible_paths: &[&orbit_utils::traversal_path::TraversalPath],
+    ctx: &SecurityContext,
 ) -> bool {
     let Some(expr) = expr else { return false };
+    if super::internal_visibility::is_valid_internal_predicate(
+        expr,
+        alias,
+        column,
+        table,
+        access_level,
+        query_type,
+        ctx,
+    ) {
+        return true;
+    }
     match expr {
         Expr::Literal(Value::Bool(false))
         | Expr::Param {
@@ -77,16 +108,50 @@ fn has_valid_path_filter(
             left,
             right,
         } => {
-            has_valid_path_filter(Some(left), alias, column, eligible_paths)
-                || has_valid_path_filter(Some(right), alias, column, eligible_paths)
+            has_valid_path_filter(
+                Some(left),
+                alias,
+                column,
+                table,
+                access_level,
+                query_type,
+                eligible_paths,
+                ctx,
+            ) || has_valid_path_filter(
+                Some(right),
+                alias,
+                column,
+                table,
+                access_level,
+                query_type,
+                eligible_paths,
+                ctx,
+            )
         }
         Expr::BinaryOp {
             op: Op::Or,
             left,
             right,
         } => {
-            has_valid_path_filter(Some(left), alias, column, eligible_paths)
-                && has_valid_path_filter(Some(right), alias, column, eligible_paths)
+            has_valid_path_filter(
+                Some(left),
+                alias,
+                column,
+                table,
+                access_level,
+                query_type,
+                eligible_paths,
+                ctx,
+            ) && has_valid_path_filter(
+                Some(right),
+                alias,
+                column,
+                table,
+                access_level,
+                query_type,
+                eligible_paths,
+                ctx,
+            )
         }
         Expr::FuncCall {
             name: Function::StartsWith,

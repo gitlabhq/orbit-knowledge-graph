@@ -49,12 +49,7 @@ impl HydrationStage {
             .server_extensions
             .get::<Arc<query_data_model::ClickHouseDataModel>>()
             .ok_or_else(|| PipelineError::custom("query data model missing"))?;
-        let scope: Vec<_> = ctx
-            .security_context()?
-            .traversal_paths
-            .iter()
-            .map(|tp| tp.path.clone())
-            .collect();
+        let scope = ctx.security_context()?.hydration_scope();
         let mut total_ids = 0;
         let mut id_columns = HashMap::new();
         let mut nodes = Vec::new();
@@ -304,14 +299,9 @@ impl PipelineStage for HydrationStage {
                 let static_nodes: Vec<_> = result_context.nodes().cloned().collect();
                 let refs = hydration_helpers::extract_dynamic_refs(&query_result, &static_nodes);
                 if !refs.is_empty() {
-                    let scope: Vec<_> = ctx
+                    let scope = ctx
                         .security_context()
-                        .map(|sec| {
-                            sec.traversal_paths
-                                .iter()
-                                .map(|tp| tp.path.clone())
-                                .collect()
-                        })
+                        .map(query_engine::compiler::SecurityContext::hydration_scope)
                         .unwrap_or_default();
                     let ref_paths =
                         hydration_helpers::collect_dynamic_ref_paths(&query_result, &static_nodes);

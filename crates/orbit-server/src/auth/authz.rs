@@ -1,4 +1,4 @@
-use query_engine::compiler::{AuthorizedPath, SecurityContext};
+use query_engine::compiler::{AuthorizedPath, Realm, SecurityContext};
 use query_engine::pipeline::PipelineError;
 
 use super::Claims;
@@ -29,13 +29,22 @@ pub fn build_security_context(claims: &Claims) -> Result<SecurityContext, Securi
         .organization_id
         .ok_or(SecurityContextError::MissingOrganization)? as i64;
 
+    let realm: Option<Realm> = claims
+        .realm
+        .as_deref()
+        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
+
+    let internal_access = claims.internal_access
+        && !claims.admin
+        && matches!(realm, Some(Realm::SelfManaged | Realm::Dedicated));
+
     let traversal_paths = if claims.admin {
         vec![AuthorizedPath::new(
             format!("{org_id}/"),
             ADMIN_ORG_ROOT_ACCESS_LEVEL,
         )]
     } else {
-        if claims.group_traversal_ids.is_empty() {
+        if claims.group_traversal_ids.is_empty() && !internal_access {
             return Err(SecurityContextError::NoEnabledNamespaces);
         }
         claims
@@ -45,16 +54,12 @@ pub fn build_security_context(claims: &Claims) -> Result<SecurityContext, Securi
             .collect()
     };
 
-    let realm = claims
-        .realm
-        .as_deref()
-        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
-
     SecurityContext::new_with_roles(org_id, traversal_paths)
         .map(|sc| {
             sc.with_role(claims.admin, claims.min_access_level)
                 .with_realm(realm)
                 .with_team_member(claims.is_gitlab_team_member.unwrap_or(false))
+                .with_internal_access(internal_access)
         })
         .map_err(|e| SecurityContextError::Invalid(e.to_string()))
 }
@@ -93,6 +98,7 @@ mod tests {
             root_namespace_id: None,
             deployment_type: None,
             realm: None,
+            internal_access: false,
             is_gitlab_team_member: None,
             orbit_quota_exempt: None,
             user_type: None,

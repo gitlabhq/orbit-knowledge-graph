@@ -12,9 +12,12 @@ use ontology::introspection::{IntrospectionScope, build_relationship_patterns};
 use opentelemetry::KeyValue;
 use orbit_log_fields::{info, warn};
 use orbit_migrations::catalog::OntologyCatalog;
+use orbit_migrations::internal_visibility::path_visibility_dict_name;
 use orbit_migrations::schema::GraphSchema;
 use orbit_migrations::version::{read_active_version, table_prefix, version_tables_complete};
-use orbit_server_config::AppConfig;
+use orbit_server_config::{AppConfig, DeploymentKind};
+use orbit_utils::clickhouse::quote_sql_literal;
+use query_engine::compiler::passes::internal_visibility::CAPABILITY_MASK_ATTR;
 use query_engine::compiler::{validate_normalize, validate_normalize_gql};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -39,6 +42,7 @@ impl ActiveSchema {
             graph,
             embedded,
             catalog,
+            deployment_kind: config.analytics.deployment.kind,
         };
         let retry_backoff = Duration::from_secs(config.schema.version_poll_interval_secs);
         tokio::spawn(active.clone().follow(loader, retry_backoff, shutdown));
@@ -51,8 +55,20 @@ impl ActiveSchema {
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn pinned(ontology: Arc<Ontology>) -> Arc<Self> {
-        let snapshot = SchemaSnapshot::new(*orbit_migrations::version::SCHEMA_VERSION, ontology)
-            .expect("pinned schema snapshot must load");
+        Self::pinned_with_path_visibility_dict(ontology, false)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn pinned_with_path_visibility_dict(
+        ontology: Arc<Ontology>,
+        path_visibility_dict_available: bool,
+    ) -> Arc<Self> {
+        let snapshot = SchemaSnapshot::new(
+            *orbit_migrations::version::SCHEMA_VERSION,
+            ontology,
+            path_visibility_dict_available,
+        )
+        .expect("pinned schema snapshot must load");
         Arc::new(Self {
             installed: RwLock::new(Some(Arc::new(snapshot))),
         })
@@ -101,7 +117,16 @@ impl ActiveSchema {
         };
         loop {
             let next_change = match self.install_version(loader, target).await {
-                Ok(()) => changes.try_next().await?,
+                Ok(()) => {
+                    if loader.should_probe_path_visibility_dict() {
+                        tokio::select! {
+                            change = changes.try_next() => change?,
+                            _ = sleep(retry_backoff) => continue,
+                        }
+                    } else {
+                        changes.try_next().await?
+                    }
+                }
                 Err(error) => {
                     warn!(
                         safe(ERROR_TYPE) = "schema_install",
@@ -127,10 +152,23 @@ impl ActiveSchema {
             self.install(None);
             return Ok(());
         };
-        if self
-            .installed()
-            .is_some_and(|snapshot| snapshot.migration_version == version)
+        if let Some(current) = self.installed()
+            && current.migration_version == version
         {
+            if !loader.should_probe_path_visibility_dict() {
+                return Ok(());
+            }
+            let available = loader.probe_path_visibility_dict(version).await;
+            if available != current.path_visibility_dict_available {
+                info!(
+                    safe(MIGRATION_VERSION) = version,
+                    safe(ENABLED) = available,
+                    "path visibility dictionary availability changed"
+                );
+                self.install(Some(Arc::new(
+                    current.with_path_visibility_dict_available(available),
+                )));
+            }
             return Ok(());
         }
         match loader.load(version).await {
@@ -172,10 +210,15 @@ pub struct SchemaSnapshot {
     pub data_model: Arc<query_data_model::ClickHouseDataModel>,
     pub named_queries: Arc<NamedQueries>,
     pub relationship_patterns: String,
+    pub path_visibility_dict_available: bool,
 }
 
 impl SchemaSnapshot {
-    fn new(migration_version: u32, ontology: Arc<Ontology>) -> anyhow::Result<Self> {
+    fn new(
+        migration_version: u32,
+        ontology: Arc<Ontology>,
+        path_visibility_dict_available: bool,
+    ) -> anyhow::Result<Self> {
         let data_model = query_engine::compiler::data_model::clickhouse(Arc::clone(&ontology))?;
         let mut named_queries = NamedQueries::load_embedded()?;
         named_queries.retain(|query| match fits_ontology(query, &ontology) {
@@ -199,7 +242,19 @@ impl SchemaSnapshot {
             data_model,
             named_queries: Arc::new(named_queries),
             relationship_patterns,
+            path_visibility_dict_available,
         })
+    }
+
+    fn with_path_visibility_dict_available(&self, available: bool) -> Self {
+        Self {
+            migration_version: self.migration_version,
+            ontology: Arc::clone(&self.ontology),
+            data_model: Arc::clone(&self.data_model),
+            named_queries: Arc::clone(&self.named_queries),
+            relationship_patterns: self.relationship_patterns.clone(),
+            path_visibility_dict_available: available,
+        }
     }
 }
 
@@ -207,9 +262,14 @@ struct SnapshotLoader {
     graph: Arc<ArrowClickHouseClient>,
     embedded: OntologyArchive,
     catalog: OntologyCatalog,
+    deployment_kind: DeploymentKind,
 }
 
 impl SnapshotLoader {
+    fn should_probe_path_visibility_dict(&self) -> bool {
+        self.deployment_kind != DeploymentKind::Com
+    }
+
     async fn active_version(&self) -> anyhow::Result<Option<u32>> {
         match self.catalog.active_version().await? {
             Some(version) => Ok(Some(version)),
@@ -232,7 +292,36 @@ impl SnapshotLoader {
         if !version_tables_complete(&self.graph, version, &expected_tables).await? {
             return Err(anyhow!("v{version} tables are incomplete"));
         }
-        SchemaSnapshot::new(version, ontology).map(Arc::new)
+        let path_visibility_dict_available = self.probe_path_visibility_dict(version).await;
+        SchemaSnapshot::new(version, ontology, path_visibility_dict_available).map(Arc::new)
+    }
+
+    async fn probe_path_visibility_dict(&self, version: u32) -> bool {
+        probe_path_visibility_dict(&self.graph, version, self.deployment_kind).await
+    }
+}
+
+pub async fn probe_path_visibility_dict(
+    graph: &ArrowClickHouseClient,
+    version: u32,
+    deployment_kind: DeploymentKind,
+) -> bool {
+    if deployment_kind == DeploymentKind::Com {
+        return false;
+    }
+    let dict_name = quote_sql_literal(&path_visibility_dict_name(version));
+    let attr = quote_sql_literal(CAPABILITY_MASK_ATTR);
+    let sql = format!("SELECT dictGetOrDefault({dict_name}, {attr}, '', toInt64(0))");
+    match graph.query(&sql).fetch_arrow().await {
+        Ok(_) => true,
+        Err(error) => {
+            warn!(
+                safe(ERROR_TYPE) = "path_visibility_dict_probe",
+                expanded(ERROR_MESSAGE) = %error,
+                "path visibility dictionary unavailable; degrading to member-only"
+            );
+            false
+        }
     }
 }
 

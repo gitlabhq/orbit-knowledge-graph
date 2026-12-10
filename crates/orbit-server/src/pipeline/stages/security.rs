@@ -66,6 +66,7 @@ mod tests {
             root_namespace_id: None,
             deployment_type: None,
             realm: None,
+            internal_access: false,
             is_gitlab_team_member: None,
             orbit_quota_exempt: None,
             user_type: None,

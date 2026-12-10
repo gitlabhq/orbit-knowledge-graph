@@ -105,7 +105,7 @@ fn renderable() -> Vec<String> {
         duckdb::codegen(&ast, Default::default()).is_ok()
     };
     let functions = Function::iter().filter(|function| {
-        let arity = (1..=3)
+        let arity = (1..=4)
             .find(|count| function.accepts_arity(*count))
             .unwrap();
         renders(Expr::func(*function, vec![Expr::int(1); arity]))

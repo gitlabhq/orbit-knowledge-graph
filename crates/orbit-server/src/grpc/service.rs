@@ -170,6 +170,7 @@ pub struct OrbitServiceImpl {
     item_counts: ItemCountService,
     quota: Arc<QuotaService>,
     result_chunking: ResultChunking,
+    deployment_kind: orbit_server_config::DeploymentKind,
 }
 
 impl OrbitServiceImpl {
@@ -181,6 +182,7 @@ impl OrbitServiceImpl {
         grpc: &GrpcConfig,
         analytics_config: Arc<AnalyticsConfig>,
     ) -> Self {
+        let deployment_kind = analytics_config.deployment.kind;
         let client = Arc::new(client);
         let tool_service = ToolService::default();
         let pipeline = QueryPipelineService::new(
@@ -202,7 +204,14 @@ impl OrbitServiceImpl {
             item_counts,
             quota: Arc::new(QuotaService::disabled()),
             result_chunking: ResultChunking::from(grpc),
+            deployment_kind,
         }
+    }
+
+    fn normalize_claims(&self, claims: &mut Claims, schema: &crate::active_schema::SchemaSnapshot) {
+        claims.internal_access = claims.internal_access
+            && self.deployment_kind != orbit_server_config::DeploymentKind::Com
+            && schema.path_visibility_dict_available;
     }
 
     pub fn with_quota(mut self, quota: Arc<QuotaService>) -> Self {
@@ -394,7 +403,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         &self,
         request: Request<Streaming<ExecuteQueryMessage>>,
     ) -> Result<Response<Self::ExecuteQueryStream>, Status> {
-        let ctx = extract_request_context(&request, &self.validator)?;
+        let mut ctx = extract_request_context(&request, &self.validator)?;
         self.quota
             .check(&QuotaCheckInputs::from(&ctx.claims))
             .await?;
@@ -405,6 +414,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let pipeline = self.pipeline.clone();
         let result_chunking = self.result_chunking;
         let schema = self.active_schema.snapshot()?;
+        self.normalize_claims(&mut ctx.claims, &schema);
         let span = tracing::Span::current();
 
         tokio::spawn(
@@ -1043,6 +1053,63 @@ mod tests {
         )
     }
 
+    #[test]
+    fn normalize_claims_gates_internal_access_by_deployment_kind_and_dict() {
+        let cases = [
+            (orbit_server_config::DeploymentKind::Com, true, true, false),
+            (
+                orbit_server_config::DeploymentKind::SelfManaged,
+                false,
+                true,
+                false,
+            ),
+            (
+                orbit_server_config::DeploymentKind::SelfManaged,
+                true,
+                true,
+                true,
+            ),
+            (
+                orbit_server_config::DeploymentKind::Dedicated,
+                true,
+                true,
+                true,
+            ),
+            (
+                orbit_server_config::DeploymentKind::SelfManaged,
+                true,
+                false,
+                false,
+            ),
+        ];
+
+        for (deployment_kind, dict_available, incoming_internal_access, expected) in cases {
+            let mut analytics = orbit_server_config::AppConfig::embedded_defaults().analytics;
+            analytics.deployment.kind = deployment_kind;
+            let active_schema =
+                ActiveSchema::pinned_with_path_visibility_dict(test_ontology(), dict_available);
+            let snapshot = active_schema.snapshot().unwrap();
+            let service = OrbitServiceImpl::new(
+                Arc::new(mock_validator()),
+                active_schema,
+                test_client(),
+                ClusterHealthChecker::default().into_arc(),
+                &grpc_defaults(),
+                Arc::new(analytics),
+            );
+            let mut claims = Claims {
+                realm: Some("self-managed".into()),
+                internal_access: incoming_internal_access,
+                ..test_claims()
+            };
+            service.normalize_claims(&mut claims, &snapshot);
+            assert_eq!(
+                claims.internal_access, expected,
+                "deployment={deployment_kind:?}, dict_available={dict_available}, incoming={incoming_internal_access}"
+            );
+        }
+    }
+
     fn authed_request<T>(message: T) -> Request<T> {
         authed_request_for_user(message, 1)
     }
@@ -1545,6 +1612,7 @@ mod tests {
             root_namespace_id: None,
             deployment_type: None,
             realm: None,
+            internal_access: false,
             is_gitlab_team_member: None,
             orbit_quota_exempt: None,
             user_type: None,

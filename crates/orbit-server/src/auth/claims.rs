@@ -57,6 +57,8 @@ pub struct Claims {
     #[serde(default)]
     pub realm: Option<String>,
     #[serde(default)]
+    pub internal_access: bool,
+    #[serde(default)]
     pub is_gitlab_team_member: Option<bool>,
     /// Set by Rails on GitLab.com when the user's Orbit billing namespace has the
     /// `orbit_gitlab_com_access_override` ops flag. Honored on SaaS only, like

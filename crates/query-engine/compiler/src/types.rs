@@ -71,6 +71,7 @@ pub struct SecurityContext {
     pub access_level: Option<AccessLevel>,
     pub realm: Option<Realm>,
     pub is_gitlab_team_member: bool,
+    pub internal_access: bool,
 }
 
 impl SecurityContext {
@@ -99,6 +100,7 @@ impl SecurityContext {
             access_level: None,
             realm: None,
             is_gitlab_team_member: false,
+            internal_access: false,
         })
     }
 
@@ -116,6 +118,26 @@ impl SecurityContext {
     pub fn with_team_member(mut self, is_gitlab_team_member: bool) -> Self {
         self.is_gitlab_team_member = is_gitlab_team_member;
         self
+    }
+
+    pub fn with_internal_access(mut self, internal_access: bool) -> Self {
+        self.internal_access = internal_access;
+        self
+    }
+
+    pub fn hydration_scope(&self) -> Vec<TraversalPath> {
+        let mut paths: Vec<TraversalPath> = self
+            .traversal_paths
+            .iter()
+            .map(|path| path.path.clone())
+            .collect();
+        if crate::passes::internal_visibility::is_active(self) {
+            let org_prefix = TraversalPath::new_unchecked(format!("{}/", self.org_id));
+            if !paths.contains(&org_prefix) {
+                paths.push(org_prefix);
+            }
+        }
+        paths
     }
 
     pub fn paths_at_least(&self, required_access_level: u32) -> Vec<&TraversalPath> {
