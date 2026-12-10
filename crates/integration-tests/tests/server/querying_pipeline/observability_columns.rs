@@ -2,12 +2,11 @@ use std::sync::Arc;
 
 use integration_testkit::seeded_resolver::SeededColumnResolver;
 use orbit_arrow::ColumnValue;
+use orbit_server::content::observability::SERVICE_NAME as SERVICE;
 use query_engine::compiler::VirtualColumnRequest;
 use query_engine::shared::content::{
     ColumnResolverRegistry, PropertyMap, PropertyRow, ResolverContext, resolve_virtual_columns,
 };
-
-const SERVICE: &str = "observability";
 
 fn registry() -> ColumnResolverRegistry {
     let mut registry = ColumnResolverRegistry::new();
@@ -63,12 +62,15 @@ async fn resolves_a_pipeline_trace_id() {
     let map = resolve(
         "Pipeline",
         &[3000],
-        &[request("observability_trace_id", "pipeline_trace_id")],
+        &[request(
+            "gitlab_observability_trace_id",
+            "pipeline_trace_id",
+        )],
     )
     .await;
 
     assert_eq!(
-        column(&map, "Pipeline", 3000, "observability_trace_id"),
+        column(&map, "Pipeline", 3000, "gitlab_observability_trace_id"),
         Some(&ColumnValue::String(
             "4bf92f3577b34da6a3ce929d0e0e4736".into()
         ))
@@ -81,13 +83,13 @@ async fn resolves_several_pipeline_columns_in_one_pass() {
         "Pipeline",
         &[3000],
         &[
-            request("observability_trace_id", "pipeline_trace_id"),
+            request("gitlab_observability_trace_id", "pipeline_trace_id"),
             request(
-                "observability_trace_duration_nano",
+                "gitlab_observability_trace_duration_nano",
                 "pipeline_trace_duration",
             ),
             request(
-                "observability_trace_error_count",
+                "gitlab_observability_trace_error_count",
                 "pipeline_trace_error_count",
             ),
         ],
@@ -95,17 +97,27 @@ async fn resolves_several_pipeline_columns_in_one_pass() {
     .await;
 
     assert_eq!(
-        column(&map, "Pipeline", 3000, "observability_trace_id"),
+        column(&map, "Pipeline", 3000, "gitlab_observability_trace_id"),
         Some(&ColumnValue::String(
             "4bf92f3577b34da6a3ce929d0e0e4736".into()
         ))
     );
     assert_eq!(
-        column(&map, "Pipeline", 3000, "observability_trace_duration_nano"),
+        column(
+            &map,
+            "Pipeline",
+            3000,
+            "gitlab_observability_trace_duration_nano"
+        ),
         Some(&ColumnValue::Int64(412_000_000))
     );
     assert_eq!(
-        column(&map, "Pipeline", 3000, "observability_trace_error_count"),
+        column(
+            &map,
+            "Pipeline",
+            3000,
+            "gitlab_observability_trace_error_count"
+        ),
         Some(&ColumnValue::Int64(2))
     );
 }
@@ -115,22 +127,33 @@ async fn a_pipeline_without_a_trace_resolves_to_null() {
     let seeded_null = resolve(
         "Pipeline",
         &[3001],
-        &[request("observability_trace_id", "pipeline_trace_id")],
+        &[request(
+            "gitlab_observability_trace_id",
+            "pipeline_trace_id",
+        )],
     )
     .await;
     let unseeded = resolve(
         "Pipeline",
         &[9999],
-        &[request("observability_trace_id", "pipeline_trace_id")],
+        &[request(
+            "gitlab_observability_trace_id",
+            "pipeline_trace_id",
+        )],
     )
     .await;
 
     assert_eq!(
-        column(&seeded_null, "Pipeline", 3001, "observability_trace_id"),
+        column(
+            &seeded_null,
+            "Pipeline",
+            3001,
+            "gitlab_observability_trace_id"
+        ),
         None
     );
     assert_eq!(
-        column(&unseeded, "Pipeline", 9999, "observability_trace_id"),
+        column(&unseeded, "Pipeline", 9999, "gitlab_observability_trace_id"),
         None
     );
     assert!(
@@ -149,11 +172,14 @@ async fn an_unseeded_pipeline_resolves_to_null() {
     let map = resolve(
         "Pipeline",
         &[9999],
-        &[request("observability_trace_id", "pipeline_trace_id")],
+        &[request(
+            "gitlab_observability_trace_id",
+            "pipeline_trace_id",
+        )],
     )
     .await;
 
-    assert!(column(&map, "Pipeline", 9999, "observability_trace_id").is_none());
+    assert!(column(&map, "Pipeline", 9999, "gitlab_observability_trace_id").is_none());
 }
 
 #[tokio::test]
@@ -161,22 +187,25 @@ async fn rows_in_one_batch_do_not_share_values() {
     let map = resolve(
         "Pipeline",
         &[3000, 3001, 9999],
-        &[request("observability_trace_id", "pipeline_trace_id")],
+        &[request(
+            "gitlab_observability_trace_id",
+            "pipeline_trace_id",
+        )],
     )
     .await;
 
     assert_eq!(
-        column(&map, "Pipeline", 3000, "observability_trace_id"),
+        column(&map, "Pipeline", 3000, "gitlab_observability_trace_id"),
         Some(&ColumnValue::String(
             "4bf92f3577b34da6a3ce929d0e0e4736".into()
         ))
     );
     assert_eq!(
-        column(&map, "Pipeline", 3001, "observability_trace_id"),
+        column(&map, "Pipeline", 3001, "gitlab_observability_trace_id"),
         None
     );
     assert_eq!(
-        column(&map, "Pipeline", 9999, "observability_trace_id"),
+        column(&map, "Pipeline", 9999, "gitlab_observability_trace_id"),
         None
     );
 }
@@ -186,12 +215,12 @@ async fn resolves_a_job_span() {
     let map = resolve(
         "Job",
         &[4000],
-        &[request("observability_span_id", "job_span_id")],
+        &[request("gitlab_observability_span_id", "job_span_id")],
     )
     .await;
 
     assert_eq!(
-        column(&map, "Job", 4000, "observability_span_id"),
+        column(&map, "Job", 4000, "gitlab_observability_span_id"),
         Some(&ColumnValue::String("00f067aa0ba902b7".into()))
     );
 }
@@ -202,14 +231,14 @@ async fn resolves_a_job_span_duration() {
         "Job",
         &[4000],
         &[request(
-            "observability_span_duration_nano",
+            "gitlab_observability_span_duration_nano",
             "job_span_duration",
         )],
     )
     .await;
 
     assert_eq!(
-        column(&map, "Job", 4000, "observability_span_duration_nano"),
+        column(&map, "Job", 4000, "gitlab_observability_span_duration_nano"),
         Some(&ColumnValue::Int64(118_000_000))
     );
 }
@@ -219,9 +248,9 @@ async fn an_unknown_lookup_resolves_to_null() {
     let map = resolve(
         "Pipeline",
         &[3000],
-        &[request("observability_trace_id", "not_a_lookup")],
+        &[request("gitlab_observability_trace_id", "not_a_lookup")],
     )
     .await;
 
-    assert!(column(&map, "Pipeline", 3000, "observability_trace_id").is_none());
+    assert!(column(&map, "Pipeline", 3000, "gitlab_observability_trace_id").is_none());
 }
