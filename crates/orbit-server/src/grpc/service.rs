@@ -370,6 +370,9 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
             }
             AgentCommand::QueryLanguage { format } => ToolService::render_query_language(format),
             AgentCommand::ResponseFormat { format } => ToolService::render_response_format(format),
+            AgentCommand::OrbitSkill { name, path, format } => {
+                ToolService::render_orbit_skill(name.as_deref(), path.as_deref(), frontend, format)
+            }
         }
         .map_err(command_error_to_status)?;
 

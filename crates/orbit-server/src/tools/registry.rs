@@ -27,6 +27,7 @@ pub(super) fn command_summaries(frontend: Frontend) -> Vec<(&'static str, &'stat
             "get_response_format",
             prompt("tools/get_response_format").summary(),
         ),
+        ("get_orbit_skill", prompt("tools/get_orbit_skill").summary()),
     ];
     if frontend == Frontend::Gql {
         commands.retain(|(name, _)| *name != "get_query_dsl");
@@ -149,6 +150,24 @@ pub(super) mod params {
         })
     }
 
+    pub fn get_orbit_skill_parameters() -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Skill name (e.g. \"orbit\"). Omit to list skills."
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Skill file path (e.g. \"references/gql.md\"). Omit for SKILL.md."
+                },
+                "format": format()
+            },
+            "additionalProperties": false
+        })
+    }
+
     pub fn command_names() -> Value {
         json!({
             "type": "array",
@@ -244,6 +263,7 @@ impl CommandRegistry {
             commands.push(Self::get_query_dsl());
         }
         commands.push(Self::get_response_format());
+        commands.push(Self::get_orbit_skill());
         commands
     }
 
@@ -308,6 +328,14 @@ impl CommandRegistry {
                 },
                 "additionalProperties": false
             }),
+        }
+    }
+
+    fn get_orbit_skill() -> ToolDefinition {
+        ToolDefinition {
+            name: "get_orbit_skill".into(),
+            description: prompt("tools/get_orbit_skill").description().into(),
+            parameters: params::get_orbit_skill_parameters(),
         }
     }
 }
@@ -375,6 +403,7 @@ mod tests {
         assert!(names.contains(&"get_graph_schema".into()));
         assert!(names.contains(&"get_query_dsl".into()));
         assert!(names.contains(&"get_response_format".into()));
+        assert!(names.contains(&"get_orbit_skill".into()));
     }
 
     #[test]
@@ -486,7 +515,7 @@ mod tests {
             );
             let full = inline_description(frontend).len();
             assert!(
-                full < 8192,
+                full < 8704,
                 "{frontend:?} inlined catalog with relationships is {full} B"
             );
         }

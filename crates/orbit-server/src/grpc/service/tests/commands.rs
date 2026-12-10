@@ -159,7 +159,7 @@ async fn commands_reject_malformed_json() {
 async fn static_commands_succeed_without_an_active_schema() {
     let service = service_without_schema();
 
-    for command_name in ["get_query_dsl", "get_response_format"] {
+    for command_name in ["get_query_dsl", "get_response_format", "get_orbit_skill"] {
         let response = service
             .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
                 language: QueryLanguage::Json as i32,
@@ -609,4 +609,150 @@ async fn list_tools_inlines_the_command_catalog_only_for_dws_callers() {
     assert!(descriptions[0].contains("(User)-[:AUTHORED]->("));
     assert!(!descriptions[1].contains("\"name\":\"query_graph\""));
     assert!(!descriptions[1].contains("Graph relationships"));
+}
+
+#[tokio::test]
+async fn get_orbit_skill_lists_skills_in_llm_and_raw_formats() {
+    let service = test_service();
+    let llm = service
+        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+            language: QueryLanguage::Gql as i32,
+            command_name: "get_orbit_skill".into(),
+            parameters_json: "{}".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(invoke_agent_command_response::Content::FormattedText(text)) = llm.content else {
+        panic!("expected formatted skills list");
+    };
+    assert!(text.contains("skills["));
+    assert!(text.contains("orbit,"));
+    assert!(text.contains("+gql"));
+    assert!(text.contains("orbit-package-registry"));
+
+    let raw = service
+        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+            language: QueryLanguage::Gql as i32,
+            command_name: "get_orbit_skill".into(),
+            parameters_json: r#"{"format":"raw"}"#.into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(invoke_agent_command_response::Content::ResultJson(encoded)) = raw.content else {
+        panic!("expected raw skills json");
+    };
+    let parsed: Value = serde_json::from_str(&encoded).unwrap();
+    let skills = parsed["skills"].as_array().unwrap();
+    let orbit = skills.iter().find(|s| s["name"] == "orbit").unwrap();
+    assert!(orbit["version"].as_str().unwrap().ends_with("+gql"));
+}
+
+#[tokio::test]
+async fn get_orbit_skill_reads_manifest_and_reference_files() {
+    let service = test_service();
+    let manifest = service
+        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+            language: QueryLanguage::Gql as i32,
+            command_name: "get_orbit_skill".into(),
+            parameters_json: r#"{"name":"orbit"}"#.into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(invoke_agent_command_response::Content::FormattedText(text)) = manifest.content else {
+        panic!("expected formatted skill manifest");
+    };
+    assert!(text.contains("CALL db.schema()"));
+    assert!(text.contains("Available files in `orbit`"));
+    assert!(text.contains("references/gql.md"));
+
+    let reference = service
+        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+            language: QueryLanguage::Gql as i32,
+            command_name: "get_orbit_skill".into(),
+            parameters_json: r#"{"name":"orbit","path":"references/gql.md","format":"raw"}"#.into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(invoke_agent_command_response::Content::ResultJson(encoded)) = reference.content
+    else {
+        panic!("expected raw reference json");
+    };
+    let parsed: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(parsed["name"], "orbit");
+    assert_eq!(parsed["path"], "references/gql.md");
+    assert!(!parsed["content"].as_str().unwrap().is_empty());
+    assert!(
+        parsed["available_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "references/gql.md")
+    );
+
+    for alias in [
+        "./references/gql.md",
+        "references/gql.md#troubleshooting",
+        "./references/gql.md#troubleshooting",
+    ] {
+        let aliased =
+            service
+                .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+                    language: QueryLanguage::Gql as i32,
+                    command_name: "get_orbit_skill".into(),
+                    parameters_json:
+                        serde_json::json!({"name": "orbit", "path": alias, "format": "raw"})
+                            .to_string(),
+                }))
+                .await
+                .unwrap()
+                .into_inner();
+        let Some(invoke_agent_command_response::Content::ResultJson(encoded)) = aliased.content
+        else {
+            panic!("expected raw reference json for {alias}");
+        };
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["path"], "references/gql.md", "{alias}");
+    }
+}
+
+#[tokio::test]
+async fn get_orbit_skill_validates_arguments_and_unknown_targets() {
+    let service = test_service();
+
+    let path_without_name = service
+        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+            language: QueryLanguage::Gql as i32,
+            command_name: "get_orbit_skill".into(),
+            parameters_json: r#"{"path":"references/gql.md"}"#.into(),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(path_without_name.code(), tonic::Code::InvalidArgument);
+    assert!(path_without_name.message().contains("path requires name"));
+
+    let unknown_skill = service
+        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+            language: QueryLanguage::Gql as i32,
+            command_name: "get_orbit_skill".into(),
+            parameters_json: r#"{"name":"does-not-exist"}"#.into(),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown_skill.code(), tonic::Code::NotFound);
+    assert!(unknown_skill.message().contains("Known skills"));
+
+    let unknown_path = service
+        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+            language: QueryLanguage::Gql as i32,
+            command_name: "get_orbit_skill".into(),
+            parameters_json: r#"{"name":"orbit","path":"references/missing.md"}"#.into(),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown_path.code(), tonic::Code::NotFound);
+    assert!(unknown_path.message().contains("Available files"));
 }

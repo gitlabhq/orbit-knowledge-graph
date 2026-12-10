@@ -4,6 +4,7 @@ use std::sync::Arc;
 use jsonschema::Validator;
 use ontology::Ontology;
 use ontology::introspection::{IntrospectionScope, SchemaResponse, build_schema_response};
+use query_engine::compiler::Frontend;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -51,6 +52,11 @@ pub(crate) enum AgentCommand {
         format: OutputFormat,
     },
     ResponseFormat {
+        format: OutputFormat,
+    },
+    OrbitSkill {
+        name: Option<String>,
+        path: Option<String>,
         format: OutputFormat,
     },
 }
@@ -165,6 +171,24 @@ impl ToolService {
             }
             "get_query_dsl" => Ok(AgentCommand::QueryLanguage { format }),
             "get_response_format" => Ok(AgentCommand::ResponseFormat { format }),
+            "get_orbit_skill" => {
+                let parameters: GetOrbitSkillArgs = serde_json::from_value(arguments)
+                    .map_err(|error| ExecutorError::InvalidArguments(error.to_string()))?;
+                let name = parameters
+                    .name
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                let path = parameters
+                    .path
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                if name.is_none() && path.is_some() {
+                    return Err(ExecutorError::InvalidArguments(
+                        "path requires name; omit both to list available skills".into(),
+                    ));
+                }
+                Ok(AgentCommand::OrbitSkill { name, path, format })
+            }
             _ => Err(ExecutorError::NotFound(command_name.to_string())),
         }
     }
@@ -287,6 +311,80 @@ impl ToolService {
 
         Ok(result)
     }
+
+    pub(crate) fn render_orbit_skill(
+        name: Option<&str>,
+        path: Option<&str>,
+        frontend: Frontend,
+        format: OutputFormat,
+    ) -> Result<Value, ExecutorError> {
+        let Some(name) = name else {
+            let skills = crate::skills::list_skills(frontend);
+            return match format {
+                OutputFormat::Llm => {
+                    #[derive(Serialize)]
+                    struct SkillsListToon {
+                        skills: Vec<crate::skills::SkillMetadata>,
+                    }
+                    encode(&SkillsListToon { skills }, &EncodeOptions::default())
+                        .map(Value::String)
+                        .map_err(|e| {
+                            ExecutorError::InvalidArguments(format!(
+                                "Failed to encode skills list as toon: {e}"
+                            ))
+                        })
+                }
+                OutputFormat::Raw => Ok(json!({ "skills": skills })),
+            };
+        };
+
+        let tree = crate::skills::get_skill(name, frontend, false)
+            .map_err(|error| ExecutorError::NotFound(error.to_string()))?;
+        let files = tree.files.unwrap_or_default();
+        let available_paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        let requested = path.map(normalize_skill_path).unwrap_or("SKILL.md");
+        let Some(file) = files.iter().find(|file| file.path == requested) else {
+            return Err(ExecutorError::NotFound(format!(
+                "Unknown file {requested:?} in skill {:?}. Available files: {}",
+                tree.metadata.name,
+                available_paths.join(", ")
+            )));
+        };
+
+        match format {
+            OutputFormat::Llm => {
+                let mut text = file.content.clone();
+                if available_paths.len() > 1 {
+                    if !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(&format!(
+                        "\nAvailable files in `{}` (v{}): {}\n",
+                        tree.metadata.name,
+                        tree.metadata.version,
+                        available_paths.join(", ")
+                    ));
+                }
+                Ok(Value::String(text))
+            }
+            OutputFormat::Raw => Ok(json!({
+                "name": tree.metadata.name,
+                "version": tree.metadata.version,
+                "path": file.path,
+                "sha256": file.sha256,
+                "content": file.content,
+                "available_paths": available_paths,
+            })),
+        }
+    }
+}
+
+fn normalize_skill_path(path: &str) -> &str {
+    let without_fragment = match path.split_once('#') {
+        Some((before, _)) if !before.is_empty() => before,
+        _ => path,
+    };
+    without_fragment.trim_start_matches("./")
 }
 
 fn parse_format(arguments: &Value) -> OutputFormat {
@@ -295,6 +393,14 @@ fn parse_format(arguments: &Value) -> OutputFormat {
         .and_then(|v| v.as_str())
         .map(OutputFormat::from_str_lossy)
         .unwrap_or_default()
+}
+
+#[derive(Debug, Deserialize)]
+struct GetOrbitSkillArgs {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
