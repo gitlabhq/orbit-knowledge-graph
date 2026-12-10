@@ -770,7 +770,11 @@ check_docs_i18n_markdown:
     - if: $CI_MERGE_REQUEST_IID
       changes:
         - docs-locale/${LOCALE_CODE}/**/*
+        - .vale.ini
+        - .vale/gitlab_base/**/*
+        - .vale/gitlab_docs/**/*
   script:
+    - vale --config=".vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
     - vale --config="docs-locale/${LOCALE_CODE}/.vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
     - markdownlint-cli2 "docs-locale/${LOCALE_CODE}/docs-gitlab-com/**/*.md"
     - lychee --offline --include-fragments docs-locale/${LOCALE_CODE}/docs-gitlab-com/**/*.md
