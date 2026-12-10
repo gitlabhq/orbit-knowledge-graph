@@ -1,3 +1,6 @@
+#![deny(unsafe_code)]
+
+pub mod arena;
 pub mod crag;
 pub mod load;
 pub mod rel;

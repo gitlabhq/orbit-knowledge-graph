@@ -1,16 +1,16 @@
 use std::borrow::Cow;
-use std::hash::BuildHasher;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::crag::{Crag, Deps, Effects, MemoKey};
+use crate::arena::{Pool, ShardedCache, Span, cap_bytes, map_bytes, vec_bytes};
+use crate::crag::{Crag, Deps, MemoKey};
 use crate::load::{Pass, Phase, Plan};
-use crate::rel::{DepKey, Edge, Rel, SubtreeCache};
+use crate::rel::{DepKey, Edge, Rel};
 use crate::term::{self, Call, Elem, Env, Expr};
 use crate::tree::{MOUNTED_FLAG, NAMED_FLAG, NONE, Node, SYNTH, Tree};
 use crate::val::{Loc, TRUE, Val, Vals, dedup, hash_vals_128, intern, live, resolve};
@@ -99,7 +99,6 @@ pub struct Scope {
     pub data: FxHashMap<u32, Vals>,
     pub sees: Vec<u32>,
 }
-
 pub struct Program {
     pub functions: Vec<Function>,
     pub scopes: Vec<Scope>,
@@ -117,7 +116,6 @@ pub struct Item {
     pub base_scope: u32,
     pub version: u32,
     pub alive: bool,
-    pub rewritten: bool,
 }
 
 #[derive(Clone, Default)]
@@ -131,19 +129,20 @@ pub struct Config {
     pub abort: Option<Arc<AtomicBool>>,
 }
 
+pub type ItemDeps = FxHashMap<(usize, u32), Box<[(DepKey, u32)]>>;
+
 #[derive(Clone, Default)]
 pub struct State {
     pub items: Vec<Item>,
     pub rel: Rel,
     pub crag: Crag,
     pub bits: Arc<[u32]>,
-    pub item_deps: FxHashMap<(usize, u32), Deps>,
+    pub item_deps: ItemDeps,
     pub item_out: FxHashMap<(usize, u32), Box<[u8]>>,
     pub cfg: Config,
 }
 
 impl State {
-    #[inline]
     pub fn aborted(&self) -> bool {
         self.cfg
             .abort
@@ -162,79 +161,102 @@ impl State {
             base_scope: scope,
             version: 1,
             alive: true,
-            rewritten: false,
         });
+        self.rel.bump(DepKey::Source(id));
         self.rel.bump(DepKey::Tree(id));
         self.rel.bump(DepKey::Set(set));
         id
     }
 
     fn invalidate(&mut self, id: u32, set: u32) {
+        for (p, owner) in self.rel.retract_tree(id) {
+            self.item_deps.remove(&(p as usize, owner));
+        }
         self.item_deps.retain(|&(_, f), _| f != id);
         self.item_out.retain(|&(_, f), _| f != id);
+        self.rel.bump(DepKey::Source(id));
         self.rel.bump(DepKey::Tree(id));
         self.rel.bump(DepKey::Set(set));
     }
 
     pub fn replace_tree(&mut self, id: u32, mut tree: Tree) {
-        for (p, owner) in self.rel.retract_tree(id) {
-            self.item_deps.remove(&(p as usize, owner));
-        }
+        let set = self.items[id as usize].set;
+        self.invalidate(id, set);
         let item = &mut self.items[id as usize];
         tree.bits = self.bits.clone();
         tree.set_tag(tree.root, intern("root"), TRUE);
-        (
-            item.tree,
-            item.scope,
-            item.version,
-            item.alive,
-            item.rewritten,
-        ) = (tree, item.base_scope, item.version + 1, true, false);
-        let set = item.set;
-        self.invalidate(id, set);
+        (item.tree, item.scope, item.version, item.alive) =
+            (tree, item.base_scope, item.version + 1, true);
     }
 
     pub fn remove_tree(&mut self, id: u32) {
-        for (p, owner) in self.rel.retract_tree(id) {
-            self.item_deps.remove(&(p as usize, owner));
-        }
+        let set = self.items[id as usize].set;
+        self.invalidate(id, set);
         let item = &mut self.items[id as usize];
         (item.alive, item.version) = (false, item.version + 1);
-        let set = item.set;
-        self.invalidate(id, set);
+    }
+
+    pub fn bytes(&self) -> [(&'static str, usize); 10] {
+        let (mut nodes, mut tags) = (cap_bytes(&self.items), 0usize);
+        for it in &self.items {
+            let (n, t) = it.tree.bytes();
+            (nodes, tags) = (nodes + n, tags + t);
+        }
+        let (edges, adj, attrs, indexes) = self.rel.bytes();
+        let (memos, memo_pools, memo_fx) = self.crag.bytes();
+        let item_deps = map_bytes(&self.item_deps)
+            + self.item_deps.values().map(|d| vec_bytes(d)).sum::<usize>();
+        let item_out =
+            map_bytes(&self.item_out) + self.item_out.values().map(|b| vec_bytes(b)).sum::<usize>();
+        [
+            ("nodes", nodes),
+            ("tags", tags),
+            ("edges", edges),
+            ("adj", adj),
+            ("attrs", attrs),
+            ("indexes", indexes),
+            ("memos", memos),
+            ("memo_pools", memo_pools + memo_fx),
+            ("item_deps", item_deps),
+            ("item_out", item_out),
+        ]
     }
 }
 
-const LAP_SHARDS: usize = 64;
-const LAP_SHARD_CAP: usize = 24_000;
-
-struct SharedEntry {
+pub(crate) struct SharedEntry {
     val: Box<[Val]>,
-    effects: Effects,
+    edges: Box<[Edge]>,
+    edge_attrs: Box<[Val]>,
+    out: Box<[u8]>,
     dep_keys: Box<[(DepKey, u32)]>,
 }
-pub struct SharedLapCache([RwLock<FxHashMap<MemoKey, Arc<SharedEntry>>>; LAP_SHARDS]);
+type SharedLapCache = ShardedCache<MemoKey, SharedEntry>;
 
-impl Default for SharedLapCache {
-    fn default() -> Self {
-        Self(std::array::from_fn(|_| RwLock::new(FxHashMap::default())))
-    }
-}
-
-impl SharedLapCache {
-    fn shard(&self, k: &MemoKey) -> &RwLock<FxHashMap<MemoKey, Arc<SharedEntry>>> {
-        &self.0[(FxBuildHasher.hash_one(k) as usize) & (LAP_SHARDS - 1)]
-    }
-    fn get(&self, k: &MemoKey) -> Option<Arc<SharedEntry>> {
-        self.shard(k).read().expect("lap").get(k).cloned()
-    }
-    fn insert(&self, k: MemoKey, e: SharedEntry) {
-        let mut g = self.shard(&k).write().expect("lap");
-        if g.len() >= LAP_SHARD_CAP {
-            g.clear();
-        }
-        g.insert(k, Arc::new(e));
-    }
+#[derive(Default)]
+struct Scratch {
+    anchor: Loc,
+    mutated_tree: bool,
+    local_tree_rev: u32,
+    local_tag_vers: FxHashMap<u32, u32>,
+    local_rev: u32,
+    local_subtrees: FxHashMap<u64, Arc<crate::rel::SubtreeCache>>,
+    open: FxHashMap<MemoKey, usize>,
+    busy: Vec<(Vals, bool)>,
+    low: usize,
+    wrote: Vec<Edge>,
+    wrote_attrs: Pool<Val>,
+    out: Vec<u8>,
+    staged: Vec<(Loc, u32)>,
+    staged_tags: Vec<(Loc, u32, Val)>,
+    holders: Vec<u32>,
+    mounts: Vec<(Loc, String, String)>,
+    hits: u64,
+    misses: u64,
+    cycles: u64,
+    steps: u64,
+    cut: bool,
+    cut_reason: &'static str,
+    eval_stats: FxHashMap<(u32, u8), (u64, u64)>,
 }
 
 pub struct Cx<'a> {
@@ -242,49 +264,26 @@ pub struct Cx<'a> {
     pub items: &'a [Item],
     pub rel: &'a Rel,
     pub crag: &'a mut Crag,
-    pub shared_lap: Option<&'a SharedLapCache>,
-    pub local_tree: Option<&'a mut Tree>,
+    shared_lap: Option<&'a SharedLapCache>,
+    local_tree: Option<Tree>,
     pub cfg: &'a Config,
     pub cur_item: u32,
-    pub mutated_tree: bool,
-    pub tag_overlay: FxHashMap<(u32, u32), Val>,
-    pub tag_overlay_ver: FxHashMap<u32, u32>,
-    pub local_overlay_rev: u32,
-    pub local_subtrees: FxHashMap<u64, (u32, Arc<SubtreeCache>)>,
     pub phase_idx: u16,
     pub scope: usize,
-    pub anchor: Loc,
     pub track_deps: bool,
     pub deps_stack: Vec<Deps>,
-    pub spare_deps: Vec<Deps>,
-    pub open: FxHashMap<MemoKey, usize>,
-    pub busy: Vec<(Vals, bool)>,
-    pub low: usize,
-    pub wrote: Vec<Edge>,
-    pub out: Vec<u8>,
-    pub staged: Vec<(Loc, u32)>,
-    pub staged_tags: Vec<(Loc, u32, Val)>,
-    pub holders: Vec<u32>,
-    pub mounts: Vec<(Loc, String, String)>,
-    pub hits: u64,
-    pub misses: u64,
-    pub cycles: u64,
-    pub steps: u64,
-    pub deadline: Option<Instant>,
-    pub cut: bool,
-    pub cut_reason: &'static str,
-    pub eval_stats: FxHashMap<(u32, u8), (u64, u64)>,
+    deadline: Option<Instant>,
+    s: Scratch,
 }
 
 impl<'a> Cx<'a> {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         program: &'a Program,
         items: &'a [Item],
         rel: &'a Rel,
         crag: &'a mut Crag,
         shared_lap: Option<&'a SharedLapCache>,
-        local_tree: Option<&'a mut Tree>,
         cur_item: u32,
         phase_idx: u16,
         scope: usize,
@@ -297,91 +296,95 @@ impl<'a> Cx<'a> {
             rel,
             crag,
             shared_lap,
-            local_tree,
+            local_tree: None,
             cfg,
             cur_item,
             phase_idx,
             scope,
             track_deps,
-            mutated_tree: false,
-            tag_overlay: FxHashMap::default(),
-            tag_overlay_ver: FxHashMap::default(),
-            local_overlay_rev: 0,
-            local_subtrees: FxHashMap::default(),
-            anchor: Loc::default(),
             deps_stack: vec![Deps::default()],
-            spare_deps: Vec::new(),
-            open: FxHashMap::default(),
-            busy: Vec::new(),
-            low: usize::MAX,
-            wrote: Vec::new(),
-            out: Vec::new(),
-            staged: Vec::new(),
-            staged_tags: Vec::new(),
-            holders: Vec::new(),
-            mounts: Vec::new(),
-            hits: 0,
-            misses: 0,
-            cycles: 0,
-            steps: 0,
             deadline: (cfg.budget_ms > 0)
                 .then(|| Instant::now() + Duration::from_millis(cfg.budget_ms)),
-            cut: false,
-            cut_reason: "",
-            eval_stats: FxHashMap::default(),
+            s: Scratch {
+                low: usize::MAX,
+                ..Default::default()
+            },
         }
     }
 
-    #[inline]
     pub fn aborted(&self) -> bool {
         self.cfg
             .abort
             .as_ref()
             .is_some_and(|a| a.load(Ordering::Relaxed))
     }
-
-    #[inline]
-    pub fn push_deps(&mut self) {
-        let mut d = self.spare_deps.pop().unwrap_or_default();
-        d.clear();
-        self.deps_stack.push(d);
+    pub fn is_cut(&self) -> bool {
+        self.s.cut
+    }
+    pub fn local_subtree(&self, id: u64) -> Option<Arc<crate::rel::SubtreeCache>> {
+        self.s.local_subtrees.get(&id).cloned()
+    }
+    pub fn insert_local_subtree(&mut self, id: u64, e: Arc<crate::rel::SubtreeCache>) {
+        self.s.local_subtrees.insert(id, e);
+    }
+    pub fn write_out(&mut self, bytes: &[u8]) {
+        self.s.out.extend_from_slice(bytes);
+    }
+    pub fn push_mount(&mut self, at: Loc, text: String, grammar: String) {
+        self.s.mounts.push((at, text, grammar));
+    }
+    pub fn stage_tag(&mut self, at: Loc, k: u32, v: Val) {
+        self.s.staged_tags.push((at, k, v));
+    }
+    pub fn stage_holder(&mut self, at: Loc, holder: u32) {
+        self.s.staged.push((at, holder));
+    }
+    pub fn pop_holder(&mut self) -> Option<u32> {
+        self.s.holders.pop()
+    }
+    pub fn mark_mutated(&mut self) {
+        self.s.mutated_tree = true;
+        self.s.local_tree_rev = self.s.local_tree_rev.wrapping_add(1);
+        self.s.local_rev = self.s.local_rev.wrapping_add(1);
     }
 
-    #[inline]
-    pub fn recycle_deps(&mut self, mut d: Deps) {
-        if self.spare_deps.len() < 32 && d.keys.capacity() <= 64 && d.memos.capacity() <= 64 {
-            d.clear();
-            self.spare_deps.push(d);
-        }
-    }
-
-    #[inline]
-    pub fn deps_touch_overlay(&self, deps: &Deps) -> bool {
-        !self.tag_overlay_ver.is_empty()
-            && deps.keys.keys().any(|k| matches!(*k, DepKey::Tag(t, tk) if t == self.cur_item && self.tag_overlay_ver.contains_key(&tk)))
-    }
-
-    #[inline]
     pub fn record_eval(&mut self, func_sym: u32, outcome: Outcome, ns: u64) {
+        match outcome {
+            Outcome::Hit => self.s.hits += 1,
+            Outcome::Miss => self.s.misses += 1,
+            Outcome::Cycle => self.s.cycles += 1,
+        }
         if self.cfg.observe {
             let o = match outcome {
                 Outcome::Hit => 0,
                 Outcome::Miss => 1,
                 Outcome::Cycle => 2,
             };
-            let e = self.eval_stats.entry((func_sym, o)).or_default();
+            let e = self.s.eval_stats.entry((func_sym, o)).or_default();
             (e.0, e.1) = (e.0 + 1, e.1 + ns);
         }
     }
 
     #[inline]
+    fn rev(&self) -> u32 {
+        self.rel.rev.wrapping_add(self.s.local_rev)
+    }
+
+    #[inline]
     pub fn dep_version(&self, k: DepKey) -> u32 {
         let base = self.rel.version(k);
-        if let DepKey::Tag(t, tk) = k
-            && t == self.cur_item
-            && let Some(&d) = self.tag_overlay_ver.get(&tk)
-        {
-            return base.wrapping_add(d);
+        if self.s.local_rev > 0 {
+            match k {
+                DepKey::Tree(t) if t == self.cur_item => {
+                    return base.wrapping_add(self.s.local_tree_rev);
+                }
+                DepKey::Tag(t, tag) if t == self.cur_item => {
+                    return base
+                        .wrapping_add(self.s.local_tree_rev)
+                        .wrapping_add(self.s.local_tag_vers.get(&tag).copied().unwrap_or(0));
+                }
+                _ => {}
+            }
         }
         base
     }
@@ -392,9 +395,9 @@ impl<'a> Cx<'a> {
             return;
         }
         if self.cfg.drop_memos
-            && !matches!(k, DepKey::Edge(..) | DepKey::KindPhases(..))
-            && (self.tag_overlay_ver.is_empty()
-                || !matches!(k, DepKey::Tag(t, _) if t == self.cur_item))
+            && !matches!(k, DepKey::Edge(..))
+            && (self.s.local_rev == 0
+                || !matches!(k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == self.cur_item))
         {
             return;
         }
@@ -427,9 +430,12 @@ impl<'a> Cx<'a> {
     #[inline]
     pub fn local_tree_mut(&mut self, ti: u32) -> &mut Tree {
         debug_assert_eq!(ti, self.cur_item);
-        self.local_tree
-            .as_deref_mut()
-            .expect("rewrite-only tree mutation")
+        let items = self.items;
+        self.local_tree.get_or_insert_with(|| {
+            let mut t = items[ti as usize].tree.clone();
+            t.born = vec![0; t.nodes.len() / 64 + 1];
+            t
+        })
     }
 
     #[inline]
@@ -442,51 +448,30 @@ impl<'a> Cx<'a> {
     pub fn node_tag(&mut self, at: Loc, k: u32) -> Option<Val> {
         if k == crate::val::NAMED || k == crate::val::LABELLED {
             self.read_key(DepKey::Tree(at.tree));
-            return self.tree(at.tree).tag(at.node, k);
-        }
-        self.read_key(DepKey::Tag(at.tree, k));
-        if at.tree == self.cur_item
-            && let Some(&v) = self.tag_overlay.get(&(at.node, k))
-        {
-            return Some(v);
+        } else {
+            self.read_key(DepKey::Tag(at.tree, k));
         }
         self.tree(at.tree).tag(at.node, k)
     }
 
     pub fn set_tag(&mut self, at: Loc, k: u32, v: Val) {
-        if at.tree == self.cur_item
-            && let Some(ref mut local) = self.local_tree
-        {
-            if local.tag(at.node, k) != Some(v) {
-                local.set_tag(at.node, k, v);
-            }
-            return;
-        }
-        let prev = self
-            .tag_overlay
-            .get(&(at.node, k))
-            .copied()
-            .or_else(|| self.tree(at.tree).tag(at.node, k));
-        if prev != Some(v) {
-            self.tag_overlay.insert((at.node, k), v);
-            *self.tag_overlay_ver.entry(k).or_default() += 1;
-            self.local_overlay_rev = self.local_overlay_rev.wrapping_add(1);
+        let local = self.local_tree_mut(at.tree);
+        if local.tag(at.node, k) != Some(v) {
+            local.set_tag(at.node, k, v);
+            *self.s.local_tag_vers.entry(k).or_default() += 1;
+            self.s.local_rev = self.s.local_rev.wrapping_add(1);
         }
     }
 
-    pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> SmallVec<[&Edge; 4]> {
+    pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> SmallVec<[(Loc, &[Val]); 4]> {
         let max_p = self.phase_idx;
-        if self.track_deps {
-            self.read_key(DepKey::KindPhases(kind, max_p));
-            for p in self.rel.visible_phases(kind, max_p) {
-                self.read_key(DepKey::Edge(p, at, kind, slot as u32));
-            }
-        }
+        self.read_key(DepKey::Edge(max_p, at, kind, slot as u32));
         self.rel.edges(kind, at, slot, max_p)
     }
 
-    pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: Box<[Val]>) {
-        self.wrote.push(Edge {
+    pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
+        let attrs = self.s.wrote_attrs.push(attrs);
+        self.s.wrote.push(Edge {
             kind,
             from,
             to,
@@ -559,7 +544,6 @@ impl<'a> Cx<'a> {
             .get(i)
             .map_or_else(Vals::new, |e| self.apply_expr(e, env, x))
     }
-
     pub fn apply_expr(&mut self, e: &Expr, env: &Env, x: Vals) -> Vals {
         match e {
             Expr::Lambda(p, body) => {
@@ -571,13 +555,13 @@ impl<'a> Cx<'a> {
         }
     }
 
-    pub fn apply_staged(&mut self) {
-        for (at, k, v) in std::mem::take(&mut self.staged_tags) {
+    fn apply_staged(&mut self) {
+        for (at, k, v) in std::mem::take(&mut self.s.staged_tags) {
             self.set_tag(at, k, v);
         }
-        for (at, holder) in std::mem::take(&mut self.staged) {
+        for (at, holder) in std::mem::take(&mut self.s.staged) {
             if self.tree(at.tree).nodes[holder as usize].first != NONE {
-                self.mutated_tree = true;
+                self.mark_mutated();
                 let t = self.local_tree_mut(at.tree);
                 while t.nodes[holder as usize].first != NONE {
                     t.splice(t.nodes[holder as usize].first, at.node, NONE);
@@ -603,22 +587,22 @@ impl<'a> Cx<'a> {
             for (k, v) in moved {
                 self.set_tag(at, k, v);
             }
-            self.holders.push(holder);
+            self.s.holders.push(holder);
         }
     }
 
     pub fn eval(&mut self, e: &Expr, env: &Env) -> Vals {
-        self.steps += 1;
-        if self.steps & 4095 == 0 {
+        self.s.steps += 1;
+        if self.s.steps & 4095 == 0 {
             if self.aborted() {
-                (self.cut, self.cut_reason) = (true, "abort");
+                (self.s.cut, self.s.cut_reason) = (true, "abort");
             } else if self.deadline.is_some_and(|d| Instant::now() >= d) {
-                (self.cut, self.cut_reason) = (true, "timeout");
-            } else if self.cfg.max_edges > 0 && self.wrote.len() > self.cfg.max_edges {
-                (self.cut, self.cut_reason) = (true, "edges");
+                (self.s.cut, self.s.cut_reason) = (true, "timeout");
+            } else if self.cfg.max_edges > 0 && self.s.wrote.len() > self.cfg.max_edges {
+                (self.s.cut, self.s.cut_reason) = (true, "edges");
             }
         }
-        if self.cut {
+        if self.s.cut {
             return Vals::new();
         }
         match e {
@@ -633,7 +617,7 @@ impl<'a> Cx<'a> {
                 .unwrap_or_default(),
             Expr::Lambda(..) => Vals::new(),
             Expr::Term(t) => {
-                let (at, mut out) = (self.anchor, Vec::new());
+                let (at, mut out) = (self.s.anchor, Vec::new());
                 term::build(self, at, t, env, &mut out);
                 out.into_iter()
                     .map(|n| Val::Node(Loc::new(at.tree, n)))
@@ -677,7 +661,6 @@ impl<'a> Cx<'a> {
 
     fn is_shareable(&self, args: &[Vals]) -> bool {
         self.shared_lap.is_some()
-            && self.tag_overlay_ver.is_empty()
             && !args.iter().any(|a| {
                 a.len() <= 4
                     && a.iter()
@@ -685,49 +668,37 @@ impl<'a> Cx<'a> {
             })
     }
 
-    #[inline]
-    pub fn read_memo(&mut self, id: u32) {
-        if self.track_deps
-            && let Some(m) = self.crag.get(id)
-            && let Some(top) = self.deps_stack.last_mut()
-        {
-            top.record_memo(id, m.serial);
-        }
-    }
-
-    pub fn verify_memo(&mut self, id: u32, serial: u32) -> bool {
-        if self.cfg.reference {
-            return false;
-        }
-        let rev = self.rel.rev;
+    fn verify_memo(&mut self, id: u32, serial: u32) -> bool {
+        let rev = self.rev();
         let Some(m) = self.crag.get(id).filter(|m| m.serial == serial) else {
             return false;
         };
-        if m.verified_at == rev && self.tag_overlay_ver.is_empty() {
+        if m.verified_at == rev {
             return true;
         }
-        let keys_ok = m.dep_keys.iter().all(|&(k, v)| self.dep_version(k) == v);
-        if !keys_ok {
+        if !self
+            .crag
+            .dep_keys
+            .get(m.dep_keys)
+            .iter()
+            .all(|&(k, v)| self.dep_version(k) == v)
+        {
             return false;
         }
-        let children: SmallVec<[(u32, u32); 8]> = m.dep_memos.iter().copied().collect();
+        let children: SmallVec<[(u32, u32); 8]> = self
+            .crag
+            .dep_memos
+            .get(m.dep_memos)
+            .iter()
+            .copied()
+            .collect();
         let ok = children.into_iter().all(|(cid, cser)| {
             stacker::maybe_grow(1 << 16, 1 << 22, || self.verify_memo(cid, cser))
         });
-        if ok && self.tag_overlay_ver.is_empty() {
+        if ok {
             self.crag.mark_verified(id, serial, rev);
         }
         ok
-    }
-
-    fn replay(&mut self, effects: &Effects, val: Vals, name_sym: u32) -> Vals {
-        if !effects.is_empty() {
-            self.wrote.extend(effects.edges.iter().cloned());
-            self.out.extend_from_slice(&effects.out);
-        }
-        self.hits += 1;
-        self.record_eval(name_sym, Outcome::Hit, 0);
-        val
     }
 
     fn memo_lookup(&mut self, key: &MemoKey, share: bool, name_sym: u32) -> Option<Vals> {
@@ -740,71 +711,112 @@ impl<'a> Cx<'a> {
                     top.record_key(k, v);
                 }
             }
-            return Some(self.replay(&e.effects, Vals::from_slice(&e.val), name_sym));
+            if !e.edges.is_empty() {
+                let base = self.s.wrote_attrs.push(&e.edge_attrs).start;
+                self.s.wrote.extend(e.edges.iter().map(|&ed| Edge {
+                    attrs: if ed.attrs.is_empty() {
+                        Span::EMPTY
+                    } else {
+                        Span {
+                            start: ed.attrs.start + base,
+                            len: ed.attrs.len,
+                        }
+                    },
+                    ..ed
+                }));
+            }
+            self.s.out.extend_from_slice(&e.out);
+            self.record_eval(name_sym, Outcome::Hit, 0);
+            return Some(Vals::from_slice(&e.val));
         }
         if let Some(id) = self.crag.find(key) {
-            let serial = self.crag.get(id).expect("memo").serial;
-            if self.verify_memo(id, serial) {
-                self.read_memo(id);
-                let effects = self.crag.get(id).expect("memo").effects.clone();
-                let val = self.crag.vals_of(id);
-                return Some(self.replay(&effects, val, name_sym));
+            let m = self.crag.get(id).expect("memo");
+            if self.verify_memo(id, m.serial) {
+                if let Some(top) = self.deps_stack.last_mut() {
+                    top.record_memo(id, m.serial);
+                }
+                for &ed in self.crag.edges.get(m.edges) {
+                    let attrs = self.s.wrote_attrs.push(self.crag.vals.get(ed.attrs));
+                    self.s.wrote.push(Edge { attrs, ..ed });
+                }
+                self.s.out.extend_from_slice(self.crag.out.get(m.out));
+                self.record_eval(name_sym, Outcome::Hit, 0);
+                return Some(Vals::from_slice(self.crag.vals.get(m.val)));
             }
         }
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn memo_store(
         &mut self,
         key: MemoKey,
         vals: &Vals,
-        wm: usize,
-        om: usize,
-        depth: usize,
+        marks: (usize, usize, usize),
         mut deps: Deps,
         share: bool,
     ) {
-        let current = !self.track_deps
-            || (!self.deps_touch_overlay(&deps)
-                && deps.keys.iter().all(|(&k, &v)| self.dep_version(k) == v));
-        if self.track_deps && !self.cfg.reference && !self.cut && self.low >= depth && current {
-            self.low = usize::MAX;
-            let effects = Effects {
-                edges: self.wrote[wm..].into(),
-                out: self.out[om..].into(),
-            };
-            if share && let Some(shared) = self.shared_lap {
+        let (wm, om, depth) = marks;
+        let current = !self.track_deps || deps.keys.iter().all(|(&k, &v)| self.dep_version(k) == v);
+        if self.track_deps && !self.cfg.reference && !self.s.cut && self.s.low >= depth && current {
+            self.s.low = usize::MAX;
+            let touches_local = self.s.local_rev > 0
+                && deps
+                    .keys
+                    .keys()
+                    .any(|&k| self.dep_version(k) != self.rel.version(k));
+            if share
+                && !touches_local
+                && let Some(shared) = self.shared_lap
+            {
                 self.crag.flatten_deps(&mut deps);
                 if let Some(top) = self.deps_stack.last_mut() {
                     for (&k, &v) in &deps.keys {
                         top.record_key(k, v);
                     }
                 }
-                let dep_keys = if deps.keys.is_empty() {
-                    Box::default()
-                } else {
-                    deps.keys.drain().collect()
-                };
+                let mut edge_attrs = Vec::new();
+                let edges: Box<[Edge]> = self.s.wrote[wm..]
+                    .iter()
+                    .map(|&ed| {
+                        let slice = self.s.wrote_attrs.get(ed.attrs);
+                        let start = edge_attrs.len() as u32;
+                        edge_attrs.extend_from_slice(slice);
+                        Edge {
+                            attrs: Span {
+                                start,
+                                len: slice.len() as u32,
+                            },
+                            ..ed
+                        }
+                    })
+                    .collect();
                 shared.insert(
                     key,
-                    SharedEntry {
+                    Arc::new(SharedEntry {
                         val: vals.iter().copied().collect(),
-                        effects,
-                        dep_keys,
-                    },
+                        edges,
+                        edge_attrs: edge_attrs.into_boxed_slice(),
+                        out: self.s.out[om..].into(),
+                        dep_keys: deps.keys.drain().collect(),
+                    }),
                 );
             } else {
-                let id = self
-                    .crag
-                    .upsert(key, vals, effects, &mut deps, self.rel.rev);
-                self.read_memo(id);
+                let id = self.crag.upsert(
+                    key,
+                    vals,
+                    &self.s.wrote[wm..],
+                    &self.s.wrote_attrs,
+                    &self.s.out[om..],
+                    &mut deps,
+                    self.rev(),
+                );
+                let serial = self.crag.get(id).expect("memo").serial;
+                if let Some(top) = self.deps_stack.last_mut() {
+                    top.record_memo(id, serial);
+                }
             }
-            self.recycle_deps(deps);
         } else if let Some(top) = self.deps_stack.last_mut() {
             top.merge_from(deps);
-        } else {
-            self.recycle_deps(deps);
         }
     }
 
@@ -817,26 +829,23 @@ impl<'a> Cx<'a> {
     }
 
     fn call_define(&mut self, d: &Define, f: u32, mut args: SmallVec<[Vals; 4]>) -> Vals {
-        if !d.memo {
-            if args.is_empty() || args[0].len() == 1 {
-                return self.eval_body(d, &args);
+        if !d.memo || args.is_empty() || args[0].len() == 1 {
+            if !d.memo && !args.is_empty() && args[0].len() > 1 {
+                let (first, mut out) = (args[0].clone(), Vals::new());
+                for v in first {
+                    args[0] = v.one();
+                    out.extend(self.eval_body(d, &args));
+                }
+                return dedup(out);
             }
-            let (first, mut out) = (args[0].clone(), Vals::new());
-            for v in first {
-                args[0] = v.one();
-                out.extend(self.eval_body(d, &args));
-            }
-            return dedup(out);
-        }
-        if args.is_empty() || args[0].len() == 1 {
-            return self.invoke_define(d, f, &args);
+            return if d.memo {
+                self.invoke_define(d, f, &args)
+            } else {
+                self.eval_body(d, &args)
+            };
         }
         let first = args[0].clone();
-        let batch = first.len() > 4
-            && self.track_deps
-            && !self.cfg.reference
-            && self.tag_overlay_ver.is_empty();
-        let bkey = batch.then(|| {
+        let bkey = (first.len() > 4 && self.track_deps && !self.cfg.reference).then(|| {
             (
                 self.is_shareable(&args[1..]),
                 self.make_key(f | 0x8000_0000, &args),
@@ -848,12 +857,12 @@ impl<'a> Cx<'a> {
             return hit;
         }
         let saved = bkey.as_ref().map(|_| {
-            self.push_deps();
+            self.deps_stack.push(Deps::default());
             (
-                self.wrote.len(),
-                self.out.len(),
-                std::mem::replace(&mut self.low, usize::MAX),
-                self.busy.len(),
+                self.s.wrote.len(),
+                self.s.out.len(),
+                std::mem::replace(&mut self.s.low, usize::MAX),
+                self.s.busy.len(),
             )
         });
         let mut out = Vals::new();
@@ -864,52 +873,49 @@ impl<'a> Cx<'a> {
         let out = dedup(out);
         if let (Some((share, k)), Some((wm, om, saved_low, depth))) = (bkey, saved) {
             let deps = self.deps_stack.pop().unwrap_or_default();
-            self.memo_store(k, &out, wm, om, depth, deps, share);
-            self.low = self.low.min(saved_low);
+            self.memo_store(k, &out, (wm, om, depth), deps, share);
+            self.s.low = self.s.low.min(saved_low);
         }
         out
     }
 
     fn invoke_define(&mut self, d: &Define, f: u32, args: &[Vals]) -> Vals {
         let (share, key) = (self.is_shareable(args), self.make_key(f, args));
-        if let Some(&depth) = self.open.get(&key) {
-            self.busy[depth].1 = true;
-            self.low = self.low.min(depth);
-            self.cycles += 1;
+        if let Some(&depth) = self.s.open.get(&key) {
+            self.s.busy[depth].1 = true;
+            self.s.low = self.s.low.min(depth);
             self.record_eval(d.name_sym, Outcome::Cycle, 0);
-            return self.busy[depth].0.clone();
+            return self.s.busy[depth].0.clone();
         }
         if let Some(hit) = self.memo_lookup(&key, share, d.name_sym) {
             return hit;
         }
-        let t0 = (self.cfg.observe && (self.misses & 15 == 0)).then(Instant::now);
+        let t0 = (self.cfg.observe && (self.s.misses & 15 == 0)).then(Instant::now);
         let (wm, om, saved_low, depth) = (
-            self.wrote.len(),
-            self.out.len(),
-            std::mem::replace(&mut self.low, usize::MAX),
-            self.busy.len(),
+            self.s.wrote.len(),
+            self.s.out.len(),
+            std::mem::replace(&mut self.s.low, usize::MAX),
+            self.s.busy.len(),
         );
-        self.open.insert(key.clone(), depth);
-        self.busy.push((Vals::new(), false));
+        self.s.open.insert(key.clone(), depth);
+        self.s.busy.push((Vals::new(), false));
         let (vals, deps) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
-                self.wrote.truncate(wm);
-                self.out.truncate(om);
-                self.push_deps();
+                self.s.wrote.truncate(wm);
+                self.s.out.truncate(om);
+                self.deps_stack.push(Deps::default());
                 let got = self.eval_body(d, args);
                 let deps = self.deps_stack.pop().unwrap_or_default();
-                if !self.busy[depth].1 || self.busy[depth].0 == got || self.cut {
+                if !self.s.busy[depth].1 || self.s.busy[depth].0 == got || self.s.cut {
                     break (got, deps);
                 }
-                self.busy[depth] = (got, false);
-                self.recycle_deps(deps);
+                self.s.busy[depth] = (got, false);
             }
         });
-        self.busy.pop();
-        self.open.remove(&key);
-        self.memo_store(key, &vals, wm, om, depth, deps, share);
-        self.low = self.low.min(saved_low);
-        self.misses += 1;
+        self.s.busy.pop();
+        self.s.open.remove(&key);
+        self.memo_store(key, &vals, (wm, om, depth), deps, share);
+        self.s.low = self.s.low.min(saved_low);
         self.record_eval(
             d.name_sym,
             Outcome::Miss,
@@ -941,23 +947,29 @@ impl<'a> Cx<'a> {
     }
 
     fn into_result(mut self, f: u32, t0: Instant) -> ItemResult {
-        let (deps, cut) = (self.deps_stack.pop().unwrap_or_default(), self.cut);
+        let (deps, cut) = (self.deps_stack.pop().unwrap_or_default(), self.s.cut);
         ItemResult {
             f,
+            tree: if cut { None } else { self.local_tree },
             deps,
-            wrote: if cut { Vec::new() } else { self.wrote },
-            out: if cut { Vec::new() } else { self.out },
-            tag_overlay: if cut {
-                FxHashMap::default()
+            wrote: if cut { Vec::new() } else { self.s.wrote },
+            wrote_attrs: if cut {
+                Pool::default()
             } else {
-                self.tag_overlay
+                self.s.wrote_attrs
             },
-            eval_stats: self.eval_stats,
-            hits: self.hits,
-            misses: self.misses,
-            cycles: self.cycles,
-            mutated_tree: self.mutated_tree,
-            cut_reason: self.cut_reason,
+            out: if cut { Vec::new() } else { self.s.out },
+            touched_tags: if cut {
+                Default::default()
+            } else {
+                self.s.local_tag_vers.into_keys().collect()
+            },
+            eval_stats: self.s.eval_stats,
+            hits: self.s.hits,
+            misses: self.s.misses,
+            cycles: self.s.cycles,
+            mutated_tree: self.s.mutated_tree,
+            cut_reason: self.s.cut_reason,
             ms: t0.elapsed().as_millis() as u64,
         }
     }
@@ -965,10 +977,12 @@ impl<'a> Cx<'a> {
 
 struct ItemResult {
     f: u32,
+    tree: Option<Tree>,
     deps: Deps,
     wrote: Vec<Edge>,
+    wrote_attrs: Pool<Val>,
     out: Vec<u8>,
-    tag_overlay: FxHashMap<(u32, u32), Val>,
+    touched_tags: FxHashSet<u32>,
     eval_stats: FxHashMap<(u32, u8), (u64, u64)>,
     hits: u64,
     misses: u64,
@@ -999,7 +1013,6 @@ pub fn run_pipeline(
                 &state.rel,
                 &mut state.crag,
                 None,
-                None,
                 u32::MAX,
                 0,
                 base as usize,
@@ -1019,137 +1032,57 @@ pub fn run_pipeline(
         }
         drop(cx);
         for f in files {
-            let item = &mut state.items[f as usize];
-            if item.scope != base + mask {
-                (item.scope, item.rewritten) = (base + mask, false);
+            if state.items[f as usize].scope != base + mask {
+                let set = state.items[f as usize].set;
+                state.invalidate(f, set);
+                state.items[f as usize].scope = base + mask;
             }
         }
     }
-    let mut pi = 0;
-    while pi < plan.phases.len() && !state.aborted() {
-        if plan.phases[pi].local_rewrite {
-            let mut end = pi + 1;
-            while end < plan.phases.len()
-                && plan.phases[end].local_rewrite
-                && plan.phases[end].walks == plan.phases[pi].walks
-            {
-                end += 1;
-            }
-            run_local_rewrite_group(plan, pi..end, state, mount, events);
-            pi = end;
-        } else {
-            run_fixpoint_phase(plan, pi, state, mount, out_sink, events);
-            pi += 1;
+    for pi in 0..plan.phases.len() {
+        if state.aborted() {
+            break;
         }
-    }
-    for item in &mut state.items {
-        if item.alive {
-            item.rewritten = true;
-        }
+        run_phase(plan, pi, state, mount, out_sink, events);
     }
 }
 
-fn run_local_rewrite_group(
+#[allow(clippy::too_many_arguments)]
+fn run_one(
     plan: &Plan,
-    range: std::ops::Range<usize>,
-    state: &mut State,
+    pi: usize,
+    phase: &Phase,
+    f: u32,
+    items: &[Item],
+    rel: &Rel,
+    crag: &mut Crag,
+    shared_lap: Option<&SharedLapCache>,
+    cfg: &Config,
     mount: &MountFn<'_>,
-    events: &dyn EventSink,
-) {
-    let (walks, t0) = (&plan.phases[range.start].walks, Instant::now());
-    let label: String = range
-        .clone()
-        .map(|i| plan.phases[i].name.as_str())
-        .collect::<Vec<_>>()
-        .join("+");
-    let targets: Vec<u32> = (0..state.items.len() as u32)
-        .filter(|&f| {
-            state.items[f as usize].alive
-                && !state.items[f as usize].rewritten
-                && walks.contains(&state.items[f as usize].set)
-        })
-        .collect();
-    if targets.is_empty() {
-        return;
+) -> ItemResult {
+    let (t0, host) = (Instant::now(), items[f as usize].scope as usize);
+    let mut cx = Cx::new(
+        &plan.program,
+        items,
+        rel,
+        crag,
+        shared_lap,
+        f,
+        pi as u16,
+        host,
+        true,
+        cfg,
+    );
+    cx.read_key(DepKey::Source(f));
+    if cx.aborted() {
+        (cx.s.cut, cx.s.cut_reason) = (true, "abort");
+    } else {
+        run_item_regions(&mut cx, plan, mount, f, host, pi, phase);
     }
-    let mut work: Vec<(u32, Item)> = targets
-        .iter()
-        .map(|&f| (f, std::mem::take(&mut state.items[f as usize])))
-        .collect();
-    let can_compact: Vec<bool> = targets
-        .iter()
-        .map(|&f| !state.rel.has_edge_refs(f))
-        .collect();
-    let (empty_rel, scope_kinds, cfg) = (Rel::default(), &plan.program.scope_kinds, &state.cfg);
-    work.par_iter_mut()
-        .zip(can_compact.par_iter())
-        .for_each(|((ti, item), &compact_ok)| {
-            if cfg
-                .abort
-                .as_ref()
-                .is_some_and(|a| a.load(Ordering::Relaxed))
-            {
-                return;
-            }
-            let (item_t0, host, mut crag, mut cut) =
-                (Instant::now(), item.scope as usize, Crag::default(), "");
-            for pi in range.clone() {
-                let mut cx = Cx::new(
-                    &plan.program,
-                    &[],
-                    &empty_rel,
-                    &mut crag,
-                    None,
-                    Some(&mut item.tree),
-                    *ti,
-                    pi as u16,
-                    host,
-                    false,
-                    cfg,
-                );
-                run_item_regions(&mut cx, plan, mount, *ti, host, pi, &plan.phases[pi]);
-                if cx.cut {
-                    cut = cx.cut_reason;
-                    break;
-                }
-            }
-            if !cut.is_empty() && cut != "abort" {
-                events.on(Event::ItemCut {
-                    phase: &label,
-                    file: &item.tree.name,
-                    reason: cut,
-                    ms: item_t0.elapsed().as_millis() as u64,
-                });
-            }
-            if compact_ok {
-                item.tree.compact(*ti, scope_kinds);
-            } else {
-                item.tree.freeze(scope_kinds);
-            }
-        });
-    let count = work.len();
-    for (ti, mut item) in work {
-        let set = item.set;
-        item.version += 1;
-        state.items[ti as usize] = item;
-        state.rel.bump(DepKey::Tree(ti));
-        state.rel.bump(DepKey::Set(set));
-    }
-    events.on(Event::PhaseEnd {
-        phase: &label,
-        mode: "rewrite",
-        items: count,
-        laps: 1,
-        edges: state.rel.edge_count(),
-        memos: state.crag.len(),
-        hits: 0,
-        misses: 0,
-        cycles: 0,
-        ns: t0.elapsed().as_nanos() as u64,
-    });
+    cx.into_result(f, t0)
 }
 
-fn run_fixpoint_phase(
+fn run_phase(
     plan: &Plan,
     pi: usize,
     state: &mut State,
@@ -1158,11 +1091,6 @@ fn run_fixpoint_phase(
     events: &dyn EventSink,
 ) {
     let (phase, t0, n) = (&plan.phases[pi], Instant::now(), state.items.len());
-    for item in &mut state.items {
-        if item.alive {
-            item.tree.freeze(&plan.program.scope_kinds);
-        }
-    }
     let (mut laps, mut total_items, mut hits, mut misses, mut cycles) = (0, 0, 0u64, 0u64, 0u64);
     let mut phase_evals: FxHashMap<(u32, u8), (u64, u64)> = FxHashMap::default();
 
@@ -1186,7 +1114,7 @@ fn run_fixpoint_phase(
                     && (reference
                         || deps
                             .get(&(pi, f))
-                            .is_none_or(|d| d.keys.iter().any(|(&k, &v)| rel.version(k) != v)))
+                            .is_none_or(|d| d.iter().any(|&(k, v)| rel.version(k) != v)))
             })
             .collect();
         if stale.is_empty() {
@@ -1194,8 +1122,76 @@ fn run_fixpoint_phase(
         }
         total_items += stale.len();
         let mut deltas = Vec::new();
-        let mut apply = |state: &mut State, mut res: ItemResult| {
+        let parallel = stale.len() >= 16 && !state.cfg.reference;
+
+        let results: Vec<ItemResult> = if parallel {
+            let shared_lap = SharedLapCache::new(24_000);
+            let (items, rel, cfg) = (&state.items, &state.rel, &state.cfg);
+            stale
+                .par_iter()
+                .map_init(Crag::default, |local_crag, &f| {
+                    let mut res = run_one(
+                        plan,
+                        pi,
+                        phase,
+                        f,
+                        items,
+                        rel,
+                        local_crag,
+                        Some(&shared_lap),
+                        cfg,
+                        mount,
+                    );
+                    local_crag.flatten_deps(&mut res.deps);
+                    local_crag.clear();
+                    res
+                })
+                .collect()
+        } else {
+            let mut out = Vec::with_capacity(stale.len());
+            for &f in &stale {
+                if state.aborted() {
+                    break;
+                }
+                let mut res = run_one(
+                    plan,
+                    pi,
+                    phase,
+                    f,
+                    &state.items,
+                    &state.rel,
+                    &mut state.crag,
+                    None,
+                    &state.cfg,
+                    mount,
+                );
+                state.crag.flatten_deps(&mut res.deps);
+                if state.cfg.max_memos > 0 && state.crag.len() >= state.cfg.max_memos {
+                    state.crag.clear();
+                }
+                out.push(res);
+            }
+            out
+        };
+
+        for mut res in results {
             let f = res.f;
+            if let Some(mut tree) = res.tree {
+                if res.mutated_tree {
+                    if !state.rel.has_edge_refs(f) {
+                        tree.compact(f, &plan.program.scope_kinds);
+                    } else {
+                        tree.freeze(&plan.program.scope_kinds);
+                    }
+                    state.items[f as usize].version += 1;
+                    let set = state.items[f as usize].set;
+                    state.rel.bump(DepKey::Tree(f));
+                    state.rel.bump(DepKey::Set(set));
+                } else {
+                    tree.freeze(&plan.program.scope_kinds);
+                }
+                state.items[f as usize].tree = tree;
+            }
             if !res.cut_reason.is_empty() && res.cut_reason != "abort" {
                 events.on(Event::ItemCut {
                     phase: &phase.name,
@@ -1204,20 +1200,17 @@ fn run_fixpoint_phase(
                     ms: res.ms,
                 });
             }
-            if !res.tag_overlay.is_empty() {
-                let mut touched = FxHashSet::default();
-                for ((node, k), v) in res.tag_overlay {
-                    state.items[f as usize].tree.set_tag(node, k, v);
-                    touched.insert(k);
-                }
-                for k in touched {
-                    state.rel.bump(DepKey::Tag(f, k));
-                }
+            for &k in &res.touched_tags {
+                state.rel.bump(DepKey::Tag(f, k));
             }
-            for (k, v) in res.deps.keys.iter_mut() {
-                if matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == f) {
-                    *v = state.rel.version(*k);
-                }
+            if phase.exclusive {
+                res.deps
+                    .keys
+                    .retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == f));
+            } else {
+                res.deps.keys.retain(|k, _| {
+                    !matches!(*k, DepKey::Tag(t, tag) if t == f && res.touched_tags.contains(&tag))
+                });
             }
             (hits, misses, cycles) = (hits + res.hits, misses + res.misses, cycles + res.cycles);
             for (k, (c, ns)) in res.eval_stats {
@@ -1227,91 +1220,16 @@ fn run_fixpoint_phase(
             if !res.out.is_empty() || state.item_out.contains_key(&(pi, f)) {
                 state.item_out.insert((pi, f), res.out.into_boxed_slice());
             }
-            deltas.extend(state.rel.diff_item(pi as u16, f, &res.wrote));
-            state.item_deps.insert((pi, f), res.deps);
-        };
-
-        if stale.len() >= 16 && !state.cfg.reference && !phase.mutates_tree {
-            let (shared_lap, items, rel, cfg) = (
-                SharedLapCache::default(),
-                &state.items,
-                &state.rel,
-                &state.cfg,
+            deltas.extend(
+                state
+                    .rel
+                    .diff_item(pi as u16, f, &res.wrote, &res.wrote_attrs),
             );
-            let results: Vec<ItemResult> = stale
-                .par_iter()
-                .map_init(Crag::default, |local_crag, &f| {
-                    let (t0, host) = (Instant::now(), items[f as usize].scope as usize);
-                    let mut cx = Cx::new(
-                        &plan.program,
-                        items,
-                        rel,
-                        local_crag,
-                        Some(&shared_lap),
-                        None,
-                        f,
-                        pi as u16,
-                        host,
-                        true,
-                        cfg,
-                    );
-                    if cx.aborted() {
-                        (cx.cut, cx.cut_reason) = (true, "abort");
-                    } else {
-                        run_item_regions(&mut cx, plan, mount, f, host, pi, phase);
-                    }
-                    let mut res = cx.into_result(f, t0);
-                    local_crag.flatten_deps(&mut res.deps);
-                    local_crag.clear();
-                    res
-                })
-                .collect();
-            for res in results {
-                apply(state, res);
-            }
-        } else {
-            for &f in &stale {
-                if state.aborted() {
-                    break;
-                }
-                let (item_t0, host) = (Instant::now(), state.items[f as usize].scope as usize);
-                let mut swapped = phase
-                    .mutates_tree
-                    .then(|| std::mem::take(&mut state.items[f as usize].tree));
-                let mut res = {
-                    let mut cx = Cx::new(
-                        &plan.program,
-                        &state.items,
-                        &state.rel,
-                        &mut state.crag,
-                        None,
-                        swapped.as_mut(),
-                        f,
-                        pi as u16,
-                        host,
-                        true,
-                        &state.cfg,
-                    );
-                    run_item_regions(&mut cx, plan, mount, f, host, pi, phase);
-                    cx.into_result(f, item_t0)
-                };
-                if let Some(mut tree) = swapped {
-                    if res.mutated_tree {
-                        tree.freeze(&plan.program.scope_kinds);
-                        state.items[f as usize].version += 1;
-                        let set = state.items[f as usize].set;
-                        state.rel.bump(DepKey::Tree(f));
-                        state.rel.bump(DepKey::Set(set));
-                    }
-                    state.items[f as usize].tree = tree;
-                }
-                state.crag.flatten_deps(&mut res.deps);
-                if state.cfg.max_memos > 0 && state.crag.len() >= state.cfg.max_memos {
-                    state.crag.clear();
-                }
-                apply(state, res);
-            }
+            state
+                .item_deps
+                .insert((pi, f), res.deps.keys.into_iter().collect());
         }
+
         let flips = state.rel.commit(&deltas);
         events.on(Event::Lap {
             phase: &phase.name,
@@ -1351,7 +1269,11 @@ fn run_fixpoint_phase(
     }
     events.on(Event::PhaseEnd {
         phase: &phase.name,
-        mode: "fixpoint",
+        mode: if phase.exclusive {
+            "exclusive"
+        } else {
+            "shared"
+        },
         items: total_items,
         laps,
         edges: state.rel.edge_count(),
@@ -1381,7 +1303,7 @@ fn run_item_regions(
                 .filter(|p| p.mounted == m && ran.insert((start, &p.name)))
             {
                 cx.scope = sc;
-                while !cx.cut && run_pass(cx, plan, mount, at, pass, phase) && pass.repeat {}
+                while !cx.s.cut && run_pass(cx, plan, mount, at, pass, phase) && pass.repeat {}
             }
         }
         if i == 0 {
@@ -1418,11 +1340,10 @@ fn run_pass(
         plan.program.root,
         Env::new(),
     );
-    if cx.local_tree.is_some() {
-        let len = cx.tree(f).nodes.len();
-        cx.local_tree_mut(f).born = vec![0; len / 64 + 1];
+    if let Some(ref mut lt) = cx.local_tree {
+        lt.born = vec![0; lt.nodes.len() / 64 + 1];
     }
-    while n != NONE && !cx.cut {
+    while n != NONE && !cx.s.cut {
         let t = cx.tree(f);
         let kind = t.nodes[n as usize].spec.kind;
         let skip = (cx.local_tree.is_some()
@@ -1439,7 +1360,7 @@ fn run_pass(
             .filter(|_| !skip)
         {
             let (g, loc) = (&pass.groups[run[0].0], Loc::new(f, n));
-            cx.anchor = loc;
+            cx.s.anchor = loc;
             env.clear();
             env.push((root, Val::Node(loc).one()));
             let new: Vec<u32> = cx
@@ -1453,16 +1374,16 @@ fn run_pass(
                 continue;
             }
             cx.apply_staged();
-            cx.mutated_tree = true;
+            cx.mark_mutated();
             cx.local_tree_mut(f).replace(n, &new);
             (next, changed) = (Some(new[0]), true);
             break;
         }
         cx.apply_staged();
-        for (seat, text, grammar) in std::mem::take(&mut cx.mounts) {
+        for (seat, text, grammar) in std::mem::take(&mut cx.s.mounts) {
             let name = cx.tree(seat.tree).name.clone();
             if let Some((sub, s)) = mount(scope as u32, &grammar, &name, &text) {
-                cx.mutated_tree = true;
+                cx.mark_mutated();
                 cx.local_tree_mut(seat.tree)
                     .graft(seat.node, plan.mount_kind, &sub, s);
             }

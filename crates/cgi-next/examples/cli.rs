@@ -153,11 +153,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plan = load_plan(&pipeline_yaml, &modules, &natives, &scopes)?;
     let _ = writeln!(
         std::io::stderr(),
-        "loaded plan: {} modules, {} phases ({} local-rewrite, {} fixpoint) in {:.1}ms",
+        "loaded plan: {} modules, {} phases ({} exclusive, {} shared) in {:.1}ms",
         modules.len(),
         plan.phases.len(),
-        plan.phases.iter().filter(|p| p.local_rewrite).count(),
-        plan.phases.iter().filter(|p| !p.local_rewrite).count(),
+        plan.phases.iter().filter(|p| p.exclusive).count(),
+        plan.phases.iter().filter(|p| !p.exclusive).count(),
         t0.elapsed().as_secs_f64() * 1e3,
     );
 
@@ -260,6 +260,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *shapes.entry(sh.to_owned()).or_default() += 1;
         }
     }
+    let mem = state.bytes();
+    let total_mb = mem.iter().map(|(_, b)| *b).sum::<usize>() as f64 / (1024.0 * 1024.0);
+    let breakdown: Vec<String> = mem
+        .iter()
+        .map(|(k, b)| format!("{k}={:.1}MB", *b as f64 / (1024.0 * 1024.0)))
+        .collect();
+    let _ = writeln!(
+        std::io::stderr(),
+        "MEMORY ({total_mb:.1}MB attributed): {}",
+        breakdown.join(" ")
+    );
     let _ = writeln!(
         std::io::stderr(),
         "COLD RUN: {cold_ms:.1}ms | nodes {total_nodes} -> {compacted_nodes} | edges: {} | memos: {} | output: {} bytes ({} rows)",

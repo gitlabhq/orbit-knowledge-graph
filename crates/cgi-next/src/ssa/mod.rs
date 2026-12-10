@@ -174,12 +174,7 @@ fn build(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         facts.into_iter().partition(|f| matches!(f.0, Fact::Free));
     for (fact, from, to) in links {
         if let Some(kind) = kinds[fact as usize] {
-            cx.link(
-                kind,
-                Loc::new(at.tree, from),
-                Loc::new(at.tree, to),
-                Box::new([]),
-            );
+            cx.link(kind, Loc::new(at.tree, from), Loc::new(at.tree, to), &[]);
         }
     }
     for (_, site, _) in frees {

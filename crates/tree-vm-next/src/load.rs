@@ -15,8 +15,9 @@ struct Rules;
 
 pub type Y = serde_json::Value;
 type Tags = FxHashMap<u32, bool>;
+type KindMap = (FxHashMap<u32, Vec<(usize, usize)>>, Vec<(usize, usize)>);
 
-trait YamlExt {
+trait YExt {
     fn s(&self) -> &str;
     fn list(&self) -> Vec<&Y>;
     fn map(&self) -> impl Iterator<Item = (&String, &Y)>;
@@ -28,7 +29,7 @@ trait YamlExt {
     }
 }
 
-impl YamlExt for Y {
+impl YExt for Y {
     fn s(&self) -> &str {
         self.as_str().unwrap_or("")
     }
@@ -45,17 +46,17 @@ impl YamlExt for Y {
 }
 
 fn parse_yaml(name: &str, text: &str) -> Result<Y, String> {
-    fn stringify(v: &mut Y) {
+    fn flat(v: &mut Y) {
         match v {
-            Y::Array(l) => l.iter_mut().for_each(stringify),
-            Y::Object(m) => m.values_mut().for_each(stringify),
+            Y::Array(l) => l.iter_mut().for_each(flat),
+            Y::Object(m) => m.values_mut().for_each(flat),
             Y::String(_) => {}
             Y::Null => *v = "none".into(),
             other => *other = other.to_string().into(),
         }
     }
     let mut v: Y = serde_saphyr::from_str(text).map_err(|e| format!("{name}: {e}"))?;
-    stringify(&mut v);
+    flat(&mut v);
     Ok(v)
 }
 
@@ -87,9 +88,13 @@ fn one_or<T>(mut v: Vec<T>, alt: fn(Vec<T>) -> T) -> T {
 fn unquote(s: &str) -> &str {
     &s[1..s.len() - 1]
 }
+fn parse_rekind(p: Option<Pair<'_, Rule>>) -> Option<u32> {
+    p.map(|r| intern(r.into_inner().next().expect("kind").as_str()))
+}
 
 fn parse_pattern(src: &str, tags: &mut Tags) -> Result<Elem, String> {
-    let alts = parse_rule(Rule::pattern, src, tags)?
+    let p = parse_rule(Rule::pattern, src, tags)?;
+    let alts = p
         .into_inner()
         .filter(|x| x.as_rule() == Rule::item)
         .map(|x| parse_item(x).elem)
@@ -98,12 +103,8 @@ fn parse_pattern(src: &str, tags: &mut Tags) -> Result<Elem, String> {
 }
 
 fn parse_value(src: &str, tags: &mut Tags) -> Result<Expr, String> {
-    Ok(parse_expr(
-        parse_rule(Rule::value, src, tags)?
-            .into_inner()
-            .next()
-            .expect("expr"),
-    ))
+    let p = parse_rule(Rule::value, src, tags)?;
+    Ok(parse_expr(p.into_inner().next().expect("expr")))
 }
 
 fn parse_sig(src: &str) -> Result<(bool, String, Vec<u32>), String> {
@@ -180,10 +181,6 @@ fn parse_item(p: Pair<'_, Rule>) -> Item {
         }
     }
     out
-}
-
-fn parse_rekind(p: Option<Pair<'_, Rule>>) -> Option<u32> {
-    p.map(|r| intern(r.into_inner().next().expect("kind").as_str()))
 }
 
 fn parse_text(p: Pair<'_, Rule>) -> Text {
@@ -264,10 +261,8 @@ fn parse_atom(p: Pair<'_, Rule>) -> Expr {
     match p.as_rule() {
         Rule::lambda => {
             let mut it = p.into_inner();
-            Expr::Lambda(
-                intern(&it.next().expect("var").as_str()[1..]),
-                Arc::new(parse_expr(it.next().expect("body"))),
-            )
+            let v = intern(&it.next().expect("var").as_str()[1..]);
+            Expr::Lambda(v, Arc::new(parse_expr(it.next().expect("body"))))
         }
         Rule::call => parse_call(p, None),
         Rule::term | Rule::hole | Rule::extend => Expr::Term(Arc::new(parse_elem(p))),
@@ -286,43 +281,39 @@ fn parse_call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
     let (mut args, mut named, mut free): (Vec<Expr>, Vec<_>, Vec<u32>) =
         (first.into_iter().collect(), Vec::new(), Vec::new());
     let mut add_vars = |pair: &Pair<'_, Rule>| {
+        let all = std::iter::once(pair.clone()).chain(pair.clone().into_inner().flatten());
         free.extend(
-            std::iter::once(pair.clone())
-                .chain(pair.clone().into_inner().flatten())
-                .filter(|v| v.as_rule() == Rule::var)
+            all.filter(|v| v.as_rule() == Rule::var)
                 .map(|v| intern(&v.as_str()[1..])),
         );
     };
     for x in it.next().into_iter().flat_map(|a| a.into_inner()) {
-        match x.as_rule() {
-            Rule::named => {
-                let mut n = x.into_inner();
-                let (k, v) = (
-                    intern(n.next().expect("name").as_str()),
-                    n.next().expect("val"),
-                );
-                if k != intern("key") {
-                    add_vars(&v);
-                }
-                let s = v.as_str().trim();
-                let bare = s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && !matches!(s, "none" | "true" | "false" | "opaque")
-                    && !s.chars().all(|c| c.is_ascii_digit());
-                named.push((
-                    k,
-                    if bare {
-                        Expr::Lit(Val::sym(s).one())
-                    } else {
-                        parse_expr(v)
-                    },
-                ));
+        if x.as_rule() == Rule::named {
+            let mut n = x.into_inner();
+            let (k, v) = (
+                intern(n.next().expect("name").as_str()),
+                n.next().expect("val"),
+            );
+            if k != intern("key") {
+                add_vars(&v);
             }
-            _ => {
-                if !args.is_empty() {
-                    add_vars(&x);
-                }
-                args.push(parse_expr(x));
+            let s = v.as_str().trim();
+            let bare = s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !matches!(s, "none" | "true" | "false" | "opaque")
+                && !s.chars().all(|c| c.is_ascii_digit());
+            named.push((
+                k,
+                if bare {
+                    Expr::Lit(Val::sym(s).one())
+                } else {
+                    parse_expr(v)
+                },
+            ));
+        } else {
+            if !args.is_empty() {
+                add_vars(&x);
             }
+            args.push(parse_expr(x));
         }
     }
     Expr::Call(Arc::new(Call {
@@ -334,13 +325,12 @@ fn parse_call(p: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
 }
 
 fn parse_expr(p: Pair<'_, Rule>) -> Expr {
-    one_or(
-        p.into_inner()
-            .filter(|x| x.as_rule() == Rule::pipe)
-            .map(parse_pipe)
-            .collect(),
-        Expr::Or,
-    )
+    let pipes = p
+        .into_inner()
+        .filter(|x| x.as_rule() == Rule::pipe)
+        .map(parse_pipe)
+        .collect();
+    one_or(pipes, Expr::Or)
 }
 
 fn parse_pipe(p: Pair<'_, Rule>) -> Expr {
@@ -383,9 +373,9 @@ pub struct Pass {
 pub struct Phase {
     pub name: String,
     pub walks: Vec<u32>,
+    pub reads: Vec<u32>,
     pub bottom_up: bool,
-    pub local_rewrite: bool,
-    pub mutates_tree: bool,
+    pub exclusive: bool,
 }
 
 pub struct Plan {
@@ -419,22 +409,25 @@ pub fn load_plan(
     scopes: &[(String, Vec<String>)],
 ) -> Result<Plan, String> {
     let p = parse_yaml("pipeline.yaml", pipeline)?;
-    let (edges, attrs) = (
-        p.get("edges").map(Y::strs).unwrap_or_default(),
-        p.get("edge_attributes").map(Y::strs).unwrap_or_default(),
-    );
+    let edges = p.get("edges").map(Y::strs).unwrap_or_default();
+    let attrs = p.get("edge_attributes").map(Y::strs).unwrap_or_default();
     let scope_kinds = p.get("scopes").map(Y::syms).unwrap_or_default();
-    let mut phases: Vec<Phase> = p
+    let phases: Vec<Phase> = p
         .get("phases")
         .map(Y::list)
         .unwrap_or_default()
         .into_iter()
-        .map(|ph| Phase {
-            name: ph.get("name").map_or("", Y::s).to_owned(),
-            walks: ph.get("walks").map(Y::syms).unwrap_or_default(),
-            bottom_up: ph.get("order").is_some_and(|o| o.s() == "bottom_up"),
-            local_rewrite: ph.get("reads").is_none(),
-            mutates_tree: false,
+        .map(|ph| {
+            let walks = ph.get("walks").map(Y::syms).unwrap_or_default();
+            let reads = ph.get("reads").map(Y::syms).unwrap_or_default();
+            let exclusive = !reads.iter().any(|r| walks.contains(r));
+            Phase {
+                name: ph.get("name").map_or("", Y::s).to_owned(),
+                walks,
+                reads,
+                bottom_up: ph.get("order").is_some_and(|o| o.s() == "bottom_up"),
+                exclusive,
+            }
         })
         .collect();
 
@@ -499,7 +492,7 @@ pub fn load_plan(
     }
 
     let mut compiled: FxHashMap<usize, Arc<Vec<Case>>> = FxHashMap::default();
-    let (mut program_scopes, mut passes, mut scope_names, mut sees_of, mut settings) =
+    let (mut prog_scopes, mut passes, mut scope_names, mut sees_of, mut settings) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut variants = FxHashMap::default();
     let all: Vec<_> = std::iter::once((String::new(), Vec::new()))
@@ -523,83 +516,8 @@ pub fn load_plan(
             );
         }
         for mask in 0..1usize << conds.len() {
-            let mut order: Vec<usize> = (0..mods.len())
-                .filter(|&i| mods[i].applies.as_ref().is_some_and(Vec::is_empty))
-                .collect();
-            let langs: Vec<usize> = (0..mods.len())
-                .filter(|&i| {
-                    applies(i, scope)
-                        && conds
-                            .iter()
-                            .position(|&c| c == i)
-                            .is_none_or(|b| (mask >> b) & 1 == 1)
-                })
-                .collect();
-            let (mut stack, mut shared): (Vec<String>, Vec<usize>) = (
-                langs
-                    .iter()
-                    .flat_map(|&i| mods[i].imports.clone())
-                    .collect(),
-                Vec::new(),
-            );
-            while let Some(n) = stack.pop() {
-                if let Some(i) = mods.iter().position(|m| m.name == n)
-                    && !shared.contains(&i)
-                    && !langs.contains(&i)
-                {
-                    shared.push(i);
-                    stack.extend(mods[i].imports.iter().rev().cloned());
-                }
-            }
-            shared.sort();
-            order.extend(shared);
-            order.extend(langs);
-
-            let (mut sc, mut lists, mut raw): (
-                _,
-                FxHashMap<String, &Y>,
-                FxHashMap<String, Vec<Y>>,
-            ) = (base.clone(), FxHashMap::default(), FxHashMap::default());
-            for &i in &order {
-                for (k, v) in mods[i].y.get("data").into_iter().flat_map(Y::map) {
-                    let k = k.strip_prefix("override ").unwrap_or(k).to_owned();
-                    let prev = raw.get(&k).cloned().unwrap_or_default();
-                    let mut vals = Vec::new();
-                    for x in v.list() {
-                        match x.s().strip_prefix('%') {
-                            Some(r) if r.starts_with("shared.") => {
-                                vals.extend(prev.iter().cloned())
-                            }
-                            Some(r) => vals.extend(raw.get(r).cloned().unwrap_or_default()),
-                            None if x.s() != "false" => vals.push(x.clone()),
-                            None => {}
-                        }
-                    }
-                    raw.insert(k, vals);
-                }
-                for (name, n) in &named[i] {
-                    match n {
-                        Named::Fn(f, ov) => {
-                            if let Some(prev) = sc.names.insert(intern(name), *f)
-                                && *ov
-                            {
-                                sc.names.insert(intern(&format!("shared.{name}")), prev);
-                            }
-                        }
-                        Named::List(y) => {
-                            lists.insert(name.clone(), y);
-                        }
-                    }
-                }
-            }
-            let mut set: FxHashMap<String, Vec<Vec<String>>> = FxHashMap::default();
-            for (k, v) in &raw {
-                sc.data
-                    .insert(intern(k), v.iter().map(|x| Val::sym(x.s())).collect());
-                set.insert(k.clone(), v.iter().map(|x| x.strs()).collect());
-            }
-            settings.push(set);
-
+            let order = mod_order(&mods, scope, &conds, mask, &applies);
+            let (sc, lists, set) = build_scope(&base, &mods, &named, &order);
             let mut per_phase = Vec::new();
             for ph in &phases {
                 let mut list = Vec::new();
@@ -642,14 +560,15 @@ pub fn load_plan(
                 per_phase.push(arrange(list));
             }
             passes.push(per_phase);
-            program_scopes.push(sc);
+            prog_scopes.push(sc);
             scope_names.push(scope.clone());
             sees_of.push(sees.clone());
+            settings.push(set);
         }
     }
 
     for (i, sees) in sees_of.iter().enumerate() {
-        program_scopes[i].sees = (0..scope_names.len())
+        prog_scopes[i].sees = (0..scope_names.len())
             .filter(|&x| i * x == 0 || x == i || sees.contains(&scope_names[x]))
             .map(|x| x as u32)
             .collect();
@@ -666,19 +585,13 @@ pub fn load_plan(
         .flat_map(Y::map)
         .map(|(n, r)| (r.s().to_owned(), intern(n)))
         .collect();
-    let set_syms: FxHashSet<u32> = sets.values().copied().collect();
-    mark_memo_defines(&program_scopes, &mut functions);
-    for (pi, ph) in phases.iter_mut().enumerate() {
-        ph.local_rewrite = ph.local_rewrite
-            && phase_is_local(pi, &passes, &program_scopes, &functions, &edges, &set_syms);
-        ph.mutates_tree = phase_mutates_tree(pi, &passes, &program_scopes, &functions);
-    }
+    mark_memo_defines(&prog_scopes, &mut functions);
 
     Ok(Plan {
         bits: bits.into(),
         program: Program {
             functions,
-            scopes: program_scopes,
+            scopes: prog_scopes,
             edges,
             attrs,
             scope_kinds,
@@ -694,7 +607,97 @@ pub fn load_plan(
     })
 }
 
-type KindMap = (FxHashMap<u32, Vec<(usize, usize)>>, Vec<(usize, usize)>);
+fn mod_order(
+    mods: &[Mod],
+    scope: &str,
+    conds: &[usize],
+    mask: usize,
+    applies: &impl Fn(usize, &str) -> bool,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..mods.len())
+        .filter(|&i| mods[i].applies.as_ref().is_some_and(Vec::is_empty))
+        .collect();
+    let langs: Vec<usize> = (0..mods.len())
+        .filter(|&i| {
+            applies(i, scope)
+                && conds
+                    .iter()
+                    .position(|&c| c == i)
+                    .is_none_or(|b| (mask >> b) & 1 == 1)
+        })
+        .collect();
+    let mut stack: Vec<String> = langs
+        .iter()
+        .flat_map(|&i| mods[i].imports.clone())
+        .collect();
+    let mut shared = Vec::new();
+    while let Some(n) = stack.pop() {
+        if let Some(i) = mods.iter().position(|m| m.name == n)
+            && !shared.contains(&i)
+            && !langs.contains(&i)
+        {
+            shared.push(i);
+            stack.extend(mods[i].imports.iter().rev().cloned());
+        }
+    }
+    shared.sort();
+    order.extend(shared);
+    order.extend(langs);
+    order
+}
+
+type ScopeBundle<'a> = (
+    Scope,
+    FxHashMap<String, &'a Y>,
+    FxHashMap<String, Vec<Vec<String>>>,
+);
+
+fn build_scope<'a>(
+    base: &Scope,
+    mods: &'a [Mod],
+    named: &'a [Vec<(String, Named)>],
+    order: &[usize],
+) -> ScopeBundle<'a> {
+    let (mut sc, mut lists, mut raw): (_, FxHashMap<String, &'a Y>, FxHashMap<String, Vec<Y>>) =
+        (base.clone(), FxHashMap::default(), FxHashMap::default());
+    for &i in order {
+        for (k, v) in mods[i].y.get("data").into_iter().flat_map(Y::map) {
+            let k = k.strip_prefix("override ").unwrap_or(k).to_owned();
+            let prev = raw.get(&k).cloned().unwrap_or_default();
+            let mut vals = Vec::new();
+            for x in v.list() {
+                match x.s().strip_prefix('%') {
+                    Some(r) if r.starts_with("shared.") => vals.extend(prev.iter().cloned()),
+                    Some(r) => vals.extend(raw.get(r).cloned().unwrap_or_default()),
+                    None if x.s() != "false" => vals.push(x.clone()),
+                    None => {}
+                }
+            }
+            raw.insert(k, vals);
+        }
+        for (name, n) in &named[i] {
+            match n {
+                Named::Fn(f, ov) => {
+                    if let Some(prev) = sc.names.insert(intern(name), *f)
+                        && *ov
+                    {
+                        sc.names.insert(intern(&format!("shared.{name}")), prev);
+                    }
+                }
+                Named::List(y) => {
+                    lists.insert(name.clone(), y);
+                }
+            }
+        }
+    }
+    let mut set = FxHashMap::default();
+    for (k, v) in &raw {
+        sc.data
+            .insert(intern(k), v.iter().map(|x| Val::sym(x.s())).collect());
+        set.insert(k.clone(), v.iter().map(Y::strs).collect());
+    }
+    (sc, lists, set)
+}
 
 fn index_by_kind(groups: &[Arc<Vec<Case>>], root: u32, data: &FxHashMap<u32, Vals>) -> KindMap {
     let cases: Vec<_> = groups
@@ -814,79 +817,58 @@ fn arrange(mut list: Vec<Pass>) -> Vec<Pass> {
     list
 }
 
-fn walk_body(body: &Body, f: &mut impl FnMut(&Call)) {
-    match body {
-        Body::Expr(e) => walk_expr(e, f),
-        Body::Cases(cs) => cs.iter().for_each(|c| {
-            walk_elem(&c.term, f);
-            walk_expr(&c.body, f);
-        }),
-    }
-}
-
-fn walk_expr(e: &Expr, f: &mut impl FnMut(&Call)) {
+fn walk_calls<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Call)) {
     match e {
-        Expr::Term(t) => walk_elem(t, f),
-        Expr::Lambda(_, b) => walk_expr(b, f),
-        Expr::Or(a) => a.iter().for_each(|x| walk_expr(x, f)),
+        Expr::Lambda(_, b) => walk_calls(b, f),
+        Expr::Or(a) => a.iter().for_each(|x| walk_calls(x, f)),
         Expr::Call(c) => {
             f(c);
-            c.args.iter().for_each(|a| walk_expr(a, f));
-            c.named.iter().for_each(|(_, a)| walk_expr(a, f));
+            c.args.iter().for_each(|a| walk_calls(a, f));
+            c.named.iter().for_each(|(_, a)| walk_calls(a, f));
         }
+        Expr::Term(t) => walk_elem_calls(t, f),
         _ => {}
     }
 }
 
-fn walk_elem(e: &Elem, f: &mut impl FnMut(&Call)) {
+fn walk_elem_calls<'a>(e: &'a Elem, f: &mut impl FnMut(&'a Call)) {
     match e {
-        Elem::Alt(a) => a.iter().for_each(|x| walk_elem(x, f)),
-        Elem::Capture(_, Some((_, t)), _) => walk_elem(t, f),
+        Elem::Alt(a) => a.iter().for_each(|x| walk_elem_calls(x, f)),
+        Elem::Capture(_, Some((_, t)), _) => walk_elem_calls(t, f),
         Elem::Hole(x, _) | Elem::Text(Text::Hole(x)) | Elem::Tag(_, Some(Text::Hole(x))) => {
-            walk_expr(x, f)
+            walk_calls(x, f)
         }
-        Elem::Extend(_, items) => items.iter().for_each(|it| walk_elem(&it.elem, f)),
+        Elem::Extend(_, items) => items.iter().for_each(|it| walk_elem_calls(&it.elem, f)),
         Elem::Node(heads, items) => {
-            fn wh(h: &Head, f: &mut impl FnMut(&Call)) {
+            fn wh<'a>(h: &'a Head, f: &mut impl FnMut(&'a Call)) {
                 match h {
-                    Head::Hole(x) => walk_expr(x, f),
+                    Head::Hole(x) => walk_calls(x, f),
                     Head::Not(hs) => hs.iter().for_each(|x| wh(x, f)),
                     _ => {}
                 }
             }
             heads.iter().for_each(|h| wh(h, f));
-            items.iter().for_each(|it| walk_elem(&it.elem, f));
+            items.iter().for_each(|it| walk_elem_calls(&it.elem, f));
         }
         _ => {}
     }
 }
 
-fn mark_memo_defines(scopes: &[Scope], functions: &mut [Function]) {
-    let n = functions.len();
-    let (reach_s, map_s, find_s, group_s, text_s) = (
-        intern("reach"),
-        intern("map"),
-        intern("find"),
-        intern("group"),
-        intern("text"),
-    );
-    let (parent_s, child_s) = (intern("parent"), intern("child"));
-    let (mut callees, mut edges, mut memo) = (
+fn mark_memo_defines(scopes: &[Scope], fns: &mut [Function]) {
+    let n = fns.len();
+    let (mut callees, mut call_edges, mut memo) = (
         vec![FxHashSet::default(); n],
         vec![Vec::new(); n],
         vec![false; n],
     );
-    for (fid, func) in functions.iter().enumerate() {
+    for (fid, func) in fns.iter().enumerate() {
         let Function::Define(d) = func else { continue };
-        walk_body(&d.body, &mut |c| {
-            if c.f == map_s
-                || c.f == find_s
-                || c.f == group_s
-                || (c.f == text_s && c.args.len() > 1)
-            {
+        let mut visit = |c: &Call| {
+            let name = resolve(c.f);
+            if matches!(name, "map" | "find" | "group") || (name == "text" && c.args.len() > 1) {
                 memo[fid] = true;
-            } else if c.f == reach_s {
-                let simple = matches!(c.args.get(1), Some(Expr::Lit(v)) if v.len() == 1 && (v[0] == Val::Sym(parent_s) || v[0] == Val::Sym(child_s)))
+            } else if name == "reach" {
+                let simple = matches!(c.args.get(1), Some(Expr::Lit(v)) if v.len() == 1 && matches!(v[0], Val::Sym(s) if matches!(resolve(s), "parent" | "child")))
                     && matches!(c.args.get(2), Some(Expr::Lit(v)) if v.as_slice() == [Val::Int(1)]);
                 if !simple && !c.named.iter().any(|(k, _)| resolve(*k) == "field") {
                     memo[fid] = true;
@@ -894,16 +876,23 @@ fn mark_memo_defines(scopes: &[Scope], functions: &mut [Function]) {
             }
             for sc in scopes {
                 if let Some(&t) = sc.names.get(&c.f)
-                    && matches!(functions[t as usize], Function::Define(_))
+                    && matches!(fns[t as usize], Function::Define(_))
                 {
                     callees[fid].insert(t);
-                    edges[fid].push(t);
+                    call_edges[fid].push(t);
                 }
             }
-        });
+        };
+        match &d.body {
+            Body::Expr(e) => walk_calls(e, &mut visit),
+            Body::Cases(cs) => cs.iter().for_each(|c| {
+                walk_elem_calls(&c.term, &mut visit);
+                walk_calls(&c.body, &mut visit);
+            }),
+        }
     }
     for s in 0..n {
-        if memo[s] || !matches!(functions[s], Function::Define(_)) {
+        if memo[s] || !matches!(fns[s], Function::Define(_)) {
             continue;
         }
         let (mut seen, mut stack): (_, Vec<u32>) =
@@ -920,8 +909,8 @@ fn mark_memo_defines(scopes: &[Scope], functions: &mut [Function]) {
     }
     while (0..n).fold(false, |ch, f| {
         if !memo[f]
-            && matches!(functions[f], Function::Define(_))
-            && edges[f].iter().filter(|&&t| memo[t as usize]).count() >= 2
+            && matches!(fns[f], Function::Define(_))
+            && call_edges[f].iter().filter(|&&t| memo[t as usize]).count() >= 2
         {
             memo[f] = true;
             true
@@ -929,158 +918,9 @@ fn mark_memo_defines(scopes: &[Scope], functions: &mut [Function]) {
             ch
         }
     }) {}
-    for (f, func) in functions.iter_mut().enumerate() {
+    for (f, func) in fns.iter_mut().enumerate() {
         if let Function::Define(d) = func {
             d.memo = memo[f];
         }
     }
-}
-
-fn phase_is_local(
-    pi: usize,
-    passes: &[Vec<Vec<Pass>>],
-    scopes: &[Scope],
-    fns: &[Function],
-    edges: &[String],
-    sets: &FxHashSet<u32>,
-) -> bool {
-    let edge_syms: FxHashSet<u32> = edges.iter().map(|e| intern(e)).collect();
-    let allowed: FxHashSet<u32> = [
-        "if",
-        "union",
-        "intersect",
-        "difference",
-        "map",
-        "find",
-        "group",
-        "count",
-        "only",
-        "min_by",
-        "max_by",
-        "reach",
-        "text",
-        "attr",
-        "data",
-        "parse",
-    ]
-    .into_iter()
-    .map(intern)
-    .collect();
-    let (reach, mut seen, mut ok, mut queue) =
-        (intern("reach"), FxHashSet::default(), true, Vec::new());
-    let check = |c: &Call, sc: &Scope, ok: &mut bool, q: &mut Vec<(usize, u32)>| {
-        if c.f == reach {
-            if let Some(Expr::Lit(v)) = c.args.first()
-                && v.iter()
-                    .any(|x| matches!(x, Val::Sym(s) if sets.contains(s)))
-            {
-                *ok = false;
-            }
-            if let Some(Expr::Lit(v)) = c.args.get(1) && v.iter().any(|x| matches!(x, Val::Sym(s) if edge_syms.contains(&intern(resolve(*s).split('.').next().unwrap_or(""))))) { *ok = false; }
-        }
-        if let Some(&fid) = sc.names.get(&c.f) {
-            match &fns[fid as usize] {
-                Function::Native(_) if !allowed.contains(&c.f) => *ok = false,
-                Function::Define(_) => q.push((sc as *const Scope as usize, fid)),
-                _ => {}
-            }
-        }
-    };
-    for (si, sc) in scopes.iter().enumerate() {
-        for c in passes[si][pi]
-            .iter()
-            .flat_map(|p| p.groups.iter())
-            .flat_map(|g| g.iter())
-        {
-            walk_elem(&c.term, &mut |call| check(call, sc, &mut ok, &mut queue));
-            walk_expr(&c.body, &mut |call| check(call, sc, &mut ok, &mut queue));
-        }
-        while let Some((sp, fid)) = queue.pop() {
-            if !ok {
-                return false;
-            }
-            if seen.insert((sp, fid))
-                && let Function::Define(d) = &fns[fid as usize]
-            {
-                walk_body(&d.body, &mut |call| check(call, sc, &mut ok, &mut queue));
-            }
-        }
-    }
-    ok
-}
-
-fn phase_mutates_tree(
-    pi: usize,
-    passes: &[Vec<Vec<Pass>>],
-    scopes: &[Scope],
-    fns: &[Function],
-) -> bool {
-    fn elem_mut(e: &Elem) -> bool {
-        match e {
-            Elem::Extend(_, items) => items.iter().any(|it| !matches!(it.elem, Elem::Tag(..))),
-            Elem::Node(..)
-            | Elem::Text(_)
-            | Elem::Capture(_, _, Some(_))
-            | Elem::Hole(_, Some(_)) => true,
-            Elem::Alt(a) => a.iter().any(elem_mut),
-            _ => false,
-        }
-    }
-    fn expr_mut(
-        e: &Expr,
-        sc: &Scope,
-        fns: &[Function],
-        syms: (u32, u32, u32, u32),
-        seen: &mut FxHashSet<(usize, u32)>,
-    ) -> bool {
-        match e {
-            Expr::Term(t) => elem_mut(t),
-            Expr::Lambda(_, b) => expr_mut(b, sc, fns, syms, seen),
-            Expr::Or(a) => a.iter().any(|x| expr_mut(x, sc, fns, syms, seen)),
-            Expr::Call(c) => {
-                let pat = c.f == syms.1 || c.f == syms.2 || c.f == syms.3;
-                if c.f == syms.0
-                    || c.args.iter().enumerate().any(|(i, a)| {
-                        !(pat && i >= 1 && matches!(a, Expr::Term(_)))
-                            && expr_mut(a, sc, fns, syms, seen)
-                    })
-                    || c.named
-                        .iter()
-                        .any(|(_, a)| expr_mut(a, sc, fns, syms, seen))
-                {
-                    return true;
-                }
-                let Some(&fid) = sc.names.get(&c.f) else {
-                    return false;
-                };
-                let Function::Define(d) = &fns[fid as usize] else {
-                    return false;
-                };
-                seen.insert((sc as *const Scope as usize, fid))
-                    && match &d.body {
-                        Body::Expr(b) => expr_mut(b, sc, fns, syms, seen),
-                        Body::Cases(cs) => cs
-                            .iter()
-                            .any(|case| expr_mut(&case.body, sc, fns, syms, seen)),
-                    }
-            }
-            _ => false,
-        }
-    }
-    let (syms, mut seen) = (
-        (
-            intern("parse"),
-            intern("reach"),
-            intern("intersect"),
-            intern("difference"),
-        ),
-        FxHashSet::default(),
-    );
-    scopes.iter().enumerate().any(|(si, sc)| {
-        passes[si][pi]
-            .iter()
-            .flat_map(|p| p.groups.iter())
-            .flat_map(|g| g.iter())
-            .any(|c| expr_mut(&c.body, sc, fns, syms, &mut seen))
-    })
 }

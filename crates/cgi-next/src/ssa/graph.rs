@@ -21,6 +21,7 @@ pub struct SsaEngine {
     preds: Vec<SmallVec<[BlockId; 2]>>,
     phis: Vec<SmallVec<[Value; 2]>>,
     defs: FxHashMap<(u32, BlockId), Value>,
+    cached: FxHashMap<(u32, BlockId), Value>,
 }
 
 impl SsaEngine {
@@ -40,18 +41,31 @@ impl SsaEngine {
 
     pub fn write(&mut self, variable: u32, block: BlockId, value: Value) {
         self.defs.insert((variable, block), value);
+        if self.cached.contains_key(&(variable, block)) {
+            self.cached.clear();
+        }
     }
 
-    pub fn read(&self, variable: u32, mut at: BlockId) -> Value {
-        loop {
-            if let Some(&value) = self.defs.get(&(variable, at)) {
-                return value;
+    pub fn read(&mut self, variable: u32, at: BlockId) -> Value {
+        let (mut cur, mut trail) = (at, SmallVec::<[BlockId; 8]>::new());
+        let val = loop {
+            if let Some(&value) = self
+                .defs
+                .get(&(variable, cur))
+                .or_else(|| self.cached.get(&(variable, cur)))
+            {
+                break value;
             }
-            match self.preds[at.0 as usize].first() {
-                Some(&pred) => at = pred,
-                None => return Value::Undefined,
+            trail.push(cur);
+            match self.preds[cur.0 as usize].first() {
+                Some(&pred) => cur = pred,
+                None => break Value::Undefined,
             }
+        };
+        for b in trail {
+            self.cached.insert((variable, b), val);
         }
+        val
     }
 
     pub fn phi(&mut self, operands: impl IntoIterator<Item = Value>) -> Value {

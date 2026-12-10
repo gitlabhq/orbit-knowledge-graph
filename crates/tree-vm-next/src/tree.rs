@@ -3,6 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::arena::{cap_bytes, map_bytes, vec_bytes};
 use crate::val::{LABELLED, Loc, NAMED, TRUE, Val, intern, kind_bit, preorder, resolve};
 
 pub const NONE: u32 = u32::MAX;
@@ -50,20 +51,24 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn new(capacity: usize, root: NodeSpec, name: &str) -> Self {
+    pub fn new(cap: usize, root: NodeSpec, name: &str) -> Self {
         let mut t = Tree {
             name: name.to_owned(),
-            nodes: Vec::with_capacity(capacity),
+            nodes: Vec::with_capacity(cap),
             ..Default::default()
         };
         t.add(NONE, root);
         t
     }
-
-    #[inline]
     pub fn invalidate_index(&mut self) {
         self.subtree_mask.clear();
         self.owner.clear();
+    }
+    pub fn mounted(&self, n: u32) -> bool {
+        self.nodes[n as usize].spec.flags & MOUNTED_FLAG != 0
+    }
+    fn bit(&self, k: u32) -> u32 {
+        self.bits.iter().position(|&b| b == k).map_or(0, |i| 2 << i)
     }
 
     pub fn add(&mut self, parent: u32, spec: NodeSpec) -> u32 {
@@ -81,27 +86,18 @@ impl Tree {
             prev: id,
         };
         match self.nodes.get_mut(id as usize) {
-            Some(slot) => *slot = n,
+            Some(s) => *s = n,
             None => self.nodes.push(n),
         }
         self.splice(id, parent, NONE);
         id
     }
 
-    #[inline]
-    pub fn mounted(&self, n: u32) -> bool {
-        self.nodes[n as usize].spec.flags & MOUNTED_FLAG != 0
-    }
-
     pub fn kids(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
-        std::iter::successors(
-            Some(self.nodes[n as usize].first).filter(|&k| k != NONE),
-            |&k| Some(self.nodes[k as usize].next).filter(|&k| k != NONE),
-        )
-    }
-
-    fn bit(&self, k: u32) -> u32 {
-        self.bits.iter().position(|&b| b == k).map_or(0, |i| 2 << i)
+        let step = |k: u32| (k != NONE).then_some(k);
+        std::iter::successors(step(self.nodes[n as usize].first), move |&k| {
+            step(self.nodes[k as usize].next)
+        })
     }
 
     pub fn set_tag(&mut self, n: u32, k: u32, v: Val) {
@@ -244,7 +240,8 @@ impl Tree {
 
     pub fn order(&self, start: u32) -> Vec<u32> {
         std::iter::successors(Some(start), |&n| {
-            Some(self.step(n, start, true)).filter(|&n| n != NONE)
+            let next = self.step(n, start, true);
+            (next != NONE).then_some(next)
         })
         .filter(|&n| n != start || !self.mounted(n))
         .collect()
@@ -271,13 +268,14 @@ impl Tree {
 
     pub fn graft(&mut self, seat: u32, kind: u32, sub: &Tree, scope: u32) {
         let at = self.nodes[seat as usize].spec;
+        let flags = (at.flags & NAMED_FLAG) | SYNTH | MOUNTED_FLAG;
         let m = self.add(
             seat,
             NodeSpec {
                 kind,
                 field: 0,
                 sym: 0,
-                flags: (at.flags & NAMED_FLAG) | SYNTH | MOUNTED_FLAG,
+                flags,
                 ..at
             },
         );
@@ -292,12 +290,12 @@ impl Tree {
             return;
         }
         let len = self.nodes.len();
-        let (mut owner, mut mask, mut order, mut stack) = (
+        let (mut owner, mut mask, mut order) = (
             vec![self.root; len],
             vec![0u64; len],
             Vec::with_capacity(len),
-            vec![(self.root, self.root)],
         );
+        let mut stack = vec![(self.root, self.root)];
         while let Some((n, cur)) = stack.pop() {
             let kind = self.nodes[n as usize].spec.kind;
             let next = if scope_kinds.contains(&kind) { n } else { cur };
@@ -321,16 +319,16 @@ impl Tree {
         }
         let live = preorder(self.root, |n, s| s.extend(self.kids(n)));
         let mut remap = vec![NONE; self.nodes.len()];
-        for (new_id, &old_id) in live.iter().enumerate() {
-            remap[old_id as usize] = new_id as u32;
+        for (i, &old) in live.iter().enumerate() {
+            remap[old as usize] = i as u32;
         }
         let map = |id: u32| if id == NONE { NONE } else { remap[id as usize] };
-        if self
+        let dead_ref = self
             .tags
             .values()
             .flatten()
-            .any(|(_, v)| v.loc().is_some_and(|l| l.tree == ti && map(l.node) == NONE))
-        {
+            .any(|(_, v)| v.loc().is_some_and(|l| l.tree == ti && map(l.node) == NONE));
+        if dead_ref {
             self.freeze(scope_kinds);
             return;
         }
@@ -353,20 +351,19 @@ impl Tree {
             .filter_map(|(old, list)| {
                 let nid = remap[old as usize];
                 (nid != NONE).then(|| {
-                    (
-                        nid,
-                        list.into_iter()
-                            .map(|(k, v)| match v {
-                                Val::Node(l) if l.tree == ti => {
-                                    (k, Val::Node(Loc::new(ti, map(l.node))))
-                                }
-                                Val::Type(l) if l.tree == ti => {
-                                    (k, Val::Type(Loc::new(ti, map(l.node))))
-                                }
-                                other => (k, other),
-                            })
-                            .collect(),
-                    )
+                    let list = list
+                        .into_iter()
+                        .map(|(k, v)| match v {
+                            Val::Node(l) if l.tree == ti => {
+                                (k, Val::Node(Loc::new(ti, map(l.node))))
+                            }
+                            Val::Type(l) if l.tree == ti => {
+                                (k, Val::Type(Loc::new(ti, map(l.node))))
+                            }
+                            other => (k, other),
+                        })
+                        .collect();
+                    (nid, list)
                 })
             })
             .collect();
@@ -385,28 +382,41 @@ impl Tree {
         if s.sym != 0 || s.flags & SYNTH != 0 {
             return resolve(s.sym);
         }
-        std::str::from_utf8(
-            self.source
-                .get(s.start as usize..s.end as usize)
-                .unwrap_or_default(),
-        )
-        .unwrap_or("")
+        let bytes = self
+            .source
+            .get(s.start as usize..s.end as usize)
+            .unwrap_or_default();
+        std::str::from_utf8(bytes).unwrap_or("")
     }
 
     pub fn tag(&self, id: u32, k: u32) -> Option<Val> {
-        let spec = &self.nodes[id as usize].spec;
+        let s = &self.nodes[id as usize].spec;
+        let b = self.bit(k);
         match k {
-            NAMED => (spec.flags & NAMED_FLAG != 0).then_some(TRUE),
-            LABELLED => (spec.flags & SYNTH != 0 && spec.sym != 0).then_some(TRUE),
-            _ if {
-                let b = self.bit(k);
-                b != 0 && (b & (MOUNTED_FLAG | SYNTH)) == 0 && (spec.flags & b != 0)
-            } =>
-            {
-                Some(TRUE)
-            }
+            NAMED => (s.flags & NAMED_FLAG != 0).then_some(TRUE),
+            LABELLED => (s.flags & SYNTH != 0 && s.sym != 0).then_some(TRUE),
+            _ if b != 0 && (b & (MOUNTED_FLAG | SYNTH)) == 0 && (s.flags & b != 0) => Some(TRUE),
             _ => self.tags.get(&id)?.iter().find(|t| t.0 == k).map(|t| t.1),
         }
+    }
+
+    pub fn bytes(&self) -> (usize, usize) {
+        let nodes = cap_bytes(&self.nodes)
+            + cap_bytes(&self.lines)
+            + cap_bytes(&self.mounts)
+            + cap_bytes(&self.free)
+            + cap_bytes(&self.born)
+            + cap_bytes(&self.subtree_mask)
+            + cap_bytes(&self.owner)
+            + self.source.len();
+        let tags = map_bytes(&self.tags)
+            + self
+                .tags
+                .values()
+                .filter(|v| v.spilled())
+                .map(|v| vec_bytes(v))
+                .sum::<usize>();
+        (nodes, tags)
     }
 
     pub fn position(&self, at: u32, end: bool) -> [i64; 2] {
