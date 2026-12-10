@@ -23,7 +23,6 @@ pub use constants::{
 pub use error::{QueryError, RejectionReason, Result};
 pub use input::{
     ColumnSelection, DynamicColumnMode, FilterOp, Input, InputFilter, InputNode, QueryType,
-    parse_input,
 };
 pub use metrics::{METRICS, QueryEngineMetrics};
 pub use ontology::{Ontology, OntologyError};
@@ -147,31 +146,23 @@ pub fn compile_local(
     compile_model(raw, fe, &local_data_model(ontology)?, None)
 }
 
-pub fn validate_normalize(json_input: &str, ontology: &Arc<Ontology>) -> Result<Input> {
+pub fn validate_normalize(raw: &str, fe: Frontend, ontology: &Arc<Ontology>) -> Result<Input> {
     let data_model = data_model::clickhouse(Arc::clone(ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    let mut ctx = config::ValidateNormalizeCtx::new(data_model);
-    ctx.set_raw(json_input.to_string());
-    config::run_observed(&mut ctx, &mut config::NoObserver)
+    let (result, input) = match fe {
+        Frontend::Gql => {
+            let mut ctx = config::ValidateNormalizeGqlCtx::new(data_model);
+            ctx.set_raw(raw.to_string());
+            (
+                config::run_observed(&mut ctx, &mut config::NoObserver),
+                ctx.take_input(),
+            )
+        }
+    };
+    result
         .and_then(|()| {
-            ctx.take_input().ok_or_else(|| {
+            input.ok_or_else(|| {
                 error::QueryError::PipelineInvariant("validate_normalize produced no input".into())
-            })
-        })
-        .count_err()
-}
-
-pub fn validate_normalize_gql(raw: &str, ontology: &Arc<Ontology>) -> Result<Input> {
-    let data_model = data_model::clickhouse(Arc::clone(ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    let mut ctx = config::ValidateNormalizeGqlCtx::new(data_model);
-    ctx.set_raw(raw.to_string());
-    config::run_observed(&mut ctx, &mut config::NoObserver)
-        .and_then(|()| {
-            ctx.take_input().ok_or_else(|| {
-                error::QueryError::PipelineInvariant(
-                    "validate_normalize_gql produced no input".into(),
-                )
             })
         })
         .count_err()
@@ -226,18 +217,18 @@ mod tests {
     #[test]
     // unit-test: the fixture harness always supplies a security context, so compile_model with None on a ClickHouse model returning Error::Security is unreachable from YAML
     fn compile_targets_select_the_pipeline_by_data_model() {
-        let query = r#"{"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","node_ids":[1],"columns":["name"]}]}"#;
+        let query = "MATCH (d:Definition {id: 1}) RETURN d.name";
         let clickhouse = data_model::clickhouse(Arc::clone(&ONTOLOGY)).unwrap();
         let duckdb = data_model::duckdb(Arc::clone(&ONTOLOGY)).unwrap();
 
-        let error = compile_model(query, Frontend::JsonDsl, &clickhouse, None).unwrap_err();
+        let error = compile_model(query, Frontend::Gql, &clickhouse, None).unwrap_err();
         assert!(error.to_string().contains("security context is required"));
         assert!(matches!(error, QueryError::Security(_)));
-        let local = compile_model(query, Frontend::JsonDsl, &duckdb, None).unwrap();
+        let local = compile_model(query, Frontend::Gql, &duckdb, None).unwrap();
         assert_eq!(local.base.dialect, SqlDialect::DuckDb);
         let remote = compile_model(
             query,
-            Frontend::JsonDsl,
+            Frontend::Gql,
             &clickhouse,
             Some(&testkit::non_admin_ctx()),
         )
