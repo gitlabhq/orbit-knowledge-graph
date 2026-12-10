@@ -221,7 +221,7 @@ object_storage:
   path_style: false
   allow_http: false
 
-observability:
+gitlab_observability:
   host_map_refresh_seconds: 300
   host_map_retry_after_seconds: 30
   request_timeout_seconds: 10
