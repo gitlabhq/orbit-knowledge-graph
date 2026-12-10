@@ -19,7 +19,7 @@ use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext
 use host_map::{TenantHostMap, TenantRoute};
 use traces::{TenantTraces, TraceKey, TraceLookup};
 
-pub const SERVICE_NAME: &str = "observability";
+pub const SERVICE_NAME: &str = "gitlab_observability";
 
 #[derive(Debug, thiserror::Error)]
 pub enum LookupError {
@@ -137,8 +137,6 @@ pub struct ObservabilityService {
 
 impl ObservabilityService {
     pub fn new(settings: &ObservabilityResolverSettings) -> Result<Self, reqwest::Error> {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(settings.request_timeout_seconds))
             .redirect(reqwest::redirect::Policy::none())
