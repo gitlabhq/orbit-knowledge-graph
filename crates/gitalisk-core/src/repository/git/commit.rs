@@ -1,5 +1,5 @@
+use crate::repository::git::git_command;
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, Clone)]
 pub struct CommitInfo {
@@ -10,7 +10,7 @@ pub struct CommitInfo {
 }
 
 pub fn get_current_commit_hash(repo_path: &Path) -> Result<String, std::io::Error> {
-    let output = Command::new("git")
+    let output = git_command()?
         .arg("-C")
         .arg(repo_path)
         .arg("rev-parse")
@@ -63,7 +63,7 @@ pub fn get_commits_info(
     const DELIMITER: &str = "\x1f";
     let format = format!("%H{DELIMITER}%s{DELIMITER}%an{DELIMITER}%ae");
 
-    let mut cmd = Command::new("git");
+    let mut cmd = git_command()?;
     cmd.arg("-C")
         .arg(repo_path)
         .arg("show")

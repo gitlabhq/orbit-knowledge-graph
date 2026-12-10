@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::EngineBuilder;
-use crate::api::config::{MAX_TASK_AGE, format_duration};
+use crate::api::config::{MAX_LANE_AGE, MAX_TASK_AGE, format_duration};
 use crate::api::lane::{LaneId, is_valid_name};
 use crate::api::reconciler::TICK_LIMIT;
 use crate::api::trigger::Trigger;
@@ -19,11 +19,12 @@ pub enum BuildError {
     #[error("the config lane {lane} belongs to no registered worker")]
     UnknownLaneWorker { lane: LaneId },
     #[error(
-        "the config lane {lane} keeps tasks for {}, which is not below the max task age of {}",
+        "the config lane {lane} keeps tasks for {}, which exceeds the max lane age of {} (half the max task age of {})",
         format_duration(*max_age),
+        format_duration(MAX_LANE_AGE),
         format_duration(MAX_TASK_AGE)
     )]
-    LaneOlderThanMaxTaskAge { lane: LaneId, max_age: Duration },
+    LaneOlderThanMaxLaneAge { lane: LaneId, max_age: Duration },
     #[error("the config sizes the pool {pool}, but no module registered it")]
     UnregisteredPool { pool: String },
     #[error("the planner {planner} waits for the worker {worker}, but no module registered it")]
@@ -88,12 +89,12 @@ pub(super) fn reject_unknown_lanes(builder: &EngineBuilder) -> Result<(), BuildE
     Ok(())
 }
 
-pub(super) fn reject_lanes_older_than_max_task_age(
+pub(super) fn reject_lanes_older_than_max_lane_age(
     builder: &EngineBuilder,
 ) -> Result<(), BuildError> {
     for (lane, config) in &builder.config.lanes {
-        if config.max_age >= MAX_TASK_AGE {
-            return Err(BuildError::LaneOlderThanMaxTaskAge {
+        if config.max_age > MAX_LANE_AGE {
+            return Err(BuildError::LaneOlderThanMaxLaneAge {
                 lane: lane.clone(),
                 max_age: config.max_age,
             });

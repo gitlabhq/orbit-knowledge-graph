@@ -73,7 +73,7 @@ type OrbitServiceClient interface {
 	// Direct API helper for GET /api/v4/orbit/dsl. MCP agents should use the
 	// command catalog and InvokeAgentCommand instead.
 	GetQueryDsl(ctx context.Context, in *GetQueryDslRequest, opts ...grpc.CallOption) (*GetQueryDslResponse, error)
-	// Lists the standalone Orbit Remote skills embedded in this deployment.
+	// Lists the standalone GitLab Orbit skills embedded in this deployment.
 	// Used by Rails to build GET /api/v4/orbit/skills.
 	ListSkills(ctx context.Context, in *ListSkillsRequest, opts ...grpc.CallOption) (*ListSkillsResponse, error)
 	// Returns one complete, versioned skill tree or its cache metadata.
@@ -281,7 +281,7 @@ type OrbitServiceServer interface {
 	// Direct API helper for GET /api/v4/orbit/dsl. MCP agents should use the
 	// command catalog and InvokeAgentCommand instead.
 	GetQueryDsl(context.Context, *GetQueryDslRequest) (*GetQueryDslResponse, error)
-	// Lists the standalone Orbit Remote skills embedded in this deployment.
+	// Lists the standalone GitLab Orbit skills embedded in this deployment.
 	// Used by Rails to build GET /api/v4/orbit/skills.
 	ListSkills(context.Context, *ListSkillsRequest) (*ListSkillsResponse, error)
 	// Returns one complete, versioned skill tree or its cache metadata.

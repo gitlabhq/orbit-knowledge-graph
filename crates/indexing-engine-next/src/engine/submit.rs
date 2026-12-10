@@ -1,11 +1,14 @@
 use std::future::{Future, IntoFuture};
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::time::SystemTime;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
+use futures::FutureExt;
 use tracing::Instrument;
 
-use super::{Engine, ErasedPlanner};
+use super::schedule::elapsed_since;
+use super::{Engine, ErasedPlanner, describe_panic};
 use crate::api::lane::Lane;
 use crate::api::payload::{TaskInput, Tenant};
 use crate::api::planner::PlanError;
@@ -57,7 +60,15 @@ impl Engine {
             safe(TRIGGER) = kind.as_str(),
         );
         async move {
-            let plan = planner.plan(fired).await?;
+            let plan = match AssertUnwindSafe(planner.plan(fired)).catch_unwind().await {
+                Ok(result) => result?,
+                Err(payload) => {
+                    return Err(PlanError::from(anyhow!(
+                        "planner panicked: {}",
+                        describe_panic(payload)
+                    )));
+                }
+            };
             let tasks = plan.tasks.len();
             for task in plan.tasks {
                 self.submit_task(JobId::open(), task.tenant, task.input, task.lane)
@@ -83,7 +94,7 @@ impl Engine {
         let now = self.backend.clock.now().await;
         let step = TriggerStep::Planned {
             kind,
-            duration: now.duration_since(started).unwrap_or_default(),
+            duration: elapsed_since(started, now),
             tasks,
             events,
         };

@@ -15,9 +15,9 @@ use crate::ports::Backend;
 use crate::ports::clock::Clock;
 use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue};
 use crate::ports::store::{
-    DeleteOutcome, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
+    DeleteOutcome, PoolPermitKey, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
 };
-use crate::protocol::lease::LeaseRules;
+use crate::protocol::lease::{Lease, LeaseRules};
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
 
@@ -92,6 +92,7 @@ trait Wipe: Send + Sync {
 impl Default for MemoryBackend {
     fn default() -> Self {
         let leases = Arc::new(MemoryStore::default());
+        let pool_permits = Arc::new(MemoryStore::default());
         let timers = Arc::new(MemoryStore::default());
         let pending = Arc::new(MemoryStore::default());
         let progress = Arc::new(MemoryStore::expiring_after(MAX_TASK_AGE));
@@ -106,6 +107,7 @@ impl Default for MemoryBackend {
                 state: queue.clone(),
             }),
             leases: leases.clone(),
+            pool_permits: pool_permits.clone(),
             pending: pending.clone(),
             progress: progress.clone(),
             events: Arc::new(events.clone()),
@@ -118,7 +120,7 @@ impl Default for MemoryBackend {
             ledger,
             events,
             queue,
-            stores: vec![leases, pending, progress, timers],
+            stores: vec![leases, pool_permits, pending, progress, timers],
         }
     }
 }
@@ -412,5 +414,9 @@ impl InFlight for MemoryInFlight {
 }
 
 pub(crate) fn build_timer_store() -> Arc<dyn VersionedStore<TimerKey, u64>> {
+    Arc::new(MemoryStore::default())
+}
+
+pub(crate) fn build_pool_permit_store() -> Arc<dyn VersionedStore<PoolPermitKey, Lease>> {
     Arc::new(MemoryStore::default())
 }
