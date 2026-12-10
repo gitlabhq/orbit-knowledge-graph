@@ -95,7 +95,7 @@ pub fn check_playbook(
                     json!({ "name": name, "parameters": parameters })
                 };
                 let r = named_queries
-                    .render_request_language(&env.to_string(), Language::Gql, &bindings)
+                    .render_request(&env.to_string(), Language::Gql, &bindings)
                     .map_err(|e| format!("step `{}` ({name}): {e}", step.id))
                     .and_then(|q| {
                         compile(&q.text, Frontend::Gql, ontology, &ctx)
