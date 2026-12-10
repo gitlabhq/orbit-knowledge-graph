@@ -747,7 +747,7 @@ mod tests {
     #[test]
     fn stage_aliases_and_copy_from_match_case_insensitively() {
         let result = parse(
-            "FROM alpine:3.19 AS Builder\nCOPY --from=builder /x /y\nFROM builder AS app\nCOPY --from=BUILDER /a /b\nFROM Builder AS upper\n",
+            "FROM alpine:3.19 AS Builder\nCOPY --from=builder /x /y\nFROM builder AS app\nFROM alpine:3.19 AS copier\nCOPY --from=BUILDER /a /b\nFROM Builder AS upper\n",
         );
         let stage_names: Vec<_> = result
             .definitions
@@ -759,6 +759,7 @@ mod tests {
             [
                 ("builder", "Dockerfile.builder".to_string()),
                 ("app", "Dockerfile.app".to_string()),
+                ("copier", "Dockerfile.copier".to_string()),
                 ("upper", "Dockerfile.upper".to_string()),
             ]
         );
@@ -767,7 +768,9 @@ mod tests {
             [
                 edge("Dockerfile.builder", "image:alpine", "import:alpine"),
                 edge("Dockerfile.app", "builder", "Dockerfile.builder"),
+                edge("Dockerfile.copier", "image:alpine", "import:alpine"),
                 edge("Dockerfile.upper", "image:Builder", "import:Builder"),
+                edge("Dockerfile.copier", "builder", "Dockerfile.builder"),
             ]
         );
     }

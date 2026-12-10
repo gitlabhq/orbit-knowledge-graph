@@ -7,6 +7,12 @@ fixtures:
       FROM builder AS app
       COPY --from=BUILDER /a /b
 
+  - path: copy_only/Dockerfile
+    content: |
+      FROM alpine:3.19 AS Builder
+      FROM alpine:3.19 AS copier
+      COPY --from=BUILDER /a /b
+
   - path: from_upper/Dockerfile
     content: |
       FROM alpine:3.19 AS Builder
@@ -87,6 +93,16 @@ tests:
       - { column_values: { field: from_stage, values: ["app"] } }
       - { column_values: { field: to_stage, values: ["builder"] } }
 
+  - name: "plain mixed-case COPY --from calls the normalized stage without FROM"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'copy_only/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage
+    assert:
+      - { row_count: 1 }
+      - { row: { from_stage: "copier", to_stage: "builder" } }
+
   - name: "uppercase FROM stays an image import and does not call a stage"
     query: |
       MATCH (i:ImportedSymbol)
@@ -107,6 +123,15 @@ tests:
       RETURN a.name AS from_stage, b.name AS to_stage
     assert:
       - { empty: true }
+
+  - name: "self-copy fixture defines the lowercased stage"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'self_copy/Dockerfile' AND d.definition_type = 'Class'
+      RETURN d.name AS name, d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { name: "builder", fqn: "Dockerfile.builder" } }
 
   - name: "mixed-case COPY --from naming its own stage is suppressed"
     query: |
