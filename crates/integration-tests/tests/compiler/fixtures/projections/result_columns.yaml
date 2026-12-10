@@ -71,8 +71,6 @@ cases:
 
   - name: A single-row page reads a long text excerpt
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"n","entity":"Note","node_ids":[1],"columns":["note"]}],"limit":1}
       gql: |
         MATCH (n:Note {id: 1}) RETURN n.note LIMIT 1
     physical:
@@ -82,8 +80,6 @@ cases:
 
   - name: A wide page reads a short text excerpt
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"n","entity":"Note","node_ids":[1],"columns":["note"]}],"limit":1000}
       gql: |
         MATCH (n:Note {id: 1}) RETURN n.note LIMIT 1000
     physical:

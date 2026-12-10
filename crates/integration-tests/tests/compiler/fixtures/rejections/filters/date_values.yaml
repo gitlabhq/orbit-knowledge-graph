@@ -15,8 +15,6 @@ cases:
 
   - name: A timestamp bound on or before the epoch is rejected, because stored epochs stand for null
     query:
-      json: |
-        {"query_type": "traversal", "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [1], "filters": {"merged_at": {"lte": "1970-01-01T00:00:00Z"}}}]}
       gql: |
         MATCH (mr:MergeRequest {id: 1}) WHERE mr.merged_at <= datetime('1970-01-01T00:00:00Z') RETURN mr
     physical:
@@ -29,8 +27,6 @@ cases:
 
   - name: A timestamp bound before the epoch is rejected too
     query:
-      json: |
-        {"query_type": "traversal", "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [1], "filters": {"merged_at": {"gt": "1969-12-31T23:59:59Z"}}}]}
       gql: |
         MATCH (mr:MergeRequest {id: 1}) WHERE mr.merged_at > datetime('1969-12-31T23:59:59Z') RETURN mr
     physical:
@@ -43,8 +39,6 @@ cases:
 
   - name: A timestamp bound on the day after the epoch compiles
     query:
-      json: |
-        {"query_type": "traversal", "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [1], "filters": {"merged_at": {"gte": "1970-01-02T00:00:00Z"}}}]}
       gql: |
         MATCH (mr:MergeRequest {id: 1}) WHERE mr.merged_at >= datetime('1970-01-02T00:00:00Z') RETURN mr
     physical:

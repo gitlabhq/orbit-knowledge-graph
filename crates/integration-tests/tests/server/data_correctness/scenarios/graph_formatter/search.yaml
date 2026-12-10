@@ -328,8 +328,6 @@ cases:
         gl_job:
           - { id: 7000, name: build, type: "Ci::Build", status: success, project_id: 1000, traversal_path: "1/600/100/1000/" }
     query:
-      json: |
-        {"query_type": "traversal", "nodes": [{"id": "j", "entity": "Job", "node_ids": [7000], "columns": ["name", "type"]}], "limit": 10}
       gql: |
         MATCH (j:Job {id: 7000}) RETURN j.name, j.type LIMIT 10
     expect:

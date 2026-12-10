@@ -62,8 +62,6 @@ cases:
 
   - name: A full path shorthand bounds the reached node by the project's path
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"]},{"id":"p","entity":"Project","filters":{"full_path":"group/project"}}],"relationships":[{"type":"IN_PROJECT","from":"mr","to":"p"}],"limit":10}
       gql: |
         MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project {full_path: 'group/project'}) RETURN mr.iid, p LIMIT 10
     physical:
@@ -73,8 +71,6 @@ cases:
 
   - name: A full path equality filter bounds the reached node by the project's path
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"]},{"id":"p","entity":"Project","filters":{"full_path":{"eq":"group/project"}}}],"relationships":[{"type":"IN_PROJECT","from":"mr","to":"p"}],"limit":10}
       gql: |
         MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project) WHERE p.full_path = 'group/project' RETURN mr.iid, p LIMIT 10
     physical:
@@ -84,8 +80,6 @@ cases:
 
   - name: A group filter bounds the node by the group's path
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"l","entity":"Label","columns":["title"],"filters":{"group_id":{"eq":9970}}}],"limit":10}
       gql: |
         MATCH (l:Label {group_id: 9970}) RETURN l.title LIMIT 10
     physical:
@@ -95,8 +89,6 @@ cases:
 
   - name: A project filter keeps its path bound next to other filters
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"],"filters":{"project_id":{"eq":278964},"state":{"eq":"merged"},"merged_at":{"gte":"2026-03-05T00:00:00Z"}}}],"limit":10}
       gql: |
         MATCH (mr:MergeRequest) WHERE mr.project_id = 278964 AND mr.state = 'merged' AND mr.merged_at >= '2026-03-05T00:00:00Z' RETURN mr.iid LIMIT 10
     physical:
@@ -106,8 +98,6 @@ cases:
 
   - name: A project list filter adds no path lookup
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"],"filters":{"project_id":{"in":[1,2,3]}}}],"limit":10}
       gql: |
         MATCH (mr:MergeRequest) WHERE mr.project_id IN [1, 2, 3] RETURN mr.iid LIMIT 10
     physical:

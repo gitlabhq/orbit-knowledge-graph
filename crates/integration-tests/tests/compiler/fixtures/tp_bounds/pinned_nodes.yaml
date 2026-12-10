@@ -97,8 +97,6 @@ cases:
 
   - name: Several pinned ids look up one path per id
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","node_ids":[1,2,3]},{"id":"d","entity":"MergeRequestDiff","columns":["id"]}],"relationships":[{"type":"HAS_LATEST_DIFF","from":"mr","to":"d"}],"limit":10}
       gql: |
         MATCH (mr:MergeRequest)-[:HAS_LATEST_DIFF]->(d:MergeRequestDiff) WHERE mr.id IN [1, 2, 3] RETURN d.id LIMIT 10
     physical:

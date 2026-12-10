@@ -57,8 +57,6 @@ cases:
   - name: filtered_measures_per_caller
     description: Per caller, sum, average, minimum, and maximum of callee start lines under the relationship filter
     query:
-      json: |
-        {"query_type":"aggregation","nodes":[{"id":"a","entity":"Definition","node_ids":[12000,12001]},{"id":"b","entity":"Definition"}],"relationships":[{"type":"CALLS","from":"a","to":"b"}],"group_by":["a.name"],"aggregations":[{"sum":"b.start_line","as":"total"},{"avg":"b.start_line","as":"mean"},{"min":"b.start_line","as":"low"},{"max":"b.start_line","as":"high"}],"aggregation_sort":"a_name"}
       gql: |
         MATCH (a:Definition)-[:CALLS]->(b:Definition) WHERE a.id IN [12000, 12001] RETURN a.name, sum(b.start_line) AS total, avg(b.start_line) AS mean, min(b.start_line) AS low, max(b.start_line) AS high ORDER BY a.name
     expect:

@@ -235,21 +235,13 @@ async fn invalid_query_is_a_caller_error() {
 #[tokio::test]
 async fn compiler_rejections_are_counted_with_their_own_reason() {
     let mut server = Server::start().await;
-    let unknown_entity = json!({
-        "query_type": "traversal",
-        "nodes": [{"id": "x", "entity": "NotARealEntity", "columns": ["id"]}],
-        "limit": 1
-    });
-    let malformed = |language: QueryLanguage| ExecuteQueryRequest {
-        query: "not a query".into(),
-        language: language as i32,
-        ..Default::default()
-    };
 
     for (request, reason) in [
-        (malformed(QueryLanguage::Json), "parse"),
-        (malformed(QueryLanguage::Gql), "parse"),
-        (request(unknown_entity), "ontology"),
+        (request("not a query"), "parse"),
+        (
+            request("MATCH (x:NotARealEntity) RETURN x.id LIMIT 1"),
+            "ontology",
+        ),
     ] {
         let before = server.rejections(reason);
         let error = server.run(request).await.unwrap_err();

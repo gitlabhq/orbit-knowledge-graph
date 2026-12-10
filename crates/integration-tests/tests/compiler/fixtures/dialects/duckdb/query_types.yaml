@@ -139,8 +139,6 @@ cases:
 
   - name: DuckDB rejects token search
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","columns":["name"],"filters":{"name":{"token_match":"graph"}}}],"limit":10}
       gql: |
         MATCH (d:Definition) WHERE token_match(d.name, 'graph') RETURN d.name LIMIT 10
     physical:
@@ -152,8 +150,6 @@ cases:
 
   - name: DuckDB renders a prefix filter with starts_with
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","columns":["name"],"filters":{"name":{"starts_with":"mai"}}}],"limit":10}
       gql: |
         MATCH (d:Definition) WHERE d.name STARTS WITH 'mai' RETURN d.name LIMIT 10
     physical:

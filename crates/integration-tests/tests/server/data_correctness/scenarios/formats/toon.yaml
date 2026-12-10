@@ -248,11 +248,8 @@ cases:
           - { id: 5002, iid: 503, title: { sql: "concat(repeat('t', 250), char(27), '[31m')" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
           - { id: 5003, iid: 504, title: { sql: "concat('a', char(127), 'b', char(9), 'c')" }, state: merged, merged_at: { sql: "toDateTime64('2024-03-15 12:00:00.000000', 6, 'UTC')" }, source_branch: ctrl, target_branch: main, traversal_path: "1/500/5003/" }
     query:
-      json: |
-        {"query_type": "traversal",
-         "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [5002, 5003], "columns": ["title", "merged_at"]}],
-         "order_by": "mr.id",
-         "limit": 10}
+      gql: |
+        MATCH (mr:MergeRequest) WHERE mr.id IN [5002, 5003] RETURN mr{.title, .merged_at} ORDER BY mr.id LIMIT 10
     expect:
       nodes:
         MergeRequest:
@@ -306,12 +303,8 @@ cases:
         gl_merge_request:
           - { id: 5002, iid: 503, title: { sql: "repeat('t', 250)" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
     query:
-      json: |
-        {"query_type": "aggregation",
-         "nodes": [{"id": "mr", "entity": "MergeRequest", "node_ids": [5002]}],
-         "group_by": ["mr.title"],
-         "aggregations": [{"count": "mr", "as": "n"}],
-         "limit": 10}
+      gql: |
+        MATCH (mr:MergeRequest {id: 5002}) RETURN mr.title, count(mr) AS n LIMIT 10
     expect:
       row_values:
         - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
@@ -331,8 +324,8 @@ cases:
         gl_user:
           - { id: 9007199254740993, username: big, name: Big Id, state: active, user_type: human }
     query:
-      json: |
-        {"query_type": "traversal", "nodes": [{"id": "u", "entity": "User", "node_ids": [9007199254740993], "columns": ["username"]}], "limit": 10}
+      gql: |
+        MATCH (u:User {id: 9007199254740993}) RETURN u{.username} LIMIT 10
     expect:
       nodes:
         User: { ids: [9007199254740993] }

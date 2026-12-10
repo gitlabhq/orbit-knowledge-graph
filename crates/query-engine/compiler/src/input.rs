@@ -510,4 +510,3 @@ pub struct InputAggSort {
     pub column: String,
     pub direction: OrderDirection,
 }
-

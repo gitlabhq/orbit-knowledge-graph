@@ -1578,6 +1578,21 @@ mod tests {
         }
     }
 
+    fn assert_input_rejects(input: Input, expected: &str) {
+        let ontology = Ontology::load_embedded().unwrap();
+        let err = validator(&ontology).check_references(&input).unwrap_err();
+        assert!(
+            err.to_string().contains(expected),
+            "expected error containing \"{expected}\", got: {err}"
+        );
+    }
+
+    fn mutated(query: &str, mutate: impl FnOnce(&mut Input)) -> Input {
+        let mut input = crate::gql::parse(query).unwrap();
+        mutate(&mut input);
+        input
+    }
+
     #[test]
     // unit-test: GQL rejects nesting past MAX_NESTING at parse and JSON has no predicate trees, so validate's depth bound and a predicate on relationship index 7 are reachable only from a hand-built Input
     fn native_predicate_trees_are_bounded_before_planning() {
@@ -1648,6 +1663,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: GQL binds every relationship and path endpoint from MATCH patterns, so undefined relationship/path node references are reachable only from a hand-built Input
     fn rejects_references_to_undefined_nodes() {
         let traversal = "MATCH (u:User {id: 1})-[:AUTHORED]->(mr:MergeRequest) RETURN u, mr";
         let path = "MATCH p = ANY SHORTEST (g:Group {id: 1})-[:CONTAINS*1..2]->(pr:Project {id: 2}) RETURN p";
@@ -1670,6 +1686,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: GQL merges repeated node variables during lowering, so duplicate node ids are reachable only from a hand-built Input
     fn rejects_duplicate_node_ids() {
         assert_input_rejects(
             mutated(
@@ -1681,6 +1698,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: GQL rejects disconnected patterns at parse, so validate's n-1 relationship count guard is reachable only from a hand-built Input
     fn rejects_traversal_node_outside_the_relationship_chain() {
         assert_input_rejects(
             mutated(
@@ -1698,6 +1716,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: GQL rejects inline properties on variable-length relationships at parse, so validate's mixed endpoint-pair edge column check is reachable only from a hand-built Input
     fn rejects_edge_column_missing_for_some_endpoint_pairs() {
         assert_input_rejects(
             mutated(
