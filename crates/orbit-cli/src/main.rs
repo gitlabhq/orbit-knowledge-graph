@@ -818,6 +818,25 @@ impl Commands {
             _ => remote::retry::DEFAULT_RETRIES,
         }
     }
+
+    fn reads_local_repository(&self) -> bool {
+        match self {
+            Commands::Grep(_)
+            | Commands::Context(_)
+            | Commands::Index(_)
+            | Commands::Sql(_)
+            | Commands::Setup { .. } => true,
+            Commands::Workspace(workspace) => matches!(
+                workspace.command,
+                WorkspaceCommands::Index(_)
+                    | WorkspaceCommands::Sql(_)
+                    | WorkspaceCommands::Schema(_)
+            ),
+            Commands::Schema { nodes, db, raw, .. } => is_local_schema(nodes, db, *raw),
+            Commands::GraphStatus(args) => !args.has_scope(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1111,6 +1130,9 @@ async fn main() -> Result<()> {
         }
         _ => {}
     }
+    if cli.command.reads_local_repository() {
+        refuse_git_that_ignores_safe_bare_repository()?;
+    }
 
     let coding_agent = telemetry::detect_coding_agent(|key| std::env::var(key).ok());
 
@@ -1148,6 +1170,13 @@ async fn main() -> Result<()> {
         return result;
     }
     std::process::exit(exit_code);
+}
+
+fn refuse_git_that_ignores_safe_bare_repository() -> Result<()> {
+    match gitalisk_core::repository::git::require_git_with_safe_bare_repository() {
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 fn is_broken_pipe(err: &anyhow::Error) -> bool {
@@ -1366,9 +1395,7 @@ async fn dispatch(
             ..
         }) => anyhow::bail!("--response-format needs --full-path, --namespace-id, or --project-id"),
         Commands::Status(_) => Ok(remote::run_status().await?),
-        Commands::Schema { nodes, db, raw, .. }
-            if db.is_some() || raw || nodes.iter().any(|name| is_local_table_name(name)) =>
-        {
+        Commands::Schema { nodes, db, raw, .. } if is_local_schema(&nodes, &db, raw) => {
             warn_moved("schema <table>", "workspace schema <table>");
             run_schema(db, raw, nodes)
         }
@@ -1400,6 +1427,10 @@ async fn run_workspace(command: WorkspaceCommands) -> Result<()> {
 fn warn_moved(old: &str, new: &str) {
     let launcher = commands::setup::spec::launcher();
     eprintln!("`{launcher} {old}` is deprecated; use `{launcher} {new}`.");
+}
+
+fn is_local_schema(nodes: &[String], db: &Option<PathBuf>, raw: bool) -> bool {
+    db.is_some() || raw || nodes.iter().any(|name| is_local_table_name(name))
 }
 
 fn is_local_table_name(name: &str) -> bool {
@@ -1714,6 +1745,45 @@ mod tests {
             .map(|event| event.action().to_string())
             .collect();
         assert_eq!(emitted, actions);
+    }
+
+    #[test]
+    fn only_commands_that_run_git_read_the_local_repository() {
+        for runs_git in [
+            vec!["orbit", "grep", "who calls this"],
+            vec!["orbit", "context", "Definition:7"],
+            vec!["orbit", "index"],
+            vec!["orbit", "sql", "SELECT 1"],
+            vec!["orbit", "setup"],
+            vec!["orbit", "workspace", "index"],
+            vec!["orbit", "workspace", "sql", "SELECT 1"],
+            vec!["orbit", "workspace", "schema"],
+            vec!["orbit", "schema", "gl_edge"],
+            vec!["orbit", "schema", "--raw"],
+            vec!["orbit", "schema", "--db", "graph.duckdb"],
+            vec!["orbit", "graph-status"],
+        ] {
+            assert!(
+                Cli::parse_from(&runs_git).command.reads_local_repository(),
+                "{runs_git:?} runs git"
+            );
+        }
+        for never_runs_git in [
+            vec!["orbit", "list"],
+            vec!["orbit", "workspace", "list"],
+            vec!["orbit", "workspace", "reset", "--yes"],
+            vec!["orbit", "schema"],
+            vec!["orbit", "schema", "User"],
+            vec!["orbit", "version"],
+            vec!["orbit", "graph-status", "--project-id", "1"],
+        ] {
+            assert!(
+                !Cli::parse_from(&never_runs_git)
+                    .command
+                    .reads_local_repository(),
+                "{never_runs_git:?} never runs git"
+            );
+        }
     }
 
     #[test]

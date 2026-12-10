@@ -100,6 +100,14 @@ pub const LANE_PULL_ERRORS: MetricSpec = MetricSpec::counter(
     DOMAIN,
 );
 
+pub const LANE_PANICS: MetricSpec = MetricSpec::counter(
+    "gkg.indexer.engine.lane.panics",
+    "Lane loop panics caught and restarted, labelled by worker and lane.",
+    None,
+    &[labels::WORKER, labels::LANE],
+    DOMAIN,
+);
+
 pub const POOL_WAIT_DURATION: MetricSpec = MetricSpec::histogram_f64(
     "gkg.indexer.engine.pool.wait.duration",
     "Time spent waiting to acquire a pool permit, labelled by pool and outcome (acquired|timed_out).",
@@ -112,6 +120,14 @@ pub const POOL_WAIT_DURATION: MetricSpec = MetricSpec::histogram_f64(
 pub const ACTIVE_POOL_PERMITS: MetricSpec = MetricSpec::up_down_counter(
     "gkg.indexer.engine.pool.permits.active",
     "Pool permits currently held by tasks, labelled by pool.",
+    None,
+    &[labels::POOL],
+    DOMAIN,
+);
+
+pub const POOL_PERMIT_LOSSES: MetricSpec = MetricSpec::counter(
+    "gkg.indexer.engine.pool.permits.lost",
+    "Shared pool permits whose lease was lost during renewal, labelled by pool.",
     None,
     &[labels::POOL],
     DOMAIN,
@@ -190,8 +206,10 @@ pub const CATALOG: &[&MetricSpec] = &[
     &TASK_ERRORS,
     &ACTIVE_SLOTS,
     &LANE_PULL_ERRORS,
+    &LANE_PANICS,
     &POOL_WAIT_DURATION,
     &ACTIVE_POOL_PERMITS,
+    &POOL_PERMIT_LOSSES,
     &TRIGGER_RUNS,
     &TRIGGER_ERRORS,
     &TRIGGER_DURATION,

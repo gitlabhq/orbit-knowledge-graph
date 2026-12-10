@@ -1,14 +1,23 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
-- version: 140
+- version: 141
   scope: none
   note: >-
     Enables the observability virtual properties on Pipeline and Job. They are
     resolved at query time: no stored column, no DDL, no extract SQL, and every
     indexed row is byte-identical.
-- version: 139
+- version: 140
   scope: none
-  note: "Observability virtual properties on Pipeline and Job. The fingerprint hashes the node YAML, so declaring them reads as drift, but every one is disabled and resolved at query time: no stored column, no DDL, no extract SQL, and every indexed row is byte-identical."
+  note: >-
+    Observability virtual properties on Pipeline and Job. The fingerprint hashes the
+    node YAML, so declaring them reads as drift, but every one is disabled and
+    resolved at query time: no stored column, no DDL, no extract SQL, and every
+    indexed row is byte-identical.
+- version: 139
+  scope: code
+  note: >-
+    Dockerfile FROM lines that name an earlier stage or use a variable no longer
+    record an image import; re-index code to drop the stale rows.
 - version: 138
   scope: sdlc
   entities:

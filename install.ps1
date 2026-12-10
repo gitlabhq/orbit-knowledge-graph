@@ -1,4 +1,4 @@
-# Orbit local CLI (`orbit`) installation script for Windows.
+# GitLab Orbit CLI (`orbit`) installation script for Windows.
 # Supports Windows on x86_64.
 #
 # Usage (one-liner, in PowerShell):
@@ -43,7 +43,7 @@ OPTIONS:
     return
 }
 
-Write-Info "=== Orbit local CLI installation ==="
+Write-Info "=== GitLab Orbit CLI installation ==="
 Write-Host ""
 
 # Normalize version (allow "0.58.0" -> "v0.58.0").
@@ -54,7 +54,7 @@ if ($Version -and $Version -notmatch '^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$') {
 
 $binaryPath = Join-Path $InstallDir "$BinaryName.exe"
 if ((Test-Path $binaryPath) -and -not $Force) {
-    Write-Warn "Orbit local CLI is already installed at $binaryPath"
+    Write-Warn "GitLab Orbit CLI is already installed at $binaryPath"
     Write-Host "Re-run with -Force to reinstall, or -Version vX.Y.Z to switch versions."
     return
 }
@@ -75,7 +75,7 @@ if (-not $Version) {
     if (-not $Version) { throw "Latest release returned no tag_name." }
 }
 
-Write-Host "Installing the Orbit local CLI $Version..."
+Write-Host "Installing the GitLab Orbit CLI $Version..."
 
 $pkgVersion  = $Version.TrimStart('v')
 $artifact    = "orbit-cli-$Platform-$Arch.zip"
@@ -133,6 +133,6 @@ if ($paths -notcontains $InstallDir) {
 
 $env:PATH = "$InstallDir;$env:PATH"
 
-Write-OK "Orbit local CLI installed at $binaryPath"
+Write-OK "GitLab Orbit CLI installed at $binaryPath"
 Write-Host ""
 Write-Host "Verify with:  orbit --help"
