@@ -264,7 +264,7 @@ struct Shared {
     configs: Vec<(String, String)>,
 }
 
-pub const SNAPSHOT_VERSION: u32 = 25;
+pub const SNAPSHOT_VERSION: u32 = 26;
 
 const FILES_PER_BLOCK: usize = 64;
 
