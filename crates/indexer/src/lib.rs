@@ -240,6 +240,44 @@ pub async fn run_dispatcher(
     let campaign = Arc::new(campaign::CampaignState::new());
 
     let migration_metrics = schema::metrics::MigrationMetrics::new();
+    let graph_schema = orbit_migrations::schema::GraphSchema::from_ontology_replicated(
+        &ontology,
+        graph.is_replicated(),
+    )?;
+    let enable_path_visibility_dict =
+        config.analytics.deployment.kind != orbit_server_config::DeploymentKind::Com;
+    orbit_migrations::execute::create_unversioned_definitions(&graph, &graph_schema)
+        .await
+        .map_err(schema::migration::DispatcherMigrationError::from)?;
+    orbit_migrations::internal_visibility::ensure_enabled_namespaces_table(&graph)
+        .await
+        .map_err(schema::migration::DispatcherMigrationError::from)?;
+    let startup_reconcile_ok = if enable_path_visibility_dict {
+        match orchestrator::siphon::enabled_namespaces::reconcile_enabled_namespaces_with_retry(
+            &datalake, &graph,
+        )
+        .await
+        {
+            Ok(count) => {
+                info!(
+                    safe(COUNT) = count,
+                    "reconciled enabled_namespaces mirror from datalake"
+                );
+                true
+            }
+            Err(error) => {
+                warn!(
+                    safe(ERROR_TYPE) = "enabled_namespaces_reconcile",
+                    expanded(ERROR_MESSAGE) = %error,
+                    "failed to reconcile enabled_namespaces mirror at startup; deferring dictionary creation until periodic reconciler succeeds"
+                );
+                false
+            }
+        }
+    } else {
+        false
+    };
+
     info!("running schema migration check");
     let dictionary_credentials = orbit_migrations::schema::DictionaryCredentials {
         database: config.graph.database.clone(),
@@ -265,33 +303,33 @@ pub async fn run_dispatcher(
     serving.store(true, std::sync::atomic::Ordering::Relaxed);
 
     match schema::version::read_active_version(&graph).await {
-        Ok(Some(active_version)) if active_version == *schema::version::SCHEMA_VERSION => {
-            {
-                let graph_schema = orbit_migrations::schema::GraphSchema::from_ontology_replicated(
+        Ok(Some(active_version)) => {
+            if enable_path_visibility_dict && startup_reconcile_ok {
+                orbit_migrations::internal_visibility::ensure_path_visibility_dictionary(
+                    &graph,
                     &ontology,
-                    graph.is_replicated(),
-                )?;
-                if let Err(error) =
-                    orbit_migrations::execute::create_unversioned_definitions(&graph, &graph_schema)
-                        .await
-                {
-                    warn!(
-                        safe(ERROR_TYPE) = <&str>::from(&error),
-                        expanded(ERROR_MESSAGE) = %error,
-                        "failed to create unversioned tables at startup"
-                    );
-                }
-            }
-            orbit_migrations::execute::replace_refreshable_views(&graph, &ontology, active_version)
+                    &dictionary_credentials,
+                    active_version,
+                )
                 .await
                 .map_err(schema::migration::DispatcherMigrationError::from)?;
+            }
+            if active_version == *schema::version::SCHEMA_VERSION {
+                orbit_migrations::execute::replace_refreshable_views(
+                    &graph,
+                    &ontology,
+                    active_version,
+                )
+                .await
+                .map_err(schema::migration::DispatcherMigrationError::from)?;
+            }
         }
-        Ok(_) => {}
+        Ok(None) => {}
         Err(error) => {
             warn!(
                 safe(ERROR_TYPE) = <&str>::from(&error),
                 expanded(ERROR_MESSAGE) = %error,
-                "failed to read active version for auxiliary tables and refreshable views"
+                "failed to read active version for auxiliary dictionaries and refreshable views"
             )
         }
     }
@@ -388,19 +426,38 @@ pub async fn run_dispatcher(
             config.schedule.tasks.namespace_freshness.clone(),
             config.schedule.tasks.namespace.sweep_interval_secs,
         )),
-        Box::new(MigrationCompletionChecker::new(
-            clients.graph.clone(),
-            clients.datalake.clone(),
-            lock_service.clone(),
-            Arc::new(ontology),
-            config.schema.clone(),
-            config.schedule.tasks.migration_completion.clone(),
-            metrics.clone(),
-            campaign.clone(),
-            services.nats_connection.clone(),
-            catalog,
-        )),
+        Box::new({
+            let checker = MigrationCompletionChecker::new(
+                clients.graph.clone(),
+                clients.datalake.clone(),
+                lock_service.clone(),
+                Arc::new(ontology.clone()),
+                config.schema.clone(),
+                config.schedule.tasks.migration_completion.clone(),
+                metrics.clone(),
+                campaign.clone(),
+                services.nats_connection.clone(),
+                catalog,
+            );
+            if enable_path_visibility_dict {
+                checker.with_path_visibility_dictionary(dictionary_credentials.clone())
+            } else {
+                checker
+            }
+        }),
     ];
+    if enable_path_visibility_dict {
+        tasks.push(Box::new(
+            orchestrator::siphon::enabled_namespaces::EnabledNamespacesReconciler::new(
+                clients.datalake.clone(),
+                clients.graph.clone(),
+                Arc::new(ontology),
+                dictionary_credentials,
+                config.schedule.tasks.namespace_freshness.schedule.clone(),
+                startup_reconcile_ok,
+            ),
+        ));
+    }
     if let Some(task) = graph_stats {
         info!("graph stats analytics enabled");
         tasks.push(Box::new(task));
@@ -415,6 +472,7 @@ pub async fn run_dispatcher(
             NamespaceIndexingDispatch::new(services.nats.clone()),
             backfill.clone(),
             clients.datalake.clone(),
+            clients.graph.clone(),
         )),
     ];
 

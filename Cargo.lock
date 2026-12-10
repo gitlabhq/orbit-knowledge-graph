@@ -3403,6 +3403,7 @@ dependencies = [
  "parking_lot",
  "petgraph",
  "prost",
+ "prost-types",
  "query-data-model",
  "rand 0.10.2",
  "regex",
