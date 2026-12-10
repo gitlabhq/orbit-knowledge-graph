@@ -3,8 +3,6 @@ ontology_overlay: hydration_guards
 cases:
   - name: Default neighbor columns drop an administrator-only column for other users
     query:
-      json: |
-        {"query_type":"neighbors","nodes":[{"id":"g","entity":"Group","node_ids":[100]}],"neighbors":{"direction":"incoming","rel_types":["MEMBER_OF"]},"limit":10}
       gql: |
         MATCH (g:Group {id: 100})<-[:MEMBER_OF]-(n) RETURN g, n LIMIT 10
     physical:
@@ -15,8 +13,6 @@ cases:
 
   - name: A disabled virtual property is not hydrated
     query:
-      json: |
-        {"query_type":"traversal","nodes":[{"id":"f","entity":"File","node_ids":[1],"columns":["id","content"]}],"limit":5}
       gql: |
         MATCH (f:File {id: 1}) RETURN f.id, f.content LIMIT 5
     physical:
