@@ -215,33 +215,33 @@ properties:
     nullable: true
     description: "Pipeline ID that auto-canceled this one."
 
-  observability_trace_id:
+  gitlab_observability_trace_id:
     type: string
     nullable: true
     virtual:
-      service: observability
+      service: gitlab_observability
       lookup: pipeline_trace_id
       disabled: true
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
     description: "Trace ID for this pipeline in GitLab Observability, resolved at query time. Child pipelines share the root's trace. Null with no Observability instance, no exported trace yet, or an expired trace."
 
-  observability_trace_duration_nano:
+  gitlab_observability_trace_duration_nano:
     type: int64
     nullable: true
     virtual:
-      service: observability
+      service: gitlab_observability
       lookup: pipeline_trace_duration
       disabled: true
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Duration of the pipeline trace in nanoseconds (duration is in seconds), resolved from GitLab Observability at query time. May differ from duration. Null when observability_trace_id is null."
+    description: "Duration of the pipeline trace in nanoseconds (duration is in seconds), resolved from GitLab Observability at query time. May differ from duration. Null when gitlab_observability_trace_id is null."
 
-  observability_trace_error_count:
+  gitlab_observability_trace_error_count:
     type: int64
     nullable: true
     virtual:
-      service: observability
+      service: gitlab_observability
       lookup: pipeline_trace_error_count
       disabled: true
       depends_on: [id, traversal_path, created_at, finished_at]

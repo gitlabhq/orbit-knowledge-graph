@@ -45,15 +45,15 @@ fn transport_is_protected(raw: &str) -> bool {
 /// only clue.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ObservabilityConfigError {
-    #[error("observability.provisioner_url is not set")]
+    #[error("gitlab_observability.provisioner_url is not set")]
     MissingProvisionerUrl,
-    #[error("observability.provisioner_api_key is not set")]
+    #[error("gitlab_observability.provisioner_api_key is not set")]
     MissingProvisionerApiKey,
     #[error(
-        "observability.provisioner_url must be a valid https URL without embedded credentials, or http on loopback"
+        "gitlab_observability.provisioner_url must be a valid https URL without embedded credentials, or http on loopback"
     )]
     UnprotectedProvisionerUrl,
-    #[error("observability.{0} must be greater than zero")]
+    #[error("gitlab_observability.{0} must be greater than zero")]
     NonPositive(&'static str),
 }
 
