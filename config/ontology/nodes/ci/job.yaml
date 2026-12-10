@@ -287,25 +287,25 @@ properties:
     nullable: true
     description: "Pipeline ID that auto-canceled this job."
 
-  observability_span_id:
+  gitlab_observability_span_id:
     type: string
     nullable: true
     virtual:
-      service: observability
+      service: gitlab_observability
       lookup: job_span_id
       depends_on: [id, traversal_path, created_at, started_at, finished_at]
       allowed_ops: [is_null, is_not_null]
     description: "Span ID for this job in GitLab Observability, resolved at query time. Null with no Observability instance, no exported trace yet, a job that never started or was retried, or an expired trace."
 
-  observability_span_duration_nano:
+  gitlab_observability_span_duration_nano:
     type: int64
     nullable: true
     virtual:
-      service: observability
+      service: gitlab_observability
       lookup: job_span_duration
       depends_on: [id, traversal_path, created_at, started_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Duration of this job's span in nanoseconds (duration is in seconds), resolved from GitLab Observability at query time. May differ from duration. Null when observability_span_id is null."
+    description: "Duration of this job's span in nanoseconds (duration is in seconds), resolved from GitLab Observability at query time. May differ from duration. Null when gitlab_observability_span_id is null."
 
   traversal_path:
     type: string

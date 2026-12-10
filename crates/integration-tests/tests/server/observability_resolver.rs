@@ -173,6 +173,7 @@ async fn seed_span(
     unix: i64,
     trace_id: &str,
     span_id: &str,
+    name: &str,
     duration_nano: u64,
     has_error: bool,
     attributes: &[(&str, &str)],
@@ -186,7 +187,7 @@ async fn seed_span(
     ctx.execute(&format!(
         "INSERT INTO signoz_index_v3 \
          (ts_bucket_start, timestamp, trace_id, span_id, name, duration_nano, has_error, attributes_string) \
-         VALUES ({}, toDateTime64({unix}, 9), '{trace_id}', '{span_id}', 'span', {duration_nano}, {}, map({map}))",
+         VALUES ({}, toDateTime64({unix}, 9), '{trace_id}', '{span_id}', '{name}', {duration_nano}, {}, map({map}))",
         bucket(unix),
         u8::from(has_error),
     ))
@@ -206,6 +207,7 @@ async fn seeded_pipeline_on(ddl: &str, trace_id: &str) -> TenantDatabase {
         pipeline_started(),
         trace_id,
         "00f067aa0ba902b7",
+        "pipeline: main",
         412_000_000,
         false,
         &[("cicd.pipeline.run.id", "3000")],
@@ -216,6 +218,7 @@ async fn seeded_pipeline_on(ddl: &str, trace_id: &str) -> TenantDatabase {
         pipeline_started() + 10,
         trace_id,
         "00f067aa0ba902b8",
+        "job: rspec",
         118_000_000,
         true,
         &[("cicd.pipeline.task.run.id", "4000")],
@@ -271,6 +274,68 @@ async fn resolves_a_job_span_by_its_own_attribute() {
     );
 }
 
+async fn seed_command_span(ctx: &TenantDatabase, span_id: &str, pipeline_id: &str, job_id: &str) {
+    seed_span(
+        ctx,
+        pipeline_started() + 15,
+        "4bf92f3577b34da6a3ce929d0e0e4736",
+        span_id,
+        "bundle exec rspec",
+        900_000_000,
+        true,
+        &[
+            ("cicd.pipeline.run.id", pipeline_id),
+            ("cicd.pipeline.task.run.id", job_id),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_command_span_is_never_taken_for_the_job_or_pipeline_span() {
+    let ctx = seeded_pipeline().await;
+    seed_command_span(&ctx, "c0mmand0000000a2", "3000", "4000").await;
+
+    let span_ids = fetch(&ctx, TraceLookup::JobSpanId, &[key("4000")]).await;
+    let job_durations = fetch(&ctx, TraceLookup::JobSpanDuration, &[key("4000")]).await;
+    let pipeline_durations = fetch(&ctx, TraceLookup::PipelineTraceDuration, &[key("3000")]).await;
+
+    assert_eq!(
+        span_ids.get("4000").map(String::as_str),
+        Some("00f067aa0ba902b8")
+    );
+    assert_eq!(
+        job_durations.get("4000").map(String::as_str),
+        Some("118000000")
+    );
+    assert_eq!(
+        pipeline_durations.get("3000").map(String::as_str),
+        Some("412000000")
+    );
+}
+
+#[tokio::test]
+async fn a_running_job_with_only_command_spans_resolves_to_nothing() {
+    let ctx = TenantDatabase::new(SIGNOZ_INDEX_DDL).await;
+    create_orbit_reader(&ctx).await;
+    seed_command_span(&ctx, "c0mmand0000000a1", "3002", "4001").await;
+    seed_command_span(&ctx, "c0mmand0000000a2", "3002", "4001").await;
+
+    for (lookup, id) in [
+        (TraceLookup::JobSpanId, "4001"),
+        (TraceLookup::JobSpanDuration, "4001"),
+        (TraceLookup::PipelineTraceId, "3002"),
+        (TraceLookup::PipelineTraceDuration, "3002"),
+        (TraceLookup::PipelineTraceErrorCount, "3002"),
+    ] {
+        let rows = fetch(&ctx, lookup, &[key(id)]).await;
+        assert!(
+            rows.is_empty(),
+            "{lookup:?} resolved from command spans: {rows:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_pipeline_with_no_spans_returns_no_rows() {
     let ctx = seeded_pipeline().await;
@@ -288,6 +353,7 @@ async fn every_requested_id_is_resolved_in_one_query() {
         pipeline_started() + 20,
         "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
         "11a2b3c4d5e6f708",
+        "pipeline: main",
         90_000_000,
         false,
         &[("cicd.pipeline.run.id", "3001")],
@@ -399,7 +465,7 @@ async fn a_table_with_the_promoted_columns_is_filtered_on_them() {
          (ts_bucket_start, timestamp, trace_id, span_id, name, duration_nano, has_error, \
           attributes_string, `attribute_string_cicd$$pipeline$$run$$id`) \
          VALUES ({}, toDateTime64({}, 9), '4bf92f3577b34da6a3ce929d0e0e4736', \
-                 '00f067aa0ba902b7', 'span', 1, 0, map(), '3000')",
+                 '00f067aa0ba902b7', 'pipeline: main', 1, 0, map(), '3000')",
         bucket(pipeline_started()),
         pipeline_started(),
     ))
@@ -466,12 +532,12 @@ async fn stub_provisioner(routes: Vec<TenantRoute>) -> String {
     format!("http://{address}")
 }
 
-fn enable_observability_columns() {
+fn enable_gitlab_observability_columns() {
     static ENABLED: std::sync::Once = std::sync::Once::new();
     ENABLED.call_once(|| {
         orbit_server_config::features::init(
             [(
-                orbit_server_config::Feature::ObservabilityColumns,
+                orbit_server_config::Feature::GitlabObservabilityColumns,
                 orbit_server_config::features::FeatureScope {
                     enabled: true,
                     namespaces: Vec::new(),
@@ -484,7 +550,7 @@ fn enable_observability_columns() {
 }
 
 fn service(provisioner_url: String) -> ObservabilityService {
-    enable_observability_columns();
+    enable_gitlab_observability_columns();
     ObservabilityService::new(&ObservabilityResolverSettings {
         provisioner_url,
         provisioner_api_key: "key".to_string(),

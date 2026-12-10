@@ -20,7 +20,7 @@ use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext
 use host_map::{TenantHostMap, TenantRoute};
 use traces::{TenantTraces, TraceKey, TraceLookup};
 
-pub const SERVICE_NAME: &str = "observability";
+pub const SERVICE_NAME: &str = "gitlab_observability";
 
 fn gated_namespace(traversal_path: &TraversalPath) -> Option<i64> {
     traversal_path.top_level_namespace_id()
@@ -28,7 +28,7 @@ fn gated_namespace(traversal_path: &TraversalPath) -> Option<i64> {
 
 fn enabled_for_path(traversal_path: &TraversalPath) -> bool {
     orbit_server_config::features::enabled_for(
-        orbit_server_config::Feature::ObservabilityColumns,
+        orbit_server_config::Feature::GitlabObservabilityColumns,
         gated_namespace(traversal_path),
     )
 }
@@ -149,8 +149,6 @@ pub struct ObservabilityService {
 
 impl ObservabilityService {
     pub fn new(settings: &ObservabilityResolverSettings) -> Result<Self, reqwest::Error> {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(settings.request_timeout_seconds))
             .redirect(reqwest::redirect::Policy::none())

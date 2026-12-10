@@ -49,7 +49,7 @@ pub struct Config {
     #[prost(message, optional, tag = "22")]
     pub engine_next: ::core::option::Option<EngineNext>,
     #[prost(message, optional, tag = "23")]
-    pub observability: ::core::option::Option<Observability>,
+    pub gitlab_observability: ::core::option::Option<GitlabObservability>,
 }
 impl ::prost::Name for Config {
     const NAME: &'static str = "Config";
@@ -1134,7 +1134,7 @@ impl ::prost::Name for FeatureScope {
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Observability {
+pub struct GitlabObservability {
     #[prost(string, optional, tag = "1")]
     pub provisioner_url: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(string, optional, tag = "2")]
@@ -1150,14 +1150,14 @@ pub struct Observability {
     #[prost(bool, optional, tag = "7")]
     pub allow_plain_http_tenant_routes: ::core::option::Option<bool>,
 }
-impl ::prost::Name for Observability {
-    const NAME: &'static str = "Observability";
+impl ::prost::Name for GitlabObservability {
+    const NAME: &'static str = "GitlabObservability";
     const PACKAGE: &'static str = "orbit.config.v1";
     fn full_name() -> ::prost::alloc::string::String {
-        "orbit.config.v1.Observability".into()
+        "orbit.config.v1.GitlabObservability".into()
     }
     fn type_url() -> ::prost::alloc::string::String {
-        "/orbit.config.v1.Observability".into()
+        "/orbit.config.v1.GitlabObservability".into()
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

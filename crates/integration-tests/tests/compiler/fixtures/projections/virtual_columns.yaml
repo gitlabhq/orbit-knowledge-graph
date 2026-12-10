@@ -214,12 +214,16 @@ cases:
                 virtual_columns: [{ column_name: content, service: gitaly, lookup: blob_content }]
                 filter_injected_columns: []
 
-  - name: A wildcard search on a pipeline hydrates the observability columns
+  - name: A wildcard search on a pipeline hydrates the GitLab Observability columns
     query:
       json: |
         {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"columns":"*"}],"limit":5}
       gql: |
         MATCH (p:Pipeline {id: 1}) RETURN properties(p) LIMIT 5
+    logical:
+      expect:
+        - "(Project p.id, ... (_))"
+        - "(Project ..., p.gitlab_observability_trace_error_count (_))"
     physical:
       clickhouse:
         sql:
@@ -229,19 +233,19 @@ cases:
             p:
               entity_type: Pipeline
               virtual_columns:
-                - { column_name: observability_trace_id, service: observability, lookup: pipeline_trace_id }
-                - { column_name: observability_trace_duration_nano, service: observability, lookup: pipeline_trace_duration }
-                - { column_name: observability_trace_error_count, service: observability, lookup: pipeline_trace_error_count }
+                - { column_name: gitlab_observability_trace_id, service: gitlab_observability, lookup: pipeline_trace_id }
+                - { column_name: gitlab_observability_trace_duration_nano, service: gitlab_observability, lookup: pipeline_trace_duration }
+                - { column_name: gitlab_observability_trace_error_count, service: gitlab_observability, lookup: pipeline_trace_error_count }
 
-  - name: An equality filter on an observability column is rejected as unsupported
+  - name: An equality filter on a GitLab Observability column is rejected as unsupported
     query:
       json: |
-        {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"filters":{"observability_trace_id":"abc"}}]}
+        {"query_type":"traversal","nodes":[{"id":"p","entity":"Pipeline","node_ids":[1],"filters":{"gitlab_observability_trace_id":"abc"}}]}
       gql: |
-        MATCH (p:Pipeline {id: 1}) WHERE p.observability_trace_id = 'abc' RETURN p
+        MATCH (p:Pipeline {id: 1}) WHERE p.gitlab_observability_trace_id = 'abc' RETURN p
     physical:
       clickhouse:
         rejected:
           phase: validate
           reason: schema
-          contains: [observability_trace_id, operator "eq" is not supported]
+          contains: [gitlab_observability_trace_id, operator "eq" is not supported]

@@ -285,6 +285,13 @@ impl SharedHostMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Json;
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
 
     fn route(group_id: &str) -> TenantRoute {
         TenantRoute {
@@ -303,6 +310,10 @@ mod tests {
     }
 
     fn host_map_at(provisioner_url: &str) -> TenantHostMap {
+        host_map_refreshing_after(provisioner_url, Duration::from_secs(300))
+    }
+
+    fn host_map_refreshing_after(provisioner_url: &str, refresh_after: Duration) -> TenantHostMap {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         TenantHostMap::new(
             reqwest::Client::builder()
@@ -311,7 +322,7 @@ mod tests {
                 .unwrap(),
             provisioner_url.to_string(),
             "key".to_string(),
-            Duration::from_secs(300),
+            refresh_after,
             Duration::from_secs(30),
             false,
         )
@@ -327,6 +338,29 @@ mod tests {
             "password": "secret",
             "traces_db": format!("{group_id}_signoz_traces"),
         })
+    }
+
+    async fn a_provisioner_that_answers_once_then_fails(fetches: Arc<AtomicUsize>) -> String {
+        let app = Router::new().route(
+            "/api/v1/orbit/clickhouse_hosts",
+            get(move || {
+                let fetches = Arc::clone(&fetches);
+                async move {
+                    if fetches.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Json(serde_json::json!({
+                            "clickhouse_hosts": [entry("12345", "http", "127.0.0.1")]
+                        }))
+                        .into_response()
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}")
     }
 
     async fn a_provisioner_that_never_answers() -> String {
@@ -605,6 +639,41 @@ mod tests {
         assert!(
             map.shared.single_flight.try_lock().is_err(),
             "the refresh should still be in flight"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provisioner_error_after_a_good_fetch_keeps_serving_the_fetched_routes() {
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let provisioner = a_provisioner_that_answers_once_then_fails(Arc::clone(&fetches)).await;
+        let map = host_map_refreshing_after(&provisioner, Duration::ZERO);
+        let tenant = path("1/12345/");
+
+        let first = map
+            .route_for(&tenant)
+            .await
+            .expect("route from the good fetch");
+        let stale = map
+            .route_for(&tenant)
+            .await
+            .expect("stale route during the refresh");
+        while fetches.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        drop(map.shared.single_flight.lock().await);
+        let after_failure = map
+            .route_for(&tenant)
+            .await
+            .expect("route after the failed refresh");
+        drop(map.shared.single_flight.lock().await);
+
+        assert_eq!(first.group_id, "12345");
+        assert_eq!(stale.group_id, "12345");
+        assert_eq!(after_failure.group_id, "12345");
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            2,
+            "the failed refresh should defer the next fetch"
         );
     }
 }

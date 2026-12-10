@@ -186,7 +186,7 @@ async fn run_webserver(
     info!("Content resolution enabled (GitlabClient configured)");
 
     let observability = if orbit_server_config::features::enabled(
-        orbit_server_config::Feature::ObservabilityColumns,
+        orbit_server_config::Feature::GitlabObservabilityColumns,
     ) {
         match config.observability.resolver_settings() {
             Ok(Some(settings)) => {
