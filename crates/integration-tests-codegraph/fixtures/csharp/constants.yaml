@@ -1,0 +1,103 @@
+name: "C# constants and fields — public const, readonly fields, and cross-file references"
+
+fixtures:
+  - path: App/Config.cs
+    content: |
+      namespace App
+      {
+          public class Logger
+          {
+              public void Info(string msg) {}
+          }
+
+          public class Config
+          {
+              public const string ApiVersion = "v2";
+              private const int MaxRetries = 3;
+              internal const double Rate = 0.5;
+              public static readonly string Prefix = "app";
+              private readonly Logger _logger;
+
+              public Config(Logger logger)
+              {
+                  _logger = logger;
+              }
+          }
+      }
+
+  - path: App/Client.cs
+    content: |
+      namespace App
+      {
+          public class Client
+          {
+              public string Endpoint()
+              {
+                  return Config.ApiVersion;
+              }
+
+              public string Label()
+              {
+                  return Config.Prefix;
+              }
+          }
+      }
+
+tests:
+  - name: "const declarations are indexed as Constant definitions regardless of visibility"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.definition_type = 'Constant'
+        AND d.fqn IN ['App.Config.ApiVersion', 'App.Config.MaxRetries', 'App.Config.Rate']
+      RETURN d.fqn AS fqn
+      ORDER BY d.fqn
+    assert:
+      - { row_count: 3 }
+      - { unique: fqn }
+      - { row: { fqn: "App.Config.ApiVersion" } }
+      - { row: { fqn: "App.Config.MaxRetries" } }
+      - { row: { fqn: "App.Config.Rate" } }
+
+  - name: "non-const fields are indexed as Field definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.definition_type = 'Field'
+        AND d.fqn IN ['App.Config.Prefix', 'App.Config._logger']
+      RETURN d.fqn AS fqn
+      ORDER BY d.fqn
+    assert:
+      - { row_count: 2 }
+      - { unique: fqn }
+      - { row: { fqn: "App.Config.Prefix" } }
+      - { row: { fqn: "App.Config._logger" } }
+
+  - name: "class defines its Constant and Field members"
+    query: |
+      MATCH (c:Definition)-[:DEFINES]->(m:Definition)
+      WHERE c.fqn = 'App.Config'
+        AND m.fqn IN ['App.Config.ApiVersion', 'App.Config.Prefix']
+      RETURN m.fqn AS fqn
+      ORDER BY m.fqn
+    assert:
+      - { row_count: 2 }
+      - { unique: fqn }
+
+  - name: "cross-file read of public const resolves: Client.Endpoint -> Config.ApiVersion"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Client.Endpoint'
+        AND target.fqn = 'App.Config.ApiVersion'
+      RETURN target.definition_type AS type
+    assert:
+      - { row_count: 1 }
+      - { row: { type: "Constant" } }
+
+  - name: "cross-file read of static readonly field resolves: Client.Label -> Config.Prefix"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Client.Label'
+        AND target.fqn = 'App.Config.Prefix'
+      RETURN target.definition_type AS type
+    assert:
+      - { row_count: 1 }
+      - { row: { type: "Field" } }

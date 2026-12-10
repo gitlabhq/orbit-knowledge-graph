@@ -4,7 +4,7 @@ use crate::v2::dsl::types::{self, *};
 use crate::v2::types::{BindingKind, CanonicalImport, DefKind, ImportBindingKind, ImportMode};
 use treesitter_visit::Axis::*;
 use treesitter_visit::Match::*;
-use treesitter_visit::extract::{Extract, field, text};
+use treesitter_visit::extract::{Extract, child_of_kind, field, text};
 use treesitter_visit::predicate::*;
 use treesitter_visit::tree_sitter::StrDoc;
 use treesitter_visit::{Node, SupportLang};
@@ -79,15 +79,38 @@ impl DslLanguage for CSharpDsl {
                 .def_kind(DefKind::Property)
                 .no_scope()
                 .metadata(metadata().type_annotation(field("type"))),
+            scope("field_declaration", "Constant")
+                .def_kind(DefKind::Property)
+                .no_scope()
+                .when(has_child_text("const"))
+                .name_from(
+                    child_of_kind("variable_declaration")
+                        .child_of_kind("variable_declarator")
+                        .field("name"),
+                )
+                .metadata(
+                    metadata().type_annotation(child_of_kind("variable_declaration").field("type")),
+                ),
             scope("field_declaration", "Field")
                 .def_kind(DefKind::Property)
                 .no_scope()
-                .name_from(field("declaration").field("name"))
-                .metadata(metadata().type_annotation(field("declaration").field("type"))),
+                .when(!has_child_text("const"))
+                .name_from(
+                    child_of_kind("variable_declaration")
+                        .child_of_kind("variable_declarator")
+                        .field("name"),
+                )
+                .metadata(
+                    metadata().type_annotation(child_of_kind("variable_declaration").field("type")),
+                ),
             scope("event_field_declaration", "Event")
                 .def_kind(DefKind::Property)
                 .no_scope()
-                .name_from(field("declaration").field("name")),
+                .name_from(
+                    child_of_kind("variable_declaration")
+                        .child_of_kind("variable_declarator")
+                        .field("name"),
+                ),
             scope("enum_member_declaration", "EnumMember")
                 .def_kind(DefKind::EnumEntry)
                 .no_scope(),
@@ -107,6 +130,12 @@ impl DslLanguage for CSharpDsl {
             reference("invocation_expression")
                 .name_from(field("function"))
                 .when(!has_descendant("member_access_expression")),
+            reference("member_access_expression")
+                .name_from(field("name"))
+                .receiver_via(field("expression"))
+                .when(
+                    !parent_is("invocation_expression").and(!parent_is("member_access_expression")),
+                ),
             reference("object_creation_expression").name_from(field("type")),
             reference("type_identifier")
                 .name_from(text())
@@ -174,7 +203,6 @@ impl DslLanguage for CSharpDsl {
                 skip,
             )
         };
-        use treesitter_visit::extract::child_of_kind;
         vec![
             csharp_type(
                 binding("variable_declaration", BindingKind::Assignment)
@@ -429,9 +457,42 @@ mod tests {
     fn property_and_field() {
         let result = parse(
             "public class Foo {\n    public int Count { get; set; }\n    private string _name;\n}\n",
-        ).unwrap();
+        )
+        .unwrap();
         let names: Vec<&str> = result.definitions.iter().map(|d| d.name.as_str()).collect();
         assert!(names.contains(&"Count"), "should have property");
+        assert!(names.contains(&"_name"), "should have field");
+    }
+
+    #[test]
+    fn const_and_field_definitions() {
+        let result = parse(
+            "namespace App {\n    public class Config {\n        public const string ApiVersion = \"v2\";\n        private const int MaxRetries = 3;\n        public static readonly string Prefix = \"app\";\n        public event System.Action Changed;\n    }\n}\n",
+        )
+        .unwrap();
+        let find = |name: &str| {
+            result
+                .definitions
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap_or_else(|| panic!("missing definition {name}"))
+        };
+        let api = find("ApiVersion");
+        assert_eq!(api.definition_type, "Constant");
+        assert_eq!(api.kind, DefKind::Property);
+        assert_eq!(api.fqn.to_string(), "App.Config.ApiVersion");
+
+        let retries = find("MaxRetries");
+        assert_eq!(retries.definition_type, "Constant");
+        assert_eq!(retries.fqn.to_string(), "App.Config.MaxRetries");
+
+        let prefix = find("Prefix");
+        assert_eq!(prefix.definition_type, "Field");
+        assert_eq!(prefix.fqn.to_string(), "App.Config.Prefix");
+
+        let changed = find("Changed");
+        assert_eq!(changed.definition_type, "Event");
+        assert_eq!(changed.fqn.to_string(), "App.Config.Changed");
     }
 
     #[test]
