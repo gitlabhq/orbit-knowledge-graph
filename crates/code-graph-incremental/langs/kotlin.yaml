@@ -90,6 +90,14 @@ stages:
 
       - match: '(navigation_expression (this_expression) (navigation_suffix $N:simple_identifier))'
         replace: '(__ivar @$N $N)'
+      - match: '(call_expression (navigation_expression $O:simple_identifier (navigation_suffix $M:(simple_identifier "/^(apply|also)$/"))) (call_suffix !(value_arguments) $S:annotated_lambda))'
+        replace: '(__ssa_branch (__ssa_arm (__call (__callee (__member @$M (__object @$O $O))) $S)) (__ssa_arm @$O $O))'
+      - match: '(call_expression (navigation_expression $O:__ssa_branch (navigation_suffix (simple_identifier "/^(apply|also)$/"))) (call_suffix !(value_arguments) $S:annotated_lambda))'
+        replace: '(__ssa_branch $S (__ssa_arm $O))'
+      - match: '(call_expression (navigation_expression $O:__ivar (navigation_suffix $M:(simple_identifier "/^(apply|also)$/"))) (call_suffix !(value_arguments) $S:annotated_lambda))'
+        replace: '(__ssa_branch (__ssa_arm (__call (__callee (__member @$M (__object $O))) $S)) (__ssa_arm $O))'
+      - match: '(call_expression (navigation_expression $O:(call_expression $T:simple_identifier (call_suffix)) (navigation_suffix $M:(simple_identifier "/^(apply|also)$/"))) (call_suffix !(value_arguments) $S:annotated_lambda))'
+        replace: '(__ssa_branch (__ssa_arm (__binding "apply receiver" (__ssa_typed @$T)) (__call (__callee (__member @$M (__object "apply receiver"))) $S)) (__ssa_arm $O))'
 
       - match: '(delegation_specifier (constructor_invocation $T:__member $A:value_arguments))'
         replace: '(__supertype $T)'
@@ -190,6 +198,8 @@ stages:
       - match: '(assignment (directly_assignable_expression $N:__ivar) $R)'
         replace: '(__binding $N (__rhs @$R $R))'
       - match: '(assignment (directly_assignable_expression $N:simple_identifier) $R:__call)'
+        replace: '(__binding @$N (__rhs $R))'
+      - match: '(assignment (directly_assignable_expression $N:simple_identifier) $R:__ssa_branch)'
         replace: '(__binding @$N (__rhs $R))'
       - match: '(assignment (directly_assignable_expression $N:simple_identifier) $R)'
         replace: '(__binding @$N (__rhs @$R $R))'
