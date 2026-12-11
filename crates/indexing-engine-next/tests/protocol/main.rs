@@ -8,10 +8,8 @@ use cluster::{
     Bounds, SMALL_CLUSTER, SMALL_CLUSTER_WITH_DUPLICATE, SMALL_CLUSTER_WITH_NATS_WIPE,
     SMALL_CLUSTER_WITH_TWO_TASKS, StateGraph, explore_graph, read_spec_graph,
 };
-use indexing_engine_next::TaskId;
 use indexing_engine_next::backend::{Revision, Versioned};
 use indexing_engine_next::lease::{Claim, Fence, HeldLease, HolderId, Lease, LeaseRules, Renewal};
-use uuid::Uuid;
 
 const SMALL_CLUSTERS: [(&str, Bounds); 4] = [
     ("no_nats_faults", SMALL_CLUSTER),
@@ -28,10 +26,6 @@ const RULES: LeaseRules = LeaseRules {
 
 fn at(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
-}
-
-fn task(n: u128) -> TaskId {
-    TaskId::new(Uuid::from_u128(n))
 }
 
 fn holder(name: &str) -> HolderId {
@@ -117,7 +111,7 @@ fn describe_difference(code: &StateGraph, spec: &StateGraph) -> String {
 
 #[test]
 fn an_expired_lease_is_free_only_after_the_skew_margin() {
-    let claim = Claim::new(holder("p2"), task(1));
+    let claim = Claim::new(holder("p2"));
     let entry = held_by("p1", 100, 7);
 
     assert_eq!(claim.lease_if_free(&RULES, &entry, at(104)), None);
@@ -133,7 +127,7 @@ fn an_expired_lease_is_free_only_after_the_skew_margin() {
 
 #[test]
 fn a_key_with_no_lease_gets_its_fence_from_the_local_clock() {
-    let claim = Claim::new(holder("p1"), task(1));
+    let claim = Claim::new(holder("p1"));
     let empty = Versioned {
         value: None,
         revision: Revision(0),
@@ -146,7 +140,7 @@ fn a_key_with_no_lease_gets_its_fence_from_the_local_clock() {
 
 #[test]
 fn a_fence_rises_above_the_last_one_when_the_local_clock_is_behind() {
-    let claim = Claim::new(holder("p2"), task(1));
+    let claim = Claim::new(holder("p2"));
 
     let after_release = claim.lease_if_free(&RULES, &released(Fence::new(50_000_000), 4), at(10));
     let after_expiry = claim.lease_if_free(
@@ -161,7 +155,7 @@ fn a_fence_rises_above_the_last_one_when_the_local_clock_is_behind() {
 
 #[test]
 fn a_renewal_and_a_release_keep_the_fence_of_the_run() {
-    let claim = Claim::new(holder("p1"), task(1));
+    let claim = Claim::new(holder("p1"));
     let lease = claim
         .lease_if_free(&RULES, &released(Fence::new(7), 3), at(10))
         .unwrap();
@@ -184,7 +178,7 @@ fn a_renewal_and_a_release_keep_the_fence_of_the_run() {
 
 #[test]
 fn a_renewal_moves_the_revision_that_the_holder_saw() {
-    let claim = Claim::new(holder("p1"), task(1));
+    let claim = Claim::new(holder("p1"));
     let lease = claim
         .lease_if_free(&RULES, &held_by("p0", 0, 3), at(10))
         .unwrap();
@@ -203,7 +197,7 @@ fn a_renewal_moves_the_revision_that_the_holder_saw() {
 
 #[test]
 fn a_renewal_is_lost_once_another_holder_took_the_lease() {
-    let claim = Claim::new(holder("p1"), task(1));
+    let claim = Claim::new(holder("p1"));
     let lease = claim
         .lease_if_free(&RULES, &held_by("p0", 0, 3), at(10))
         .unwrap();
@@ -219,7 +213,7 @@ fn a_renewal_is_lost_once_another_holder_took_the_lease() {
 
 #[test]
 fn a_renewal_is_lost_once_the_same_holder_took_the_lease_again_for_another_run() {
-    let claim = Claim::new(holder("p1"), task(1));
+    let claim = Claim::new(holder("p1"));
     let lease = claim
         .lease_if_free(&RULES, &held_by("p0", 0, 3), at(10))
         .unwrap();
