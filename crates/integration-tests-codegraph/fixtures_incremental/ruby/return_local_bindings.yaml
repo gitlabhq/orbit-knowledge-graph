@@ -65,6 +65,20 @@ fixtures:
         end
       end
 
+  - path: return_branch_local.rb
+    content: |
+      class ReturnBranchLocal
+        def make(cached)
+          c = cached || Client.new
+          return c
+        end
+
+        def run
+          x = make(nil)
+          x.get
+        end
+      end
+
 tests:
   - name: "return of a local types the method's result"
     query: |
@@ -89,6 +103,16 @@ tests:
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'return_call.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }
+
+  - name: "return of a local assigned from || types the method's result"
+    known_gap: "infer_return_type reads a local only when its right side is a call, not a branch"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'return_branch_local.rb' AND callee.name = 'get'
       RETURN callee.fqn AS target
     assert:
       - { row_count: 1 }

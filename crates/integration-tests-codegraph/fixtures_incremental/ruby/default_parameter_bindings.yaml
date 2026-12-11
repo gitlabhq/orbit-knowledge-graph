@@ -73,6 +73,48 @@ fixtures:
         end
       end
 
+  - path: operator_default.rb
+    content: |
+      class OperatorDefault
+        def list(c = [Client.new])
+          c.get
+        end
+
+        def plus(base, c = base + Client.new)
+          c.get
+        end
+      end
+
+  - path: block_default.rb
+    content: |
+      class BlockDefault
+        def run(items)
+          items.each { |x, client = Client.new| client.get }
+        end
+
+        def run_lambda
+          fetch = ->(client = Client.new) { client.get }
+        end
+      end
+
+  - path: lib/base_params.rb
+    content: |
+      class BaseParams
+        def a; end
+        def b; end
+      end
+
+  - path: destructured.rb
+    content: |
+      class Destructured < BaseParams
+        def run((a, b))
+        end
+
+        def run_block(items)
+          items.each { |(a, b)| nil }
+        end
+      end
+
 tests:
   - name: "Optional and keyword parameters take their default value's type"
     query: |
@@ -120,3 +162,29 @@ tests:
       - { row_count: 2 }
       - { row: { file: optional.rb, target: Client } }
       - { row: { file: default_call.rb, target: DefaultCall::build_client } }
+
+  - name: "An operator or an array default does not type the parameter"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'operator_default.rb' AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Block and lambda parameters take their default value's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'block_default.rb' AND callee.name = 'get'
+      RETURN caller.fqn AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: BlockDefault::run, target: Client::get } }
+      - { row: { caller: BlockDefault::run_lambda::fetch, target: Client::get } }
+
+  - name: "Destructured parameters do not call parent methods of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'destructured.rb' AND callee.name IN ['a', 'b']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { empty: true }

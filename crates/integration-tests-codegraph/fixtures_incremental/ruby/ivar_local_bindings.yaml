@@ -99,6 +99,21 @@ fixtures:
         end
       end
 
+  - path: nested_class.rb
+    content: |
+      class Outer
+        def run
+          c = @client
+          c.get
+        end
+
+        class Inner
+          def initialize
+            @client = Other.new
+          end
+        end
+      end
+
 tests:
   - name: "A local assigned from an instance variable takes its type"
     query: |
@@ -139,3 +154,12 @@ tests:
       RETURN callee.fqn AS target
     assert:
       - { row_count: 0 }
+
+  - name: "An instance variable of a nested class does not type the outer class's local"
+    known_gap: "own_ivar_type collects instance variable bindings from nested classes too"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'Outer::run' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

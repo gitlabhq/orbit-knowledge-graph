@@ -102,6 +102,40 @@ fixtures:
         end
       end
 
+  - path: operator_tail.rb
+    content: |
+      class OperatorTail
+        def registry
+          Other.new
+        end
+
+        def parens(base)
+          c = (base + Client.new)
+          c.get
+        end
+
+        def in_begin
+          c = begin
+            registry
+            [Client.new]
+          end
+          c.get
+        end
+
+        def index
+          c = (registry[:main])
+          c.get
+        end
+
+        def setup(base)
+          @c = (base + Client.new)
+        end
+
+        def run_ivar
+          @c.get
+        end
+      end
+
 tests:
   - name: "A local assigned from begin or parentheses takes the last expression's type"
     query: |
@@ -150,3 +184,11 @@ tests:
       - { row_count: 2 }
       - { row: { caller: run, target: Client::get } }
       - { row: { caller: run_ivar, target: Client::get } }
+
+  - name: "An operator, an index or an array at the end of begin or parentheses does not type the variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'operator_tail.rb' AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { empty: true }
