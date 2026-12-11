@@ -4,6 +4,8 @@ use clickhouse_client::{ArrowClickHouseClient, FromArrowColumn};
 use indexer::orchestrator::dispatch::code_backfill::MAX_CODE_ATTEMPTS;
 use ontology::Ontology;
 use orbit_utils::traversal_path::TraversalPath;
+use query_engine::compiler::passes::internal_visibility;
+use query_engine::compiler::{DEFAULT_PATH_ACCESS_LEVEL, SecurityContext};
 use tonic::Status;
 
 use super::phase::Phase;
@@ -22,7 +24,7 @@ WITH projects AS (
                          range(1, length(splitByChar('/', traversal_path)))) AS path_prefixes
          FROM {project_table:Identifier} FINAL
          WHERE _deleted = 0
-           AND {in_scopes}),
+           AND {in_scopes}{visibility_filter}),
      code AS (
          SELECT project_id,
                 countIf(indexed_at IS NOT NULL) > 0 AS is_indexed,
@@ -72,11 +74,45 @@ impl ProjectCoverage {
 pub async fn read_project_coverage(
     client: &ArrowClickHouseClient,
     ontology: &Ontology,
+    security_context: &SecurityContext,
     scopes: &[TraversalPath],
 ) -> Result<HashMap<String, ProjectCoverage>, Status> {
     let (project_table, code_checkpoint_table) = find_coverage_tables(ontology)?;
     let in_scopes = build_prefix_match_condition("traversal_path", "scope", scopes.len());
-    let sql = PROJECT_COVERAGE_SQL.replace("{in_scopes}", &in_scopes);
+    let member_paths: Vec<&str> = if internal_visibility::is_active(security_context) {
+        security_context
+            .paths_at_least(DEFAULT_PATH_ACCESS_LEVEL)
+            .into_iter()
+            .map(TraversalPath::as_str)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let visibility_filter = if internal_visibility::is_active(security_context) {
+        let internal_pred = internal_visibility::sql_predicate_for_table(
+            security_context,
+            project_table,
+            "traversal_path",
+            None,
+        )
+        .ok_or_else(|| {
+            Status::internal(format!(
+                "internal visibility predicate unavailable for table {project_table}"
+            ))
+        })?;
+        if member_paths.is_empty() {
+            format!(" AND {internal_pred}")
+        } else {
+            let member_cond =
+                build_prefix_match_condition("traversal_path", "member", member_paths.len());
+            format!(" AND (({member_cond}) OR {internal_pred})")
+        }
+    } else {
+        String::new()
+    };
+    let sql = PROJECT_COVERAGE_SQL
+        .replace("{in_scopes}", &in_scopes)
+        .replace("{visibility_filter}", &visibility_filter);
     let scopes: Vec<&str> = scopes.iter().map(TraversalPath::as_str).collect();
     let config = uncached_query_config();
     let batches = fetch_status_query_batches(client, &sql, "project coverage", &config, |query| {
@@ -85,7 +121,12 @@ pub async fn read_project_coverage(
             .param("code_checkpoint_table", code_checkpoint_table)
             .param("scopes", &scopes)
             .param("max_code_attempts", MAX_CODE_ATTEMPTS);
-        bind_prefix_parameters(query, "scope", &scopes)
+        let query = bind_prefix_parameters(query, "scope", &scopes);
+        if member_paths.is_empty() {
+            query
+        } else {
+            bind_prefix_parameters(query, "member", &member_paths)
+        }
     })
     .await?;
 

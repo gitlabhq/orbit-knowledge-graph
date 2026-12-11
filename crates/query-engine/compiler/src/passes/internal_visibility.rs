@@ -18,7 +18,7 @@ pub fn is_active(ctx: &SecurityContext) -> bool {
         && matches!(ctx.realm, Some(Realm::SelfManaged | Realm::Dedicated))
 }
 
-pub(crate) fn capability_bit_for_table(table: &str, query_type: Option<QueryType>) -> Option<u32> {
+pub fn capability_bit_for_table(table: &str, query_type: Option<QueryType>) -> Option<u32> {
     let base = strip_version_prefix(table);
     match base {
         "gl_group" => Some(CAP_INTERNAL_GROUP),
@@ -38,6 +38,25 @@ pub(crate) fn capability_bit_for_table(table: &str, query_type: Option<QueryType
 pub fn dict_name_for_table(table: &str) -> String {
     let prefix = version_prefix(table);
     format!("{prefix}{PATH_VISIBILITY_DICT}")
+}
+
+pub fn sql_predicate_for_table(
+    ctx: &SecurityContext,
+    table: &str,
+    column_expr: &str,
+    query_type: Option<QueryType>,
+) -> Option<String> {
+    if !is_active(ctx) {
+        return None;
+    }
+    let cap_bit = capability_bit_for_table(table, query_type)?;
+    let dict = orbit_utils::clickhouse::quote_sql_literal(&dict_name_for_table(table));
+    let attr = orbit_utils::clickhouse::quote_sql_literal(CAPABILITY_MASK_ATTR);
+    let org_prefix = orbit_utils::clickhouse::quote_sql_literal(&format!("{}/", ctx.org_id));
+    Some(format!(
+        "(startsWith({column_expr}, {org_prefix}) AND \
+         bitAnd(dictGetOrDefault({dict}, {attr}, {column_expr}, toInt64(0)), toInt64({cap_bit})) != 0)"
+    ))
 }
 
 pub(crate) fn widen_filter_for_table(

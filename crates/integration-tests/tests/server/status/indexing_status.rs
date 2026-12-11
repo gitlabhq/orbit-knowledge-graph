@@ -93,8 +93,11 @@ async fn read(ctx: &TestContext, scopes: &[&str]) -> Vec<ScopeStatus> {
         .iter()
         .map(|s| TraversalPath::new_unchecked(*s))
         .collect();
+    let security_context = query_engine::compiler::SecurityContext::new(1, vec!["1/".into()])
+        .unwrap()
+        .with_role(true, None);
     IndexingStatusService::new(Arc::new(ctx.create_client()))
-        .read_scope_statuses(&pinned_schema(), &scopes)
+        .read_scope_statuses(&pinned_schema(), &security_context, &scopes)
         .await
 }
 

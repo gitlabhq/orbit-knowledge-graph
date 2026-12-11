@@ -29,8 +29,11 @@ async fn respond(ctx: &TestContext, paths: &[&str]) -> Vec<NamespaceIndexingStat
         .iter()
         .map(|path| TraversalPath::new_unchecked(*path))
         .collect();
+    let security_context = query_engine::compiler::SecurityContext::new(1, vec!["1/".into()])
+        .unwrap()
+        .with_role(true, None);
     let statuses = IndexingStatusService::new(Arc::new(ctx.create_client()))
-        .read_scope_statuses(&pinned_schema(), &paths)
+        .read_scope_statuses(&pinned_schema(), &security_context, &paths)
         .await;
     build_indexing_status_response(&statuses).statuses
 }

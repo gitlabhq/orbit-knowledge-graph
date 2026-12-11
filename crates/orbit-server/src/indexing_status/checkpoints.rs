@@ -6,6 +6,9 @@ use indexer::checkpoint::{Checkpoint, NAMESPACE_KEY_PREFIX};
 use ontology::pipelines::PipelineDescriptor;
 use orbit_migrations::execute::CHECKPOINT_TABLE;
 use orbit_migrations::version::prefixed_table_name;
+use orbit_utils::traversal_path::TraversalPath;
+use query_engine::compiler::SecurityContext;
+use query_engine::compiler::passes::internal_visibility;
 use tonic::Status;
 
 use super::phase::Phase;
@@ -82,9 +85,26 @@ impl PlanCheckpoints {
     }
 }
 
+fn partition_member_roots(
+    security_context: &SecurityContext,
+    roots: &[i64],
+) -> (Vec<i64>, Vec<i64>) {
+    if !internal_visibility::is_active(security_context) {
+        return (roots.to_vec(), Vec::new());
+    }
+    roots.iter().copied().partition(|root| {
+        let root_prefix = format!("{}/{root}/", security_context.org_id);
+        let root_path = TraversalPath::new_unchecked(root_prefix.clone());
+        security_context.traversal_paths.iter().any(|tp| {
+            tp.path.as_str().starts_with(&root_prefix) || root_path.is_within_scope(&[&tp.path])
+        })
+    })
+}
+
 pub async fn read_plan_checkpoints(
     client: &ArrowClickHouseClient,
     schema: &SchemaSnapshot,
+    security_context: &SecurityContext,
     roots: &[i64],
 ) -> Result<HashMap<i64, PlanCheckpoints>, Status> {
     if roots.is_empty() {
@@ -93,18 +113,47 @@ pub async fn read_plan_checkpoints(
 
     let table = prefixed_table_name(CHECKPOINT_TABLE, schema.migration_version);
     let config = uncached_query_config();
-    let batches = fetch_status_query_batches(
-        client,
-        PLAN_CHECKPOINTS_SQL,
-        "plan checkpoints",
-        &config,
-        |query| {
+
+    let (member_roots, non_member_roots) = partition_member_roots(security_context, roots);
+
+    let (sql, filter_non_member) = if non_member_roots.is_empty() {
+        (PLAN_CHECKPOINTS_SQL.to_string(), false)
+    } else {
+        let group_table = prefixed_table_name("gl_group", schema.migration_version);
+        let root_path_expr = format!(
+            "concat('{}/', toString(root), '/')",
+            security_context.org_id
+        );
+        let internal_pred = internal_visibility::sql_predicate_for_table(
+            security_context,
+            &group_table,
+            &root_path_expr,
+            None,
+        )
+        .ok_or_else(|| {
+            Status::internal("internal visibility predicate unavailable for group table")
+        })?;
+        let root_filter = format!(
+            "AND (root IN {{member_roots:Array(Int64)}} OR (root IN {{non_member_roots:Array(Int64)}} AND {internal_pred}))"
+        );
+        (
+            PLAN_CHECKPOINTS_SQL.replace("AND root IN {roots:Array(Int64)}", &root_filter),
+            true,
+        )
+    };
+
+    let batches = fetch_status_query_batches(client, &sql, "plan checkpoints", &config, |query| {
+        let query = query
+            .param("table", &table)
+            .param("namespace_prefix", NAMESPACE_KEY_PREFIX);
+        if filter_non_member {
             query
-                .param("table", &table)
-                .param("namespace_prefix", NAMESPACE_KEY_PREFIX)
-                .param("roots", roots)
-        },
-    )
+                .param("member_roots", &member_roots)
+                .param("non_member_roots", &non_member_roots)
+        } else {
+            query.param("roots", roots)
+        }
+    })
     .await?;
 
     let mut checkpoints: HashMap<i64, PlanCheckpoints> = roots
@@ -143,4 +192,42 @@ pub async fn read_plan_checkpoints(
             .insert(plan, checkpoint);
     }
     Ok(checkpoints)
+}
+
+#[cfg(test)]
+mod tests {
+    use query_engine::compiler::{AuthorizedPath, Realm, SecurityContext};
+
+    use super::*;
+
+    fn sm_internal_ctx(paths: Vec<AuthorizedPath>) -> SecurityContext {
+        SecurityContext::new_with_roles(1, paths)
+            .unwrap()
+            .with_realm(Some(Realm::SelfManaged))
+            .with_internal_access(true)
+    }
+
+    #[test]
+    fn subgroup_member_classifies_parent_root_as_member_root() {
+        let ctx = sm_internal_ctx(vec![AuthorizedPath::new("1/200/201/", 30)]);
+        let (member, non_member) = partition_member_roots(&ctx, &[100, 200, 2000]);
+        assert_eq!(member, vec![200]);
+        assert_eq!(non_member, vec![100, 2000]);
+    }
+
+    #[test]
+    fn org_level_member_classifies_all_roots_as_member_roots() {
+        let ctx = sm_internal_ctx(vec![AuthorizedPath::new("1/", 20)]);
+        let (member, non_member) = partition_member_roots(&ctx, &[100, 200]);
+        assert_eq!(member, vec![100, 200]);
+        assert!(non_member.is_empty());
+    }
+
+    #[test]
+    fn zero_membership_routes_all_roots_to_non_member() {
+        let ctx = sm_internal_ctx(vec![]);
+        let (member, non_member) = partition_member_roots(&ctx, &[100, 200]);
+        assert!(member.is_empty());
+        assert_eq!(non_member, vec![100, 200]);
+    }
 }

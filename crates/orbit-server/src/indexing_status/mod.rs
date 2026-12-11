@@ -13,6 +13,7 @@ use ontology::EtlScope;
 use ontology::pipelines::PipelineDescriptor;
 use orbit_log_fields::warn;
 use orbit_utils::traversal_path::TraversalPath;
+use query_engine::compiler::SecurityContext;
 
 pub use self::domains::{DomainStatus, EntityStatus};
 pub use self::phase::Phase;
@@ -47,6 +48,7 @@ impl IndexingStatusService {
     pub async fn read_scope_statuses(
         &self,
         schema: &SchemaSnapshot,
+        security_context: &SecurityContext,
         scopes: &[TraversalPath],
     ) -> Vec<ScopeStatus> {
         if scopes.is_empty() {
@@ -61,8 +63,13 @@ impl IndexingStatusService {
         roots.dedup();
 
         let (checkpoints, coverage) = tokio::join!(
-            checkpoints::read_plan_checkpoints(&self.client, schema, &roots),
-            projects::read_project_coverage(&self.client, &schema.ontology, scopes),
+            checkpoints::read_plan_checkpoints(&self.client, schema, security_context, &roots),
+            projects::read_project_coverage(
+                &self.client,
+                &schema.ontology,
+                security_context,
+                scopes
+            ),
         );
         let checkpoints = checkpoints
             .inspect_err(|error| {

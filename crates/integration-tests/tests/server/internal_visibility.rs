@@ -7,8 +7,11 @@ use orbit_migrations::internal_visibility::{
     ensure_enabled_namespaces_table, ensure_path_visibility_dictionary, path_visibility_dict_name,
 };
 use orbit_migrations::schema::DictionaryCredentials;
-use orbit_server::active_schema::probe_path_visibility_dict;
+use orbit_server::active_schema::{ActiveSchema, probe_path_visibility_dict};
+use orbit_server::indexing_status::{IndexingStatusService, Phase};
+use orbit_server::item_counts::ItemCountService;
 use orbit_server_config::DeploymentKind;
+use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{AuthorizedPath, Frontend, Realm, SecurityContext, compile};
 
 fn dictionary_credentials(ctx: &TestContext) -> DictionaryCredentials {
@@ -219,5 +222,123 @@ async fn path_visibility_dict_probe_handles_missing_broken_healthy_recovery_and_
     assert!(
         !probe_path_visibility_dict(&client, version, DeploymentKind::Com).await,
         "DeploymentKind::Com must skip probing and always return false"
+    );
+}
+
+#[tokio::test]
+async fn internal_visibility_status_and_counts_respect_visibility_and_subgroup_membership() {
+    let ctx = TestContext::dedicated(&[&GRAPH_SCHEMA_SQL]).await;
+    let client = ctx.create_client();
+    ensure_version_table(&client).await.unwrap();
+    mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
+
+    let ontology = versioned_ontology();
+    ensure_enabled_namespaces_table(&client, &ontology)
+        .await
+        .unwrap();
+    ensure_path_visibility_dictionary(
+        &client,
+        &ontology,
+        &dictionary_credentials(&ctx),
+        *SCHEMA_VERSION,
+    )
+    .await
+    .unwrap();
+
+    let group_table = t("gl_group");
+    let project_table = t("gl_project");
+    let checkpoint_table = t("checkpoint");
+    let dict_name = path_visibility_dict_name(*SCHEMA_VERSION);
+
+    ctx.execute(&format!(
+        "INSERT INTO {group_table} (id, name, visibility_level, full_path, created_at, updated_at, traversal_path, _version, _deleted) VALUES \
+         (100, 'internal-root', 'internal', 'internal-root', now(), now(), '1/100/', now64(6), false), \
+         (200, 'private-root', 'private', 'private-root', now(), now(), '1/200/', now64(6), false)"
+    ))
+    .await;
+
+    ctx.execute(&format!(
+        "INSERT INTO {project_table} (id, name, visibility_level, full_path, created_at, updated_at, archived, last_activity_at, traversal_path, _version, _deleted) VALUES \
+         (1001, 'internal-proj', 'internal', 'internal-root/p1', now(), now(), false, now(), '1/100/1001/', now64(6), false), \
+         (1002, 'private-under-internal', 'private', 'internal-root/p2', now(), now(), false, now(), '1/100/1002/', now64(6), false), \
+         (2001, 'private-root-proj', 'private', 'private-root/p1', now(), now(), false, now(), '1/200/2001/', now64(6), false)"
+    ))
+    .await;
+
+    ctx.execute(
+        "INSERT INTO enabled_namespaces (root_namespace_id, enabled) VALUES \
+         (100, true), (200, true)",
+    )
+    .await;
+
+    let plan_name = ontology
+        .pipeline_descriptors()
+        .into_iter()
+        .find(|p| p.scope == ontology::EtlScope::Namespaced)
+        .unwrap()
+        .name;
+    ctx.execute(&format!(
+        "INSERT INTO {checkpoint_table} (key, watermark, indexed_at, attempts, _version, _deleted) VALUES \
+         ('ns.100.{plan_name}', now64(6), now64(6), 1, now64(6), false), \
+         ('ns.200.{plan_name}', now64(6), now64(6), 1, now64(6), false)"
+    ))
+    .await;
+
+    ctx.execute(&format!("SYSTEM RELOAD DICTIONARY {dict_name}"))
+        .await;
+
+    let zero_ctx = SecurityContext::new_with_roles(1, vec![])
+        .unwrap()
+        .with_realm(Some(Realm::SelfManaged))
+        .with_internal_access(true);
+
+    let schema = ActiveSchema::pinned_with_path_visibility_dict(Arc::clone(&ontology), true)
+        .snapshot()
+        .unwrap();
+    let status_svc = IndexingStatusService::new(Arc::new(ctx.create_client()));
+    let statuses = status_svc
+        .read_scope_statuses(
+            &schema,
+            &zero_ctx,
+            &[
+                TraversalPath::new_unchecked("1/100/"),
+                TraversalPath::new_unchecked("1/200/"),
+            ],
+        )
+        .await;
+    assert_eq!(statuses[0].projects.total_known, 1);
+    assert_eq!(statuses[1].phase, Phase::NotStarted);
+    assert!(statuses[1].last_completed_at.is_none());
+
+    let counts_svc = ItemCountService::new(Arc::new(ctx.create_client()));
+    let counts = counts_svc
+        .count_items(
+            &ontology,
+            &zero_ctx,
+            &[TraversalPath::new_unchecked("1/100/")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(counts[0].counts.get("Group"), Some(&1));
+    assert_eq!(counts[0].counts.get("Project"), Some(&1));
+    assert!(!counts[0].counts.contains_key("Definition"));
+
+    let subgroup_member_ctx =
+        SecurityContext::new_with_roles(1, vec![AuthorizedPath::new("1/200/2001/", 30)])
+            .unwrap()
+            .with_realm(Some(Realm::SelfManaged))
+            .with_internal_access(true);
+    let subgroup_statuses = status_svc
+        .read_scope_statuses(
+            &schema,
+            &subgroup_member_ctx,
+            &[TraversalPath::new_unchecked("1/200/2001/")],
+        )
+        .await;
+    assert_eq!(subgroup_statuses[0].projects.total_known, 1);
+    assert_ne!(
+        subgroup_statuses[0].phase,
+        Phase::NotStarted,
+        "subgroup-only member of a private root must retain root plan checkpoints"
     );
 }

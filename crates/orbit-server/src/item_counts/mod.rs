@@ -37,7 +37,7 @@ impl ItemCountService {
         scopes: &[TraversalPath],
     ) -> Result<Vec<ScopeItemCounts>, Status> {
         let plan = CountPlan::new(ontology, security_context, scopes);
-        let counts = self.read_counts(&plan).await;
+        let counts = self.read_counts(&plan, security_context).await;
         if !counts.is_empty() && counts.values().all(Result::is_err) {
             return Err(Status::internal("item counts could not be read"));
         }
@@ -52,7 +52,7 @@ impl ItemCountService {
     ) -> Vec<ScopeItemCounts> {
         let plan = CountPlan::new(ontology, security_context, scopes);
         let counts = self
-            .read_counts(&plan)
+            .read_counts(&plan, security_context)
             .await
             .into_iter()
             .map(|(scope, counts)| (scope, Ok(counts.unwrap_or_default())))
@@ -60,7 +60,11 @@ impl ItemCountService {
         plan.answer(scopes, &counts)
     }
 
-    async fn read_counts(&self, plan: &CountPlan<'_>) -> ScopeCounts {
+    async fn read_counts(
+        &self,
+        plan: &CountPlan<'_>,
+        security_context: &SecurityContext,
+    ) -> ScopeCounts {
         if plan.visibility.entities.is_empty() {
             return ScopeCounts::new();
         }
@@ -70,6 +74,7 @@ impl ItemCountService {
                     &self.client,
                     &plan.scopes,
                     &plan.visibility,
+                    security_context,
                     parallel_replicas,
                 )
                 .await
