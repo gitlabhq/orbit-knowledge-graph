@@ -29,7 +29,6 @@ data:
   - __ssa_branch
   - __ssa_arm
   - __ssa_loop
-  - __phi
   - __ssa_return
   - __ssa_typed
   - __type_arg

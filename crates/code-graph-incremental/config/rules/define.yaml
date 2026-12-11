@@ -28,11 +28,9 @@ define:
   'name($ROOT)': 'difference(read($ROOT), opaque)'
   'read($ROOT)':
     (__ssa_return_type): 'resolved($ROOT) or none'
-    '(__call (__type) $ROOT)': 'resolved($ROOT) or reach($ROOT, holds, 1) | value_at | imported or none'
-    '(_ #free)': 'resolved_free($ROOT) or none'
-    _: 'with(reach($ROOT, holds, 1) | value_at, $v => if(reach($ROOT, opaques, 1), union($v, opaque), $v)) or if(reach($ROOT, opaques, 1), opaque)'
+    '(__call (__type) $ROOT)': 'resolved($ROOT) or ssa_holds($ROOT) | value_at | imported or none'
+    _: 'with(ssa_lookup($ROOT), $v => if(intersect($v, "__ssa_free"), resolved_free($ROOT) or none, if(intersect($v, "__ssa_phi"), difference($v, "__ssa_phi"), $v | value_at)))'
   'value_at($ROOT)':
-    (__phi): 'phi_value($ROOT, read($ROOT)) or none'
     (__name): 'if(reach($ROOT, imports, 1), reach($ROOT, imports, 1) or none)'
     (__binding (__qualifier)): '$ROOT or none'
     '(__destructure $ROOT:(__binding))': '$ROOT or none'
@@ -40,8 +38,6 @@ define:
     '(__binding $R:(__rhs))': 'value_of($ROOT) or held($R) or none'
     (__binding): 'value_of($ROOT) or none'
     _: '$ROOT'
-  'phi_value($ROOT, $values)':
-    _: 'if(difference($values, intersect($values, (__call|__phi))), $values or none) or if($values, $ROOT or none)'
   'held($ROOT)':
     _: 'if(source($ROOT) | is_record, none) or read(tail($ROOT)) | instance_if_class or opaque'
   'is_record($ROOT)':
@@ -72,19 +68,6 @@ define:
   'inferred_return($ROOT)':
     '(__def $T:(__ssa_return_type))': '$T or none'
     (__def): 'return_name(group(own_returns($ROOT), $x => "k", min_by($y => attr($y, start_byte))), $ROOT)'
-  'phi_targets($ROOT)': 'group(reach($ROOT, child, (__def|__lambda|__ssa_branch|__ssa_loop)) | phi_target, $x => text($x), min_by($y => attr($y, start_byte)))'
-  'phi_target($ROOT)':
-    '(__ssa_branch|__ssa_loop $P:(__phi)*)': '$P or none'
-    '(__binding $M:(__member (__object !(%kinds))))': '$M or none'
-    '(__binding $M:(__ivar (__object !(%kinds))))': '$M or none'
-    (__binding (__member)): 'none'
-    (__binding (__ivar)): 'none'
-    '(__binding (__declaration "function"))': '$ROOT or none'
-    (__binding (__declaration)): 'none'
-    (__binding /./): '$ROOT or none'
-    '(__def $N:(__defname))': '$N or none'
-    '(__import $N:(__name)*)': '$N or none'
-    '(__import_type $N:(__name)*)': '$N'
   'own_returns($ROOT)': 'reach($ROOT, child, (__def|__lambda)) | intersect((__ssa_return))'
   'return_name($ROOT, $def)':
     '(_ $K*)': 'find($K | stands_under($ROOT) | return_value, $k => return_ref($k, $def))'
@@ -174,7 +157,6 @@ define:
     '(_ $K*)': 'group($K | named_kid, $lx => "k", max_by($ly => attr($ly, sibling)))'
   'named_kid($ROOT)':
     (__side_effect): 'none'
-    (__phi): 'none'
     '(_ #named)': '$ROOT'
   'stands_under($ROOT, $parent)':
     '(_ #lifted)': 'if(labelled($parent), none)'
@@ -349,7 +331,6 @@ define:
     '(__def (__method|__lambda))': 'none'
     (__def): 'members(nodes($ROOT), $name, $role) or none'
     (__name): 'none'
-    (__phi): 'member_all(read($ROOT), $name, $role)'
     '(__binding !(__ssa_typed) !(__rhs))': 'none'
     _: 'member_all($ROOT | type_node | type, $name, $role)'
   'unaliased($ROOT)':

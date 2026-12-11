@@ -28,9 +28,6 @@ phases:
     rules:
     - '(%loops $C*)': 'if(%whole_loops, (__ssa_loop $C))'
     - '(%loops body: $B)': '(__ssa_loop $B)'
-  - name: phis
-    rules:
-    - '(__ssa_branch|__ssa_loop)': '$ROOT{{map(intersect(phi_targets($ROOT), (__binding|__defname|__name|__phi)), $x => (__phi @$x))} {intersect(phi_targets($ROOT), (__member|__ivar))}->__phi}'
   - name: mounts
     rules:
     - '(__mount $ROOT:(__source_file $C*))': '$C'

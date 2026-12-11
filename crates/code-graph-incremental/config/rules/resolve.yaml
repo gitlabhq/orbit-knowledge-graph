@@ -75,8 +75,7 @@ define:
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return or none'
     '(__call (__callee $M:(__member)))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or none'
     (__call): '$ROOT | reach(calls.site, 1) | returned or none'
-    '(__binding $R:(__rhs))': '$R | tail | producing or none'
-    (__phi): 'read($ROOT) | producing'
+    '(__binding $R:(__rhs))': 'union($R | tail | producing, ssa_phi($ROOT) | producing) or none'
     '(__binding $T:(__ssa_typed))': '$T | type or none'
     '(__binding !(__qualifier) !(__ivar))': 'none'
     _: '$ROOT | type'
@@ -92,9 +91,7 @@ define:
   'linked_section($ROOT, $anchor)': 'reach(linked_file($ROOT), (__def $N:(__anchor)), key: text($anchor))'
   'unwrapped_return($ROOT)':
     '(__def (__ssa_return_type $A:(__type_arg)))': '$A | type'
-  'site_imports($ROOT)':
-    (__phi): 'read($ROOT) | site_imports'
-    _: 'reach($ROOT, imports.site, 1)'
+  'site_imports($ROOT)': 'reach($ROOT, imports.site, 1)'
   'returned($ROOT)':
     _: 'with($ROOT | returns, $r => if($r | is_class, $r or none) or visible($r, $r))'
 phases:

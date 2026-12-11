@@ -67,7 +67,7 @@ data:
   - Version
 define:
   'override other_parts($ROOT)': 'type_parts($ROOT)'
-  'override imported_name($name, $at)': 'reach(file($at), (__import $ROOT:(__name)), by: local_name($ROOT), key: $name) | target_of or exported($name, reach(parent($at), wildcards) | reach(imports, 1))'
+  'override imported_name($name, $at)': 'reach(file($at), (__import $ROOT:(__name)), by: local_name($ROOT), key: $name) | target_of or exported($name, ssa_wildcards(parent($at)) | reach(imports, 1))'
 phases:
   canonicalize:
   - name: imports

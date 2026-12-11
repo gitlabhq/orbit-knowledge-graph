@@ -12,9 +12,6 @@ edges:
 - type_flow
 - links
 - stars
-- holds
-- opaques
-- wildcards
 edge_attributes:
 - site
 - resolution
@@ -27,56 +24,6 @@ modules:
   core:
     kinds:
       mount: __mount
-  ssa:
-    kinds:
-      source_file: __source_file
-      phi: __phi
-      declaration: __declaration
-      def: __def
-      rhs: __rhs
-      member: __member
-      defname: __defname
-      binding: __binding
-      qualifier: __qualifier
-      alias: __alias
-      ssa_branch: __ssa_branch
-      import_type: __import_type
-      call: __call
-      ssa_arm: __ssa_arm
-      import: __import
-      ssa_loop: __ssa_loop
-      ssa_hint: __ssa_hint
-      object: __object
-      ivar: __ivar
-      side_effect: __side_effect
-      scope: __scope
-      obj: __obj
-      name: __name
-      lambda: __lambda
-      impl_block: __impl
-      decorator: __decorator
-      callee: __callee
-      args: __args
-      trait_type: __trait
-      supertype: __supertype
-      struct_type: __struct
-      source_path: __source_path
-      interface: __interface
-      enum_type: __enum
-      dispatch: __dispatch
-      destructure: __destructure
-      config_field: __field
-      class: __class
-      arr: __arr
-      ssa_return: __ssa_return
-    tags:
-      scoped: scoped
-      hoisted: hoisted
-      lifted: lifted
-      implicit_self: implicit_self
-      type_only: type_only
-      weak: weak
-      outer: outer
 parse:
   label: parse
   tree: file_parse_ms
@@ -110,11 +57,6 @@ phases:
   budget:
     label: rewrite
     tree: file_rewrite_ms
-- name: ssa
-  walks:
-  - files
-  budget:
-    tree: file_link_ms
 - name: inherit
   walks:
   - files

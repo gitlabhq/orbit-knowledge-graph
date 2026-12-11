@@ -1,0 +1,8 @@
+module:
+  name: ssa
+  layer: core
+  applies: all
+define:
+  'ssa_holds($ROOT)': 'ssa_lookup($ROOT) | difference(union(opaque, union("__ssa_free", "__ssa_phi")))'
+  'ssa_phi($ROOT)': 'ssa_phi_prev($ROOT)'
+  'ssa_wildcards($ROOT)': 'ssa_before($ROOT)'

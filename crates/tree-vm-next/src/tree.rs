@@ -390,7 +390,7 @@ impl Tree {
         match k {
             NAMED => (s.flags & NAMED_FLAG != 0).then_some(TRUE),
             LABELLED => (s.flags & SYNTH != 0 && s.sym != 0).then_some(TRUE),
-            _ if b != 0 && (b & (MOUNTED_FLAG | SYNTH)) == 0 && (s.flags & b != 0) => Some(TRUE),
+            _ if b != 0 && (b & (MOUNTED_FLAG | SYNTH)) == 0 => (s.flags & b != 0).then_some(TRUE),
             _ => self.tags.get(&id)?.iter().find(|t| t.0 == k).map(|t| t.1),
         }
     }
@@ -447,7 +447,10 @@ impl<'a> Node<'a> {
     }
     pub fn sym_opt(&self) -> Option<u32> {
         let n = self.n();
-        if n.spec.sym == 0 && n.spec.flags & SYNTH == 0 && n.first != NONE {
+        if n.spec.sym != 0 {
+            return Some(n.spec.sym);
+        }
+        if n.spec.flags & SYNTH == 0 && n.first != NONE {
             return None;
         }
         let t = self.text();
