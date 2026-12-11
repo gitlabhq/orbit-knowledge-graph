@@ -135,9 +135,11 @@ pub struct Dictionary {
 
 impl Dictionary {
     pub fn with_schema_version_prefix(mut self, prefix: &str) -> Self {
-        self.name = format!("{prefix}{}", self.name);
+        let base_name = translate::strip_version_prefix(&self.name);
+        self.name = format!("{prefix}{base_name}");
         if let DictionarySource::Table(ref mut source_table) = self.source {
-            *source_table = format!("{prefix}{source_table}");
+            let base_table = translate::strip_version_prefix(source_table);
+            *source_table = format!("{prefix}{base_table}");
         }
         self
     }

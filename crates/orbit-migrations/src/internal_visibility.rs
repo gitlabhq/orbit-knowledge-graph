@@ -38,7 +38,10 @@ pub fn path_visibility_dict_sql(
     let dictionary = schema
         .dictionaries
         .iter()
-        .find(|dictionary| dictionary.name == PATH_VISIBILITY_DICT_NAME)
+        .find(|dictionary| {
+            crate::schema::translate::strip_version_prefix(&dictionary.name)
+                == PATH_VISIBILITY_DICT_NAME
+        })
         .ok_or_else(|| MigrationError::Ddl {
             entity_name: PATH_VISIBILITY_DICT_NAME.to_string(),
             reason: format!("missing {PATH_VISIBILITY_DICT_NAME} auxiliary dictionary in ontology"),
@@ -117,5 +120,10 @@ mod tests {
         assert!(sql.contains("sum(cityHash64(root_namespace_id, enabled, _version))"));
         assert!(sql.contains("LAYOUT(COMPLEX_KEY_HASHED())"));
         assert!(sql.contains("SETTINGS compatibility = '25.8'"));
+
+        let prefixed_ontology = ontology.with_schema_version_prefix("v140_");
+        let prefixed_sql =
+            path_visibility_dict_sql(&prefixed_ontology, &creds, 140, Some("25.8")).unwrap();
+        assert_eq!(prefixed_sql, sql);
     }
 }
