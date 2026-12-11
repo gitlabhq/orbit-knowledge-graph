@@ -21,6 +21,7 @@ use crate::engine::schedule::elapsed_since;
 use crate::engine::submit::clear_if_still_pending;
 use crate::engine::{ErasedWorker, describe_panic};
 use crate::ports::clock::Clock;
+use crate::ports::dead_letter::DeadLetter;
 use crate::ports::ledger::{LedgerEntry, TaskEnd, TaskResult};
 use crate::ports::queue::{Delivery, TaskMessage, TaskProgress};
 use crate::ports::store::{Revision, Versioned, WriteOutcome};
@@ -28,6 +29,8 @@ use crate::protocol::lease::Hold;
 use crate::protocol::retry::{Attempt, FailedRun, NextStep};
 
 const MAX_DELIVERIES: u64 = 1_000;
+const MAX_REASON_BYTES: usize = 4_096;
+const TRUNCATED_SUFFIX: &str = "...";
 
 struct RunProgress {
     started_at: SystemTime,
@@ -297,6 +300,16 @@ impl Runner {
                 }
             }
             NextStep::DeadLetter { class, reason } => {
+                let letter = DeadLetter::from_task(
+                    message,
+                    run.progress.attempts_used + 1,
+                    class,
+                    truncate_reason(reason.clone()),
+                    now,
+                );
+                if let Err(error) = self.engine.backend.dead_letters.publish(letter).await {
+                    self.report_port_error(message, "dead_letter_publish_failed", error);
+                }
                 let result = TaskResult::DeadLetter {
                     class,
                     reason: reason.clone(),
@@ -507,4 +520,14 @@ async fn run_attempt(
         },
         () = clock.sleep(timeout) => Attempt::Failed(FailedRun::TimedOut),
     }
+}
+
+fn truncate_reason(mut reason: String) -> String {
+    if reason.len() <= MAX_REASON_BYTES {
+        return reason;
+    }
+    let cutoff = reason.floor_char_boundary(MAX_REASON_BYTES - TRUNCATED_SUFFIX.len());
+    reason.truncate(cutoff);
+    reason.push_str(TRUNCATED_SUFFIX);
+    reason
 }
