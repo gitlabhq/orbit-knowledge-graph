@@ -6,7 +6,7 @@ use ontology::migrations::{
 };
 use query_data_model::DataModelError;
 
-use crate::schema::{DictionaryCredentials, DictionarySource, GraphSchema, translate};
+use crate::schema::{DictionaryCredentials, GraphSchema, translate};
 
 pub fn current_fingerprints(ontology: &Ontology) -> Result<Fingerprints, DataModelError> {
     fingerprints_for(ontology, &embedded_sources())
@@ -69,18 +69,13 @@ pub fn auxiliary_schema_fingerprints(
         user: "default".into(),
         password: None,
     };
-    for dictionary in schema.dictionaries.iter().filter(|dictionary| {
-        !dictionary.create_on_migration
-            || matches!(dictionary.source, DictionarySource::Query { .. })
-    }) {
-        let create_sql = dictionary.render_create_sql(
-            ontology,
-            &credentials,
-            1,
-            prefix,
-            None,
-            !dictionary.create_on_migration,
-        )?;
+    for dictionary in schema
+        .dictionaries
+        .iter()
+        .filter(|dictionary| dictionary.is_query_backed())
+    {
+        let create_sql =
+            dictionary.render_create_sql(ontology, &credentials, 1, prefix, None, true)?;
         fingerprints.insert(
             format!("dictionary/{}", dictionary.name),
             sha256_hex(&create_sql),

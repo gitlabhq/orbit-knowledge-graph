@@ -31,7 +31,7 @@ async fn lookup_mask(ctx: &TestContext, dict_name: &str, traversal_path: &str) -
     let batches = ctx
         .create_client()
         .query(&format!(
-            "SELECT toInt64(dictGetOrDefault('{dict_name}', 'capability_mask', {{path:String}}, toUInt32(0)))"
+            "SELECT dictGetOrDefault('{dict_name}', 'capability_mask', {{path:String}}, toInt64(0))"
         ))
         .param("path", traversal_path)
         .fetch_arrow()

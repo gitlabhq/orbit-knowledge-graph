@@ -315,7 +315,7 @@ settings:
       key: traversal_path
       key_type: string
       attributes:
-        - {name: capability_mask, type: int64, storage_type: UInt32}
+        - {name: capability_mask, type: int64}
       layout: {kind: complex_key_hashed}
       lifetime: {min: 5, max: 15}
   refreshable_materialized_views:

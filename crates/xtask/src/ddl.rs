@@ -38,7 +38,7 @@ pub fn run_remote(
     for dictionary in schema
         .dictionaries
         .iter()
-        .filter(|dictionary| dictionary.create_on_migration)
+        .filter(|dictionary| !dictionary.is_query_backed())
     {
         let prefixed = dictionary.clone().with_schema_version_prefix(&prefix);
         generated.push(format!(

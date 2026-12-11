@@ -236,8 +236,6 @@ pub(super) struct AuxiliaryColumnYaml {
     #[serde(rename = "type")]
     pub data_type: DataType,
     #[serde(default)]
-    pub storage_type: Option<String>,
-    #[serde(default)]
     pub nullable: bool,
     #[serde(default)]
     pub codec: Option<Vec<String>>,
@@ -269,8 +267,6 @@ pub(super) struct QueryDictionaryYaml {
     pub attributes: Vec<AuxiliaryColumnYaml>,
     pub layout: DictionaryLayoutYaml,
     pub lifetime: DictionaryLifetimeYaml,
-    #[serde(default)]
-    pub create_on_migration: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
