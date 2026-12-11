@@ -169,12 +169,14 @@ pub async fn replace_dictionary(
     let dictionary = schema
         .dictionaries
         .iter()
-        .find(|dictionary| dictionary.name == dictionary_name)
+        .find(|dictionary| {
+            schema::translate::strip_version_prefix(&dictionary.name) == dictionary_name
+        })
         .ok_or_else(|| MigrationError::Ddl {
             entity_name: dictionary_name.to_string(),
             reason: format!("dictionary '{dictionary_name}' not found in ontology"),
         })?;
-    let prefixed_name = format!("{prefix}{}", dictionary.name);
+    let prefixed_name = format!("{prefix}{dictionary_name}");
     let ddl = dictionary.render_create_sql(
         ontology,
         credentials,

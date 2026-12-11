@@ -393,7 +393,7 @@ struct DictionaryNodeContext {
     physical_table: String,
 }
 
-fn strip_version_prefix(table: &str) -> &str {
+pub(crate) fn strip_version_prefix(table: &str) -> &str {
     let Some(rest) = table.strip_prefix('v') else {
         return table;
     };
