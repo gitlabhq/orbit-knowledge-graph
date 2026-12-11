@@ -162,15 +162,15 @@ tests:
       - { row_count: 3 }
       - { column_values: { field: name, values: ["app", "builder"] } }
 
-  - name: "stage referencing duplicate mixed-case stage calls builder"
+  - name: "stage referencing duplicate mixed-case stage calls the later builder stage"
     query: |
       MATCH (a:Definition)-[:CALLS]->(b:Definition)
       WHERE a.file_path = 'duplicate/Dockerfile'
         AND a.definition_type = 'Class' AND b.definition_type = 'Class'
-      RETURN a.name AS from_stage, b.name AS to_stage
+      RETURN a.name AS from_stage, b.name AS to_stage, b.start_line AS target_line
     assert:
-      - { column_values: { field: from_stage, values: ["app"] } }
-      - { column_values: { field: to_stage, values: ["builder"] } }
+      - { row_count: 1 }
+      - { row: { from_stage: "app", to_stage: "builder", target_line: 2 } }
 
   - name: "tagged or digested FROM matching an earlier mixed-case stage stays an image import"
     query: |

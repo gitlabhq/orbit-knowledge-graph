@@ -172,6 +172,17 @@ tests:
       - { column_values: { field: from_stage, values: ["app"] } }
       - { column_values: { field: to_stage, values: ["builder"] } }
 
+  - name: "stage referencing duplicate mixed-case stage calls only the later builder stage"
+    known_gap: "The incremental linker resolves duplicate stage names to all matching definitions instead of shadowing earlier stages like Docker."
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)
+      WHERE a.file_path = 'duplicate/Dockerfile'
+        AND a.definition_type = 'Class' AND b.definition_type = 'Class'
+      RETURN a.name AS from_stage, b.name AS to_stage, b.start_line AS target_line
+    assert:
+      - { row_count: 1 }
+      - { row: { from_stage: "app", to_stage: "builder", target_line: 2 } }
+
   - name: "tagged or digested FROM matching an earlier mixed-case stage stays an image import"
     query: |
       MATCH (i:ImportedSymbol)
