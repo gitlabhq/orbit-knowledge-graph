@@ -928,6 +928,23 @@ fn gather_imports_for(
         .map(|&fi| {
             let tree = &trees[fi as usize];
             let own_root = source_root(tree, lang, root_relative);
+            let root_file = std::cell::OnceCell::new();
+            let crate_root_file = || {
+                *root_file.get_or_init(|| {
+                    let root = own_root?;
+                    let crate_root = CrateRoot {
+                        fi,
+                        tree,
+                        root,
+                        root_relative,
+                    };
+                    crate_root.file(lang, trees, file_index, index_names)
+                })
+            };
+            let root_item = |name: &str| {
+                let root_fi = crate_root_file()?;
+                top_level_def(&trees[root_fi as usize], root_fi, name, lang)
+            };
             tree.root()
                 .fold_tree((Vec::new(), Vec::new()), |(reqs, edges), cur, _w| {
                     if cur.kind() != C::Import && cur.kind() != C::ImportType {
@@ -979,19 +996,10 @@ fn gather_imports_for(
                     }
                     let mut direct = match anchored {
                         true => {
-                            let root_file = own_root.and_then(|root| {
-                                let crate_root = CrateRoot {
-                                    fi,
-                                    tree,
-                                    root,
-                                    root_relative,
-                                };
-                                crate_root.file(lang, trees, file_index, index_names)
-                            });
                             let (found, path) = resolve_in_root(
                                 &target_path,
                                 own_root,
-                                root_file,
+                                root_item,
                                 file_index,
                                 prefixes,
                             );
@@ -2376,7 +2384,7 @@ fn resolve_glob(target: &str, idx: &FileIndex, prefixes: &[String]) -> Vec<Loc> 
 fn resolve_in_root(
     target: &str,
     root: Option<&str>,
-    root_file: Option<u32>,
+    root_item: impl FnOnce(&str) -> Option<Loc>,
     idx: &FileIndex,
     prefixes: &[String],
 ) -> (Vec<Loc>, String) {
@@ -2388,14 +2396,23 @@ fn resolve_in_root(
     if !module.is_empty() {
         return (module, module_path);
     }
-    let root_items: Vec<Loc> = resolve_glob(target, idx, &[])
-        .into_iter()
-        .filter(|loc| Some(loc.fi) == root_file)
-        .collect();
-    match root_items.is_empty() {
-        true => (root_items, module_path),
-        false => (root_items, target.to_owned()),
+    match root_item(target) {
+        Some(item) => (vec![item], target.to_owned()),
+        None => (Vec::new(), module_path),
     }
+}
+
+fn top_level_def(tree: &Tree, fi: u32, name: &str, lang: &Lang) -> Option<Loc> {
+    let named = |d: &Cursor| {
+        d.child_sym(C::DefName)
+            .is_some_and(|sym| lang.syms.resolve(sym) == name)
+    };
+    let def = tree
+        .root()
+        .children()
+        .filter(|d| d.is(C::Def))
+        .find(named)?;
+    Some(Loc::new(fi as usize, def.index()))
 }
 
 struct CrateRoot<'a> {

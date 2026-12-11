@@ -13,6 +13,9 @@ fixtures:
       pub mod net {
           pub fn connect() {}
       }
+      pub mod app {
+          pub fn run() {}
+      }
       pub mod user;
 
   - path: src/user.rs
@@ -62,6 +65,14 @@ tests:
       - { row_count: 1 }
       - { row: { target: src/main.rs } }
 
+  - name: "main.rs imports its own inline module, not the lib.rs copy"
+    query: |
+      MATCH (i:ImportedSymbol)-[:IMPORTS]->(d:Definition)
+      WHERE i.file_path = 'src/main.rs' AND i.identifier_name = 'run'
+      RETURN d.file_path AS target
+    assert:
+      - { not: true, row: { target: src/lib.rs } }
+
 steps:
   - name: "lib.rs is edited"
     modify:
@@ -70,6 +81,9 @@ steps:
           pub mod net {
               pub fn connect() {}
               pub fn close() {}
+          }
+          pub mod app {
+              pub fn run() {}
           }
           pub mod user;
     tests:
