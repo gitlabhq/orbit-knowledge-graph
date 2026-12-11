@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::types::{ImportRewriter, LanguageSpec, Rule};
+use super::types::{BindingRule, ImportRewriter, LanguageSpec, Rule};
 use super::utils::{
     canonical_range, find_first_ident, infer_import_binding_kind, resolve_type_name,
 };
@@ -198,6 +198,50 @@ impl LanguageSpec {
         Some((name, node_to_range(node), expression))
     }
 
+    fn binding_call_result<'a>(
+        &self,
+        rule: &BindingRule,
+        node: &Node<StrDoc<SupportLang>>,
+        state: &WalkFullState<'a>,
+        module_prefix: Option<&str>,
+        sep: &str,
+    ) -> Option<CallResultSite<'a>> {
+        let cc = self.chain_config.as_ref()?;
+        let value_node = rule.value_node(node)?;
+        let vk = value_node.kind();
+        if !self
+            .refs
+            .iter()
+            .any(|r| r.matches(&value_node, vk.as_ref()))
+        {
+            return None;
+        }
+        let mut chain = Vec::new();
+        self.build_expression_chain(
+            &value_node,
+            &mut chain,
+            cc,
+            &state.import_map,
+            module_prefix,
+            sep,
+            state.tracer,
+        );
+        if !matches!(chain.last(), Some(ExpressionStep::Call(_))) {
+            return None;
+        }
+        let base_key = match chain.first() {
+            Some(ExpressionStep::Ident(name) | ExpressionStep::Call(name)) => {
+                Some(&*state.arena.alloc_str(name))
+            }
+            _ => None,
+        };
+        Some(CallResultSite {
+            chain,
+            base_key,
+            block: state.current_block,
+        })
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "iterative tree walk threading node, chain, config, imports, prefix, separator, and tracer; a context struct would duplicate the caller's scope"
@@ -361,8 +405,12 @@ impl LanguageSpec {
                 continue;
             }
 
-            if let Some(&rule_idx) = self.ref_dispatch.get(kind_ref).and_then(|v| v.first()) {
-                let rule = &self.refs[rule_idx];
+            if let Some(rule) = self.ref_dispatch.get(kind_ref).and_then(|indices| {
+                indices
+                    .iter()
+                    .map(|&i| &self.refs[i])
+                    .find(|r| r.condition().is_none_or(|c| c.test(&current)))
+            }) {
                 if let Some(name) = rule.extract().apply(&current) {
                     trace_event!(
                         tracer,
@@ -682,27 +730,34 @@ impl LanguageSpec {
             let reaching = state
                 .ssa
                 .read_variable_stateless(pending.ssa_key, pending.block);
-            let inferred = reaching.values.iter().find_map(|v| {
-                let pv = v.to_parse_value()?;
-                match pv {
-                    crate::v2::types::ssa::ParseValue::Type(fqn) => Some(fqn.to_string()),
-                    crate::v2::types::ssa::ParseValue::LocalDef(i) => state
-                        .defs
-                        .get(i as usize)
-                        .map(|d| d.fqn.as_str().to_string()),
-                    crate::v2::types::ssa::ParseValue::ImportRef(i) => {
-                        state.imports.get(i as usize).and_then(|imp| {
-                            let name = imp.name.as_deref()?;
-                            state
-                                .import_map
-                                .get(name)
-                                .cloned()
-                                .or_else(|| Some(name.to_string()))
-                        })
-                    }
-                    crate::v2::types::ssa::ParseValue::Opaque => None,
+            let mut inferred = None;
+            for v in &reaching.values {
+                inferred = match v {
+                    super::ssa::SsaValue::CallResult(i) => state.call_result_fqn(*i),
+                    other => other.to_parse_value().and_then(|pv| match pv {
+                        crate::v2::types::ssa::ParseValue::Type(fqn) => Some(fqn.to_string()),
+                        crate::v2::types::ssa::ParseValue::LocalDef(i) => state
+                            .defs
+                            .get(i as usize)
+                            .map(|d| d.fqn.as_str().to_string()),
+                        crate::v2::types::ssa::ParseValue::ImportRef(i) => {
+                            state.imports.get(i as usize).and_then(|imp| {
+                                let name = imp.name.as_deref()?;
+                                state
+                                    .import_map
+                                    .get(name)
+                                    .cloned()
+                                    .or_else(|| Some(name.to_string()))
+                            })
+                        }
+                        crate::v2::types::ssa::ParseValue::Opaque
+                        | crate::v2::types::ssa::ParseValue::CallResult(_) => None,
+                    }),
+                };
+                if inferred.is_some() {
+                    break;
                 }
-            });
+            }
             if let Some(rt) = inferred {
                 trace_event!(
                     tracer,
@@ -1092,6 +1147,13 @@ impl LanguageSpec {
                         let resolved =
                             resolve_type_name(&ctor_type, &state.import_map, module_prefix, sep);
                         super::ssa::SsaValue::Type(state.arena.alloc_str(&resolved))
+                    } else if names.len() == 1
+                        && let Some(site) =
+                            self.binding_call_result(rule, node, state, module_prefix, sep)
+                    {
+                        let idx = state.call_results.len() as u32;
+                        state.call_results.push(site);
+                        super::ssa::SsaValue::CallResult(idx)
                     } else if let Some(rhs_name) = rule.extract_rhs_name(node, self) {
                         super::ssa::SsaValue::Alias(state.arena.alloc_str(&rhs_name))
                     } else {
@@ -1169,17 +1231,25 @@ impl LanguageSpec {
                     let reaching = state
                         .ssa
                         .read_variable_stateless(ssa_key, state.current_block);
-                    let inferred = reaching.values.iter().find_map(|v| {
-                        let pv = v.to_parse_value()?;
-                        match pv {
-                            crate::v2::types::ssa::ParseValue::Type(fqn) => Some(fqn.to_string()),
-                            crate::v2::types::ssa::ParseValue::LocalDef(i) => state
-                                .defs
-                                .get(i as usize)
-                                .map(|d| d.fqn.as_str().to_string()),
-                            _ => None,
+                    let mut inferred = None;
+                    for v in &reaching.values {
+                        inferred = match v {
+                            super::ssa::SsaValue::CallResult(i) => state.call_result_fqn(*i),
+                            other => other.to_parse_value().and_then(|pv| match pv {
+                                crate::v2::types::ssa::ParseValue::Type(fqn) => {
+                                    Some(fqn.to_string())
+                                }
+                                crate::v2::types::ssa::ParseValue::LocalDef(i) => state
+                                    .defs
+                                    .get(i as usize)
+                                    .map(|d| d.fqn.as_str().to_string()),
+                                _ => None,
+                            }),
+                        };
+                        if inferred.is_some() {
+                            break;
                         }
-                    });
+                    }
                     if let Some(rt) = inferred {
                         state.defs[enclosing_idx as usize]
                             .metadata
@@ -1439,6 +1509,12 @@ struct PendingRef<'a> {
     is_return: bool,
 }
 
+struct CallResultSite<'a> {
+    chain: Vec<ExpressionStep>,
+    base_key: Option<&'a str>,
+    block: super::ssa::BlockId,
+}
+
 struct WalkFullState<'a> {
     ssa: super::ssa::SsaEngine<'a>,
     arena: &'a bumpalo::Bump,
@@ -1448,6 +1524,7 @@ struct WalkFullState<'a> {
     defs: Vec<CanonicalDefinition>,
     imports: Vec<CanonicalImport>,
     pending_refs: Vec<PendingRef<'a>>,
+    call_results: Vec<CallResultSite<'a>>,
     saved_blocks: Vec<super::ssa::BlockId>,
     import_map: rustc_hash::FxHashMap<String, String>,
     import_rewriter: Option<&'a ImportRewriter>,
@@ -1480,6 +1557,7 @@ impl<'a> WalkFullState<'a> {
             defs: Vec::new(),
             imports: Vec::new(),
             pending_refs: Vec::new(),
+            call_results: Vec::new(),
             saved_blocks: Vec::new(),
             import_map: rustc_hash::FxHashMap::default(),
             import_rewriter,
@@ -1499,11 +1577,7 @@ impl<'a> WalkFullState<'a> {
                 .ssa
                 .read_variable_stateless(pending.ssa_key, pending.block);
             let mut parse_values: smallvec::SmallVec<[crate::v2::types::ssa::ParseValue; 2]> =
-                reaching
-                    .values
-                    .iter()
-                    .filter_map(|v| v.to_parse_value())
-                    .collect();
+                self.parse_values(&reaching.values);
 
             let mut chain_slice: Option<&[ExpressionStep]> = pending.chain.as_deref();
             if let Some(chain) = chain_slice
@@ -1536,7 +1610,7 @@ impl<'a> WalkFullState<'a> {
                     let r = self.ssa.read_variable_stateless(key, pending.block);
                     let compound_values: smallvec::SmallVec<
                         [crate::v2::types::ssa::ParseValue; 2],
-                    > = r.values.iter().filter_map(|v| v.to_parse_value()).collect();
+                    > = self.parse_values(&r.values);
                     let found = !compound_values.is_empty()
                         && !compound_values
                             .iter()
@@ -1562,6 +1636,57 @@ impl<'a> WalkFullState<'a> {
             });
         }
         collected
+    }
+
+    fn parse_values(
+        &mut self,
+        values: &[super::ssa::SsaValue<'a>],
+    ) -> smallvec::SmallVec<[crate::v2::types::ssa::ParseValue; 2]> {
+        let mut out = smallvec::SmallVec::new();
+        for value in values {
+            match value {
+                super::ssa::SsaValue::CallResult(i) => {
+                    let Some(site) = self.call_results.get(*i as usize) else {
+                        continue;
+                    };
+                    let chain = site.chain.clone();
+                    let base = match site.base_key {
+                        Some(key) => self
+                            .ssa
+                            .read_variable_stateless(key, site.block)
+                            .values
+                            .iter()
+                            .filter_map(|v| v.to_parse_value())
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    out.push(crate::v2::types::ssa::ParseValue::CallResult(Box::new(
+                        crate::v2::types::ssa::CallResult { chain, base },
+                    )));
+                }
+                other => {
+                    if let Some(pv) = other.to_parse_value() {
+                        out.push(pv);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn call_result_fqn(&mut self, idx: u32) -> Option<String> {
+        let site = self.call_results.get(idx as usize)?;
+        let key = site.base_key?;
+        let block = site.block;
+        let reaching = self.ssa.read_variable_stateless(key, block);
+        reaching.values.iter().find_map(|v| match v {
+            super::ssa::SsaValue::LocalDef(i) => self
+                .defs
+                .get(*i as usize)
+                .map(|d| d.fqn.as_str().to_string()),
+            super::ssa::SsaValue::Type(t) => Some(t.to_string()),
+            _ => None,
+        })
     }
 }
 
