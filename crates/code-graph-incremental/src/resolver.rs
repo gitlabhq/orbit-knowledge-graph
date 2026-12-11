@@ -210,7 +210,11 @@ impl Resolver {
             invalidated.extend(
                 self.reqs
                     .iter()
-                    .filter(|req| roots.contains(req.target_path.as_str()))
+                    .filter(|req| {
+                        roots
+                            .iter()
+                            .any(|root| path_is_under(&req.target_path, root))
+                    })
                     .map(|req| req.fi),
             );
         }
@@ -231,7 +235,6 @@ impl Resolver {
                 &self.file_index,
                 lookup,
                 &env.resolve.config,
-                env.lang_id.index_names(),
                 &discovery_files,
             );
             invalidated.extend(
@@ -343,15 +346,8 @@ impl Resolver {
         self.lookup = lookup.clone();
 
         self.reqs.retain(|r| !dirty.contains(&r.fi));
-        let (new_reqs, mut cross_edges) = gather_imports_for(
-            trees,
-            lang,
-            &self.file_index,
-            lookup,
-            config,
-            index_names,
-            &dirty,
-        );
+        let (new_reqs, mut cross_edges) =
+            gather_imports_for(trees, lang, &self.file_index, lookup, config, &dirty);
         self.reqs.extend(new_reqs);
         let previous_visible = std::mem::replace(
             &mut self.visible,
@@ -377,15 +373,8 @@ impl Resolver {
         );
         if too_many_names.is_none() && run.check().is_ok() {
             let added = self.importers_of_changed_names(&previous_visible, &dirty);
-            let (_, import_edges) = gather_imports_for(
-                trees,
-                lang,
-                &self.file_index,
-                lookup,
-                config,
-                index_names,
-                &added,
-            );
+            let (_, import_edges) =
+                gather_imports_for(trees, lang, &self.file_index, lookup, config, &added);
             cross_edges.extend(import_edges);
             dirty.extend(added);
         }
@@ -906,7 +895,6 @@ fn gather_imports_for(
     file_index: &FileIndex,
     lookup: &LookupConfig,
     config: &ResolveConfig,
-    index_names: &[String],
     dirty_fis: &FxHashSet<u32>,
 ) -> (Vec<ImportReq>, Vec<Edge>) {
     let tags = ReservedTags::new(lang);
@@ -928,22 +916,19 @@ fn gather_imports_for(
         .map(|&fi| {
             let tree = &trees[fi as usize];
             let own_root = source_root(tree, lang, root_relative);
-            let root_file = std::cell::OnceCell::new();
-            let crate_root_file = || {
-                *root_file.get_or_init(|| {
-                    let root = own_root?;
-                    let crate_root = CrateRoot {
-                        fi,
-                        tree,
-                        root,
-                        root_relative,
-                    };
-                    crate_root.file(lang, trees, file_index, index_names)
-                })
-            };
             let root_item = |name: &str| {
-                let root_fi = crate_root_file()?;
-                top_level_def(&trees[root_fi as usize], root_fi, name, lang)
+                let root = own_root?;
+                let main_key = match config.submodule_imports {
+                    true => binary_crate_root(tree, root, lang, root_relative, trees, file_index),
+                    false => None,
+                };
+                let root_key = main_key.unwrap_or_else(|| root.to_owned());
+                let root_file = file_index.get(&root_key).filter(|loc| loc.node == 0)?;
+                let label = trees[root_file.fi as usize].label.as_str();
+                let stem = SupportLang::from_path(label)?.strip_extension(label);
+                let key = format!("{stem}{PATH_SEP}{name}");
+                let item = file_index.get(&key).filter(|loc| loc.fi == root_file.fi)?;
+                Some((item, key))
             };
             tree.root()
                 .fold_tree((Vec::new(), Vec::new()), |(reqs, edges), cur, _w| {
@@ -988,7 +973,7 @@ fn gather_imports_for(
                     let mut target_path = mapped.unwrap_or_else(|| raw_path.to_owned());
                     if config.submodule_imports
                         && target_path.is_empty()
-                        && let Some(root) = source_root(tree, lang, root_relative)
+                        && let Some(root) = own_root
                     {
                         target_path =
                             binary_crate_root(tree, root, lang, root_relative, trees, file_index)
@@ -2268,25 +2253,30 @@ fn build_file_index(
 ) -> FileIndex {
     let mut idx = FileIndex::default();
     insert_emitted_paths(&mut idx, trees, support_lang);
-    let sep = support_lang.fqn_separator();
-    for (fi, (tree, path)) in trees.iter().map(|t| (t, t.label.as_str())).enumerate() {
-        let file_lang = SupportLang::from_path(path).unwrap_or(support_lang);
-        let stem = file_lang.strip_extension(path);
-        let file = Loc::new(fi, 0);
-        idx.insert(path.to_string(), file);
-        idx.insert(stem.to_string(), file);
-        for name in index_names {
-            if let Some(pkg) = stem
-                .strip_suffix(name.as_str())
-                .and_then(|s| s.strip_suffix(PATH_SEP))
-            {
-                if !pkg.is_empty() {
-                    idx.insert(pkg.to_string(), file);
-                }
-            } else if stem == name.as_str() {
-                idx.insert(String::new(), file);
+    let stems: Vec<&str> = trees
+        .iter()
+        .map(|tree| {
+            let path = tree.label.as_str();
+            let file_lang = SupportLang::from_path(path).unwrap_or(support_lang);
+            file_lang.strip_extension(path)
+        })
+        .collect();
+    for (fi, (tree, stem)) in trees.iter().zip(&stems).enumerate() {
+        idx.insert(tree.label.clone(), Loc::new(fi, 0));
+        idx.insert(stem.to_string(), Loc::new(fi, 0));
+    }
+    for name in index_names {
+        for (fi, stem) in stems.iter().enumerate() {
+            if let Some(dir) = index_dir(stem, name) {
+                idx.insert(dir.to_string(), Loc::new(fi, 0));
             }
         }
+    }
+    let sep = support_lang.fqn_separator();
+    for (fi, (tree, stem)) in trees.iter().zip(&stems).enumerate() {
+        let index_file = index_names
+            .iter()
+            .any(|name| index_dir(stem, name).is_some());
         let root = tree.root();
         let pkg = root.child_sym(C::Package).map_or(String::new(), |s| {
             lang.syms.resolve(s).replace(sep, PATH_SEP) + PATH_SEP
@@ -2294,10 +2284,21 @@ fn build_file_index(
         let defs = root.children().filter(|d| d.is(C::Def));
         for (name, d) in defs.filter_map(|d| Some((d.child_sym(C::DefName)?, d))) {
             let key = format!("{pkg}{}", lang.syms.resolve(name).replace(sep, PATH_SEP));
+            if index_file {
+                idx.insert(format!("{stem}{PATH_SEP}{key}"), Loc::new(fi, d.index()));
+            }
             idx.insert(key, Loc::new(fi, d.index()));
         }
     }
     idx
+}
+
+fn index_dir<'a>(stem: &'a str, name: &str) -> Option<&'a str> {
+    let dir = stem.strip_suffix(name)?;
+    if dir.is_empty() {
+        return Some(dir);
+    }
+    dir.strip_suffix(PATH_SEP).filter(|dir| !dir.is_empty())
 }
 
 fn insert_emitted_paths(idx: &mut FileIndex, trees: &[Tree], support_lang: SupportLang) {
@@ -2316,6 +2317,11 @@ fn source_root<'a>(tree: &'a Tree, lang: &Lang, root_relative: u32) -> Option<&'
         .map(|root| root.trim_end_matches(PATH_SEP))
 }
 
+fn path_is_under(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(PATH_SEP))
+}
+
 fn main_rs_root(path: &str) -> Option<&str> {
     path.strip_suffix("main.rs")?.strip_suffix(PATH_SEP)
 }
@@ -2330,6 +2336,9 @@ fn binary_crate_root(
 ) -> Option<String> {
     let main_key = format!("{root}{PATH_SEP}main");
     let main = file_index.get(&main_key).filter(|loc| loc.node == 0)?;
+    if tree.label == trees[main.fi as usize].label {
+        return Some(main_key);
+    }
     let relative = lang.syms.resolve(tree.root().tag(root_relative)?);
     let top = relative.split(PATH_SEP).next()?.split('.').next()?;
     let import_type = lang.syms.lookup("import_type");
@@ -2384,7 +2393,7 @@ fn resolve_glob(target: &str, idx: &FileIndex, prefixes: &[String]) -> Vec<Loc> 
 fn resolve_in_root(
     target: &str,
     root: Option<&str>,
-    root_item: impl FnOnce(&str) -> Option<Loc>,
+    root_item: impl FnOnce(&str) -> Option<(Loc, String)>,
     idx: &FileIndex,
     prefixes: &[String],
 ) -> (Vec<Loc>, String) {
@@ -2397,52 +2406,8 @@ fn resolve_in_root(
         return (module, module_path);
     }
     match root_item(target) {
-        Some(item) => (vec![item], target.to_owned()),
+        Some((item, key)) => (vec![item], key),
         None => (Vec::new(), module_path),
-    }
-}
-
-fn top_level_def(tree: &Tree, fi: u32, name: &str, lang: &Lang) -> Option<Loc> {
-    let named = |d: &Cursor| {
-        d.child_sym(C::DefName)
-            .is_some_and(|sym| lang.syms.resolve(sym) == name)
-    };
-    let def = tree
-        .root()
-        .children()
-        .filter(|d| d.is(C::Def))
-        .find(named)?;
-    Some(Loc::new(fi as usize, def.index()))
-}
-
-struct CrateRoot<'a> {
-    fi: u32,
-    tree: &'a Tree,
-    root: &'a str,
-    root_relative: u32,
-}
-
-impl CrateRoot<'_> {
-    fn file(
-        &self,
-        lang: &Lang,
-        trees: &[Tree],
-        idx: &FileIndex,
-        index_names: &[String],
-    ) -> Option<u32> {
-        let index_file = |name: &str| {
-            let key = format!("{}{PATH_SEP}{name}", self.root);
-            idx.get(&key).filter(|loc| loc.node == 0).map(|loc| loc.fi)
-        };
-        let index_files: Vec<u32> = index_names.iter().filter_map(|n| index_file(n)).collect();
-        if index_files.contains(&self.fi) {
-            return Some(self.fi);
-        }
-        let binary = binary_crate_root(self.tree, self.root, lang, self.root_relative, trees, idx);
-        if let Some(main) = binary.and_then(|key| idx.get(&key)) {
-            return Some(main.fi);
-        }
-        index_files.first().copied()
     }
 }
 

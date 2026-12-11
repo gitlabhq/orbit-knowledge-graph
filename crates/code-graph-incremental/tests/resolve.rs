@@ -541,3 +541,49 @@ fn include_directory_fallback_survives_noop_reindex_and_yields_to_a_local_header
         [pair("src/main.cpp:run", "src/calc/calc.hpp:add")]
     );
 }
+
+#[test]
+fn crate_root_items_survive_noop_reindex() {
+    let repo = tempfile::tempdir().unwrap();
+    for dir in ["crates/a/src", "crates/b/src"] {
+        std::fs::create_dir_all(repo.path().join(dir)).unwrap();
+    }
+    let lib = "pub mod prelude {\n    pub fn hello() {}\n}\npub mod user;\n";
+    let user = "use crate::prelude::hello;\npub fn go() { hello(); }\n";
+    write_all(
+        repo.path(),
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n",
+            ),
+            ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            ("crates/a/src/lib.rs", lib),
+            ("crates/a/src/user.rs", user),
+            ("crates/b/Cargo.toml", "[package]\nname = \"b\"\n"),
+            ("crates/b/src/lib.rs", lib),
+            ("crates/b/src/user.rs", user),
+        ],
+    );
+    let env = Env::with_limits(SupportLang::Rust, Limits::UNLIMITED).unwrap();
+    let (resolved, _) = resolve_repo(&env, repo.path());
+    let calls = [
+        pair("crates/a/src/user.rs:go", "crates/a/src/lib.rs:hello"),
+        pair("crates/b/src/user.rs:go", "crates/b/src/lib.rs:hello"),
+    ];
+    assert_eq!(cross_file(&env, &resolved.state, EdgeKind::Calls), calls);
+
+    let (context, resolved) = templates::reindex(
+        Context::new(
+            &env,
+            common::load(orbit_utils::vfs::sources::Memory(vec![])),
+        ),
+        resolved.state,
+        vec![],
+    )
+    .unwrap()
+    .finish();
+    assert!(context.report.files.is_empty());
+    assert!(resolved.resolved.is_empty());
+    assert_eq!(cross_file(&env, &resolved.state, EdgeKind::Calls), calls);
+}
