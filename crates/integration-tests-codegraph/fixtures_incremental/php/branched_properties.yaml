@@ -29,6 +29,10 @@ fixtures:
           private $g;
           private $h;
           private Other $declared;
+          private $deep;
+          private $nested;
+          private $qualified;
+          private $fromParam;
 
           public function __construct($x, $y, $flag)
           {
@@ -41,6 +45,14 @@ fixtures:
               $this->g = $x ?? $y;
               $this->h = $x ?? make();
               $this->declared = $x ?? new Client();
+              $this->deep = $x ?? $y ?? $flag ?? new Client();
+              $this->nested = $flag ? null : ($x ? null : new Client());
+              $this->qualified = $x ?? new \App\Client();
+          }
+
+          public function withParam(Other $other)
+          {
+              $this->fromParam = $other ?? new Client();
           }
 
           public function build()
@@ -62,6 +74,10 @@ fixtures:
           public function fromDeclared() { $this->declared->get(); }
           public function noClass() { $this->g->get(); }
           public function untypedCall() { $this->h->get(); }
+          public function fromDeep() { $this->deep->get(); }
+          public function fromNested() { $this->nested->get(); }
+          public function fromQualified() { $this->qualified->get(); }
+          public function fromParam() { $this->fromParam->get(); }
       }
 
 tests:
@@ -103,3 +119,24 @@ tests:
       RETURN caller.name AS caller, owner.name AS owner
     assert:
       - { empty: true }
+
+  - name: "a property assigned from a deep, parenthesized, or qualified branch is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromDeep", "fromNested", "fromQualified"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: fromDeep, owner: Client } }
+      - { row: { caller: fromNested, owner: Client } }
+      - { row: { caller: fromQualified, owner: Client } }
+
+  - name: "a property assigned from a typed parameter ?? new takes the parameter type"
+    known_gap: "own_ivar_type ranks a typed binding above a stored parameter, so the new arm wins"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "fromParam" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: fromParam, owner: Other } }

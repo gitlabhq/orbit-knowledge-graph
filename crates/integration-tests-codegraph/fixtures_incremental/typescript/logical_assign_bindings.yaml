@@ -55,6 +55,23 @@ fixtures:
         c.get();
       }
 
+      function typedParam(c?: Other) {
+        c ??= new Client();
+        c.get();
+      }
+
+      class PrivateName {
+        #client;
+
+        load() {
+          this.#client ??= new Client();
+        }
+
+        fromPrivateName() {
+          this.#client.get();
+        }
+      }
+
   - path: src/probe.js
     content: |
       class Client {
@@ -122,6 +139,27 @@ tests:
       - { row: { caller: keepsPriorOr, owner: Client } }
       - { row: { caller: orLocal, owner: Client } }
 
+  - name: "a typed parameter or a private-name field assigned with ??= is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["typedParam", "fromPrivateName"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: typedParam, owner: Other } }
+      - { row: { caller: typedParam, owner: Client } }
+      - { row: { caller: fromPrivateName, owner: Client } }
+
+  - name: "a field or a variable assigned with &&= is typed from the new value"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromAnd", "andLocal"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: fromAnd, owner: Client } }
+      - { row: { caller: andLocal, owner: Client } }
+
   - name: "a declared field type still wins"
     query: |
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
@@ -131,10 +169,10 @@ tests:
       - { row_count: 1 }
       - { row: { owner: Other } }
 
-  - name: "Control: &&= and += do not type the field or the variable"
+  - name: "Control: += does not type the field or the variable"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
-      WHERE caller.name IN ["fromAnd", "fromPlus", "andLocal", "plusLocal"] AND callee.name = "get"
+      WHERE caller.name IN ["fromPlus", "plusLocal"] AND callee.name = "get"
       RETURN caller.name AS caller
     assert:
       - { empty: true }

@@ -84,6 +84,41 @@ fixtures:
           c = base + Client()
           c.get()
 
+
+      def none_left():
+          c = None or Client()
+          c.get()
+
+
+      def subscript_left(items):
+          c = items[0] or Client()
+          c.get()
+
+
+      def paren_left(a):
+          c = (a) or Client()
+          c.get()
+
+
+      def not_left(a):
+          c = not a or Client()
+          c.get()
+
+
+      def compare_guard():
+          if (c := Client()) is not None and c.get():
+              pass
+
+
+      def not_guard():
+          if not (c := Client()) or c.get():
+              pass
+
+
+      def subscript_guard(items):
+          if items[(c := Client())] and c.get():
+              pass
+
 tests:
   - name: "a local assigned from or / and is typed from the operands"
     query: |
@@ -130,3 +165,26 @@ tests:
       RETURN callee.fqn AS target
     assert:
       - { empty: true }
+
+  - name: "a local assigned from or with a literal, subscript or negated left operand is typed from the right operand"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["none_left", "subscript_left", "paren_left", "not_left"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: none_left, owner: Client } }
+      - { row: { caller: subscript_left, owner: Client } }
+      - { row: { caller: paren_left, owner: Client } }
+      - { row: { caller: not_left, owner: Client } }
+
+  - name: "a binding inside a compared, negated or subscripted left operand is seen by the right operand"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["compare_guard", "not_guard", "subscript_guard"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: compare_guard, owner: Client } }
+      - { row: { caller: not_guard, owner: Client } }
+      - { row: { caller: subscript_guard, owner: Client } }

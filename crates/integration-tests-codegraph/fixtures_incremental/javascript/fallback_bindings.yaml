@@ -1,0 +1,101 @@
+name: "JavaScript: a fallback, a logical assignment or a field initializer types a value"
+
+fixtures:
+  - path: src/main.js
+    content: |
+      class Client {
+        get() {}
+      }
+
+      class Other {
+        get() {}
+      }
+
+      function nullishLocal(a) {
+        const c = a ?? new Client();
+        c.get();
+      }
+
+      function orLocal() {
+        const prior = new Other();
+        const c = prior || new Client();
+        c.get();
+      }
+
+      function nullishAssign() {
+        let c = null;
+        c ??= new Client();
+        c.get();
+      }
+
+      function andAssign(a) {
+        let c = a;
+        c &&= new Client();
+        c.get();
+      }
+
+      function plusAssign() {
+        let c = 0;
+        c += new Client();
+        c.get();
+      }
+
+      class Holder {
+        client = new Client();
+        #hidden = new Client();
+
+        load(x) {
+          this.lazy ??= new Client();
+          this.fallback = x || new Client();
+        }
+
+        fromField() {
+          this.client.get();
+        }
+
+        fromHidden() {
+          this.#hidden.get();
+        }
+
+        fromLazy() {
+          this.lazy.get();
+        }
+
+        fromFallback() {
+          this.fallback.get();
+        }
+      }
+
+tests:
+  - name: "a local assigned from a fallback or a logical assignment is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["nullishLocal", "orLocal", "nullishAssign", "andAssign"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: nullishLocal, owner: Client } }
+      - { row: { caller: orLocal, owner: Other } }
+      - { row: { caller: orLocal, owner: Client } }
+      - { row: { caller: nullishAssign, owner: Client } }
+      - { row: { caller: andAssign, owner: Client } }
+
+  - name: "a field from an initializer, ??= or a fallback is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromField", "fromHidden", "fromLazy", "fromFallback"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: fromField, owner: Client } }
+      - { row: { caller: fromHidden, owner: Client } }
+      - { row: { caller: fromLazy, owner: Client } }
+      - { row: { caller: fromFallback, owner: Client } }
+
+  - name: "Control: += does not type the variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "plusAssign" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

@@ -11,13 +11,17 @@ fixtures:
         get() {}
       }
 
+      export class Wrapper<T> {
+        get() {}
+      }
+
       export function make() {
         return null;
       }
 
   - path: src/probe.ts
     content: |
-      import { Client, Other, make } from "./models";
+      import { Client, Other, Wrapper, make } from "./models";
 
       class Holder {
         bare = new Client();
@@ -74,6 +78,48 @@ fixtures:
         h.bare.get();
       }
 
+      class Modifiers {
+        #hidden = new Client();
+        static shared = new Client();
+        wrapped: Wrapper<Client>;
+
+        fromPrivateName() {
+          this.#hidden.get();
+        }
+
+        fromWrapped() {
+          this.wrapped.get();
+        }
+      }
+
+      function fromStatic() {
+        Modifiers.shared.get();
+      }
+
+      class Outer {
+        build() {
+          return class Inner {
+            inner = new Client();
+          };
+        }
+
+        fromInner() {
+          this.inner.get();
+        }
+      }
+
+      class Local {
+        get() {}
+      }
+
+      class LocalHolder {
+        local = new Local();
+      }
+
+      function fromLocal(h: LocalHolder) {
+        h.local.get();
+      }
+
   - path: src/probe.js
     content: |
       import { Client } from "./models";
@@ -90,24 +136,24 @@ tests:
   - name: "a field initialized with new is typed from the class"
     query: |
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
-      WHERE caller.name IN ["fromBare", "fromHidden", "fromGeneric", "fromParam", "fromJs"] AND callee.name = "get"
+      WHERE caller.name IN ["fromBare", "fromHidden", "fromParam", "fromJs"] AND callee.name = "get"
       RETURN caller.name AS caller, owner.name AS owner
     assert:
-      - { row_count: 5 }
+      - { row_count: 4 }
       - { row: { caller: fromBare, owner: Client } }
       - { row: { caller: fromHidden, owner: Client } }
-      - { row: { caller: fromGeneric, owner: Client } }
       - { row: { caller: fromParam, owner: Client } }
       - { row: { caller: fromJs, owner: Client } }
 
   - name: "a declared type or a constructor assignment still types the field"
     query: |
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
-      WHERE caller.name IN ["fromDeclared", "fromLate"] AND callee.name = "get"
+      WHERE caller.name IN ["fromDeclared", "fromGeneric", "fromLate"] AND callee.name = "get"
       RETURN caller.name AS caller, owner.name AS owner
     assert:
-      - { row_count: 2 }
+      - { row_count: 3 }
       - { row: { caller: fromDeclared, owner: Other } }
+      - { row: { caller: fromGeneric, owner: Wrapper } }
       - { row: { caller: fromLate, owner: Client } }
 
   - name: "Control: a field with any other initializer is not linked"
@@ -126,3 +172,32 @@ tests:
     assert:
       - { row_count: 1 }
       - { row: { caller: handler } }
+
+  - name: "a private-name, static or generic-typed field is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromPrivateName", "fromStatic", "fromWrapped"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: fromPrivateName, owner: Client } }
+      - { row: { caller: fromStatic, owner: Client } }
+      - { row: { caller: fromWrapped, owner: Wrapper } }
+
+  - name: "Control: a field of a nested class does not type the outer class"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "fromInner" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a field read through a parameter is typed when the class is in the same file"
+    known_gap: "A member chain through a field of a class in the same file does not resolve."
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "fromLocal" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Local } }

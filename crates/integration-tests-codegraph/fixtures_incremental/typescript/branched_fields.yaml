@@ -33,6 +33,40 @@ fixtures:
         }
       }
 
+      function localNullish(a: Other) {
+        const c = a ?? new Client();
+        c.get();
+      }
+
+      function localOr(a?: Other) {
+        const c = a || new Client();
+        c.get();
+      }
+
+      class Kept {
+        constructor(private other: Other) {}
+
+        fromField() {
+          const c = this.other ?? new Client();
+          c.get();
+        }
+      }
+
+      class TypedFallback {
+        constructor(a: Other, flag: boolean) {
+          this.x = a ?? new Client();
+          this.y = flag ? new Client() : new Other();
+        }
+
+        fromTypedLeft() {
+          this.x.get();
+        }
+
+        fromTwoClasses() {
+          this.y.get();
+        }
+      }
+
   - path: src/probe.js
     content: |
       class Client {
@@ -139,6 +173,8 @@ tests:
       RETURN callee.name AS callee
     assert:
       - { row_count: 6 }
+      - { where: { callee: make }, row_count: 3 }
+      - { where: { callee: Client }, row_count: 3 }
 
   - name: "Control: any other expression is not linked"
     query: |
@@ -147,3 +183,30 @@ tests:
       RETURN caller.name AS caller
     assert:
       - { empty: true }
+
+  - name: "a local assigned from a fallback keeps the type of each side"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["localNullish", "localOr", "fromField"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: localNullish, owner: Other } }
+      - { row: { caller: localNullish, owner: Client } }
+      - { row: { caller: localOr, owner: Other } }
+      - { row: { caller: localOr, owner: Client } }
+      - { row: { caller: fromField, owner: Other } }
+      - { row: { caller: fromField, owner: Client } }
+
+  - name: "a field assigned from a typed value or a new class keeps both types"
+    known_gap: "The engine stores one type for each field, so the first class in the assignment wins."
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromTypedLeft", "fromTwoClasses"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: fromTypedLeft, owner: Other } }
+      - { row: { caller: fromTypedLeft, owner: Client } }
+      - { row: { caller: fromTwoClasses, owner: Client } }
+      - { row: { caller: fromTwoClasses, owner: Other } }
