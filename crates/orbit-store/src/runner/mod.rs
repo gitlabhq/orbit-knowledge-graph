@@ -61,12 +61,14 @@ impl StoreMigrator {
             .map_err(StoreError::Database)?;
         let current = parse_server_version(&raw_version)?;
         check_minimum_version(current, bundle.minimum_server_version)?;
+
         let version_text = current.to_string();
         orbit_log_fields::info!(
             safe(CLICKHOUSE_VERSION) = version_text.as_str(),
             safe(RELEASE) = self.binary.as_str(),
             "store database version satisfies minimum requirement"
         );
+
         Ok(())
     }
 
@@ -143,12 +145,14 @@ impl StoreMigrator {
                 .await;
             return Err(StoreError::Database(error));
         }
+
         self.record_step(bundle, baseline, MigrationStatus::Applied, "", timestamps)
             .await?;
         for step in also_mark_applied {
             self.record_step(bundle, step, MigrationStatus::Applied, "", timestamps)
                 .await?;
         }
+
         Ok(RunOutcome::Bootstrapped {
             applied: 1 + also_mark_applied.len(),
         })
@@ -212,6 +216,7 @@ impl StoreMigrator {
                 "store bundle has no baseline step".to_owned(),
             ));
         };
+
         self.run_step_statements(baseline)
             .await
             .map_err(StoreError::Database)?;
@@ -256,6 +261,7 @@ impl StoreMigrator {
     ) -> Result<(), StoreError> {
         let now = self.clock.now_micros().await;
         let applied_at_micros = next_applied_at_micros(now, timestamps.get(&step.version).copied());
+
         let record = MigrationRecord {
             store: bundle.store.clone(),
             version: step.version,
@@ -266,11 +272,13 @@ impl StoreMigrator {
             binary: self.binary.clone(),
             applied_at_micros,
         };
+
         self.database
             .record_migration(&record)
             .await
             .map_err(StoreError::Database)?;
         timestamps.insert(step.version, applied_at_micros);
+
         Ok(())
     }
 
@@ -283,6 +291,7 @@ impl StoreMigrator {
         let now = self.clock.now_micros().await;
         let version = StepVersion::REBUILD_MARKER;
         let applied_at_micros = next_applied_at_micros(now, timestamps.get(&version).copied());
+
         let record = MigrationRecord {
             store: bundle.store.clone(),
             version,
@@ -293,11 +302,13 @@ impl StoreMigrator {
             binary: self.binary.clone(),
             applied_at_micros,
         };
+
         self.database
             .record_migration(&record)
             .await
             .map_err(StoreError::Database)?;
         timestamps.insert(version, applied_at_micros);
+
         Ok(())
     }
 }

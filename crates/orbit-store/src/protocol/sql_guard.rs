@@ -7,6 +7,7 @@ pub fn check_step_sql(kind: StepKind, sql: &str) -> Result<CheckedSql, SqlPolicy
         StepKind::Expand => RuleKind::Expand,
         StepKind::Contract => RuleKind::Contract,
     };
+
     check_clickhouse_sql(rule_kind, sql).map_err(|violation| match violation {
         RuleViolation::EmptySql => SqlPolicyError::EmptySql,
         RuleViolation::ParseFailed(reason) => SqlPolicyError::ParseFailed(reason),

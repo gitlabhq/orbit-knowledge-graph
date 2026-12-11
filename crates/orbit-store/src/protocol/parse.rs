@@ -17,16 +17,19 @@ pub fn parse_step_filename(filename: &str) -> Result<(StepVersion, StepKind, Str
     let Some((digits, rest)) = stem.split_once('_') else {
         return Err(StoreError::InvalidStepName(filename.to_owned()));
     };
+
     if digits.len() < 3 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(StoreError::InvalidStepName(filename.to_owned()));
     }
     let raw_version: u32 = digits
         .parse()
         .map_err(|_| StoreError::InvalidStepName(filename.to_owned()))?;
+
     let version = StepVersion(raw_version);
     if version == StepVersion::REBUILD_MARKER {
         return Err(StoreError::InvalidStepName(filename.to_owned()));
     }
+
     let kind = classify_step_name(version, rest)
         .ok_or_else(|| StoreError::InvalidStepName(filename.to_owned()))?;
     Ok((version, kind, rest.to_owned()))
@@ -39,12 +42,14 @@ fn classify_step_name(version: StepVersion, rest: &str) -> Option<StepKind> {
     if version == StepVersion::BASELINE {
         return None;
     }
+
     let (kind, suffix) = if let Some(suffix) = rest.strip_prefix("expand_") {
         (StepKind::Expand, suffix)
     } else {
         let suffix = rest.strip_prefix("contract_")?;
         (StepKind::Contract, suffix)
     };
+
     valid_snake_suffix(suffix).then_some(kind)
 }
 

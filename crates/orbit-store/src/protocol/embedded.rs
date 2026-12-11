@@ -12,6 +12,7 @@ pub fn engine_clickhouse_bundle() -> Result<StoreBundle, StoreError> {
         .iter()
         .map(|(name, sql)| ((*name).to_owned(), (*sql).to_owned()))
         .collect();
+
     assemble_bundle(
         StoreName::from_str("engine")?,
         Dialect::ClickHouse,

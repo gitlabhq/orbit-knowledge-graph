@@ -24,6 +24,7 @@ Register any new top-level `src/` module in `tests/store/architecture.rs` and `s
 - **Clock discipline and determinism:** Read time through `Clock` in `src/runner/`, and pass timestamps into `src/protocol/`. Inject boundaries instead of ambient globals.
 - **Metadata-only steps:** Every SQL step must pass `sql_guard` at compile time (`build.rs`) and in tests. Reject data rewrites.
 - **Flat, single-phase functions:** Split multi-step flows into focused helpers with guard clauses. Keep control flow within 3 nesting levels.
+- **Code that breathes:** Separate distinct phases inside a function body with blank lines. Keep contiguous multi-statement paragraphs within 10 lines and 5 statements (`tests/store/architecture.rs`).
 - **Parse at the boundary:** Validate step names, store names, versions, and SQL invariants on parse.
 - **Concrete, generic naming:** Use concrete verb-plus-object names. Avoid vague verbs or suffixes, domain terms, Kubernetes terms, code comments, and `ast-grep-ignore`.
 

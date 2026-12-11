@@ -111,6 +111,7 @@ impl SqlDatabase for ClickHouseDatabase {
             .bind(record.applied_at_micros)
             .execute()
             .await?;
+
         Ok(())
     }
 
@@ -139,6 +140,7 @@ fn decode_migration_row(row: MigrationRow) -> anyhow::Result<MigrationRecord> {
         "failed" => MigrationStatus::Failed,
         other => bail!("unknown migration status {other:?}"),
     };
+
     Ok(MigrationRecord {
         store: StoreName::from_str(&row.store)?,
         version: StepVersion(row.version),

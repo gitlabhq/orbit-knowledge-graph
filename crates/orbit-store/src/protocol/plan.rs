@@ -33,6 +33,7 @@ pub fn build_plan(
     let baseline_applied = by_version
         .get(&StepVersion::BASELINE)
         .is_some_and(|record| record.status == MigrationStatus::Applied);
+
     if !baseline_applied {
         let Some((baseline, rest)) = bundle.steps.split_first() else {
             return Err(StoreError::BundleInvariant(
@@ -45,17 +46,13 @@ pub fn build_plan(
         }]);
     }
 
-    let mut actions = Vec::new();
-    for step in bundle
+    let actions = bundle
         .steps
         .iter()
         .filter(|step| step.version != StepVersion::BASELINE)
-    {
-        if let Some(action) = plan_single_step(step, binary, by_version.get(&step.version).copied())
-        {
-            actions.push(action);
-        }
-    }
+        .filter_map(|step| plan_single_step(step, binary, by_version.get(&step.version).copied()))
+        .collect();
+
     Ok(actions)
 }
 
@@ -88,6 +85,7 @@ fn check_recorded_checksums(
             });
         }
     }
+
     Ok(())
 }
 
@@ -123,12 +121,14 @@ pub fn decide_after_failure(
     if bundle.policy == StorePolicy::Protected {
         return FailureDecision::HaltProtected;
     }
+
     let already_rebuilt = history
         .iter()
         .any(|record| record.version == StepVersion::REBUILD_MARKER && record.binary == *binary);
     if already_rebuilt {
         return FailureDecision::HaltRebuildAlreadyUsed;
     }
+
     let owned = bundle.owned_tables();
     let mut backup_tables: Vec<String> = existing_tables
         .iter()
@@ -137,6 +137,7 @@ pub fn decide_after_failure(
         .collect();
     backup_tables.sort();
     backup_tables.dedup();
+
     FailureDecision::RebuildFromBaseline { backup_tables }
 }
 

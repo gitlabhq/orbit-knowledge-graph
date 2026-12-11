@@ -28,6 +28,7 @@ pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, Rul
     if raw_statements.is_empty() {
         return Err(RuleViolation::EmptySql);
     }
+
     let mut statements = Vec::with_capacity(raw_statements.len());
     let mut created_tables = Vec::new();
     for raw in raw_statements {
@@ -38,9 +39,11 @@ pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, Rul
         check_statement_tokens(kind, raw, &tokens, &mut created_tables)?;
         statements.push(raw.to_owned());
     }
+
     if statements.is_empty() {
         return Err(RuleViolation::EmptySql);
     }
+
     Ok(CheckedSql {
         statements,
         created_tables,
@@ -104,6 +107,7 @@ fn check_alter_table(kind: RuleKind, raw: &str, tokens: &[Token]) -> Result<(), 
     if kind == RuleKind::Baseline {
         return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
     }
+
     let actions_start = skip_target_name(tokens, 2, false)
         .ok_or_else(|| RuleViolation::ParseFailed("ALTER TABLE missing table name".to_owned()))?;
     let actions = split_top_level_commas(&tokens[actions_start..]);
@@ -112,6 +116,7 @@ fn check_alter_table(kind: RuleKind, raw: &str, tokens: &[Token]) -> Result<(), 
             "ALTER TABLE missing action".to_owned(),
         ));
     }
+
     for action in actions {
         match kind {
             RuleKind::Expand => check_expand_action(action)?,
@@ -119,6 +124,7 @@ fn check_alter_table(kind: RuleKind, raw: &str, tokens: &[Token]) -> Result<(), 
             RuleKind::Baseline => return Err(RuleViolation::ForbiddenStatement(raw.to_owned())),
         }
     }
+
     Ok(())
 }
 
@@ -129,6 +135,7 @@ fn check_expand_action(action: &[Token]) -> Result<(), RuleViolation> {
     if is_keyword(action.first(), "ADD") && is_keyword(action.get(1), "INDEX") {
         return Ok(());
     }
+
     if is_keyword(action.first(), "MODIFY") && is_keyword(action.get(1), "TTL") {
         return Ok(());
     }
@@ -138,6 +145,7 @@ fn check_expand_action(action: &[Token]) -> Result<(), RuleViolation> {
     if is_keyword(action.first(), "COMMENT") && is_keyword(action.get(1), "COLUMN") {
         return Ok(());
     }
+
     Err(RuleViolation::ForbiddenAlterAction(render_tokens(action)))
 }
 
@@ -149,15 +157,18 @@ fn check_add_column(action: &[Token]) -> Result<(), RuleViolation> {
     {
         cursor += 3;
     }
+
     let column_name = word_value(action.get(cursor))
         .ok_or_else(|| RuleViolation::ParseFailed("ADD COLUMN missing column name".to_owned()))?
         .to_owned();
     let type_and_options = action.get(cursor + 1..).unwrap_or(&[]);
+
     let is_nullable = word_value(type_and_options.first())
         .is_some_and(|word| word.eq_ignore_ascii_case("nullable"));
     if is_nullable || has_top_level_default_keyword(type_and_options) {
         return Ok(());
     }
+
     Err(RuleViolation::MissingColumnDefault(column_name))
 }
 
@@ -183,6 +194,7 @@ fn has_top_level_select(tokens: &[Token]) -> bool {
 
 fn has_top_level_default_keyword(tokens: &[Token]) -> bool {
     let mut depth: usize = 0;
+
     for token in tokens {
         update_paren_depth(token, &mut depth);
         if depth == 0
@@ -193,6 +205,7 @@ fn has_top_level_default_keyword(tokens: &[Token]) -> bool {
             return true;
         }
     }
+
     false
 }
 
@@ -200,6 +213,7 @@ fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
     let mut parts = Vec::new();
     let mut depth: usize = 0;
     let mut start = 0;
+
     for (index, token) in tokens.iter().enumerate() {
         update_paren_depth(token, &mut depth);
         if depth == 0 && matches!(token, Token::Comma) {
@@ -209,6 +223,7 @@ fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
             start = index + 1;
         }
     }
+
     if start < tokens.len() {
         parts.push(&tokens[start..]);
     }
@@ -236,11 +251,13 @@ fn extract_target_name(
     {
         cursor += 3;
     }
+
     let mut name = word_value(tokens.get(cursor))?.to_owned();
     cursor += 1;
     if matches!(tokens.get(cursor), Some(Token::Period)) {
         name = word_value(tokens.get(cursor + 1))?.to_owned();
     }
+
     Some(name)
 }
 
@@ -252,12 +269,14 @@ fn skip_target_name(tokens: &[Token], start: usize, allow_if_exists: bool) -> Op
     {
         cursor += 2;
     }
+
     word_value(tokens.get(cursor))?;
     cursor += 1;
     if matches!(tokens.get(cursor), Some(Token::Period)) {
         word_value(tokens.get(cursor + 1))?;
         cursor += 2;
     }
+
     Some(cursor)
 }
 
@@ -286,6 +305,7 @@ fn split_sql_statements(sql: &str) -> Vec<&str> {
     let mut in_single = false;
     let bytes = sql.as_bytes();
     let mut index = 0;
+
     while index < bytes.len() {
         let byte = bytes[index];
         if byte == b'\'' {
@@ -300,6 +320,7 @@ fn split_sql_statements(sql: &str) -> Vec<&str> {
         }
         index += 1;
     }
+
     push_trimmed(&mut statements, &sql[start..]);
     statements
 }
