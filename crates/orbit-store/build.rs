@@ -11,7 +11,7 @@ use sql_rules::{RuleKind, check_clickhouse_sql};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    let stores_dir = resolve_stores_dir();
+    let stores_dir = locate_stores_dir();
     let engine_dir = stores_dir.join("engine").join("clickhouse");
     println!("cargo:rerun-if-changed={}", engine_dir.display());
 
@@ -23,7 +23,7 @@ fn main() {
     fs::write(out_dir.join("embedded_stores.rs"), generated).expect("write embedded_stores.rs");
 }
 
-fn resolve_stores_dir() -> PathBuf {
+fn locate_stores_dir() -> PathBuf {
     if let Ok(path) = env::var("STORES_DIR") {
         return PathBuf::from(path);
     }
@@ -58,7 +58,7 @@ fn collect_sql_files(dir: &Path) -> Vec<(String, PathBuf, String)> {
 fn check_step_files(files: &[(String, PathBuf, String)]) {
     let mut seen_versions = BTreeSet::new();
     for (filename, path, sql) in files {
-        let (version, kind) = classify_filename(filename)
+        let (version, kind) = parse_step_version_and_kind(filename)
             .unwrap_or_else(|| panic!("invalid migration filename: {}", path.display()));
         assert!(
             seen_versions.insert(version),
@@ -78,7 +78,7 @@ fn check_step_files(files: &[(String, PathBuf, String)]) {
     );
 }
 
-fn classify_filename(filename: &str) -> Option<(u32, RuleKind)> {
+fn parse_step_version_and_kind(filename: &str) -> Option<(u32, RuleKind)> {
     let stem = filename.strip_suffix(".sql")?;
     let (digits, rest) = stem.split_once('_')?;
     if digits.len() < 3 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {

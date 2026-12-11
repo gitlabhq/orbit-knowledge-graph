@@ -77,7 +77,7 @@ impl MemoryDatabase {
             .collect()
     }
 
-    pub fn executed_ddl(&self) -> Vec<String> {
+    pub fn recorded_ddl(&self) -> Vec<String> {
         self.state.lock().executed_ddl.clone()
     }
 }
@@ -88,7 +88,7 @@ impl SqlDatabase for MemoryDatabase {
         Ok(self.state.lock().server_version.clone())
     }
 
-    async fn ensure_migrations_table(&self) -> anyhow::Result<()> {
+    async fn create_migrations_table(&self) -> anyhow::Result<()> {
         let mut state = self.state.lock();
         state.migrations_table_ready = true;
         state.tables.insert(MIGRATIONS_TABLE.to_owned());

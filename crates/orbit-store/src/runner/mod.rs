@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::api::{
-    BinaryVersion, Checksum, MigrationRecord, MigrationStatus, MigrationStep, RunOutcome,
+    BinaryVersion, Checksum, MigrationOutcome, MigrationRecord, MigrationStatus, MigrationStep,
     StepVersion, StoreBundle, StoreError,
 };
 use crate::ports::clock::Clock;
@@ -31,10 +31,10 @@ impl StoreMigrator {
         }
     }
 
-    pub async fn migrate(&self, bundle: &StoreBundle) -> Result<RunOutcome, StoreError> {
+    pub async fn migrate(&self, bundle: &StoreBundle) -> Result<MigrationOutcome, StoreError> {
         self.check_server_version(bundle).await?;
         self.database
-            .ensure_migrations_table()
+            .create_migrations_table()
             .await
             .map_err(StoreError::Database)?;
 
@@ -45,10 +45,10 @@ impl StoreMigrator {
             .map_err(StoreError::Database)?;
         let actions = build_plan(bundle, &self.binary, &history)?;
         if actions.is_empty() {
-            return Ok(RunOutcome::UpToDate);
+            return Ok(MigrationOutcome::UpToDate);
         }
 
-        let mut timestamps = last_timestamps(&history);
+        let mut timestamps = applied_timestamps_by_version(&history);
         self.apply_plan(bundle, &history, actions, &mut timestamps)
             .await
     }
@@ -78,7 +78,7 @@ impl StoreMigrator {
         history: &[MigrationRecord],
         actions: Vec<PlanAction>,
         timestamps: &mut BTreeMap<StepVersion, i64>,
-    ) -> Result<RunOutcome, StoreError> {
+    ) -> Result<MigrationOutcome, StoreError> {
         let mut applied = 0usize;
         let mut deferred_contracts = 0usize;
 
@@ -89,7 +89,7 @@ impl StoreMigrator {
                     also_mark_applied,
                 } => {
                     return self
-                        .bootstrap_store(bundle, &step, &also_mark_applied, timestamps)
+                        .apply_baseline(bundle, &step, &also_mark_applied, timestamps)
                         .await;
                 }
                 PlanAction::RecordContractSeen(step) => {
@@ -109,7 +109,7 @@ impl StoreMigrator {
                         )
                         .await?;
                         return self
-                            .recover_from_failed_step(bundle, history, &step, reason, timestamps)
+                            .apply_failure_policy(bundle, history, &step, reason, timestamps)
                             .await;
                     }
                     self.record_step(bundle, &step, MigrationStatus::Applied, "", timestamps)
@@ -119,19 +119,19 @@ impl StoreMigrator {
             }
         }
 
-        Ok(RunOutcome::Migrated {
+        Ok(MigrationOutcome::AppliedSteps {
             applied,
             deferred_contracts,
         })
     }
 
-    async fn bootstrap_store(
+    async fn apply_baseline(
         &self,
         bundle: &StoreBundle,
         baseline: &MigrationStep,
         also_mark_applied: &[MigrationStep],
         timestamps: &mut BTreeMap<StepVersion, i64>,
-    ) -> Result<RunOutcome, StoreError> {
+    ) -> Result<MigrationOutcome, StoreError> {
         if let Err(error) = self.run_step_statements(baseline).await {
             let reason = error.to_string();
             let _ = self
@@ -153,19 +153,19 @@ impl StoreMigrator {
                 .await?;
         }
 
-        Ok(RunOutcome::Bootstrapped {
-            applied: 1 + also_mark_applied.len(),
+        Ok(MigrationOutcome::AppliedBaseline {
+            recorded_steps: 1 + also_mark_applied.len(),
         })
     }
 
-    async fn recover_from_failed_step(
+    async fn apply_failure_policy(
         &self,
         bundle: &StoreBundle,
         history: &[MigrationRecord],
         failed_step: &MigrationStep,
         reason: String,
         timestamps: &mut BTreeMap<StepVersion, i64>,
-    ) -> Result<RunOutcome, StoreError> {
+    ) -> Result<MigrationOutcome, StoreError> {
         let existing_tables = self
             .database
             .list_tables()
@@ -200,7 +200,7 @@ impl StoreMigrator {
         reason: String,
         backup_tables: Vec<String>,
         timestamps: &mut BTreeMap<StepVersion, i64>,
-    ) -> Result<RunOutcome, StoreError> {
+    ) -> Result<MigrationOutcome, StoreError> {
         let now = self.clock.now_micros().await;
         let suffix = format!("__backup_{now}");
         for table in &backup_tables {
@@ -236,7 +236,7 @@ impl StoreMigrator {
             "rebuilt store tables from baseline after migration failure"
         );
 
-        Ok(RunOutcome::Rebuilt {
+        Ok(MigrationOutcome::RebuiltFromBaseline {
             failed_version: failed_step.version,
             failed_step: failed_step.name.clone(),
             reason,
@@ -313,7 +313,7 @@ impl StoreMigrator {
     }
 }
 
-fn last_timestamps(history: &[MigrationRecord]) -> BTreeMap<StepVersion, i64> {
+fn applied_timestamps_by_version(history: &[MigrationRecord]) -> BTreeMap<StepVersion, i64> {
     history
         .iter()
         .map(|record| (record.version, record.applied_at_micros))

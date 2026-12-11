@@ -6,8 +6,8 @@ use orbit_store::ports::clock::{Clock, SystemClock};
 use orbit_store::ports::database::SqlDatabase;
 use orbit_store::protocol::parse::assemble_bundle;
 use orbit_store::{
-    BinaryVersion, Dialect, MIGRATIONS_TABLE, RunOutcome, ServerVersion, StepVersion, StoreBundle,
-    StoreError, StoreMigrator, StoreName, StorePolicy, engine_clickhouse_bundle,
+    BinaryVersion, Dialect, MIGRATIONS_TABLE, MigrationOutcome, ServerVersion, StepVersion,
+    StoreBundle, StoreError, StoreMigrator, StoreName, StorePolicy, engine_clickhouse_bundle,
 };
 
 use crate::server::connect_to_fresh_database;
@@ -37,13 +37,16 @@ fn custom_bundle(policy: StorePolicy, extra: &[(&str, &str)]) -> StoreBundle {
 }
 
 #[tokio::test]
-async fn embedded_engine_baseline_bootstraps_and_restarts_up_to_date() {
+async fn embedded_engine_baseline_applies_and_restarts_up_to_date() {
     let harness = connect_to_fresh_database().await;
     let db = Arc::new(ClickHouseDatabase::new(harness.client.clone()));
     let bundle = engine_clickhouse_bundle().unwrap();
 
     let first = make_migrator(&db, "1.0.0").migrate(&bundle).await.unwrap();
-    assert_eq!(first, RunOutcome::Bootstrapped { applied: 1 });
+    assert_eq!(
+        first,
+        MigrationOutcome::AppliedBaseline { recorded_steps: 1 }
+    );
 
     let tables = db.list_tables().await.unwrap();
     for expected in [
@@ -61,7 +64,7 @@ async fn embedded_engine_baseline_bootstraps_and_restarts_up_to_date() {
     }
 
     let second = make_migrator(&db, "1.0.0").migrate(&bundle).await.unwrap();
-    assert_eq!(second, RunOutcome::UpToDate);
+    assert_eq!(second, MigrationOutcome::UpToDate);
 }
 
 #[tokio::test]
@@ -89,7 +92,7 @@ async fn expand_runs_immediately_and_contract_waits_for_next_release() {
     let migrated_v2 = make_migrator(&db, "1.1.0").migrate(&v2).await.unwrap();
     assert_eq!(
         migrated_v2,
-        RunOutcome::Migrated {
+        MigrationOutcome::AppliedSteps {
             applied: 1,
             deferred_contracts: 1,
         }
@@ -104,12 +107,12 @@ async fn expand_runs_immediately_and_contract_waits_for_next_release() {
     assert!(cols_after_expand.iter().any(|col| col == "extra_note"));
 
     let repeat_same_release = make_migrator(&db, "1.1.0").migrate(&v2).await.unwrap();
-    assert_eq!(repeat_same_release, RunOutcome::UpToDate);
+    assert_eq!(repeat_same_release, MigrationOutcome::UpToDate);
 
     let next_release = make_migrator(&db, "1.2.0").migrate(&v2).await.unwrap();
     assert_eq!(
         next_release,
-        RunOutcome::Migrated {
+        MigrationOutcome::AppliedSteps {
             applied: 1,
             deferred_contracts: 0,
         }
@@ -142,7 +145,7 @@ async fn failed_step_rebuilds_from_baseline_once_per_release_and_preserves_backu
     let outcome = make_migrator(&db, "2.0.0").migrate(&broken).await.unwrap();
     assert!(matches!(
         outcome,
-        RunOutcome::Rebuilt {
+        MigrationOutcome::RebuiltFromBaseline {
             failed_version: StepVersion(1),
             ..
         }

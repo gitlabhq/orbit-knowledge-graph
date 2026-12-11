@@ -27,7 +27,7 @@ pub fn build_plan(
     binary: &BinaryVersion,
     history: &[MigrationRecord],
 ) -> Result<Vec<PlanAction>, StoreError> {
-    let by_version = index_step_history(history);
+    let by_version = step_records_by_version(history);
     check_recorded_checksums(bundle, &by_version)?;
 
     let baseline_applied = by_version
@@ -56,7 +56,7 @@ pub fn build_plan(
     Ok(actions)
 }
 
-fn index_step_history(history: &[MigrationRecord]) -> BTreeMap<StepVersion, &MigrationRecord> {
+fn step_records_by_version(history: &[MigrationRecord]) -> BTreeMap<StepVersion, &MigrationRecord> {
     history
         .iter()
         .filter(|record| record.version != StepVersion::REBUILD_MARKER)
@@ -129,7 +129,7 @@ pub fn decide_after_failure(
         return FailureDecision::HaltRebuildAlreadyUsed;
     }
 
-    let owned = bundle.owned_tables();
+    let owned = bundle.data_tables();
     let mut backup_tables: Vec<String> = existing_tables
         .iter()
         .filter(|table| table.as_str() != MIGRATIONS_TABLE && owned.contains(table))

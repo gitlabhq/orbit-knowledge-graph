@@ -5,7 +5,7 @@ use orbit_store::protocol::parse::assemble_bundle;
 use orbit_store::runner::StoreMigrator;
 use orbit_store::testkit::{FakeClock, MemoryDatabase};
 use orbit_store::{
-    BinaryVersion, Dialect, MIGRATIONS_TABLE, MigrationStatus, RunOutcome, ServerVersion,
+    BinaryVersion, Dialect, MIGRATIONS_TABLE, MigrationOutcome, MigrationStatus, ServerVersion,
     StepVersion, StoreBundle, StoreError, StoreName, StorePolicy,
 };
 
@@ -50,11 +50,11 @@ async fn rejects_clickhouse_below_minimum_version_before_running_ddl() {
         .unwrap_err();
 
     assert!(matches!(err, StoreError::ServerTooOld { .. }));
-    assert!(db.executed_ddl().is_empty());
+    assert!(db.recorded_ddl().is_empty());
 }
 
 #[tokio::test]
-async fn bootstraps_fresh_store_and_is_idempotent_on_restart() {
+async fn applies_baseline_on_fresh_store_and_is_idempotent_on_restart() {
     let db = Arc::new(MemoryDatabase::new("26.6.8.7-stable"));
     let clock = Arc::new(FakeClock::new(1_000));
     let bundle = build_bundle(
@@ -69,18 +69,21 @@ async fn bootstraps_fresh_store_and_is_idempotent_on_restart() {
         .migrate(&bundle)
         .await
         .unwrap();
-    assert_eq!(first, RunOutcome::Bootstrapped { applied: 2 });
+    assert_eq!(
+        first,
+        MigrationOutcome::AppliedBaseline { recorded_steps: 2 }
+    );
     assert!(db.tables().contains(&"engine_task".to_owned()));
     assert!(db.tables().contains(&"engine_job".to_owned()));
     assert!(db.tables().contains(&MIGRATIONS_TABLE.to_owned()));
 
-    let ddl_count_after_bootstrap = db.executed_ddl().len();
+    let ddl_count_after_baseline = db.recorded_ddl().len();
     let second = migrator(&db, &clock, "1.0.0")
         .migrate(&bundle)
         .await
         .unwrap();
-    assert_eq!(second, RunOutcome::UpToDate);
-    assert_eq!(db.executed_ddl().len(), ddl_count_after_bootstrap);
+    assert_eq!(second, MigrationOutcome::UpToDate);
+    assert_eq!(db.recorded_ddl().len(), ddl_count_after_baseline);
 }
 
 #[tokio::test]
@@ -107,30 +110,30 @@ async fn applies_expand_immediately_and_gates_contract_behind_next_release() {
     let outcome_v2 = migrator(&db, &clock, "1.1.0").migrate(&v2).await.unwrap();
     assert_eq!(
         outcome_v2,
-        RunOutcome::Migrated {
+        MigrationOutcome::AppliedSteps {
             applied: 1,
             deferred_contracts: 1,
         }
     );
     assert!(
-        !db.executed_ddl()
+        !db.recorded_ddl()
             .iter()
             .any(|sql| sql.contains("DROP COLUMN"))
     );
 
     let same_release = migrator(&db, &clock, "1.1.0").migrate(&v2).await.unwrap();
-    assert_eq!(same_release, RunOutcome::UpToDate);
+    assert_eq!(same_release, MigrationOutcome::UpToDate);
 
     let outcome_v3 = migrator(&db, &clock, "1.2.0").migrate(&v2).await.unwrap();
     assert_eq!(
         outcome_v3,
-        RunOutcome::Migrated {
+        MigrationOutcome::AppliedSteps {
             applied: 1,
             deferred_contracts: 0,
         }
     );
     assert!(
-        db.executed_ddl()
+        db.recorded_ddl()
             .iter()
             .any(|sql| sql.contains("DROP COLUMN extra"))
     );
@@ -157,7 +160,7 @@ async fn rebuilds_rebuildable_store_once_per_release_and_keeps_backups_and_migra
     let rebuilt = migrator(&db, &clock, "2.0.0").migrate(&v2).await.unwrap();
     assert_eq!(
         rebuilt,
-        RunOutcome::Rebuilt {
+        MigrationOutcome::RebuiltFromBaseline {
             failed_version: StepVersion(1),
             failed_step: "expand_broken".to_owned(),
             reason: "injected DDL failure matching ADD COLUMN broken".to_owned(),
@@ -201,7 +204,10 @@ async fn rebuilds_rebuildable_store_once_per_release_and_keeps_backups_and_migra
         .migrate(&v2_next_step)
         .await
         .unwrap();
-    assert!(matches!(next_release, RunOutcome::Rebuilt { .. }));
+    assert!(matches!(
+        next_release,
+        MigrationOutcome::RebuiltFromBaseline { .. }
+    ));
 }
 
 #[tokio::test]

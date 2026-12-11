@@ -10,7 +10,7 @@ fn embedded_engine_clickhouse_bundle_loads_and_lists_all_engine_tables() {
     assert_eq!(bundle.steps.len(), 1);
     assert_eq!(bundle.steps[0].version, StepVersion::BASELINE);
     assert_eq!(
-        bundle.owned_tables(),
+        bundle.data_tables(),
         vec![
             "engine_campaign",
             "engine_check",

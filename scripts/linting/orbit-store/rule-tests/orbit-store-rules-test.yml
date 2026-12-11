@@ -5,6 +5,9 @@ valid:
 invalid:
   - 'fn validate_step() {}'
   - 'fn execute_migration() {}'
+  - 'fn index_step_history() {}'
+  - 'fn update_paren_depth() {}'
+  - 'fn bootstrap_store() {}'
   - 'struct MigrationManager;'
   - 'struct SqlHelper;'
 ---

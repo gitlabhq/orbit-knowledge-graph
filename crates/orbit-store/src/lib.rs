@@ -17,9 +17,9 @@ pub mod runner;
 pub mod testkit;
 
 pub use api::{
-    BinaryVersion, Checksum, Dialect, MIGRATIONS_TABLE, MigrationRecord, MigrationStatus,
-    MigrationStep, RunOutcome, ServerVersion, SqlPolicyError, StepKind, StepVersion, StoreBundle,
-    StoreError, StoreName, StorePolicy,
+    BinaryVersion, Checksum, Dialect, MIGRATIONS_TABLE, MigrationOutcome, MigrationRecord,
+    MigrationStatus, MigrationStep, ServerVersion, SqlPolicyError, StepKind, StepVersion,
+    StoreBundle, StoreError, StoreName, StorePolicy,
 };
 pub use protocol::embedded::{ENGINE_MINIMUM_CLICKHOUSE, engine_clickhouse_bundle};
 pub use runner::StoreMigrator;

@@ -138,7 +138,7 @@ fn assembles_sorted_bundle_and_rejects_missing_baseline_or_duplicates() {
     assert_eq!(bundle.steps.len(), 2);
     assert_eq!(bundle.steps[0].version, StepVersion::BASELINE);
     assert_eq!(bundle.steps[1].version, StepVersion(1));
-    assert_eq!(bundle.owned_tables(), vec!["engine_task".to_owned()]);
+    assert_eq!(bundle.data_tables(), vec!["engine_task".to_owned()]);
 
     let missing_baseline = assemble_bundle(
         StoreName::from_str("engine").unwrap(),

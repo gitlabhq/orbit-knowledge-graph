@@ -30,12 +30,12 @@ pub fn parse_step_filename(filename: &str) -> Result<(StepVersion, StepKind, Str
         return Err(StoreError::InvalidStepName(filename.to_owned()));
     }
 
-    let kind = classify_step_name(version, rest)
+    let kind = parse_step_kind(version, rest)
         .ok_or_else(|| StoreError::InvalidStepName(filename.to_owned()))?;
     Ok((version, kind, rest.to_owned()))
 }
 
-fn classify_step_name(version: StepVersion, rest: &str) -> Option<StepKind> {
+fn parse_step_kind(version: StepVersion, rest: &str) -> Option<StepKind> {
     if rest == "baseline" {
         return (version == StepVersion::BASELINE).then_some(StepKind::Baseline);
     }
@@ -50,10 +50,10 @@ fn classify_step_name(version: StepVersion, rest: &str) -> Option<StepKind> {
         (StepKind::Contract, suffix)
     };
 
-    valid_snake_suffix(suffix).then_some(kind)
+    is_valid_snake_suffix(suffix).then_some(kind)
 }
 
-fn valid_snake_suffix(suffix: &str) -> bool {
+fn is_valid_snake_suffix(suffix: &str) -> bool {
     let mut chars = suffix.chars();
     let starts_lowercase = chars.next().is_some_and(|ch| ch.is_ascii_lowercase());
     starts_lowercase

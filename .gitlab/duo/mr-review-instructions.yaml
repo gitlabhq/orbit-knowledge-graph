@@ -232,3 +232,6 @@ instructions:
          halting
       5. Non-monotonic applied_at timestamps on ReplacingMergeTree writes
          or missing FINAL on migration history reads
+      6. Lying or ambiguous function names (for example, `index_*` on a
+         filter/map builder, or a `check_*` function that mutates an out
+         parameter)

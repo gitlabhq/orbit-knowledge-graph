@@ -26,7 +26,7 @@ Register any new top-level `src/` module in `tests/store/architecture.rs` and `s
 - **Flat, single-phase functions:** Split multi-step flows into focused helpers with guard clauses. Keep control flow within 3 nesting levels.
 - **Code that breathes:** Separate distinct phases inside a function body with blank lines. Keep contiguous multi-statement paragraphs within 10 lines and 5 statements (`tests/store/architecture.rs`).
 - **Parse at the boundary:** Validate step names, store names, versions, and SQL invariants on parse.
-- **Concrete, generic naming:** Use concrete verb-plus-object names. Avoid vague verbs or suffixes, domain terms, Kubernetes terms, code comments, and `ast-grep-ignore`.
+- **Truthful, concrete naming:** Every function name must match its exact action and return value, with no hidden mutations or overloaded verbs like `index_*`. Avoid vague verbs or suffixes, domain terms, Kubernetes terms, code comments, and `ast-grep-ignore`.
 
 ## Verification and feedback
 

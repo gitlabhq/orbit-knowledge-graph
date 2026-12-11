@@ -227,7 +227,7 @@ pub struct StoreBundle {
 }
 
 impl StoreBundle {
-    pub fn owned_tables(&self) -> Vec<String> {
+    pub fn data_tables(&self) -> Vec<String> {
         let mut tables = Vec::new();
         for step in &self.steps {
             for table in &step.created_tables {
@@ -254,16 +254,16 @@ pub struct MigrationRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RunOutcome {
+pub enum MigrationOutcome {
     UpToDate,
-    Bootstrapped {
-        applied: usize,
+    AppliedBaseline {
+        recorded_steps: usize,
     },
-    Migrated {
+    AppliedSteps {
         applied: usize,
         deferred_contracts: usize,
     },
-    Rebuilt {
+    RebuiltFromBaseline {
         failed_version: StepVersion,
         failed_step: String,
         reason: String,

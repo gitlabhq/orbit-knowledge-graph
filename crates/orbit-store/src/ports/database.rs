@@ -6,7 +6,7 @@ use crate::api::{MigrationRecord, StoreName};
 pub trait SqlDatabase: Send + Sync {
     async fn server_version(&self) -> anyhow::Result<String>;
 
-    async fn ensure_migrations_table(&self) -> anyhow::Result<()>;
+    async fn create_migrations_table(&self) -> anyhow::Result<()>;
 
     async fn list_migrations(&self, store: &StoreName) -> anyhow::Result<Vec<MigrationRecord>>;
 

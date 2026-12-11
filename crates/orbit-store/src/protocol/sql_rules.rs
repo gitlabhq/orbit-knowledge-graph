@@ -31,12 +31,15 @@ pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, Rul
 
     let mut statements = Vec::with_capacity(raw_statements.len());
     let mut created_tables = Vec::new();
+
     for raw in raw_statements {
         let tokens = tokenize_statement(raw)?;
         if tokens.is_empty() {
             continue;
         }
-        check_statement_tokens(kind, raw, &tokens, &mut created_tables)?;
+        if let Some(table) = check_statement_tokens(kind, raw, &tokens)? {
+            created_tables.push(table);
+        }
         statements.push(raw.to_owned());
     }
 
@@ -64,17 +67,21 @@ fn check_statement_tokens(
     kind: RuleKind,
     raw: &str,
     tokens: &[Token],
-    created_tables: &mut Vec<String>,
-) -> Result<(), RuleViolation> {
+) -> Result<Option<String>, RuleViolation> {
     if is_keyword(tokens.first(), "CREATE") && is_keyword(tokens.get(1), "TABLE") {
-        return check_create_table(kind, raw, tokens, created_tables);
+        return check_create_table(kind, raw, tokens).map(Some);
     }
+
     if is_keyword(tokens.first(), "DROP") && is_keyword(tokens.get(1), "TABLE") {
-        return check_drop_table(kind, raw);
+        check_drop_table(kind, raw)?;
+        return Ok(None);
     }
+
     if is_keyword(tokens.first(), "ALTER") && is_keyword(tokens.get(1), "TABLE") {
-        return check_alter_table(kind, raw, tokens);
+        check_alter_table(kind, raw, tokens)?;
+        return Ok(None);
     }
+
     Err(RuleViolation::ForbiddenStatement(raw.to_owned()))
 }
 
@@ -82,18 +89,15 @@ fn check_create_table(
     kind: RuleKind,
     raw: &str,
     tokens: &[Token],
-    created_tables: &mut Vec<String>,
-) -> Result<(), RuleViolation> {
+) -> Result<String, RuleViolation> {
     if kind == RuleKind::Contract {
         return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
     }
     if has_top_level_select(tokens) {
         return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
     }
-    let table = extract_target_name(tokens, 2, true)
-        .ok_or_else(|| RuleViolation::ParseFailed("CREATE TABLE missing table name".to_owned()))?;
-    created_tables.push(table);
-    Ok(())
+    extract_table_name(tokens, 2, true)
+        .ok_or_else(|| RuleViolation::ParseFailed("CREATE TABLE missing table name".to_owned()))
 }
 
 fn check_drop_table(kind: RuleKind, raw: &str) -> Result<(), RuleViolation> {
@@ -108,7 +112,7 @@ fn check_alter_table(kind: RuleKind, raw: &str, tokens: &[Token]) -> Result<(), 
         return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
     }
 
-    let actions_start = skip_target_name(tokens, 2, false)
+    let actions_start = skip_table_name(tokens, 2)
         .ok_or_else(|| RuleViolation::ParseFailed("ALTER TABLE missing table name".to_owned()))?;
     let actions = split_top_level_commas(&tokens[actions_start..]);
     if actions.is_empty() {
@@ -146,7 +150,7 @@ fn check_expand_action(action: &[Token]) -> Result<(), RuleViolation> {
         return Ok(());
     }
 
-    Err(RuleViolation::ForbiddenAlterAction(render_tokens(action)))
+    Err(RuleViolation::ForbiddenAlterAction(format_tokens(action)))
 }
 
 fn check_add_column(action: &[Token]) -> Result<(), RuleViolation> {
@@ -178,13 +182,13 @@ fn check_contract_action(action: &[Token]) -> Result<(), RuleViolation> {
     {
         return Ok(());
     }
-    Err(RuleViolation::ForbiddenAlterAction(render_tokens(action)))
+    Err(RuleViolation::ForbiddenAlterAction(format_tokens(action)))
 }
 
 fn has_top_level_select(tokens: &[Token]) -> bool {
     let mut depth: usize = 0;
     for token in tokens {
-        update_paren_depth(token, &mut depth);
+        step_paren_depth(token, &mut depth);
         if depth == 0 && is_keyword(Some(token), "SELECT") {
             return true;
         }
@@ -196,7 +200,7 @@ fn has_top_level_default_keyword(tokens: &[Token]) -> bool {
     let mut depth: usize = 0;
 
     for token in tokens {
-        update_paren_depth(token, &mut depth);
+        step_paren_depth(token, &mut depth);
         if depth == 0
             && (is_keyword(Some(token), "DEFAULT")
                 || is_keyword(Some(token), "MATERIALIZED")
@@ -215,7 +219,7 @@ fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
     let mut start = 0;
 
     for (index, token) in tokens.iter().enumerate() {
-        update_paren_depth(token, &mut depth);
+        step_paren_depth(token, &mut depth);
         if depth == 0 && matches!(token, Token::Comma) {
             if start < index {
                 parts.push(&tokens[start..index]);
@@ -230,7 +234,7 @@ fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
     parts
 }
 
-fn update_paren_depth(token: &Token, depth: &mut usize) {
+fn step_paren_depth(token: &Token, depth: &mut usize) {
     match token {
         Token::LParen => *depth += 1,
         Token::RParen => *depth = depth.saturating_sub(1),
@@ -238,11 +242,7 @@ fn update_paren_depth(token: &Token, depth: &mut usize) {
     }
 }
 
-fn extract_target_name(
-    tokens: &[Token],
-    start: usize,
-    allow_if_not_exists: bool,
-) -> Option<String> {
+fn extract_table_name(tokens: &[Token], start: usize, allow_if_not_exists: bool) -> Option<String> {
     let mut cursor = start;
     if allow_if_not_exists
         && is_keyword(tokens.get(cursor), "IF")
@@ -261,15 +261,8 @@ fn extract_target_name(
     Some(name)
 }
 
-fn skip_target_name(tokens: &[Token], start: usize, allow_if_exists: bool) -> Option<usize> {
+fn skip_table_name(tokens: &[Token], start: usize) -> Option<usize> {
     let mut cursor = start;
-    if allow_if_exists
-        && is_keyword(tokens.get(cursor), "IF")
-        && is_keyword(tokens.get(cursor + 1), "EXISTS")
-    {
-        cursor += 2;
-    }
-
     word_value(tokens.get(cursor))?;
     cursor += 1;
     if matches!(tokens.get(cursor), Some(Token::Period)) {
@@ -291,7 +284,7 @@ fn word_value(token: Option<&Token>) -> Option<&str> {
     }
 }
 
-fn render_tokens(tokens: &[Token]) -> String {
+fn format_tokens(tokens: &[Token]) -> String {
     tokens
         .iter()
         .map(ToString::to_string)
@@ -315,17 +308,17 @@ fn split_sql_statements(sql: &str) -> Vec<&str> {
             }
             in_single = !in_single;
         } else if byte == b';' && !in_single {
-            push_trimmed(&mut statements, &sql[start..index]);
+            push_non_empty_statement(&mut statements, &sql[start..index]);
             start = index + 1;
         }
         index += 1;
     }
 
-    push_trimmed(&mut statements, &sql[start..]);
+    push_non_empty_statement(&mut statements, &sql[start..]);
     statements
 }
 
-fn push_trimmed<'a>(statements: &mut Vec<&'a str>, chunk: &'a str) {
+fn push_non_empty_statement<'a>(statements: &mut Vec<&'a str>, chunk: &'a str) {
     let trimmed = chunk.trim();
     if !trimmed.is_empty() {
         statements.push(trimmed);

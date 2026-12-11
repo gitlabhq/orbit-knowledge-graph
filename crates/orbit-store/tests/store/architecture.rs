@@ -8,9 +8,9 @@ use orbit_store::ports::database::SqlDatabase;
 use orbit_store::protocol::plan::{FailureDecision, PlanAction};
 use orbit_store::testkit::{FakeClock, MemoryDatabase};
 use orbit_store::{
-    BinaryVersion, Checksum, Dialect, MigrationRecord, MigrationStatus, MigrationStep, RunOutcome,
-    ServerVersion, SqlPolicyError, StepKind, StepVersion, StoreBundle, StoreError, StoreMigrator,
-    StoreName, StorePolicy, engine_clickhouse_bundle,
+    BinaryVersion, Checksum, Dialect, MigrationOutcome, MigrationRecord, MigrationStatus,
+    MigrationStep, ServerVersion, SqlPolicyError, StepKind, StepVersion, StoreBundle, StoreError,
+    StoreMigrator, StoreName, StorePolicy, engine_clickhouse_bundle,
 };
 
 const MAX_AGENTS_LINES: usize = 60;
@@ -152,7 +152,7 @@ fn golden_architecture_spine_stays_exported_by_layer() {
         require_type::<MigrationStep>(),
         require_type::<StoreBundle>(),
         require_type::<MigrationRecord>(),
-        require_type::<RunOutcome>(),
+        require_type::<MigrationOutcome>(),
         require_type::<SqlPolicyError>(),
         require_type::<StoreError>(),
         require_type::<PlanAction>(),

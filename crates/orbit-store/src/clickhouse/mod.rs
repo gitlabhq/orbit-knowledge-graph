@@ -79,7 +79,7 @@ impl SqlDatabase for ClickHouseDatabase {
         Ok(self.client.query("SELECT version()").fetch_one().await?)
     }
 
-    async fn ensure_migrations_table(&self) -> anyhow::Result<()> {
+    async fn create_migrations_table(&self) -> anyhow::Result<()> {
         let _ = MIGRATIONS_TABLE;
         self.client
             .query(CREATE_MIGRATIONS_TABLE_SQL)
@@ -125,8 +125,8 @@ impl SqlDatabase for ClickHouseDatabase {
     }
 
     async fn rename_table(&self, from: &str, to: &str) -> anyhow::Result<()> {
-        check_safe_identifier(from)?;
-        check_safe_identifier(to)?;
+        check_table_identifier(from)?;
+        check_table_identifier(to)?;
         let sql = format!("RENAME TABLE `{from}` TO `{to}`");
         self.client.query(&sql).execute().await?;
         Ok(())
@@ -153,7 +153,7 @@ fn decode_migration_row(row: MigrationRow) -> anyhow::Result<MigrationRecord> {
     })
 }
 
-fn check_safe_identifier(name: &str) -> anyhow::Result<()> {
+fn check_table_identifier(name: &str) -> anyhow::Result<()> {
     let valid = !name.is_empty()
         && name
             .bytes()
