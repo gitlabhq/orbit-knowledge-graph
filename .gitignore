@@ -87,7 +87,8 @@ packages/site/src/routeTree.gen.ts
 .bun-cache/
 
 # Coding agent state: approved commands, transcripts, and MCP config can hold secrets
-.claude/
+.claude/*
+!.claude/skills/
 .cursor/
 .gemini/
 .codex/
