@@ -1,3 +1,4 @@
+mod dead_letter;
 mod events;
 mod pull;
 mod queue;
@@ -14,6 +15,7 @@ use crate::api::config::NonZeroDuration;
 use crate::ports::Backend;
 use crate::ports::clock::SystemClock;
 use crate::protocol::lease::LeaseRules;
+use dead_letter::NatsDeadLetterQueue;
 use events::NatsEventStream;
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
@@ -62,6 +64,7 @@ pub async fn open_backend(
             opened,
             &settings,
         )),
+        dead_letters: Arc::new(NatsDeadLetterQueue::new(jetstream.clone())),
         state: Arc::new(NatsKeyValueStore::new(bucket)),
         expiring: Arc::new(NatsKeyValueStore::new(progress_bucket)),
         events: Arc::new(NatsEventStream::new(jetstream, &settings)),

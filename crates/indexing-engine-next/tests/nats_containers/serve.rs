@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::server::connect_to_empty_nats;
+use indexing_engine_next::backend::DeadLetter;
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::testkit::InterceptQueue;
 use indexing_engine_next::{
@@ -376,6 +377,112 @@ async fn two_engines_sharing_a_cluster_pool_serialize_on_nats() {
         1,
         "two engines on NATS must serialize on the same cluster pool key"
     );
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+struct BadInput {
+    id: u64,
+}
+
+#[derive(Clone)]
+struct PermanentFailWorker;
+
+#[async_trait]
+impl Worker for PermanentFailWorker {
+    const NAME: &'static str = "serve.permanent";
+    type Access = Shared;
+    type Input = BadInput;
+    type Output = ();
+
+    fn key(input: &BadInput) -> Key {
+        Key::new("bad", input.id)
+    }
+
+    async fn run(
+        &self,
+        _ctx: &TaskContext<Shared>,
+        input: BadInput,
+    ) -> Result<Outcome<()>, TaskError> {
+        Err(TaskError::permanent(anyhow::anyhow!(
+            "cannot process {}",
+            input.id
+        )))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permanent_failure_publishes_its_dead_letter_on_nats_and_acks_the_task() {
+    let (client, _container) = connect_to_empty_nats().await;
+    let jetstream = jetstream::new(client.clone());
+    let backend = open_backend(client, SETTINGS)
+        .await
+        .expect("the pod opens the NATS resources");
+    let lane = LaneId::new(PermanentFailWorker::NAME, Lane::DEFAULT);
+    let slots = NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN);
+    let config =
+        EngineConfig::default().with_lane(lane, LaneConfig::new(slots, Duration::from_secs(60)));
+    let engine = Engine::builder()
+        .config(config)
+        .module(|module| {
+            module.worker(PermanentFailWorker);
+        })
+        .build(backend)
+        .expect("the engine builds on NATS");
+
+    engine
+        .submit::<PermanentFailWorker>(Tenant::new("serve"), BadInput { id: 99 })
+        .await
+        .expect("the submit reaches NATS");
+    let shutdown = Arc::new(Notify::new());
+    let serving = tokio::spawn({
+        let engine = engine.clone();
+        let shutdown = Arc::clone(&shutdown);
+        async move { engine.serve(shutdown.notified()).await }
+    });
+
+    let mut dlq = jetstream
+        .get_stream("ORBIT_ENGINE_DEAD_LETTERS")
+        .await
+        .expect("the dead-letter stream exists");
+    for _ in 0..100 {
+        let info = dlq
+            .info()
+            .await
+            .expect("NATS describes the dead-letter stream");
+        if info.state.messages >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    shutdown.notify_one();
+    let _ = serving.await;
+
+    let raw = dlq
+        .get_raw_message(1)
+        .await
+        .expect("the dead-letter stream holds the failed task");
+    assert_eq!(
+        raw.subject.as_str(),
+        "orbit.engine.dlq.serve.permanent.default"
+    );
+    let decoded: DeadLetter =
+        serde_json::from_slice(&raw.payload).expect("the dead letter decodes");
+    assert_eq!(decoded.worker, PermanentFailWorker::NAME);
+    assert_eq!(decoded.lane, Lane::DEFAULT);
+    assert_eq!(decoded.tenant, Tenant::new("serve"));
+    assert_eq!(decoded.key, Key::new("bad", 99));
+    assert_eq!(decoded.attempts, 1);
+    assert_eq!(decoded.class, "permanent");
+    assert_eq!(decoded.reason, "cannot process 99");
+    let input: BadInput = serde_json::from_slice(&decoded.input).expect("the input decodes");
+    assert_eq!(input, BadInput { id: 99 });
+
+    let mut tasks = jetstream
+        .get_stream("ORBIT_ENGINE_TASKS")
+        .await
+        .expect("the task stream exists");
+    let tasks_info = tasks.info().await.expect("NATS describes the task stream");
+    assert_eq!(tasks_info.state.messages, 0);
 }
 
 fn build_engine_builder(

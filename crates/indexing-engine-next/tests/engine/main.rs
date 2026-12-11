@@ -2,6 +2,7 @@ mod architecture;
 mod build;
 mod config;
 mod conformance;
+mod dead_letters;
 mod dedupe;
 mod detach;
 mod errors;

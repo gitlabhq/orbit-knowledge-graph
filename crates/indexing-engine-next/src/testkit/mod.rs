@@ -23,6 +23,7 @@ use crate::engine::{
     Engine, EngineBuilder, ErasedPlanner, Timeline, TriggerKind, list_event_sources,
 };
 use crate::ports::Backend;
+use crate::ports::dead_letter::DeadLetter;
 use crate::ports::events::{EventConsumer, EventStream};
 use crate::ports::ledger::Ledger;
 use crate::protocol::lease::HolderId;
@@ -170,6 +171,19 @@ impl Testkit {
 
     pub fn find_tasks<W: Worker>(&self) -> Vec<TaskSummary> {
         self.pod.memory.ledger().find_tasks(W::NAME)
+    }
+
+    pub fn find_dead_letters<W: Worker>(&self) -> Vec<DeadLetter> {
+        self.pod
+            .memory
+            .list_dead_letters()
+            .into_iter()
+            .filter(|letter| letter.worker == W::NAME)
+            .collect()
+    }
+
+    pub fn list_dead_letters(&self) -> Vec<DeadLetter> {
+        self.pod.memory.list_dead_letters()
     }
 }
 
