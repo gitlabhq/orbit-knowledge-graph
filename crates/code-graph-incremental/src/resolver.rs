@@ -205,13 +205,15 @@ impl Resolver {
         invalidated.extend(dirty_fis);
         let roots: FxHashSet<&str> = match env.resolve.config.submodule_imports {
             true => {
-                let deleted = previous_index
-                    .keys
-                    .keys()
-                    .filter(|key| !self.file_index.keys.contains_key(*key));
-                let parsed_labels = parsed.map(|fi| trees[fi as usize].label.as_str());
-                let main_rs_paths = parsed_labels.chain(deleted.map(String::as_str));
-                main_rs_paths.filter_map(main_rs_root).collect()
+                let index_names = env.lang_id.index_names();
+                let deleted_keys = new_keys(previous_index, &self.file_index);
+                let added_keys = new_keys(&self.file_index, previous_index);
+                let moved_index_files = added_keys.chain(deleted_keys);
+                let moved_roots =
+                    moved_index_files.filter_map(|key| index_file_root(key, index_names));
+                let parsed_main_roots =
+                    parsed.filter_map(|fi| main_rs_root(&trees[fi as usize].label));
+                parsed_main_roots.chain(moved_roots).collect()
             }
             false => FxHashSet::default(),
         };
@@ -235,11 +237,7 @@ impl Resolver {
                     .map(|req| req.fi),
             );
         }
-        let added_keys = self
-            .file_index
-            .keys
-            .keys()
-            .any(|key| !previous_index.keys.contains_key(key));
+        let added_keys = new_keys(&self.file_index, previous_index).next().is_some();
         let discover_all = added_keys || self.lookup != *lookup;
         let discovery_files: FxHashSet<u32> = (0..trees.len() as u32)
             .filter(|fi| !dirty_fis.contains(fi))
@@ -2343,6 +2341,17 @@ fn source_root<'a>(tree: &'a Tree, lang: &Lang, root_relative: u32) -> Option<&'
 fn path_is_under(path: &str, root: &str) -> bool {
     path.strip_prefix(root)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(PATH_SEP))
+}
+
+fn new_keys<'a>(index: &'a FileIndex, previous: &'a FileIndex) -> impl Iterator<Item = &'a str> {
+    let keys = index.keys.keys().map(String::as_str);
+    keys.filter(|key| !previous.keys.contains_key(*key))
+}
+
+fn index_file_root<'a>(path: &'a str, index_names: &[String]) -> Option<&'a str> {
+    let stem = SupportLang::from_path(path)?.strip_extension(path);
+    let mut roots = index_names.iter().filter_map(|name| index_dir(stem, name));
+    roots.find(|root| !root.is_empty())
 }
 
 fn main_rs_root(path: &str) -> Option<&str> {
