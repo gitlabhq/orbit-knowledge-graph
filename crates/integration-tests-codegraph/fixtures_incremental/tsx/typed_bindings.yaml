@@ -1,0 +1,80 @@
+name: "TSX: annotations, nullable types, parameter properties and logical assignments type a value"
+
+fixtures:
+  - path: src/view.tsx
+    content: |
+      class Client {
+        get() {}
+      }
+
+      class Other {
+        get() {}
+      }
+
+      declare function make(): any;
+
+      function annotated() {
+        const c: Client = make();
+        c.get();
+      }
+
+      function nullable(c: Client | null) {
+        c!.get();
+      }
+
+      function cast(x: unknown) {
+        const c = x as Client;
+        c.get();
+      }
+
+      class Holder {
+        field = new Client();
+
+        constructor(readonly param?: Client) {}
+
+        load() {
+          this.lazy ??= new Client();
+        }
+
+        fromField() {
+          this.field.get();
+        }
+
+        fromParam() {
+          this.param.get();
+        }
+
+        fromLazy() {
+          this.lazy.get();
+        }
+      }
+
+      function View() {
+        const c: Other = new Client();
+        c.get();
+        return <div />;
+      }
+
+tests:
+  - name: "a TSX value is typed from its annotation, cast, field or logical assignment"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["annotated", "nullable", "cast", "fromField", "fromParam", "fromLazy"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: annotated, owner: Client } }
+      - { row: { caller: nullable, owner: Client } }
+      - { row: { caller: cast, owner: Client } }
+      - { row: { caller: fromField, owner: Client } }
+      - { row: { caller: fromParam, owner: Client } }
+      - { row: { caller: fromLazy, owner: Client } }
+
+  - name: "Control: in TSX the annotation wins over the initializer"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "View" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Other } }
