@@ -31,6 +31,7 @@ pub(crate) enum SsaValue<'a> {
     LocalDef(u32),
     ImportRef(u32),
     Type(&'a str),
+    CallResult(u32),
     ResolvedSite(ResolvedSite<'a>),
     Alias(&'a str),
     Opaque,
@@ -65,7 +66,8 @@ impl SsaValue<'_> {
             SsaValue::ImportRef(i) => Some(ParseValue::ImportRef(*i)),
             SsaValue::Type(t) => Some(ParseValue::Type(smol_str::SmolStr::from(*t))),
             SsaValue::Opaque => Some(ParseValue::Opaque),
-            SsaValue::ResolvedSite(_)
+            SsaValue::CallResult(_)
+            | SsaValue::ResolvedSite(_)
             | SsaValue::Alias(_)
             | SsaValue::Marker
             | SsaValue::Phi(_) => None,
@@ -77,6 +79,7 @@ impl SsaValue<'_> {
             SsaValue::LocalDef(i) => format!("LocalDef({i})"),
             SsaValue::ImportRef(i) => format!("ImportRef({i})"),
             SsaValue::Type(t) => format!("Type({t})"),
+            SsaValue::CallResult(i) => format!("CallResult({i})"),
             SsaValue::ResolvedSite(site) => {
                 format!("ResolvedSite({}:{}-{})", site.path, site.start, site.end)
             }
@@ -629,7 +632,8 @@ impl<'a> SsaEngine<'a> {
             | SsaValue::ImportRef(_)
             | SsaValue::Type(_)
             | SsaValue::ResolvedSite(_)
-            | SsaValue::Alias(_) => {
+            | SsaValue::Alias(_)
+            | SsaValue::CallResult(_) => {
                 return ReachingDefs {
                     values: smallvec::smallvec![value.clone()],
                 };

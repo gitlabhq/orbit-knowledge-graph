@@ -112,6 +112,7 @@ impl DslLanguage for GoDsl {
             binding("short_var_declaration", BindingKind::Assignment)
                 .name_from(&["left"])
                 .value_from("right")
+                .unwrap_kinds(&["expression_list"])
                 .typed(
                     vec![
                         field("right")
@@ -123,10 +124,12 @@ impl DslLanguage for GoDsl {
             binding("var_spec", BindingKind::Assignment)
                 .name_from(&["name"])
                 .value_from("value")
+                .unwrap_kinds(&["expression_list"])
                 .typed(vec![field("type")], &[]),
             binding("assignment_statement", BindingKind::Assignment)
                 .name_from(&["left"])
                 .value_from("right")
+                .unwrap_kinds(&["expression_list"])
                 .typed(
                     vec![
                         field("right")
