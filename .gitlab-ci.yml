@@ -109,6 +109,7 @@ include:
   - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/sync@1.0.0
     inputs:
       stage: review
+      manifest: .gitlab/synced-skills.yml
       merge_mode: manual
       token_var: AUTOMATION_BOT_TOKEN
       bot_name: "Orbit automation bot"
@@ -120,6 +121,7 @@ include:
   - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/guard@1.0.0
     inputs:
       stage: lint
+      manifest: .gitlab/synced-skills.yml
   - project: 'gitlab-org/orbit/experiments/ai-review-bot'
     file: '/template.yml'
   - component: ${CI_SERVER_FQDN}/gitlab-org/orbit/experiments/ai-review-bot/ai-review-bot@main
