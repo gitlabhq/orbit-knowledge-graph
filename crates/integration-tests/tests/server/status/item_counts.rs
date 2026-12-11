@@ -9,13 +9,12 @@ use query_engine::compiler::{AuthorizedPath, SecurityContext};
 
 use super::fixtures::{
     admin_context, count_items, query_cache_ttls, query_cache_usage, read_cached_query_log,
-    seed_namespaces, use_production_query_settings,
+    seed_namespaces,
 };
 use crate::common::{GRAPH_SCHEMA_SQL, TestContext};
 
 #[tokio::test]
 async fn item_counts() {
-    use_production_query_settings();
     let ctx = TestContext::new(&[*GRAPH_SCHEMA_SQL]).await;
     seed_namespaces(&ctx).await;
 
@@ -120,7 +119,10 @@ async fn missing_table_fails_the_count_and_zeroes_the_graph_status(ctx: &TestCon
     let db = ctx.fork("item_counts_missing_table").await;
     db.execute(&format!("DROP TABLE {}", t("gl_merge_request")))
         .await;
-    let service = ItemCountService::new(Arc::new(db.create_client()));
+    let service = ItemCountService::new(
+        Arc::new(db.create_client()),
+        &integration_testkit::query_settings().default,
+    );
     let scopes = [TraversalPath::new_unchecked("1/100/")];
 
     let failed = service
@@ -184,14 +186,17 @@ async fn a_parallel_replica_cluster_turns_on_parallel_reads(ctx: &TestContext) {
         "graph",
     );
 
-    ItemCountService::new(Arc::new(client))
-        .count_items(
-            &load_ontology(),
-            &admin_context(),
-            &[TraversalPath::new_unchecked("1/100/")],
-        )
-        .await
-        .expect("item counts");
+    ItemCountService::new(
+        Arc::new(client),
+        &integration_testkit::query_settings().default,
+    )
+    .count_items(
+        &load_ontology(),
+        &admin_context(),
+        &[TraversalPath::new_unchecked("1/100/")],
+    )
+    .await
+    .expect("item counts");
 
     let shapes = read_cached_query_log(
         &db,
@@ -248,9 +253,12 @@ async fn count_with_dropped_table(
         TraversalPath::new_unchecked("1/100/"),
         TraversalPath::new_unchecked("1/101/"),
     ];
-    ItemCountService::new(Arc::new(db.create_client()))
-        .count_items(&load_ontology(), security_context, &scopes)
-        .await
+    ItemCountService::new(
+        Arc::new(db.create_client()),
+        &integration_testkit::query_settings().default,
+    )
+    .count_items(&load_ontology(), security_context, &scopes)
+    .await
 }
 
 async fn a_failed_path_is_left_out(ctx: &TestContext) {

@@ -54,6 +54,10 @@ pub fn load_ontology() -> std::sync::Arc<ontology::Ontology> {
     std::sync::Arc::clone(&ONTOLOGY)
 }
 
+pub fn query_settings() -> std::sync::Arc<settings::QuerySettings> {
+    std::sync::Arc::new(orbit_server_config::AppConfig::embedded_defaults().query)
+}
+
 pub fn derive_clickhouse_data_model(
     ontology: &std::sync::Arc<ontology::Ontology>,
 ) -> std::sync::Arc<query_data_model::ClickHouseDataModel> {

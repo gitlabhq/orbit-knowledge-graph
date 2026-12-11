@@ -161,11 +161,16 @@ impl HydrationStage {
             .server_extensions
             .get::<Arc<query_data_model::ClickHouseDataModel>>()
             .ok_or_else(|| PipelineError::custom("query data model missing"))?;
+        let settings = ctx
+            .server_extensions
+            .get::<Arc<settings::QuerySettings>>()
+            .ok_or_else(|| PipelineError::custom("query settings missing"))?;
         let compiled = compile_input_model(
             hydration_input,
             options,
             data_model,
             ctx.security_context()?,
+            settings,
         )
         .inspect_err(count_compiler_rejection)
         .map_err(|e| PipelineError::Compile {
@@ -388,14 +393,17 @@ mod tests {
         let recorder = Recorder::install();
         let ontology = Arc::new(Ontology::load_embedded().unwrap());
         let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
+        let settings = Arc::new(orbit_server_config::AppConfig::embedded_defaults().query);
         let compiled = compile(
             "MATCH (u:User {id: 1}) RETURN u.username",
             Frontend::Gql,
             &ontology,
             &security,
+            &settings,
         )
         .unwrap();
         let mut server_extensions = TypeMap::default();
+        server_extensions.insert(settings);
         server_extensions.insert(Arc::new(
             orbit_server_config::AppConfig::embedded_defaults()
                 .graph

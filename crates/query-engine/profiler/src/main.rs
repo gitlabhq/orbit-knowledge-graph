@@ -276,8 +276,14 @@ fn compile_one(
     ontology: &Arc<Ontology>,
     security_ctx: &SecurityContext,
 ) -> Result<compiler::CompiledQueryContext> {
-    compiler::compile(query, compiler::Frontend::Gql, ontology, security_ctx)
-        .map_err(|e| anyhow::anyhow!("compilation failed: {e}"))
+    compiler::compile(
+        query,
+        compiler::Frontend::Gql,
+        ontology,
+        security_ctx,
+        &Arc::default(),
+    )
+    .map_err(|e| anyhow::anyhow!("compilation failed: {e}"))
 }
 
 fn format_hydration(plan: &compiler::HydrationPlan) -> String {

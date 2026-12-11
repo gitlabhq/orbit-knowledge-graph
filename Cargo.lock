@@ -3626,7 +3626,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "settings",
  "siphon-proto",
  "tar",
  "tempfile",
@@ -5081,6 +5080,7 @@ dependencies = [
  "indexer",
  "pest_meta",
  "serde_json",
+ "settings",
 ]
 
 [[package]]
@@ -6655,6 +6655,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "settings",
  "shared",
  "tokio",
  "tracing",
@@ -8552,6 +8553,7 @@ dependencies = [
  "query-data-model",
  "serde",
  "serde_json",
+ "settings",
  "tokio",
  "types",
 ]

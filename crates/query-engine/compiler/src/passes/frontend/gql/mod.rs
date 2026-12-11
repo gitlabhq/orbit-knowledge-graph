@@ -10,6 +10,7 @@ use crate::{CompiledQueryContext, Input, Ontology, QueryError, Result, SecurityC
 use errors::{invalid, parse_failure, syntax_error};
 use ontology::introspection::{IntrospectionScope, SchemaResponse, build_compact_schema_response};
 use pest_derive::Parser;
+use settings::QuerySettings;
 
 #[derive(Parser)]
 #[grammar = "passes/frontend/gql/query.pest"]
@@ -66,11 +67,14 @@ pub fn prepare(
     raw: &str,
     ontology: &Ontology,
     security_context: &SecurityContext,
+    settings: &Arc<QuerySettings>,
     scope: IntrospectionScope,
 ) -> Result<PreparedStatement> {
     match route(raw, ontology, scope)? {
-        RoutedStatement::Query(query) => compile_query(*query, ontology, security_context)
-            .map(|compiled| PreparedStatement::Query(Box::new(compiled))),
+        RoutedStatement::Query(query) => {
+            compile_query(*query, ontology, security_context, settings)
+                .map(|compiled| PreparedStatement::Query(Box::new(compiled)))
+        }
         RoutedStatement::Schema(response) => Ok(PreparedStatement::Schema(response)),
     }
 }
@@ -103,6 +107,7 @@ fn compile_query(
     query: ParsedQuery,
     ontology: &Ontology,
     security_context: &SecurityContext,
+    settings: &Arc<QuerySettings>,
 ) -> Result<CompiledQueryContext> {
     let ontology = Arc::new(ontology.clone());
     let data_model = crate::data_model::clickhouse(Arc::clone(&ontology))
@@ -111,6 +116,7 @@ fn compile_query(
         crate::CompileSource::Parsed(Box::new(query)),
         &data_model,
         Some(security_context),
+        settings,
     )
 }
 

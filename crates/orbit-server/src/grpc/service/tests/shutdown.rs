@@ -30,6 +30,7 @@ async fn serve_until(
         None,
         grpc,
         Arc::new(defaults.analytics),
+        Arc::new(defaults.query),
     )
     .with_shutdown(shutdown);
     let handle = tokio::spawn(server.run(listener));

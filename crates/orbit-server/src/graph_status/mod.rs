@@ -8,6 +8,7 @@ use clickhouse_client::ArrowClickHouseClient;
 use orbit_log_fields::info;
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::SecurityContext;
+use settings::QueryConfig;
 use tonic::Status;
 
 use crate::active_schema::SchemaSnapshot;
@@ -21,10 +22,10 @@ pub struct GraphStatusService {
 }
 
 impl GraphStatusService {
-    pub fn new(client: Arc<ArrowClickHouseClient>) -> Self {
+    pub fn new(client: Arc<ArrowClickHouseClient>, default: &QueryConfig) -> Self {
         Self {
-            indexing_status: IndexingStatusService::new(Arc::clone(&client)),
-            item_counts: ItemCountService::new(client),
+            indexing_status: IndexingStatusService::new(Arc::clone(&client), default),
+            item_counts: ItemCountService::new(client, default),
         }
     }
 

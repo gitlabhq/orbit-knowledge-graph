@@ -481,7 +481,13 @@ impl QueryExecutor {
 
         builder = builder.substituted_query(serde_json::Value::String(substituted.clone()));
 
-        let compiled = match compile(&substituted, Frontend::Gql, &self.ontology, &security_ctx) {
+        let compiled = match compile(
+            &substituted,
+            Frontend::Gql,
+            &self.ontology,
+            &security_ctx,
+            &Arc::default(),
+        ) {
             Ok(c) => c,
             Err(e) => {
                 let error_msg = format!("Query compilation failed: {}", e);

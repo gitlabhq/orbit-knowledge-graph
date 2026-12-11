@@ -31,8 +31,13 @@ fn performance_queries() {
             .query
             .get("gql")
             .unwrap_or_else(|| panic!("{}: missing query.gql", file.display()));
-        compile(query, Frontend::Gql, &ontology, &security).unwrap_or_else(|error| {
-            panic!("{}: {}: {error}", file.display(), scenario.description)
-        });
+        compile(
+            query,
+            Frontend::Gql,
+            &ontology,
+            &security,
+            &integration_testkit::query_settings(),
+        )
+        .unwrap_or_else(|error| panic!("{}: {}: {error}", file.display(), scenario.description));
     }
 }

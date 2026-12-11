@@ -1656,6 +1656,7 @@ mod tests {
                 Default::default(),
                 &ontology,
                 &crate::testkit::non_admin_ctx(),
+                &crate::testkit::query_settings(),
             )
             .unwrap_err();
             assert!(error.to_string().contains(CONDITION_COLUMN_RULE), "{error}");

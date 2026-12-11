@@ -14,6 +14,7 @@ ontology = { workspace = true }
 pipeline = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+settings = { workspace = true }
 types = { workspace = true }
 compiler = { workspace = true }
 query-data-model = { workspace = true }

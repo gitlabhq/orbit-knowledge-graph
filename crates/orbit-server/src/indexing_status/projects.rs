@@ -4,12 +4,13 @@ use clickhouse_client::{ArrowClickHouseClient, FromArrowColumn};
 use indexer::orchestrator::dispatch::code_backfill::MAX_CODE_ATTEMPTS;
 use ontology::Ontology;
 use orbit_utils::traversal_path::TraversalPath;
+use settings::QueryConfig;
 use tonic::Status;
 
 use super::phase::Phase;
 use crate::status_query::{
     bind_prefix_parameters, build_prefix_match_condition, fetch_status_query_batches,
-    map_column_extraction_error, uncached_query_config,
+    map_column_extraction_error,
 };
 
 pub(super) const PROJECT_NODE: &str = "Project";
@@ -71,6 +72,7 @@ impl ProjectCoverage {
 
 pub async fn read_project_coverage(
     client: &ArrowClickHouseClient,
+    config: &QueryConfig,
     ontology: &Ontology,
     scopes: &[TraversalPath],
 ) -> Result<HashMap<String, ProjectCoverage>, Status> {
@@ -78,8 +80,7 @@ pub async fn read_project_coverage(
     let in_scopes = build_prefix_match_condition("traversal_path", "scope", scopes.len());
     let sql = PROJECT_COVERAGE_SQL.replace("{in_scopes}", &in_scopes);
     let scopes: Vec<&str> = scopes.iter().map(TraversalPath::as_str).collect();
-    let config = uncached_query_config();
-    let batches = fetch_status_query_batches(client, &sql, "project coverage", &config, |query| {
+    let batches = fetch_status_query_batches(client, &sql, "project coverage", config, |query| {
         let query = query
             .param("project_table", project_table)
             .param("code_checkpoint_table", code_checkpoint_table)

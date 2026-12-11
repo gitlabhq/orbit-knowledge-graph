@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,7 +149,7 @@ impl QueryConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuerySettings {
     pub default: QueryConfig,
@@ -177,28 +176,6 @@ impl QuerySettings {
         invalid.sort();
         invalid
     }
-}
-
-static QUERY_SETTINGS: OnceLock<QuerySettings> = OnceLock::new();
-
-pub fn init(settings: QuerySettings) {
-    QUERY_SETTINGS
-        .set(settings)
-        .expect("settings::init called twice");
-}
-
-pub fn for_query_type(query_type: &str) -> QueryConfig {
-    match QUERY_SETTINGS.get() {
-        Some(settings) => settings.resolve(query_type),
-        None => QueryConfig::default(),
-    }
-}
-
-pub fn default_config() -> QueryConfig {
-    QUERY_SETTINGS
-        .get()
-        .map(|settings| settings.default.clone())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

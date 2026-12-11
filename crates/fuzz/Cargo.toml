@@ -13,6 +13,7 @@ code-graph = { workspace = true }
 indexer = { workspace = true }
 bolero = { workspace = true }
 serde_json.workspace = true
+settings = { workspace = true }
 
 [[test]]
 name = "fuzz_gql"

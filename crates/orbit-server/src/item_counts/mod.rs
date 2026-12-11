@@ -10,6 +10,7 @@ use ontology::Ontology;
 use orbit_log_fields::warn;
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::SecurityContext;
+use settings::QueryConfig;
 use tonic::Status;
 
 use self::counts::ScopeCounts;
@@ -23,11 +24,15 @@ pub struct ScopeItemCounts {
 
 pub struct ItemCountService {
     client: Arc<ArrowClickHouseClient>,
+    config: QueryConfig,
 }
 
 impl ItemCountService {
-    pub fn new(client: Arc<ArrowClickHouseClient>) -> Self {
-        Self { client }
+    pub fn new(client: Arc<ArrowClickHouseClient>, default: &QueryConfig) -> Self {
+        Self {
+            client,
+            config: counts::count_query_config(default),
+        }
     }
 
     pub async fn count_items(
@@ -68,6 +73,7 @@ impl ItemCountService {
             Ok(parallel_replicas) => {
                 counts::count_visible_entities(
                     &self.client,
+                    &self.config,
                     &plan.scopes,
                     &plan.visibility,
                     parallel_replicas,

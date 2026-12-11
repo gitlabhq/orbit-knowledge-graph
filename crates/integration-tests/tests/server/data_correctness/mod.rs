@@ -24,7 +24,6 @@ async fn data_correctness_scenarios() {
 
 #[tokio::test]
 async fn query_settings_scenarios() {
-    super::status::fixtures::use_production_query_settings();
     let ctx = data_correctness_context().await;
     query_scenario::run_dir(&ctx, QUERY_SETTINGS, PRESETS).await;
 }

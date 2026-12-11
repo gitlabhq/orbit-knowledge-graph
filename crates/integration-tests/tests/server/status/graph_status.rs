@@ -37,14 +37,17 @@ async fn get_status(
     format: ResponseFormat,
     security_context: &SecurityContext,
 ) -> Result<GetGraphStatusResponse, tonic::Status> {
-    GraphStatusService::new(Arc::new(ctx.create_client()))
-        .get_status(
-            &pinned_schema(),
-            &TraversalPath::new_unchecked(traversal_path),
-            format as i32,
-            security_context,
-        )
-        .await
+    GraphStatusService::new(
+        Arc::new(ctx.create_client()),
+        &integration_testkit::query_settings().default,
+    )
+    .get_status(
+        &pinned_schema(),
+        &TraversalPath::new_unchecked(traversal_path),
+        format as i32,
+        security_context,
+    )
+    .await
 }
 
 async fn fetch_status(ctx: &TestContext, traversal_path: &str) -> StructuredGraphStatus {

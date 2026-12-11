@@ -592,6 +592,7 @@ type Compiled = (Vec<String>, Option<compiler::CompiledQueryContext>);
 struct Models {
     remote: Arc<ClickHouseDataModel>,
     local: Arc<DuckDbDataModel>,
+    settings: Arc<settings::QuerySettings>,
     local_database: DuckDbClient,
     reads_other_cte: std::cell::Cell<bool>,
 }
@@ -605,6 +606,7 @@ impl Models {
         Self {
             remote: Arc::new(ClickHouseDataModel::derive(ontology.clone()).unwrap()),
             local: Arc::new(DuckDbDataModel::derive(ontology).unwrap()),
+            settings: crate::query_settings(),
             local_database,
             reads_other_cte: std::cell::Cell::default(),
         }
@@ -1088,7 +1090,9 @@ pub(crate) fn record_fixtures(
             let frontend = language
                 .parse()
                 .unwrap_or_else(|_| panic!("unknown query language '{language}'"));
-            if let Ok(compiled) = compiler::compile_local(raw, frontend, &ontology) {
+            if let Ok(compiled) =
+                compiler::compile_local(raw, frontend, &ontology, &crate::query_settings())
+            {
                 coverage.record(&compiled.ast);
             }
         }

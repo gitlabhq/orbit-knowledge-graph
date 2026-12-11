@@ -538,8 +538,14 @@ async fn indexes_calls_and_extends_edges() {
     let security_ctx = compiler::SecurityContext::new(1, vec!["1/".into()])
         .expect("security context")
         .with_role(true, None);
-    let compiled = compiler::compile(&query, compiler::Frontend::Gql, &ontology, &security_ctx)
-        .expect("CALLS query compiles");
+    let compiled = compiler::compile(
+        &query,
+        compiler::Frontend::Gql,
+        &ontology,
+        &security_ctx,
+        &integration_testkit::query_settings(),
+    )
+    .expect("CALLS query compiles");
     let sql = compiled.base.render();
     assert!(
         sql.contains("gl_code_edge"),

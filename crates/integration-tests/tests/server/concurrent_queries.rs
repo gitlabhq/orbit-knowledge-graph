@@ -59,6 +59,7 @@ async fn execute_project_query(db: &TestContext) -> Result<String, PipelineError
     let mut server_extensions = TypeMap::default();
     server_extensions.insert(Arc::new(db.create_client()));
     server_extensions.insert(derive_clickhouse_data_model(&ontology));
+    server_extensions.insert(integration_testkit::query_settings());
     server_extensions.insert(Claims::dummy());
     let mut ctx = QueryPipelineContext {
         frontend: Frontend::Gql,

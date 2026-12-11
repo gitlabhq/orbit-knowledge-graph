@@ -1,4 +1,4 @@
-use settings::QueryConfig;
+use settings::{QueryConfig, QuerySettings};
 
 use crate::ast::visit::{visit_queries, visit_relations};
 use crate::ast::{Node, TableRef};
@@ -11,9 +11,14 @@ const PATHFINDING_MEMORY_CEILING_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 
 const IN_SUBQUERY_INDEX_MAX_VALUES: u64 = 1_000_000;
 
-pub fn resolve(input: &Input, node: &Node, plan: &QueryPlan) -> Result<QueryConfig> {
+pub fn resolve(
+    query_settings: &QuerySettings,
+    input: &Input,
+    node: &Node,
+    plan: &QueryPlan,
+) -> Result<QueryConfig> {
     let query_type: &str = input.query_type.into();
-    let mut config = settings::for_query_type(query_type);
+    let mut config = query_settings.resolve(query_type);
 
     let Node::Query(query) = node;
     let derived = &mut config.compiler_derived;

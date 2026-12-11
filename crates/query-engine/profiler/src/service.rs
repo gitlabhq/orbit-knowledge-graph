@@ -44,6 +44,7 @@ impl ProfilerPipelineService {
         let mut server_extensions = TypeMap::default();
         server_extensions.insert(Arc::clone(&self.client));
         server_extensions.insert(Arc::clone(&self.data_model));
+        server_extensions.insert(Arc::new(settings::QuerySettings::default()));
 
         let mut ctx = QueryPipelineContext {
             frontend: compiler::Frontend::Gql,

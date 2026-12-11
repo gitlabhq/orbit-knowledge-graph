@@ -40,6 +40,7 @@ async fn serve_with_layers() -> OrbitServiceClient<tonic::transport::Channel> {
         None,
         defaults.grpc,
         Arc::new(defaults.analytics),
+        Arc::new(defaults.query),
     );
     tokio::spawn(server.run(listener));
     OrbitServiceClient::connect(format!("http://{addr}"))

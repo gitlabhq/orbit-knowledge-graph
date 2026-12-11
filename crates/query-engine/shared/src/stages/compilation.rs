@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use compiler::{CompileSource, CompileTarget, QueryError};
 use pipeline::{PipelineError, PipelineObserver, PipelineStage, QueryPipelineContext};
+use settings::QuerySettings;
 
 pub struct CompilationStage<M>(PhantomData<M>);
 
@@ -33,7 +34,12 @@ impl<M: CompileTarget + Send + Sync + 'static> PipelineStage for CompilationStag
             None => CompileSource::Raw(&ctx.query, ctx.frontend),
         };
         let security_context = ctx.security_context.as_ref();
-        let compiled = M::compile(source, data_model, security_context)
+        let settings = ctx
+            .server_extensions
+            .get::<Arc<QuerySettings>>()
+            .ok_or_else(|| PipelineError::custom("query settings missing"))
+            .inspect_err(|e| obs.record_error(e))?;
+        let compiled = M::compile(source, data_model, security_context, settings)
             .inspect_err(|e| {
                 let missing_context =
                     security_context.is_none() && matches!(e, QueryError::Security(_));
@@ -86,6 +92,7 @@ mod tests {
         let ontology = Arc::new(Ontology::load_embedded().unwrap());
         let mut server_extensions = pipeline::TypeMap::default();
         server_extensions.insert(compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap());
+        server_extensions.insert(Arc::new(settings::QuerySettings::default()));
         QueryPipelineContext {
             frontend: Frontend::Gql,
             query: query.to_string(),

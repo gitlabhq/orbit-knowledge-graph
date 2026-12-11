@@ -63,7 +63,13 @@ pub fn run_schema_dir(directory: &Path, ontology: &ontology::Ontology) {
 fn check(case: &SchemaCase, ontology: &ontology::Ontology) -> Result<(), String> {
     let security = crate::query_scenario::build_security(&None);
     let scope = case.scope.into();
-    let prepared = prepare(&case.call, ontology, &security, scope);
+    let prepared = prepare(
+        &case.call,
+        ontology,
+        &security,
+        &crate::query_settings(),
+        scope,
+    );
     match (&case.expect, &case.rejected, prepared) {
         (Some(expect), None, Ok(prepared)) => check_prepared(expect, prepared),
         (None, Some(rejection), Err(error)) => {

@@ -45,6 +45,7 @@ pub use types::{AccessLevel, AuthorizedPath, DEFAULT_PATH_ACCESS_LEVEL, Realm, S
 
 use std::sync::Arc;
 
+use ::settings::QuerySettings;
 use config::CompilerCtx as _;
 
 pub(crate) fn finish<C: config::Pipeline>(
@@ -64,10 +65,11 @@ pub fn compile(
     fe: Frontend,
     ontology: &Arc<Ontology>,
     ctx: &SecurityContext,
+    settings: &Arc<QuerySettings>,
 ) -> Result<CompiledQueryContext> {
     let data_model = data_model::clickhouse(Arc::clone(ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    compile_model(raw, fe, &data_model, Some(ctx))
+    compile_model(raw, fe, &data_model, Some(ctx), settings)
 }
 
 pub enum CompileSource<'a> {
@@ -98,6 +100,7 @@ pub trait CompileTarget: Sized {
         source: CompileSource,
         model: &Arc<Self>,
         security: Option<&SecurityContext>,
+        settings: &Arc<QuerySettings>,
         observer: &mut impl config::PhaseObserver,
     ) -> Result<CompiledQueryContext>;
 
@@ -105,8 +108,9 @@ pub trait CompileTarget: Sized {
         source: CompileSource,
         model: &Arc<Self>,
         security: Option<&SecurityContext>,
+        settings: &Arc<QuerySettings>,
     ) -> Result<CompiledQueryContext> {
-        Self::compile_observed(source, model, security, &mut config::NoObserver)
+        Self::compile_observed(source, model, security, settings, &mut config::NoObserver)
     }
 }
 
@@ -115,8 +119,9 @@ pub fn compile_model<M: CompileTarget>(
     fe: Frontend,
     model: &Arc<M>,
     security: Option<&SecurityContext>,
+    settings: &Arc<QuerySettings>,
 ) -> Result<CompiledQueryContext> {
-    M::compile(CompileSource::Raw(raw, fe), model, security)
+    M::compile(CompileSource::Raw(raw, fe), model, security, settings)
 }
 
 pub fn local_data_model(
@@ -137,8 +142,9 @@ pub fn compile_local(
     raw: &str,
     fe: Frontend,
     ontology: &Arc<Ontology>,
+    settings: &Arc<QuerySettings>,
 ) -> Result<CompiledQueryContext> {
-    compile_model(raw, fe, &local_data_model(ontology)?, None)
+    compile_model(raw, fe, &local_data_model(ontology)?, None, settings)
 }
 
 pub fn validate_normalize(raw: &str, fe: Frontend, ontology: &Arc<Ontology>) -> Result<Input> {
@@ -166,10 +172,11 @@ pub fn compile_input(
     options: HydrationCompileOptions,
     ontology: &Arc<Ontology>,
     ctx: &SecurityContext,
+    settings: &Arc<QuerySettings>,
 ) -> Result<CompiledQueryContext> {
     let data_model = data_model::clickhouse(Arc::clone(ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    compile_input_model(input, options, &data_model, ctx)
+    compile_input_model(input, options, &data_model, ctx, settings)
 }
 
 pub fn compile_input_model(
@@ -177,8 +184,10 @@ pub fn compile_input_model(
     options: HydrationCompileOptions,
     data_model: &Arc<query_data_model::ClickHouseDataModel>,
     ctx: &SecurityContext,
+    settings: &Arc<QuerySettings>,
 ) -> Result<CompiledQueryContext> {
-    let mut ctx = config::ChHydrationCtx::new(ctx.clone(), Arc::clone(data_model));
+    let mut ctx =
+        config::ChHydrationCtx::new(ctx.clone(), Arc::clone(settings), Arc::clone(data_model));
     ctx.set_input(input);
     ctx.set_hydration_options(options);
     config::run_observed(&mut ctx, &mut config::NoObserver).and_then(|()| {
@@ -190,10 +199,18 @@ pub fn compile_input_model(
 
 #[cfg(test)]
 pub(crate) mod testkit {
+    use std::sync::Arc;
+
+    use settings::QuerySettings;
+
     use crate::types::SecurityContext;
 
     pub fn non_admin_ctx() -> SecurityContext {
         SecurityContext::new(1, vec!["1/".into()]).unwrap()
+    }
+
+    pub fn query_settings() -> Arc<QuerySettings> {
+        Arc::default()
     }
 }
 
@@ -212,16 +229,31 @@ mod tests {
         let clickhouse = data_model::clickhouse(Arc::clone(&ONTOLOGY)).unwrap();
         let duckdb = data_model::duckdb(Arc::clone(&ONTOLOGY)).unwrap();
 
-        let error = compile_model(query, Frontend::Gql, &clickhouse, None).unwrap_err();
+        let error = compile_model(
+            query,
+            Frontend::Gql,
+            &clickhouse,
+            None,
+            &testkit::query_settings(),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("security context is required"));
         assert!(matches!(error, QueryError::Security(_)));
-        let local = compile_model(query, Frontend::Gql, &duckdb, None).unwrap();
+        let local = compile_model(
+            query,
+            Frontend::Gql,
+            &duckdb,
+            None,
+            &testkit::query_settings(),
+        )
+        .unwrap();
         assert_eq!(local.base.dialect, SqlDialect::DuckDb);
         let remote = compile_model(
             query,
             Frontend::Gql,
             &clickhouse,
             Some(&testkit::non_admin_ctx()),
+            &testkit::query_settings(),
         )
         .unwrap();
         assert_eq!(remote.base.dialect, SqlDialect::ClickHouse);

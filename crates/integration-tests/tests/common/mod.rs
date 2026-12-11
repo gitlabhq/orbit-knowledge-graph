@@ -87,6 +87,7 @@ pub async fn resolve_owners(
     let mut server_extensions = TypeMap::default();
     server_extensions.insert(Arc::new(ctx.create_client()));
     server_extensions.insert(derive_clickhouse_data_model(&ontology));
+    server_extensions.insert(integration_testkit::query_settings());
     let mut pipeline_ctx = QueryPipelineContext {
         query: String::new(),
         frontend: Frontend::Gql,

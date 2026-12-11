@@ -16,6 +16,7 @@ fn service_without_schema() -> OrbitServiceImpl {
         ClusterHealthChecker::default().into_arc(),
         &grpc_defaults(),
         Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
+        Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
     )
 }
 
@@ -437,6 +438,7 @@ async fn schema_rpc_and_command_use_the_supplied_ontology() {
         ClusterHealthChecker::default().into_arc(),
         &grpc_defaults(),
         Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
+        Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
     );
     let response = service
         .get_graph_schema(authed_request(GetGraphSchemaRequest::default()))

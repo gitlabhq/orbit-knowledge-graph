@@ -1,4 +1,4 @@
-use ::settings::QueryConfig;
+use ::settings::{QueryConfig, QuerySettings};
 
 use crate::ast::Node;
 use crate::error::{QueryError, Result};
@@ -47,6 +47,7 @@ pub fn run_observed<C: Pipeline>(ctx: &mut C, observer: &mut impl PhaseObserver)
 compiler_pipeline_macros::define_compiler_ctx! {
     env {
         pub security_ctx: SecurityContext,
+        pub query_settings: std::sync::Arc<QuerySettings>,
     }
 
     state {
@@ -130,6 +131,7 @@ compiler_pipeline_macros::define_compiler_ctx! {
             mutates: [hydration_plan]
         }
         settings {
+            reads_env: [query_settings]
             reads_state: [input, node]
             mutates: [query_plan, query_config]
         }
@@ -155,13 +157,13 @@ compiler_pipeline_macros::define_compiler_ctx! {
         clickhouse_gql {
             frontend: Gql
             model: query_data_model::ClickHouseDataModel
-            env: [security_ctx]
+            env: [security_ctx, query_settings]
             state: [raw, input, tp_bounds, hydration_options, query_plan, node, lowered_metadata, result_ctx, query_config, hydration_plan, output]
             phases: [gql_parse, validate, validate_relationships, normalize, restrict, plan_clickhouse, tp_bounds, lower, paginate, response_policy, result_contract, hydrate_plan, settings, security, security_check, codegen]
         }
         ch_hydration {
             model: query_data_model::ClickHouseDataModel
-            env: [security_ctx]
+            env: [security_ctx, query_settings]
             state: [input, tp_bounds, hydration_options, query_plan, node, lowered_metadata, result_ctx, query_config, hydration_plan, output]
             phases: [validate_conditions, restrict, plan_clickhouse, tp_bounds, lower, response_policy, result_contract, settings, security, security_check, codegen]
         }
@@ -350,7 +352,7 @@ fn settings(ctx: &mut impl CompilerCtx) -> Result<()> {
     let input = require(ctx.input().clone(), "input")?;
     let node = require(ctx.node().clone(), "node")?;
     let query_plan = require(ctx.take_query_plan(), "query_plan")?;
-    let config = settings::resolve(&input, &node, &query_plan)?;
+    let config = settings::resolve(ctx.query_settings(), &input, &node, &query_plan)?;
     ctx.set_query_plan(query_plan);
     ctx.set_query_config(config);
     Ok(())

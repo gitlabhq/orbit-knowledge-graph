@@ -25,6 +25,7 @@ pub type ScopeCounts = HashMap<String, Result<HashMap<String, i64>, Status>>;
 
 pub async fn count_visible_entities(
     client: &ArrowClickHouseClient,
+    config: &QueryConfig,
     scopes: &[&TraversalPath],
     visibility: &Visibility,
     parallel_replicas: bool,
@@ -35,6 +36,7 @@ pub async fn count_visible_entities(
         .map(|(index, scope)| {
             count_scope(
                 client,
+                config,
                 scope,
                 visibility.entities_in_scope(index),
                 parallel_replicas,
@@ -49,18 +51,20 @@ pub async fn count_visible_entities(
 
 async fn count_scope(
     client: &ArrowClickHouseClient,
+    config: &QueryConfig,
     scope: &TraversalPath,
     entities: Vec<&VisibleEntity>,
     parallel_replicas: bool,
 ) -> (String, Result<HashMap<String, i64>, Status>) {
     (
         scope.as_str().to_string(),
-        read_scope_counts(client, scope, entities, parallel_replicas).await,
+        read_scope_counts(client, config, scope, entities, parallel_replicas).await,
     )
 }
 
 async fn read_scope_counts(
     client: &ArrowClickHouseClient,
+    config: &QueryConfig,
     scope: &TraversalPath,
     entities: Vec<&VisibleEntity>,
     parallel_replicas: bool,
@@ -74,23 +78,17 @@ async fn read_scope_counts(
         .map(|(index, entity)| build_entity_count_query(index, entity))
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
-    let batches = fetch_status_query_batches(
-        client,
-        &sql,
-        "entity counts",
-        &count_query_config(),
-        |query| {
-            let query = (0..entities.len()).fold(query, |query, index| {
-                bind_prefix_parameters(query, &build_scope_parameter_name(index), &[scope])
-            });
-            PARALLEL_REPLICA_SETTINGS
-                .into_iter()
-                .filter(|_| parallel_replicas)
-                .fold(query, |query, (name, value)| {
-                    query.with_setting(name, value)
-                })
-        },
-    )
+    let batches = fetch_status_query_batches(client, &sql, "entity counts", config, |query| {
+        let query = (0..entities.len()).fold(query, |query, index| {
+            bind_prefix_parameters(query, &build_scope_parameter_name(index), &[scope])
+        });
+        PARALLEL_REPLICA_SETTINGS
+            .into_iter()
+            .filter(|_| parallel_replicas)
+            .fold(query, |query, (name, value)| {
+                query.with_setting(name, value)
+            })
+    })
     .await?;
 
     let names = String::extract_column(&batches, 0).map_err(map_column_extraction_error)?;
@@ -114,9 +112,9 @@ fn build_scope_parameter_name(index: usize) -> String {
     format!("scope_{index}")
 }
 
-fn count_query_config() -> QueryConfig {
+pub(super) fn count_query_config(default: &QueryConfig) -> QueryConfig {
     QueryConfig {
         query_cache_ttl: Some(COUNT_CACHE_TTL_SECONDS),
-        ..settings::default_config()
+        ..default.clone()
     }
 }

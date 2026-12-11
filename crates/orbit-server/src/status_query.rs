@@ -55,10 +55,3 @@ pub(crate) fn bind_prefix_parameters(
 pub(crate) fn map_column_extraction_error(error: impl std::fmt::Display) -> Status {
     Status::internal(error.to_string())
 }
-
-pub(crate) fn uncached_query_config() -> QueryConfig {
-    QueryConfig {
-        use_query_cache: Some(false),
-        ..settings::default_config()
-    }
-}

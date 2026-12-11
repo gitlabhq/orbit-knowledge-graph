@@ -20,6 +20,7 @@ orbit-server-config = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-versions = { workspace = true }
 pipeline = { workspace = true }
+settings = { workspace = true }
 shared = { workspace = true }
 types = { workspace = true }
 ontology = { workspace = true }

@@ -398,6 +398,7 @@ async fn run_pipeline(
     let mut server_extensions = TypeMap::default();
     server_extensions.insert(Arc::new(db.create_client()));
     server_extensions.insert(Arc::clone(data_model));
+    server_extensions.insert(integration_testkit::query_settings());
     server_extensions.insert(claims.clone());
     let mut registry = ColumnResolverRegistry::new();
     registry.register("gitaly", Arc::new(MockColumnResolver));
@@ -458,7 +459,6 @@ async fn run_stages(ctx: &mut QueryPipelineContext) -> Result<PipelineOutput, Pi
 
 #[tokio::test]
 async fn corpus_smoke() {
-    settings::init(orbit_server_config::AppConfig::embedded_defaults().query);
     let ctx = TestContext::new(&[*GRAPH_SCHEMA_SQL]).await;
     load_seed(&ctx, "data_correctness").await;
     ctx.optimize_if_needed().await;

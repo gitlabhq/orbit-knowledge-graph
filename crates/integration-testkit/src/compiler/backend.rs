@@ -90,8 +90,11 @@ impl Backend {
                     Err(error) => return (vec![format!("{label}: {error}")], None),
                 };
                 observe(expectations, config::ChHydrationCtx::PHASES, |observer| {
-                    let mut ctx =
-                        config::ChHydrationCtx::new(security(scenario), Arc::clone(&models.remote));
+                    let mut ctx = config::ChHydrationCtx::new(
+                        security(scenario),
+                        Arc::clone(&models.settings),
+                        Arc::clone(&models.remote),
+                    );
                     ctx.set_input(input);
                     ctx.set_hydration_options(options);
                     config::run_observed(&mut ctx, observer).ok()?;
@@ -106,6 +109,7 @@ impl Backend {
                         CompileSource::Raw(raw, frontend),
                         &models.remote,
                         Some(&security(scenario)),
+                        &models.settings,
                         observer,
                     )
                     .ok()
@@ -119,6 +123,7 @@ impl Backend {
                         CompileSource::Raw(raw, frontend),
                         &models.local,
                         None,
+                        &models.settings,
                         observer,
                     )
                     .ok()

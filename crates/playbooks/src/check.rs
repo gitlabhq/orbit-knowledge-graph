@@ -85,6 +85,7 @@ pub fn check_playbook(
     };
 
     let bindings = BindingValues { current_user_id: 1 };
+    let settings = std::sync::Arc::default();
     let mut steps = Vec::with_capacity(rendered.steps.len());
     for step in &rendered.steps {
         let (kind, res) = match &step.query {
@@ -98,14 +99,14 @@ pub fn check_playbook(
                     .render_request(&env.to_string(), Language::Gql, &bindings)
                     .map_err(|e| format!("step `{}` ({name}): {e}", step.id))
                     .and_then(|q| {
-                        compile(&q.text, Frontend::Gql, ontology, &ctx)
+                        compile(&q.text, Frontend::Gql, ontology, &ctx, &settings)
                             .map(|_| "ok".into())
                             .map_err(|e| format!("step `{}` ({name}): {e}", step.id))
                     });
                 (format!("named:{name}"), r)
             }
             RenderedQuery::Gql { query } => {
-                let r = compile(query, Frontend::Gql, ontology, &ctx)
+                let r = compile(query, Frontend::Gql, ontology, &ctx, &settings)
                     .map(|_| "ok".into())
                     .map_err(|e| format!("step `{}`: {e}", step.id));
                 ("gql".into(), r)

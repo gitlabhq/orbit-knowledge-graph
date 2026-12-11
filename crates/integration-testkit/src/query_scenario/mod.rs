@@ -204,6 +204,7 @@ impl engine::Engine for ClickhouseEngine<'_> {
         let mut server_extensions = TypeMap::default();
         server_extensions.insert(Arc::new(self.ctx.create_client()));
         server_extensions.insert(Arc::clone(&self.data_model));
+        server_extensions.insert(crate::query_settings());
         let mut resolvers = ColumnResolverRegistry::new();
         resolvers.register(
             "gitaly",
@@ -798,7 +799,14 @@ mod tests {
                 "line 2, column",
             ),
         ] {
-            let error = compile(raw, Frontend::Gql, &ontology, &security).unwrap_err();
+            let error = compile(
+                raw,
+                Frontend::Gql,
+                &ontology,
+                &security,
+                &crate::query_settings(),
+            )
+            .unwrap_err();
             let message = error.to_string();
             assert!(error.is_client_safe(), "{message}");
             assert!(message.contains("Orbit query syntax"), "{message}");

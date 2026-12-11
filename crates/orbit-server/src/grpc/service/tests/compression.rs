@@ -17,6 +17,7 @@ async fn serve_registered_server() -> tonic::transport::Channel {
         None,
         defaults.grpc,
         Arc::new(defaults.analytics),
+        Arc::new(defaults.query),
     );
     tokio::spawn(server.run(listener));
     tonic::transport::Endpoint::from_shared(format!("http://{addr}"))

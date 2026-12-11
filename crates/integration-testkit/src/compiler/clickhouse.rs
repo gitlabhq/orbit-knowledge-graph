@@ -21,6 +21,7 @@ fn indexes(scenario: &Scenario) -> Vec<&IndexAssertion> {
 
 pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
     let model = crate::derive_clickhouse_data_model(&crate::load_ontology());
+    let settings = crate::query_settings();
     let fixtures = read_fixtures(directory);
     let tables: std::collections::BTreeSet<&str> = fixtures
         .iter()
@@ -58,7 +59,7 @@ pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
                 scenario.name.as_deref().unwrap_or("unnamed")
             );
             checked += 1;
-            match compile(&scenario, &model, language, raw) {
+            match compile(&scenario, &model, &settings, language, raw) {
                 Ok(compiled) => {
                     failures.extend(check_indexes(ctx, &compiled, &indexes, &label).await)
                 }
@@ -78,6 +79,7 @@ pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
 fn compile(
     scenario: &Scenario,
     model: &std::sync::Arc<query_data_model::ClickHouseDataModel>,
+    settings: &std::sync::Arc<settings::QuerySettings>,
     language: &str,
     raw: &str,
 ) -> compiler::Result<CompiledQueryContext> {
@@ -85,13 +87,13 @@ fn compile(
     match &scenario.hydration {
         Some(setup) => {
             let (input, options) = hydration_input(setup, raw, model)?;
-            compiler::compile_input_model(input, options, model, &security)
+            compiler::compile_input_model(input, options, model, &security, settings)
         }
         None => {
             let frontend = language
                 .parse::<Frontend>()
                 .map_err(|error| compiler::QueryError::PipelineInvariant(error.to_string()))?;
-            compiler::compile_model(raw, frontend, model, Some(&security))
+            compiler::compile_model(raw, frontend, model, Some(&security), settings)
         }
     }
 }

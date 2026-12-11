@@ -6,6 +6,7 @@ use futures::{Stream, StreamExt};
 use orbit_log_fields::{info, warn};
 use orbit_server_config::{AnalyticsConfig, GrpcConfig};
 use query_engine::shared::content::ColumnResolverRegistry;
+use settings::QuerySettings;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -47,6 +48,7 @@ impl GrpcServer {
         tls_config: Option<ServerTlsConfig>,
         grpc_config: GrpcConfig,
         analytics_config: Arc<AnalyticsConfig>,
+        query_settings: Arc<QuerySettings>,
     ) -> Self {
         let service = OrbitServiceImpl::new(
             validator,
@@ -55,6 +57,7 @@ impl GrpcServer {
             cluster_health,
             &grpc_config,
             analytics_config,
+            query_settings,
         );
         Self {
             service,

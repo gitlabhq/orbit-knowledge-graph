@@ -26,6 +26,7 @@ fn build_grpc_server(tls_config: Option<ServerTlsConfig>) -> GrpcServer {
         tls_config,
         orbit_server_config::AppConfig::embedded_defaults().grpc,
         Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
+        integration_testkit::query_settings(),
     )
 }
 

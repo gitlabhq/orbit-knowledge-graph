@@ -41,7 +41,6 @@ async fn main() -> anyhow::Result<()> {
     std::sync::LazyLock::force(&query_engine::formatters::RAW_OUTPUT_FORMAT_VERSION);
 
     orbit_server::config_check::query_keys(&config.query)?;
-    settings::init(config.query.clone());
     orbit_server_config::features::init(config.features.clone());
 
     let mut builder = labkit::Builder::new(args.mode.service_name())
@@ -222,6 +221,7 @@ async fn run_webserver(
         tls_config,
         config.grpc.clone(),
         Arc::new(config.analytics.clone()),
+        Arc::new(config.query.clone()),
     )
     .with_resolver_registry(Arc::new(resolver_registry))
     .with_shutdown(shutdown);

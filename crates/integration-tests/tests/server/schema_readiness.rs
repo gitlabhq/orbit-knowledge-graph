@@ -299,6 +299,7 @@ impl Cluster {
             ClusterHealthChecker::default().into_arc(),
             &config.grpc,
             Arc::new(config.analytics.clone()),
+            integration_testkit::query_settings(),
         )
         .with_analytics(analytics.clone());
         let client = serve_grpc(service, shutdown.clone()).await;

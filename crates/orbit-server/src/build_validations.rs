@@ -38,6 +38,7 @@ fn named_queries_render_and_compile() {
         )],
     )
     .expect("static security context must be valid");
+    let settings = Arc::new(orbit_server_config::AppConfig::embedded_defaults().query);
     let queries = named_queries::NamedQueries::load_from_dir(&directory)
         .unwrap_or_else(|error| panic!("named queries failed to load: {error}"));
 
@@ -49,7 +50,8 @@ fn named_queries_render_and_compile() {
             let rendered = query
                 .render_example(language)
                 .unwrap_or_else(|error| panic!("named query failed to render: {error}"));
-            if let Err(error) = compiler::compile(&rendered, frontend, &ontology, &security_context)
+            if let Err(error) =
+                compiler::compile(&rendered, frontend, &ontology, &security_context, &settings)
             {
                 panic!(
                     "named query `{}` ({language:?}) failed to compile: {error}",
