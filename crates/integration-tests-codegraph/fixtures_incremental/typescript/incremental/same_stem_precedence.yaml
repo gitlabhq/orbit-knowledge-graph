@@ -1,7 +1,11 @@
-name: "TypeScript incremental: the .ts file wins a shared stem over .tsx and .js in any edit order"
+name: "TypeScript incremental: the .ts file wins a shared stem over .mts, .tsx and .js in any edit order"
 
 fixtures:
   - path: src/event.ts
+    content: |
+      export function fire() {}
+
+  - path: src/event.mts
     content: |
       export function fire() {}
 

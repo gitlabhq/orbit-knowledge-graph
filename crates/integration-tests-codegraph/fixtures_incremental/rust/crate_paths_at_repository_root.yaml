@@ -1,0 +1,61 @@
+name: "Rust: crate:: paths stay inside a crate rooted at the repository root"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "root_crate"
+      version = "0.1.0"
+      edition = "2021"
+
+      [workspace]
+      members = ["crates/b"]
+
+  - path: lib.rs
+    content: |
+      pub mod app;
+      pub mod clock {
+          pub fn tick() {}
+      }
+
+  - path: app.rs
+    content: |
+      use crate::gone::lost;
+      use crate::clock::tick;
+      pub fn run() {
+          lost();
+          tick();
+      }
+
+  - path: crates/b/Cargo.toml
+    content: |
+      [package]
+      name = "b"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: crates/b/src/lib.rs
+    content: |
+      pub mod gone;
+
+  - path: crates/b/src/gone.rs
+    content: |
+      pub fn lost() {}
+
+tests:
+  - name: "crate:: never resolves into another crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'lost'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+  - name: "an inline module of the root lib.rs resolves"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'tick'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: lib.rs } }

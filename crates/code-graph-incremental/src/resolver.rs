@@ -229,7 +229,7 @@ impl Resolver {
                 .iter()
                 .flat_map(|root| {
                     let names = env.lang_id.index_names().iter();
-                    names.map(move |name| format!("{root}{PATH_SEP}{name}"))
+                    names.map(move |name| join_path(root, name))
                 })
                 .collect();
             invalidated.extend(
@@ -948,6 +948,7 @@ fn gather_imports_for(
                 binary_crate_root(tree, root, lang, root_relative, trees, file_index)
                     .unwrap_or_else(|| root.to_owned())
             });
+            let crate_root = own_root.filter(|root| is_file(file_index, root));
             let root_item = |name: &str| {
                 let root_file = file_index
                     .get(crate_path.as_deref()?)
@@ -1009,7 +1010,7 @@ fn gather_imports_for(
                         true => {
                             let (found, path) = resolve_in_root(
                                 &target_path,
-                                own_root,
+                                crate_root,
                                 root_item,
                                 file_index,
                                 prefixes,
@@ -2287,7 +2288,7 @@ fn build_file_index(
         .map(|tree| SupportLang::from_path(&tree.label).unwrap_or(support_lang))
         .collect();
     let mut by_rank: Vec<usize> = (0..trees.len()).collect();
-    by_rank.sort_by_key(|&fi| file_langs[fi].resolution_rank());
+    by_rank.sort_by_cached_key(|&fi| file_langs[fi].resolution_rank(&trees[fi].label));
     for &fi in &by_rank {
         for emitted in file_langs[fi].emitted_paths(&trees[fi].label) {
             idx.insert(emitted, Loc::new(fi, 0));
@@ -2346,8 +2347,19 @@ fn source_root<'a>(tree: &'a Tree, lang: &Lang, root_relative: u32) -> Option<&'
 }
 
 fn path_is_under(path: &str, root: &str) -> bool {
-    path.strip_prefix(root)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(PATH_SEP))
+    let rest = path.strip_prefix(root);
+    root.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(PATH_SEP))
+}
+
+fn is_file(file_index: &FileIndex, key: &str) -> bool {
+    file_index.get(key).is_some_and(|loc| loc.node == 0)
+}
+
+fn join_path(root: &str, rest: &str) -> String {
+    match root {
+        "" => rest.to_owned(),
+        _ => format!("{root}{PATH_SEP}{rest}"),
+    }
 }
 
 fn new_keys<'a>(index: &'a FileIndex, previous: &'a FileIndex) -> impl Iterator<Item = &'a str> {
@@ -2357,8 +2369,7 @@ fn new_keys<'a>(index: &'a FileIndex, previous: &'a FileIndex) -> impl Iterator<
 
 fn index_file_root<'a>(path: &'a str, index_names: &[String]) -> Option<&'a str> {
     let stem = SupportLang::from_path(path)?.strip_extension(path);
-    let mut roots = index_names.iter().filter_map(|name| index_dir(stem, name));
-    roots.find(|root| !root.is_empty())
+    index_names.iter().find_map(|name| index_dir(stem, name))
 }
 
 fn main_rs_root(path: &str) -> Option<&str> {
@@ -2374,10 +2385,7 @@ fn binary_crate_root(
     trees: &[Tree],
     file_index: &FileIndex,
 ) -> Option<String> {
-    let main_key = match root {
-        "" => "main".to_owned(),
-        _ => format!("{root}{PATH_SEP}main"),
-    };
+    let main_key = join_path(root, "main");
     let main = file_index.get(&main_key).filter(|loc| loc.node == 0)?;
     if tree.label == trees[main.fi as usize].label {
         return Some(main_key);
@@ -2447,10 +2455,10 @@ fn resolve_in_root(
     idx: &FileIndex,
     prefixes: &[String],
 ) -> (Vec<Loc>, String) {
-    let Some(root) = root.filter(|root| !root.is_empty()) else {
+    let Some(root) = root else {
         return (resolve_glob(target, idx, None, prefixes), target.to_owned());
     };
-    let module_path = format!("{root}{PATH_SEP}{target}");
+    let module_path = join_path(root, target);
     let module = resolve_glob(&module_path, idx, None, &[]);
     if !module.is_empty() {
         return (module, module_path);

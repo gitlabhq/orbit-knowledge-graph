@@ -186,13 +186,17 @@ impl SupportLang {
         }
     }
 
-    pub fn resolution_rank(self) -> usize {
+    pub fn resolution_rank(self, path: &str) -> (usize, usize) {
         let family = LANG_CONFIG.families.get(self.family());
         let order = family.map_or(&[][..], |family| family.resolution_order.as_slice());
-        order
-            .iter()
-            .position(|lang| *lang == self)
-            .unwrap_or(order.len())
+        let lang_rank = order.iter().position(|lang| *lang == self);
+        let extensions = &LANG_CONFIG.languages[&self].extensions;
+        let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+        let ext_rank = extensions.iter().position(|known| known == ext);
+        (
+            lang_rank.unwrap_or(order.len()),
+            ext_rank.unwrap_or(extensions.len()),
+        )
     }
 
     pub fn family_members(self) -> Vec<Self> {
