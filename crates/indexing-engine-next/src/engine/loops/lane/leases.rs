@@ -2,12 +2,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::api::Failure;
+use crate::engine::Telemetry;
 use crate::engine::schedule::time_until;
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
-use crate::ports::observer::{EngineEvent, Observer, TaskStep};
 use crate::ports::queue::{InFlight, TaskMessage, WorkerKey};
-use crate::ports::store::{DeleteOutcome, VersionedStore, WriteOutcome};
+use crate::ports::store::{DeleteOutcome, StoreKey, TypedStore, WriteOutcome};
 use crate::protocol::lease::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
 
 pub(crate) enum Acquisition {
@@ -21,9 +21,9 @@ pub(super) enum Extension {
 }
 
 pub(crate) struct Leases {
-    store: Arc<dyn VersionedStore<WorkerKey, Lease>>,
+    store: TypedStore<WorkerKey, Lease>,
     clock: Arc<dyn Clock>,
-    observer: Arc<dyn Observer>,
+    telemetry: Telemetry,
     holder: HolderId,
     rules: LeaseRules,
 }
@@ -31,14 +31,14 @@ pub(crate) struct Leases {
 impl Leases {
     pub(crate) fn new(
         backend: &Backend,
-        observer: Arc<dyn Observer>,
+        telemetry: Telemetry,
         holder: HolderId,
         rules: LeaseRules,
     ) -> Self {
         Self {
-            store: Arc::clone(&backend.leases),
+            store: backend.leases(),
             clock: Arc::clone(&backend.clock),
-            observer,
+            telemetry,
             holder,
             rules,
         }
@@ -50,32 +50,22 @@ impl Leases {
         in_flight: &dyn InFlight,
     ) -> anyhow::Result<Acquisition> {
         let now = self.clock.now().await;
-        let claim = Claim::new(self.holder.clone(), message.task);
-        match take_lease_if_free(
-            self.store.as_ref(),
-            &self.rules,
-            claim,
-            &message.worker_key(),
-            now,
-        )
-        .await?
+        let claim = Claim::new(self.holder.clone());
+        match take_lease_if_free(&self.store, &self.rules, claim, &message.worker_key(), now)
+            .await?
         {
             Some(hold) => {
-                let acquired = TaskStep::LeaseAcquired(hold.clone());
-                self.observer
-                    .observe(&EngineEvent::of_task(message, now, acquired));
+                self.telemetry.record_task_step(message, "lease_acquired");
                 Ok(Acquisition::Held(hold))
             }
             None => {
                 let delay = self.rules.renew_every;
                 if let Err(error) = in_flight.nack(delay).await {
-                    let failed = TaskStep::PortCallFailed(Failure::new("nack_failed", error));
-                    self.observer
-                        .observe(&EngineEvent::of_task(message, now, failed));
+                    let failure = Failure::new("nack_failed", error);
+                    self.telemetry
+                        .record_task_error(message, "port_call_failed", &failure, false);
                 }
-                let given_back = TaskStep::GivenBack { delay };
-                self.observer
-                    .observe(&EngineEvent::of_task(message, now, given_back));
+                self.telemetry.record_task_given_back(message);
                 Ok(Acquisition::GivenBack)
             }
         }
@@ -94,29 +84,27 @@ impl Leases {
             let wait = time_until(hold.renew_at(), now);
             self.clock.sleep(wait).await;
             now = self.clock.now().await;
-            match extend_lease_if_ours(self.store.as_ref(), &self.rules, hold, &key, now).await {
+            match extend_lease_if_ours(&self.store, &self.rules, hold, &key, now).await {
                 Ok(Extension::Extended) => {
                     if let Err(error) = in_flight.ack_progress().await {
                         let failure = Failure::new("ack_progress_failed", error);
-                        let failed = TaskStep::PortCallFailed(failure);
-                        self.observer
-                            .observe(&EngineEvent::of_task(message, now, failed));
+                        self.telemetry.record_task_error(
+                            message,
+                            "port_call_failed",
+                            &failure,
+                            false,
+                        );
                     }
-                    let renewed = TaskStep::Renewed(hold.clone());
-                    self.observer
-                        .observe(&EngineEvent::of_task(message, now, renewed));
+                    self.telemetry.record_task_step(message, "renewed");
                 }
                 Ok(Extension::Lost) => {
-                    let lost = TaskStep::RenewalLost;
-                    self.observer
-                        .observe(&EngineEvent::of_task(message, now, lost));
+                    self.telemetry.record_task_renewal_lost(message);
                     return;
                 }
                 Err(error) => {
                     let failure = Failure::new("lease_renewal_failed", error);
-                    let failed = TaskStep::RenewalFailed(failure);
-                    self.observer
-                        .observe(&EngineEvent::of_task(message, now, failed));
+                    self.telemetry
+                        .record_task_error(message, "renewal_failed", &failure, true);
                     return;
                 }
             }
@@ -137,8 +125,8 @@ impl Leases {
     }
 }
 
-pub(super) async fn take_lease_if_free<K: Sync>(
-    store: &dyn VersionedStore<K, Lease>,
+pub(super) async fn take_lease_if_free<K: StoreKey>(
+    store: &TypedStore<K, Lease>,
     rules: &LeaseRules,
     claim: Claim,
     key: &K,
@@ -157,8 +145,8 @@ pub(super) async fn take_lease_if_free<K: Sync>(
     Ok(Some(claim.into_hold(rules, &lease, written, now)))
 }
 
-pub(super) async fn extend_lease_if_ours<K: Sync>(
-    store: &dyn VersionedStore<K, Lease>,
+pub(super) async fn extend_lease_if_ours<K: StoreKey>(
+    store: &TypedStore<K, Lease>,
     rules: &LeaseRules,
     hold: &mut Hold,
     key: &K,
@@ -179,8 +167,8 @@ pub(super) async fn extend_lease_if_ours<K: Sync>(
     Ok(Extension::Extended)
 }
 
-pub(super) async fn delete_lease_if_ours<K: Sync>(
-    store: &dyn VersionedStore<K, Lease>,
+pub(super) async fn delete_lease_if_ours<K: StoreKey>(
+    store: &TypedStore<K, Lease>,
     hold: &Hold,
     key: &K,
 ) -> anyhow::Result<bool> {

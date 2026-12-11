@@ -2,29 +2,35 @@ mod loops;
 mod registry;
 mod schedule;
 mod submit;
+pub(crate) mod telemetry;
 mod validate;
 
 use std::sync::Arc;
 
+use opentelemetry::metrics::Meter;
 use uuid::Uuid;
 
-use crate::api::config::{EngineConfig, LaneConfig};
+use crate::api::config::EngineConfig;
+#[cfg(any(test, feature = "testkit"))]
+use crate::api::config::LaneConfig;
+#[cfg(any(test, feature = "testkit"))]
 use crate::api::lane::{Lane, LaneId};
 use crate::api::planner::Planner;
 use crate::api::reconciler::Reconciler;
 use crate::api::worker::Worker;
 use crate::ports::Backend;
 use crate::ports::ledger::{Ledger, LogLedger};
-use crate::ports::observer::{LogObserver, MetricsObserver, Observer, Observers};
 use crate::protocol::lease::HolderId;
 
 pub use submit::SubmitTask;
 pub use validate::BuildError;
 
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) use loops::list_event_sources;
-pub(crate) use registry::{
-    ErasedPlanner, ErasedWorker, ReconcilerEntry, RegisteredWorker, Registry,
-};
+pub(crate) use registry::{ErasedPlanner, ErasedWorker, ReconcilerEntry, Registry};
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use telemetry::Timeline;
+pub(crate) use telemetry::{ReconcileFailure, Telemetry, TriggerKind};
 
 use registry::{PlannerEntry, WorkerEntry};
 
@@ -32,7 +38,7 @@ use registry::{PlannerEntry, WorkerEntry};
 pub struct Engine {
     pub(crate) registry: Arc<Registry>,
     pub(crate) config: EngineConfig,
-    pub(crate) observer: Arc<dyn Observer>,
+    pub(crate) telemetry: Telemetry,
     pub(crate) backend: Backend,
     pub(crate) ledger: Arc<dyn Ledger>,
     pub(crate) holder: HolderId,
@@ -42,7 +48,9 @@ pub struct Engine {
 pub struct EngineBuilder {
     config: EngineConfig,
     module: Module,
-    observers: Vec<Arc<dyn Observer>>,
+    telemetry: Option<Telemetry>,
+    #[cfg(any(test, feature = "testkit"))]
+    timeline: Option<Arc<Timeline>>,
     ledger: Option<Arc<dyn Ledger>>,
     holder: Option<HolderId>,
 }
@@ -72,8 +80,14 @@ impl EngineBuilder {
         self
     }
 
-    pub fn observer<O: Observer>(mut self, observer: O) -> Self {
-        self.observers.push(Arc::new(observer));
+    pub fn meter(mut self, meter: &Meter) -> Self {
+        self.telemetry = Some(Telemetry::with_meter(meter));
+        self
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn timeline(mut self, timeline: Arc<Timeline>) -> Self {
+        self.timeline = Some(timeline);
         self
     }
 
@@ -87,16 +101,19 @@ impl EngineBuilder {
         self
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn run_planners(mut self) -> Self {
         self.config.planner = true;
         self
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn default_ledger(mut self, ledger: Arc<dyn Ledger>) -> Self {
         self.ledger.get_or_insert(ledger);
         self
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn fill_worker_lanes(mut self, lane: &LaneConfig) -> Self {
         for entry in &self.module.workers {
             for name in [Lane::DEFAULT, Lane::BACKFILL] {
@@ -110,24 +127,10 @@ impl EngineBuilder {
     }
 
     pub fn build(self, backend: Backend) -> Result<Engine, BuildError> {
-        validate::reject_invalid_or_duplicate_names(&self)?;
-        validate::reject_unknown_lanes(&self)?;
-        validate::reject_lanes_older_than_max_lane_age(&self)?;
-        validate::reject_unregistered_pools(&self)?;
-        validate::reject_done_triggers_on_unknown_workers(&self)?;
-        validate::reject_empty_trigger_batches(&self)?;
-        validate::reject_unconfigured_timers(&self)?;
-        validate::reject_tables_with_two_writers(&self)?;
-        validate::reject_reconcilers_more_frequent_than_a_tick(&self)?;
-        let registry = Registry::from_entries(
-            self.module.workers,
-            self.module.planners,
-            self.module.reconcilers,
-            self.module.pools,
-        );
-        let mut observers: Vec<Arc<dyn Observer>> =
-            vec![Arc::new(LogObserver), Arc::new(MetricsObserver::new())];
-        observers.extend(self.observers);
+        let registry = validate::build_registry(self.module, &self.config)?;
+        let telemetry = self.telemetry.unwrap_or_default();
+        #[cfg(any(test, feature = "testkit"))]
+        let telemetry = telemetry.with_timeline(self.timeline);
         let ledger = self.ledger.unwrap_or_else(|| Arc::new(LogLedger));
         let holder = self
             .holder
@@ -135,7 +138,7 @@ impl EngineBuilder {
         Ok(Engine {
             registry: Arc::new(registry),
             config: self.config,
-            observer: Arc::new(Observers::new(observers)),
+            telemetry,
             backend,
             ledger,
             holder,

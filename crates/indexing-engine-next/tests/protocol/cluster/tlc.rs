@@ -6,8 +6,8 @@ use std::path::Path;
 
 use indexing_engine_next::TaskId;
 use indexing_engine_next::lease::Lease;
-use indexing_engine_next::testkit::simulation::MessageState;
 
+use super::model::MessageState;
 use super::{Cluster, Holder};
 
 pub type StateId = u128;

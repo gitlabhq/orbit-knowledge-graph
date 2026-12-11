@@ -31,10 +31,10 @@ pub(super) struct OpenResources {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct OpenedStreams {
-    tasks_created_at: i128,
-    events_created_at: i128,
-    state_created_at: i128,
-    progress_created_at: i128,
+    task: i128,
+    events: i128,
+    state: i128,
+    progress: i128,
 }
 
 pub(super) async fn open_resources(
@@ -81,10 +81,10 @@ pub(super) async fn open_resources(
         })
         .await?;
     let opened = OpenedStreams {
-        tasks_created_at: stream.cached_info().created.unix_timestamp_nanos(),
-        events_created_at: events.created.unix_timestamp_nanos(),
-        state_created_at: bucket.stream.cached_info().created.unix_timestamp_nanos(),
-        progress_created_at: progress_bucket
+        task: stream.cached_info().created.unix_timestamp_nanos(),
+        events: events.created.unix_timestamp_nanos(),
+        state: bucket.stream.cached_info().created.unix_timestamp_nanos(),
+        progress: progress_bucket
             .stream
             .cached_info()
             .created
@@ -132,24 +132,34 @@ pub(super) async fn wait_until_streams_change(
 async fn read_opened_streams(
     jetstream: &jetstream::Context,
 ) -> anyhow::Result<Option<OpenedStreams>> {
-    let Some(tasks) = find_stream(jetstream, TASK_STREAM).await? else {
+    let Some(task) = read_stream_created(jetstream, TASK_STREAM).await? else {
         return Ok(None);
     };
-    let Some(events) = find_stream(jetstream, EVENT_STREAM).await? else {
+    let Some(events) = read_stream_created(jetstream, EVENT_STREAM).await? else {
         return Ok(None);
     };
-    let Some(state) = find_stream(jetstream, STATE_STREAM).await? else {
+    let Some(state) = read_stream_created(jetstream, STATE_STREAM).await? else {
         return Ok(None);
     };
-    let Some(progress) = find_stream(jetstream, PROGRESS_STREAM).await? else {
+    let Some(progress) = read_stream_created(jetstream, PROGRESS_STREAM).await? else {
         return Ok(None);
     };
     Ok(Some(OpenedStreams {
-        tasks_created_at: tasks.cached_info().created.unix_timestamp_nanos(),
-        events_created_at: events.cached_info().created.unix_timestamp_nanos(),
-        state_created_at: state.cached_info().created.unix_timestamp_nanos(),
-        progress_created_at: progress.cached_info().created.unix_timestamp_nanos(),
+        task,
+        events,
+        state,
+        progress,
     }))
+}
+
+async fn read_stream_created(
+    jetstream: &jetstream::Context,
+    name: &str,
+) -> anyhow::Result<Option<i128>> {
+    let Some(stream) = find_stream(jetstream, name).await? else {
+        return Ok(None);
+    };
+    Ok(Some(stream.cached_info().created.unix_timestamp_nanos()))
 }
 
 async fn find_stream(jetstream: &jetstream::Context, name: &str) -> anyhow::Result<Option<Stream>> {
@@ -163,5 +173,31 @@ async fn find_stream(jetstream: &jetstream::Context, name: &str) -> anyhow::Resu
             }
             _ => Err(error.into()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opened_streams_detects_a_change_on_any_stream() {
+        let base = OpenedStreams {
+            task: 10,
+            events: 20,
+            state: 30,
+            progress: 40,
+        };
+
+        assert_ne!(base, OpenedStreams { task: 11, ..base });
+        assert_ne!(base, OpenedStreams { events: 21, ..base });
+        assert_ne!(base, OpenedStreams { state: 31, ..base });
+        assert_ne!(
+            base,
+            OpenedStreams {
+                progress: 41,
+                ..base
+            }
+        );
     }
 }

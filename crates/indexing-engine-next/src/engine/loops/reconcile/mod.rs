@@ -12,10 +12,7 @@ use crate::api::payload::{Key, Tenant};
 use crate::api::reconciler::{JobSummary, ReconcileContext, ReconcileHost, TICK_LIMIT};
 use crate::api::trigger::Fired;
 use crate::engine::schedule::{Schedule, Tick, elapsed_since};
-use crate::engine::{Engine, ReconcilerEntry, describe_panic};
-use crate::ports::observer::{
-    EngineEvent, ReconcileEvent, ReconcileStep, TriggerKind, TriggerStep,
-};
+use crate::engine::{Engine, ReconcileFailure, ReconcilerEntry, TriggerKind, describe_panic};
 use crate::ports::store::TimerKey;
 
 pub(super) async fn serve_reconcilers(engine: &Engine, stop: watch::Receiver<bool>) {
@@ -40,7 +37,11 @@ async fn serve_reconciler(
             Tick::Claimed => reconcile_once(engine, entry).await,
             Tick::ClaimFailed(error) => {
                 let failure = Failure::new("reconcile_claim_failed", error);
-                observe_reconcile(engine, entry, ReconcileStep::ClaimFailed(failure)).await;
+                engine.telemetry.record_reconcile_failed(
+                    entry.name,
+                    ReconcileFailure::ClaimFailed,
+                    &failure,
+                );
             }
         }
     }
@@ -50,35 +51,41 @@ async fn reconcile_once(engine: &Engine, entry: &ReconcilerEntry) {
     let started = engine.backend.clock.now().await;
     let ctx = ReconcileContext::new(Arc::new(engine.clone()));
     let span = orbit_log_fields::info_span!("engine.reconcile", safe(TASK) = entry.name);
-    let step = tokio::select! {
+    tokio::select! {
         reconciled = AssertUnwindSafe(entry.reconciler.reconcile(&ctx))
             .catch_unwind()
-            .instrument(span) => match reconciled
-        {
-            Ok(Ok(())) => {
-                let now = engine.backend.clock.now().await;
-                ReconcileStep::Completed {
-                    duration: elapsed_since(started, now),
+            .instrument(span) => {
+            match reconciled {
+                Ok(Ok(())) => {
+                    let now = engine.backend.clock.now().await;
+                    engine
+                        .telemetry
+                        .record_reconcile_completed(entry.name, elapsed_since(started, now));
+                }
+                Ok(Err(error)) => {
+                    let failure = Failure::new("reconcile_failed", error);
+                    engine.telemetry.record_reconcile_failed(
+                        entry.name,
+                        ReconcileFailure::Failed,
+                        &failure,
+                    );
+                }
+                Err(payload) => {
+                    let failure = Failure::new("reconcile_panicked", describe_panic(payload));
+                    engine.telemetry.record_reconcile_failed(
+                        entry.name,
+                        ReconcileFailure::Failed,
+                        &failure,
+                    );
                 }
             }
-            Ok(Err(error)) => ReconcileStep::Failed(Failure::new("reconcile_failed", error)),
-            Err(payload) => ReconcileStep::Failed(Failure::new(
-                "reconcile_panicked",
-                describe_panic(payload),
-            )),
-        },
-        () = engine.backend.clock.sleep(TICK_LIMIT) => ReconcileStep::TimedOut { limit: TICK_LIMIT },
-    };
-    observe_reconcile(engine, entry, step).await;
-}
-
-async fn observe_reconcile(engine: &Engine, entry: &ReconcilerEntry, step: ReconcileStep) {
-    let event = ReconcileEvent {
-        at: engine.backend.clock.now().await,
-        reconciler: entry.name,
-        step,
-    };
-    engine.observer.observe(&EngineEvent::Reconcile(event));
+        }
+        () = engine.backend.clock.sleep(TICK_LIMIT) => {
+            engine
+                .telemetry
+                .record_reconcile_timed_out(entry.name, TICK_LIMIT);
+        }
+    }
 }
 
 async fn fire_named_planner(
@@ -90,27 +97,11 @@ async fn fire_named_planner(
     let Some(planner) = engine.registry.find_planner(name) else {
         return Err(anyhow!("no module registered the planner {name}"));
     };
-    let started = engine.backend.clock.now().await;
-    match engine
-        .fire_planner(name, planner.as_ref(), fired, kind)
+    let report = engine
+        .fire_and_record_planner(name, planner.as_ref(), fired, kind, None)
         .await
-    {
-        Ok(report) => {
-            engine
-                .observe_planned(name, kind, started, report.tasks, 0)
-                .await;
-            Ok(report.next_page)
-        }
-        Err(error) => {
-            let failed = TriggerStep::PlanFailed {
-                kind,
-                failure: Failure::new("plan_failed", &error),
-                retry_after: None,
-            };
-            engine.observe_trigger_step(name, failed).await;
-            Err(anyhow!("{error}"))
-        }
-    }
+        .map_err(|error| anyhow!("{error}"))?;
+    Ok(report.next_page)
 }
 
 #[async_trait]

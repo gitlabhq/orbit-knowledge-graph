@@ -11,9 +11,8 @@ use crate::api::lane::Lane;
 use crate::api::planner::PlanError;
 use crate::api::trigger::{EventBatch, Fired, StreamEvent, Trigger, done_subject};
 use crate::engine::schedule::{Schedule, Tick, remaining_until, wait_for_stop};
-use crate::engine::{Engine, ErasedPlanner, Registry};
+use crate::engine::{Engine, ErasedPlanner, Registry, TriggerKind};
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy};
-use crate::ports::observer::{TriggerKind, TriggerStep};
 use crate::ports::queue::InFlight;
 use crate::ports::store::TimerKey;
 use crate::protocol::retry::RETRY_BACKOFF;
@@ -143,13 +142,13 @@ async fn serve_event_source(
             Ok(Some(batch)) => plan_and_settle(engine, source, batch).await,
             Ok(None) => break,
             Err(error) => {
-                let failed = TriggerStep::PullFailed {
-                    kind: source.kind,
-                    failure: Failure::new("pull_failed", error),
-                };
-                engine
-                    .observe_trigger_step(source.planner_name, failed)
-                    .await;
+                let failure = Failure::new("pull_failed", error);
+                engine.telemetry.record_trigger_error(
+                    source.planner_name,
+                    source.kind,
+                    "pull_failed",
+                    &failure,
+                );
                 tokio::select! {
                     biased;
                     () = wait_for_stop(&mut stop) => break,
@@ -267,51 +266,28 @@ async fn serve_timer(engine: &Engine, source: &TimerSource, mut stop: watch::Rec
         match tick {
             Tick::Claimed => fire_timer(engine, source).await,
             Tick::ClaimFailed(error) => {
-                let failed = TriggerStep::ClaimFailed {
-                    kind: TriggerKind::Timer,
-                    failure: Failure::new("timer_claim_failed", error),
-                };
-                engine
-                    .observe_trigger_step(source.planner_name, failed)
-                    .await;
+                let failure = Failure::new("timer_claim_failed", error);
+                engine.telemetry.record_trigger_error(
+                    source.planner_name,
+                    TriggerKind::Timer,
+                    "claim_failed",
+                    &failure,
+                );
             }
         }
     }
 }
 
 async fn fire_timer(engine: &Engine, source: &TimerSource) {
-    let started = engine.backend.clock.now().await;
-    let fired = engine
-        .fire_planner(
+    let _ = engine
+        .fire_and_record_planner(
             source.planner_name,
             source.planner.as_ref(),
             Fired::Timer(source.timer),
             TriggerKind::Timer,
+            Some(source.every),
         )
         .await;
-    match fired {
-        Ok(report) => {
-            engine
-                .observe_planned(
-                    source.planner_name,
-                    TriggerKind::Timer,
-                    started,
-                    report.tasks,
-                    0,
-                )
-                .await;
-        }
-        Err(error) => {
-            let failed = TriggerStep::PlanFailed {
-                kind: TriggerKind::Timer,
-                failure: Failure::new("plan_failed", error),
-                retry_after: Some(source.every),
-            };
-            engine
-                .observe_trigger_step(source.planner_name, failed)
-                .await;
-        }
-    }
 }
 
 struct PendingDelivery {
@@ -342,7 +318,7 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
     let settled = match planned {
         Ok(tasks) => {
             engine
-                .observe_planned(
+                .record_planned(
                     source.planner_name,
                     source.kind,
                     started,
@@ -355,13 +331,13 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
         Err(error) => settle_failed_plan(engine, source, &pending, error).await,
     };
     if let Err(error) = settled {
-        let failed = TriggerStep::SettleFailed {
-            kind: source.kind,
-            failure: Failure::new("settle_failed", error),
-        };
-        engine
-            .observe_trigger_step(source.planner_name, failed)
-            .await;
+        let failure = Failure::new("settle_failed", error);
+        engine.telemetry.record_trigger_error(
+            source.planner_name,
+            source.kind,
+            "settle_failed",
+            &failure,
+        );
     }
 }
 
@@ -379,23 +355,19 @@ async fn settle_failed_plan(
     let dropped = decisions.iter().filter(|delay| delay.is_none()).count();
     let failure = Failure::new("plan_failed", error);
 
-    let failed = TriggerStep::PlanFailed {
-        kind: source.kind,
-        failure: failure.clone(),
-        retry_after: shortest_retry,
-    };
-    engine
-        .observe_trigger_step(source.planner_name, failed)
-        .await;
+    engine.telemetry.record_trigger_plan_failed(
+        source.planner_name,
+        source.kind,
+        &failure,
+        shortest_retry,
+    );
     if dropped > 0 {
-        let dropped_step = TriggerStep::Dropped {
-            kind: source.kind,
-            events: dropped,
-            failure,
-        };
-        engine
-            .observe_trigger_step(source.planner_name, dropped_step)
-            .await;
+        engine.telemetry.record_trigger_dropped(
+            source.planner_name,
+            source.kind,
+            dropped,
+            &failure,
+        );
     }
 
     let settlements = pending
@@ -444,34 +416,32 @@ async fn keep_in_flight(
     let every = engine.backend.lease_rules.renew_every;
     loop {
         engine.backend.clock.sleep(every).await;
-        let results = join_all(pending.iter().map(|item| item.in_flight.ack_progress())).await;
-        if let Err(error) = first_error(results) {
-            let failed = TriggerStep::SettleFailed {
-                kind: source.kind,
-                failure: Failure::new("ack_progress_failed", error),
-            };
-            engine
-                .observe_trigger_step(source.planner_name, failed)
-                .await;
-        }
+        let items = pending.iter().map(|item| item.in_flight.as_ref());
+        renew_in_flight(engine, source, items).await;
     }
 }
 
 async fn renew_deliveries(engine: &Engine, source: &EventSource, deliveries: &[EventDelivery]) {
-    let results = join_all(
-        deliveries
-            .iter()
-            .map(|delivery| delivery.in_flight.ack_progress()),
-    )
-    .await;
+    let items = deliveries
+        .iter()
+        .map(|delivery| delivery.in_flight.as_ref());
+    renew_in_flight(engine, source, items).await;
+}
+
+async fn renew_in_flight<'a>(
+    engine: &Engine,
+    source: &EventSource,
+    items: impl Iterator<Item = &'a dyn InFlight>,
+) {
+    let results = join_all(items.map(InFlight::ack_progress)).await;
     if let Err(error) = first_error(results) {
-        let failed = TriggerStep::SettleFailed {
-            kind: source.kind,
-            failure: Failure::new("ack_progress_failed", error),
-        };
-        engine
-            .observe_trigger_step(source.planner_name, failed)
-            .await;
+        let failure = Failure::new("ack_progress_failed", error);
+        engine.telemetry.record_trigger_error(
+            source.planner_name,
+            source.kind,
+            "settle_failed",
+            &failure,
+        );
     }
 }
 
@@ -487,13 +457,13 @@ async fn release_batch(engine: &Engine, source: &EventSource, deliveries: &[Even
     )
     .await;
     if let Err(error) = first_error(results) {
-        let failed = TriggerStep::SettleFailed {
-            kind: source.kind,
-            failure: Failure::new("settle_failed", error),
-        };
-        engine
-            .observe_trigger_step(source.planner_name, failed)
-            .await;
+        let failure = Failure::new("settle_failed", error);
+        engine.telemetry.record_trigger_error(
+            source.planner_name,
+            source.kind,
+            "settle_failed",
+            &failure,
+        );
     }
 }
 
