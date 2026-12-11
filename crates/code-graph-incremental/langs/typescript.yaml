@@ -417,7 +417,7 @@ stages:
       - match: '(__def (__enum))'
         tag: { value: "true", declares_type: "true", scoped: "true" }
       - match: '(__def (__interface))'
-        tag: { value: "true", declares_type: "true" }
+        tag: { value: "true", declares_type: "true", scoped: "true" }
       - match: '(__def (__type_alias))'
         tag: { value: "true", declares_type: "true" }
       - match: '(__def (__property))'
