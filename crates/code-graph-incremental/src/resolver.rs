@@ -911,6 +911,7 @@ fn gather_imports_for(
         .par_iter()
         .map(|&fi| {
             let tree = &trees[fi as usize];
+            let own_root = source_root(tree, lang, root_relative);
             tree.root()
                 .fold_tree((Vec::new(), Vec::new()), |(reqs, edges), cur, _w| {
                     if cur.kind() != C::Import && cur.kind() != C::ImportType {
@@ -946,6 +947,8 @@ fn gather_imports_for(
                         &lookup.prefixes
                     };
                     let mut target_path = mapped.unwrap_or_else(|| raw_path.to_owned());
+                    let anchored =
+                        cur.tag(tags.source_root_anchored).is_some() && !target_path.is_empty();
                     if config.submodule_imports
                         && target_path.is_empty()
                         && let Some(root) = source_root(tree, lang, root_relative)
@@ -954,7 +957,15 @@ fn gather_imports_for(
                             binary_crate_root(tree, root, lang, root_relative, trees, file_index)
                                 .unwrap_or_else(|| root.to_owned());
                     }
-                    let mut direct = resolve_glob(&target_path, file_index, prefixes);
+                    let mut direct = match anchored {
+                        true => {
+                            let (found, path) =
+                                resolve_in_root(&target_path, own_root, file_index, trees);
+                            target_path = path;
+                            found
+                        }
+                        false => resolve_glob(&target_path, file_index, prefixes),
+                    };
                     let mut fallback_path = None;
                     if direct.is_empty()
                         && config.root_include_fallback
@@ -2214,6 +2225,7 @@ fn build_file_index(
     index_names: &[String],
 ) -> FileIndex {
     let mut idx = FileIndex::default();
+    insert_emitted_paths(&mut idx, trees, support_lang);
     let sep = support_lang.fqn_separator();
     for (fi, (tree, path)) in trees.iter().map(|t| (t, t.label.as_str())).enumerate() {
         let file_lang = SupportLang::from_path(path).unwrap_or(support_lang);
@@ -2244,6 +2256,15 @@ fn build_file_index(
         }
     }
     idx
+}
+
+fn insert_emitted_paths(idx: &mut FileIndex, trees: &[Tree], support_lang: SupportLang) {
+    for (fi, path) in trees.iter().map(|t| t.label.as_str()).enumerate() {
+        let file_lang = SupportLang::from_path(path).unwrap_or(support_lang);
+        for emitted in file_lang.emitted_paths(path) {
+            idx.insert(emitted, Loc::new(fi, 0));
+        }
+    }
 }
 
 fn source_root<'a>(tree: &'a Tree, lang: &Lang, root_relative: u32) -> Option<&'a str> {
@@ -2316,6 +2337,36 @@ fn resolve_glob(target: &str, idx: &FileIndex, prefixes: &[String]) -> Vec<Loc> 
         .unique()
         .map(|&fi| Loc { fi, node: 0 })
         .collect()
+}
+
+fn resolve_in_root(
+    target: &str,
+    root: Option<&str>,
+    idx: &FileIndex,
+    trees: &[Tree],
+) -> (Vec<Loc>, String) {
+    let Some(root) = root.filter(|root| !root.is_empty()) else {
+        return (resolve_glob(target, idx, &[]), target.to_owned());
+    };
+    let module_path = format!("{root}{PATH_SEP}{target}");
+    let module = resolve_glob(&module_path, idx, &[]);
+    if !module.is_empty() {
+        return (module, module_path);
+    }
+    let inside_root = |loc: &Loc| {
+        let label = trees[loc.fi as usize].label.as_str();
+        label
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with(PATH_SEP))
+    };
+    let root_items: Vec<Loc> = resolve_glob(target, idx, &[])
+        .into_iter()
+        .filter(inside_root)
+        .collect();
+    match root_items.is_empty() {
+        true => (root_items, module_path),
+        false => (root_items, target.to_owned()),
+    }
 }
 
 fn is_external(source_str: &str, external: &[String]) -> bool {

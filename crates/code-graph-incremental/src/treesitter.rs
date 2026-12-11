@@ -51,6 +51,8 @@ pub struct LangEntry {
     _package_markers: Vec<String>,
     #[serde(default)]
     index_names: Vec<String>,
+    #[serde(default)]
+    emitted_extensions: std::collections::HashMap<String, Vec<String>>,
     #[serde(default, rename = "source_root")]
     _source_root: Option<String>,
 }
@@ -207,6 +209,15 @@ impl SupportLang {
 
     pub fn index_names(&self) -> &[String] {
         &LANG_CONFIG.languages[self].index_names
+    }
+
+    pub fn emitted_paths<'a>(&self, path: &'a str) -> impl Iterator<Item = String> + 'a {
+        let (stem, ext) = path.rsplit_once('.').unwrap_or((path, ""));
+        let outputs = LANG_CONFIG.languages[self].emitted_extensions.get(ext);
+        outputs
+            .into_iter()
+            .flatten()
+            .map(move |out| format!("{stem}.{out}"))
     }
 
     pub fn from_alias(s: &str) -> Option<Self> {

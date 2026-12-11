@@ -1,0 +1,132 @@
+name: "Rust: use paths resolve inside the importing crate and module"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [workspace]
+      members = ["crates/a", "crates/b", "crates/c"]
+      resolver = "2"
+
+  - path: crates/a/Cargo.toml
+    content: |
+      [package]
+      name = "a"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: crates/a/src/lib.rs
+    content: |
+      pub mod clock;
+      pub mod missing;
+      pub mod observer;
+
+  - path: crates/a/src/missing.rs
+    content: |
+      pub fn gone() {}
+
+  - path: crates/a/src/clock.rs
+    content: |
+      pub fn now() {}
+
+  - path: crates/a/src/observer.rs
+    content: |
+      pub fn make() {}
+
+  - path: crates/b/Cargo.toml
+    content: |
+      [package]
+      name = "b"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: crates/b/src/lib.rs
+    content: |
+      pub mod nested;
+      pub mod observer;
+      pub mod user;
+
+      pub mod clock {
+          pub fn now() {}
+      }
+
+  - path: crates/b/src/observer.rs
+    content: |
+      pub fn make() {}
+
+  - path: crates/b/src/user.rs
+    content: |
+      use crate::clock::now;
+      use crate::missing::gone;
+      use crate::observer::make;
+      pub fn watch() { make(); }
+      pub fn probe() { gone(); }
+      pub fn tick() { now(); }
+
+  - path: crates/b/src/nested/mod.rs
+    content: |
+      mod inner;
+      pub use inner::deep;
+      pub fn outer() { deep(); }
+
+  - path: crates/b/src/nested/inner.rs
+    content: |
+      pub fn deep() {}
+
+  - path: crates/c/Cargo.toml
+    content: |
+      [package]
+      name = "c"
+      version = "0.1.0"
+      edition = "2021"
+      [dependencies]
+      b = { path = "../b" }
+
+  - path: crates/c/src/lib.rs
+    content: |
+      use b::nested::deep;
+      pub fn hold() { deep(); }
+
+tests:
+  - name: "crate:: call reaches the importing crate's module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'watch'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: crates/b/src/observer.rs } }
+
+  - name: "bare path in mod.rs reaches the child module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'outer'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: crates/b/src/nested/inner.rs } }
+
+  - name: "another crate follows the re-export"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'hold'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: crates/b/src/nested/inner.rs } }
+
+  - name: "crate:: never leaves the importing crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'probe'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+  - name: "crate:: reaches an inline module of the crate root"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'tick'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: crates/b/src/lib.rs } }

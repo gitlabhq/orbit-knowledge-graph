@@ -1,0 +1,78 @@
+name: "TypeScript: a relative specifier with a JavaScript extension names the TypeScript source"
+
+fixtures:
+  - path: src/event.ts
+    content: |
+      export class Emitter {}
+      export function fire() {}
+
+  - path: src/view.tsx
+    content: |
+      export function render() {}
+
+  - path: src/panel.tsx
+    content: |
+      export function mount() {}
+
+  - path: src/format.mts
+    content: |
+      export function pad() {}
+
+  - path: src/legacy.cts
+    content: |
+      export function load() {}
+
+  - path: src/build.ts
+    content: |
+      export function compile() {}
+
+  - path: src/build.js
+    content: |
+      export function compile() {}
+
+  - path: src/app.ts
+    content: |
+      import { fire } from './event.js';
+      import type { Emitter } from './event.js';
+      import { render } from './view.jsx';
+      import { mount } from './panel.js';
+      import { pad } from './format.mjs';
+      import { load } from './legacy.cjs';
+      export function run() { fire(); render(); mount(); pad(); load(); }
+
+  - path: src/tool.ts
+    content: |
+      import { compile } from './build.js';
+      export function make() { compile(); }
+
+tests:
+  - name: "calls through JavaScript extensions reach the matching TypeScript files"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.file_path AS file, callee.name AS name
+    assert:
+      - { row_count: 5 }
+      - { row: { file: "src/event.ts", name: fire } }
+      - { row: { file: "src/view.tsx", name: render } }
+      - { row: { file: "src/panel.tsx", name: mount } }
+      - { row: { file: "src/format.mts", name: pad } }
+      - { row: { file: "src/legacy.cts", name: load } }
+
+  - name: "a type-only import resolves the same way"
+    query: |
+      MATCH (symbol:ImportedSymbol)-[:IMPORTS]->(target:Definition)
+      WHERE symbol.identifier_name = 'Emitter'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "src/event.ts" } }
+
+  - name: "the TypeScript source wins over its compiled JavaScript output"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'make'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "src/build.ts" } }

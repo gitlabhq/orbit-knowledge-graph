@@ -1,0 +1,65 @@
+name: "TypeScript incremental: a .js specifier follows its TypeScript source across reindexes"
+
+fixtures:
+  - path: src/event.ts
+    content: |
+      export function fire() {}
+
+  - path: src/app.ts
+    content: |
+      import { fire } from './event.js';
+      export function run() { fire(); }
+
+tests:
+  - name: "starts at the .ts source"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/event.ts } }
+
+steps:
+  - name: "compiled output appears next to the source"
+    add:
+      - path: src/event.js
+        content: |
+          export function fire() {}
+    tests:
+      - name: "the edge stays on the .ts source"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'run'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/event.ts } }
+
+  - name: "the source is renamed to .tsx"
+    remove: [src/event.ts]
+    add:
+      - path: src/event.tsx
+        content: |
+          export function fire() {}
+    tests:
+      - name: "the edge follows the .tsx source"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'run'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/event.tsx } }
+
+  - name: "the source is deleted"
+    remove: [src/event.tsx]
+    tests:
+      - name: "the edge falls back to the real .js file"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'run'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/event.js } }

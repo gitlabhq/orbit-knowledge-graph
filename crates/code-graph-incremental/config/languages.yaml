@@ -137,6 +137,7 @@ languages:
     fqn_separator: "::"
     package_markers: [package.json]
     index_names: [index]
+    emitted_extensions: { ts: [js], mts: [mjs], cts: [cjs] }
 
   tsx:
     extensions: [tsx]
@@ -145,6 +146,7 @@ languages:
     fqn_separator: "::"
     package_markers: [package.json]
     index_names: [index]
+    emitted_extensions: { tsx: [js, jsx] }
 
   yaml:
     extensions: []

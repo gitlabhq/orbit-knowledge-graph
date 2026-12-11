@@ -12,6 +12,13 @@ pub const RESOLVER_EXTENSIONS_BUN: &[&str] = &[
     "tsx", "jsx", "ts", "mts", "mjs", "js", "cjs", "cts", "vue", "graphql", "gql", "json",
 ];
 
+pub const EMITTED_TO_SOURCE_EXTENSIONS: &[(&str, &[&str])] = &[
+    ("js", &["ts", "tsx", "js"]),
+    ("jsx", &["tsx", "jsx"]),
+    ("mjs", &["mts", "mjs"]),
+    ("cjs", &["cts", "cjs"]),
+];
+
 pub const EVAL_EXTENSIONS: &[&str] = &[
     "js", "jsx", "cjs", "mjs", "ts", "tsx", "mts", "cts", "json", "graphql", "gql", "vue",
 ];
