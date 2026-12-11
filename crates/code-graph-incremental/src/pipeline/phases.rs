@@ -531,7 +531,7 @@ impl Phase<DirtyGraph> for Resolve {
                 state.trees[i].set_tag(0, tag.key, tag.val);
             }
         }
-        let mut touched: FxHashSet<u32> = inserted.collect();
+        let mut touched: FxHashSet<u32> = inserted.clone().collect();
         touched.extend(
             state
                 .trees
@@ -546,6 +546,7 @@ impl Phase<DirtyGraph> for Resolve {
             &mut state.edges,
             &env.lang,
             &dirty,
+            inserted,
             env.lang_id,
             &walk.lookup,
             &env.resolve.config,

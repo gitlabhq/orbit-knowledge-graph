@@ -626,3 +626,49 @@ fn editing_main_rs_leaves_module_path_importers_alone() {
     assert!(!resolved_paths(&resolved).contains(&"src/cli.rs"));
     assert_eq!(cross_file(&env, &resolved.state, EdgeKind::Calls), calls);
 }
+
+#[test]
+fn editing_a_module_of_main_rs_leaves_library_root_item_importers_alone() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    write_all(
+        repo.path(),
+        &[
+            ("Cargo.toml", "[package]\nname = \"tool\"\n"),
+            (
+                "src/lib.rs",
+                "pub mod util {\n    pub fn help() {}\n}\npub mod tool;\n",
+            ),
+            (
+                "src/tool.rs",
+                "use crate::util::help;\npub fn go() { help(); }\n",
+            ),
+            (
+                "src/main.rs",
+                "mod net;\nuse net::connect;\nfn main() { connect(); }\n",
+            ),
+            ("src/net.rs", "pub fn connect() {}\n"),
+        ],
+    );
+    let env = Env::with_limits(SupportLang::Rust, Limits::UNLIMITED).unwrap();
+    let (resolved, _) = resolve_repo(&env, repo.path());
+    let calls = [
+        pair("src/main.rs:main", "src/net.rs:connect"),
+        pair("src/tool.rs:go", "src/lib.rs:help"),
+    ];
+    assert_eq!(cross_file(&env, &resolved.state, EdgeKind::Calls), calls);
+
+    write_all(
+        repo.path(),
+        &[("src/net.rs", "pub fn connect() {}\npub fn close() {}\n")],
+    );
+    let changes = common::load(orbit_utils::vfs::sources::Diff {
+        root: repo.path(),
+        paths: vec!["src/net.rs".into()],
+    });
+    let (_, resolved) = templates::reindex(Context::new(&env, changes), resolved.state, vec![])
+        .unwrap()
+        .finish();
+    assert!(!resolved_paths(&resolved).contains(&"src/tool.rs"));
+    assert_eq!(cross_file(&env, &resolved.state, EdgeKind::Calls), calls);
+}

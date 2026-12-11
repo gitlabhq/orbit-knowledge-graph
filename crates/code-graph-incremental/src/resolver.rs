@@ -178,6 +178,7 @@ impl Resolver {
         previous_index: &FileIndex,
         trees: &[Tree],
         dirty_fis: &FxHashSet<u32>,
+        parsed: std::ops::Range<u32>,
         lookup: &LookupConfig,
         env: &Env,
     ) -> FxHashSet<u32> {
@@ -203,9 +204,8 @@ impl Resolver {
             .collect();
         invalidated.extend(dirty_fis);
         let roots: FxHashSet<&str> = match env.resolve.config.submodule_imports {
-            true => dirty_fis
-                .iter()
-                .filter_map(|&fi| main_rs_root(&trees[fi as usize].label))
+            true => parsed
+                .filter_map(|fi| main_rs_root(&trees[fi as usize].label))
                 .collect(),
             false => FxHashSet::default(),
         };
@@ -349,6 +349,7 @@ impl Resolver {
         edges: &mut Vec<Edge>,
         lang: &Lang,
         dirty_fis: &FxHashSet<u32>,
+        parsed: std::ops::Range<u32>,
         support_lang: SupportLang,
         lookup: &LookupConfig,
         config: &ResolveConfig,
@@ -358,7 +359,7 @@ impl Resolver {
     ) -> Result<ResolveResult, Killed> {
         let index_names = support_lang.index_names();
         let previous_index = self.rebuild_file_index(trees, env, entrypoints);
-        let mut dirty = self.invalidate(&previous_index, trees, dirty_fis, lookup, env);
+        let mut dirty = self.invalidate(&previous_index, trees, dirty_fis, parsed, lookup, env);
         self.lookup = lookup.clone();
 
         self.reqs.retain(|r| !dirty.contains(&r.fi));
