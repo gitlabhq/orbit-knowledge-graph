@@ -89,6 +89,8 @@ packages/site/src/routeTree.gen.ts
 # Coding agent state: approved commands, transcripts, and MCP config can hold secrets
 .claude/*
 !.claude/skills/
+.claude/skills/*
+!.claude/skills/authoring-skills/
 .cursor/
 .gemini/
 .codex/
