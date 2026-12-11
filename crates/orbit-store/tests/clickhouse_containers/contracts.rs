@@ -6,8 +6,9 @@ use orbit_store::ports::clock::{Clock, SystemClock};
 use orbit_store::ports::database::SqlDatabase;
 use orbit_store::protocol::parse::assemble_bundle;
 use orbit_store::{
-    BinaryVersion, Dialect, MIGRATIONS_TABLE, MigrationOutcome, ServerVersion, StepVersion,
-    StoreBundle, StoreError, StoreMigrator, StoreName, StorePolicy, engine_clickhouse_bundle,
+    BinaryVersion, Dialect, MIGRATIONS_TABLE, MigrationOutcome, ServerVersion, StepSource,
+    StepVersion, StoreBundle, StoreError, StoreMigrator, StoreName, StorePolicy,
+    engine_clickhouse_bundle,
 };
 
 use crate::server::connect_to_fresh_database;
@@ -22,9 +23,9 @@ fn make_migrator(db: &Arc<ClickHouseDatabase>, binary: &str) -> StoreMigrator {
 
 fn custom_bundle(policy: StorePolicy, extra: &[(&str, &str)]) -> StoreBundle {
     let baseline = include_str!("../../../../stores/engine/clickhouse/000_baseline.sql");
-    let mut files = vec![("000_baseline.sql".to_owned(), baseline.to_owned())];
+    let mut files = vec![StepSource::new("000_baseline.sql", baseline)];
     for (name, sql) in extra {
-        files.push(((*name).to_owned(), (*sql).to_owned()));
+        files.push(StepSource::new(*name, *sql));
     }
     assemble_bundle(
         StoreName::from_str("engine").unwrap(),
@@ -238,10 +239,9 @@ async fn checksum_mismatch_halts_before_applying_new_steps_on_real_clickhouse() 
         Dialect::ClickHouse,
         ServerVersion::new(26, 6, 0, 0),
         StorePolicy::Rebuildable,
-        vec![(
-            "000_baseline.sql".to_owned(),
-            "CREATE TABLE IF NOT EXISTS engine_task (id UUID) ENGINE = MergeTree ORDER BY id;"
-                .to_owned(),
+        vec![StepSource::new(
+            "000_baseline.sql",
+            "CREATE TABLE IF NOT EXISTS engine_task (id UUID) ENGINE = MergeTree ORDER BY id;",
         )],
     )
     .unwrap();

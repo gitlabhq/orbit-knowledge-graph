@@ -140,8 +140,8 @@ impl SqlDatabase for MemoryDatabase {
         }
         state.executed_ddl.push(statement.to_owned());
         if let Ok(parsed) = parse_clickhouse_ddl(statement) {
-            for (_, stmt) in parsed {
-                match stmt {
+            for entry in parsed {
+                match entry.statement {
                     DdlStatement::CreateTable { table, .. } => {
                         state.tables.insert(table);
                     }

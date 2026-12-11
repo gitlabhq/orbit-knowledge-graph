@@ -213,6 +213,21 @@ impl MigrationStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepSource {
+    pub filename: String,
+    pub sql: String,
+}
+
+impl StepSource {
+    pub fn new(filename: impl Into<String>, sql: impl Into<String>) -> Self {
+        Self {
+            filename: filename.into(),
+            sql: sql.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MigrationStep {
     pub version: StepVersion,
     pub kind: StepKind,

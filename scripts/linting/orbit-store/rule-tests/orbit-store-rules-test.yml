@@ -32,3 +32,13 @@ invalid:
   - 'fn pod_name() {}'
   - 'struct PodLease;'
   - 'const S: &str = "pod failed";'
+---
+id: orbit-store-no-tuple-types
+valid:
+  - 'fn check() -> Result<(), StoreError> { Ok(()) }'
+  - 'fn parse(name: &str) -> Result<ParsedStepName, StoreError> { Ok(x) }'
+  - 'fn body() { let _pair: (u32, u32) = (1, 2); }'
+invalid:
+  - 'fn parse(name: &str) -> Result<(StepVersion, StepKind, String), StoreError> { Ok(x) }'
+  - 'fn assemble(files: Vec<(String, String)>) -> Result<(), StoreError> { Ok(()) }'
+  - 'fn parse_ddl(sql: &str) -> Vec<(String, DdlStatement)> { vec![] }'

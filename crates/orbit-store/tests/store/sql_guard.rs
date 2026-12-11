@@ -151,7 +151,7 @@ fn parses_clickhouse_ddl_into_typed_ast_statements() {
         DROP TABLE IF EXISTS engine_old;";
 
     let parsed = parse_clickhouse_ddl(sql).unwrap();
-    let statements: Vec<DdlStatement> = parsed.into_iter().map(|(_, stmt)| stmt).collect();
+    let statements: Vec<DdlStatement> = parsed.into_iter().map(|entry| entry.statement).collect();
 
     assert_eq!(
         statements,
@@ -192,14 +192,14 @@ fn tokenizer_splits_statements_ignoring_semicolons_in_strings_and_comments() {
 
     assert_eq!(parsed.len(), 2);
     assert_eq!(
-        parsed[0].1,
+        parsed[0].statement,
         DdlStatement::CreateTable {
             table: "engine_extra".to_owned(),
             has_select: false,
         }
     );
     assert_eq!(
-        parsed[1].1,
+        parsed[1].statement,
         DdlStatement::DropTable {
             table: "engine_old".to_owned(),
         }

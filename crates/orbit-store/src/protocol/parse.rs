@@ -5,12 +5,19 @@ use std::str::FromStr;
 use sha2::{Digest, Sha256};
 
 use crate::api::{
-    Checksum, Dialect, MigrationStep, ServerVersion, StepKind, StepVersion, StoreBundle,
-    StoreError, StoreName, StorePolicy,
+    Checksum, Dialect, MigrationStep, ServerVersion, StepKind, StepSource, StepVersion,
+    StoreBundle, StoreError, StoreName, StorePolicy,
 };
 use crate::protocol::sql_guard::check_step_sql;
 
-pub fn parse_step_filename(filename: &str) -> Result<(StepVersion, StepKind, String), StoreError> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedStepName {
+    pub version: StepVersion,
+    pub kind: StepKind,
+    pub name: String,
+}
+
+pub fn parse_step_filename(filename: &str) -> Result<ParsedStepName, StoreError> {
     let Some(stem) = filename.strip_suffix(".sql") else {
         return Err(StoreError::InvalidStepName(filename.to_owned()));
     };
@@ -32,7 +39,12 @@ pub fn parse_step_filename(filename: &str) -> Result<(StepVersion, StepKind, Str
 
     let kind = parse_step_kind(version, rest)
         .ok_or_else(|| StoreError::InvalidStepName(filename.to_owned()))?;
-    Ok((version, kind, rest.to_owned()))
+
+    Ok(ParsedStepName {
+        version,
+        kind,
+        name: rest.to_owned(),
+    })
 }
 
 fn parse_step_kind(version: StepVersion, rest: &str) -> Option<StepKind> {
@@ -75,25 +87,26 @@ pub fn assemble_bundle(
     dialect: Dialect,
     minimum_server_version: ServerVersion,
     policy: StorePolicy,
-    raw_files: Vec<(String, String)>,
+    sources: Vec<StepSource>,
 ) -> Result<StoreBundle, StoreError> {
-    let mut steps = Vec::with_capacity(raw_files.len());
+    let mut steps = Vec::with_capacity(sources.len());
     let mut seen_versions = BTreeSet::new();
 
-    for (filename, sql) in raw_files {
-        let (version, kind, name) = parse_step_filename(&filename)?;
-        if !seen_versions.insert(version) {
+    for source in sources {
+        let parsed = parse_step_filename(&source.filename)?;
+        if !seen_versions.insert(parsed.version) {
             return Err(StoreError::BundleInvariant(format!(
-                "duplicate step version {version}"
+                "duplicate step version {}",
+                parsed.version
             )));
         }
-        let checked = check_step_sql(dialect, kind, &sql)?;
-        let checksum = hash_sql(&sql);
+        let checked = check_step_sql(dialect, parsed.kind, &source.sql)?;
+        let checksum = hash_sql(&source.sql);
         steps.push(MigrationStep {
-            version,
-            kind,
-            name,
-            sql,
+            version: parsed.version,
+            kind: parsed.kind,
+            name: parsed.name,
+            sql: source.sql,
             statements: checked.statements,
             created_tables: checked.created_tables,
             checksum,

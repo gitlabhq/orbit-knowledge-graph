@@ -46,7 +46,13 @@ pub enum AlterAction {
     Other(String),
 }
 
-pub fn parse_clickhouse_ddl(sql: &str) -> Result<Vec<(String, DdlStatement)>, RuleViolation> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedStatement {
+    pub sql: String,
+    pub statement: DdlStatement,
+}
+
+pub fn parse_clickhouse_ddl(sql: &str) -> Result<Vec<ParsedStatement>, RuleViolation> {
     let all_tokens = Tokenizer::new(&ClickHouseDialect {}, sql)
         .tokenize_with_location()
         .map_err(|error| RuleViolation::ParseFailed(error.to_string()))?;
@@ -79,11 +85,11 @@ pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, Rul
     let mut statements = Vec::with_capacity(parsed.len());
     let mut created_tables = Vec::new();
 
-    for (raw, statement) in parsed {
-        if let Some(table) = check_statement_policy(kind, &raw, &statement)? {
+    for entry in parsed {
+        if let Some(table) = check_statement_policy(kind, &entry.sql, &entry.statement)? {
             created_tables.push(table);
         }
-        statements.push(raw);
+        statements.push(entry.sql);
     }
 
     Ok(CheckedSql {
@@ -96,7 +102,7 @@ fn flush_statement(
     sql: &str,
     line_starts: &[usize],
     current: &mut Vec<TokenWithSpan>,
-    out: &mut Vec<(String, DdlStatement)>,
+    out: &mut Vec<ParsedStatement>,
 ) -> Result<(), RuleViolation> {
     if current.is_empty() {
         return Ok(());
@@ -106,7 +112,10 @@ fn flush_statement(
     let tokens: Vec<Token> = current.drain(..).map(|item| item.token).collect();
     let statement = parse_statement(&raw, &tokens)?;
 
-    out.push((raw, statement));
+    out.push(ParsedStatement {
+        sql: raw,
+        statement,
+    });
     Ok(())
 }
 

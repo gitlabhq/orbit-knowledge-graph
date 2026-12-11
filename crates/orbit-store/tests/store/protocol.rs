@@ -1,10 +1,12 @@
 use std::str::FromStr;
 
-use orbit_store::protocol::parse::{assemble_bundle, hash_sql, parse_step_filename};
+use orbit_store::protocol::parse::{
+    ParsedStepName, assemble_bundle, hash_sql, parse_step_filename,
+};
 use orbit_store::protocol::version::{check_minimum_version, parse_server_version};
 use orbit_store::{
-    BinaryVersion, Checksum, Dialect, ServerVersion, StepKind, StepVersion, StoreError, StoreName,
-    StorePolicy,
+    BinaryVersion, Checksum, Dialect, ServerVersion, StepKind, StepSource, StepVersion, StoreError,
+    StoreName, StorePolicy,
 };
 
 #[test]
@@ -39,23 +41,27 @@ fn binary_version_and_checksum_reject_bad_input() {
 fn parses_baseline_expand_and_contract_step_filenames() {
     assert_eq!(
         parse_step_filename("000_baseline.sql").unwrap(),
-        (StepVersion(0), StepKind::Baseline, "baseline".to_owned())
+        ParsedStepName {
+            version: StepVersion(0),
+            kind: StepKind::Baseline,
+            name: "baseline".to_owned(),
+        }
     );
     assert_eq!(
         parse_step_filename("001_expand_task_attempts.sql").unwrap(),
-        (
-            StepVersion(1),
-            StepKind::Expand,
-            "expand_task_attempts".to_owned()
-        )
+        ParsedStepName {
+            version: StepVersion(1),
+            kind: StepKind::Expand,
+            name: "expand_task_attempts".to_owned(),
+        }
     );
     assert_eq!(
         parse_step_filename("022_contract_legacy_col.sql").unwrap(),
-        (
-            StepVersion(22),
-            StepKind::Contract,
-            "contract_legacy_col".to_owned()
-        )
+        ParsedStepName {
+            version: StepVersion(22),
+            kind: StepKind::Contract,
+            name: "contract_legacy_col".to_owned(),
+        }
     );
 }
 
@@ -129,8 +135,8 @@ fn assembles_sorted_bundle_and_rejects_missing_baseline_or_duplicates() {
         ServerVersion::new(26, 6, 0, 0),
         StorePolicy::Rebuildable,
         vec![
-            ("001_expand_extra.sql".to_owned(), expand.to_owned()),
-            ("000_baseline.sql".to_owned(), baseline.to_owned()),
+            StepSource::new("001_expand_extra.sql", expand),
+            StepSource::new("000_baseline.sql", baseline),
         ],
     )
     .unwrap();
@@ -145,7 +151,7 @@ fn assembles_sorted_bundle_and_rejects_missing_baseline_or_duplicates() {
         Dialect::ClickHouse,
         ServerVersion::new(26, 6, 0, 0),
         StorePolicy::Rebuildable,
-        vec![("001_expand_extra.sql".to_owned(), expand.to_owned())],
+        vec![StepSource::new("001_expand_extra.sql", expand)],
     );
     assert!(matches!(
         missing_baseline,
@@ -158,9 +164,9 @@ fn assembles_sorted_bundle_and_rejects_missing_baseline_or_duplicates() {
         ServerVersion::new(26, 6, 0, 0),
         StorePolicy::Rebuildable,
         vec![
-            ("000_baseline.sql".to_owned(), baseline.to_owned()),
-            ("001_expand_first.sql".to_owned(), expand.to_owned()),
-            ("001_expand_second.sql".to_owned(), expand.to_owned()),
+            StepSource::new("000_baseline.sql", baseline),
+            StepSource::new("001_expand_first.sql", expand),
+            StepSource::new("001_expand_second.sql", expand),
         ],
     );
     assert!(matches!(

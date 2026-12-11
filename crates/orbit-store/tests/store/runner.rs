@@ -6,19 +6,17 @@ use orbit_store::runner::StoreMigrator;
 use orbit_store::testkit::{FakeClock, MemoryDatabase};
 use orbit_store::{
     BinaryVersion, Dialect, MIGRATIONS_TABLE, MigrationOutcome, MigrationStatus, ServerVersion,
-    StepVersion, StoreBundle, StoreError, StoreName, StorePolicy,
+    StepSource, StepVersion, StoreBundle, StoreError, StoreName, StorePolicy,
 };
 
 fn build_bundle(policy: StorePolicy, extra_steps: &[(&str, &str)]) -> StoreBundle {
-    let mut files = vec![(
-        "000_baseline.sql".to_owned(),
+    let mut files = vec![StepSource::new(
+        "000_baseline.sql",
         "CREATE TABLE IF NOT EXISTS engine_task (id UUID) ENGINE = MergeTree ORDER BY id;
-         CREATE TABLE IF NOT EXISTS engine_job (id UUID) ENGINE = MergeTree ORDER BY id;
-         CREATE TABLE IF NOT EXISTS engine_schema_migrations (store String) ENGINE = MergeTree ORDER BY store;"
-            .to_owned(),
+         CREATE TABLE IF NOT EXISTS engine_job (id UUID) ENGINE = MergeTree ORDER BY id;",
     )];
     for (name, sql) in extra_steps {
-        files.push(((*name).to_owned(), (*sql).to_owned()));
+        files.push(StepSource::new(*name, *sql));
     }
     assemble_bundle(
         StoreName::from_str("engine").unwrap(),

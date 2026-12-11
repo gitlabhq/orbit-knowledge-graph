@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use orbit_store::clickhouse::ClickHouseDatabase;
 use orbit_store::ports::clock::{Clock, SystemClock};
 use orbit_store::ports::database::SqlDatabase;
+use orbit_store::protocol::parse::ParsedStepName;
 use orbit_store::protocol::plan::{FailureDecision, PlanAction};
+use orbit_store::protocol::sql_rules::ParsedStatement;
 use orbit_store::testkit::{FakeClock, MemoryDatabase};
 use orbit_store::{
     BinaryVersion, Checksum, Dialect, MigrationOutcome, MigrationRecord, MigrationStatus,
-    MigrationStep, ServerVersion, SqlPolicyError, StepKind, StepVersion, StoreBundle, StoreError,
-    StoreMigrator, StoreName, StorePolicy, engine_clickhouse_bundle,
+    MigrationStep, ServerVersion, SqlPolicyError, StepKind, StepSource, StepVersion, StoreBundle,
+    StoreError, StoreMigrator, StoreName, StorePolicy, engine_clickhouse_bundle,
 };
 
 const MAX_AGENTS_LINES: usize = 60;
@@ -145,6 +147,9 @@ fn golden_architecture_spine_stays_exported_by_layer() {
         require_type::<Dialect>(),
         require_type::<StepVersion>(),
         require_type::<StepKind>(),
+        require_type::<StepSource>(),
+        require_type::<ParsedStepName>(),
+        require_type::<ParsedStatement>(),
         require_type::<Checksum>(),
         require_type::<ServerVersion>(),
         require_type::<StorePolicy>(),
@@ -166,7 +171,7 @@ fn golden_architecture_spine_stays_exported_by_layer() {
         require_trait::<dyn SqlDatabase>(),
     ];
     let _embedded_entrypoint: fn() -> Result<StoreBundle, StoreError> = engine_clickhouse_bundle;
-    assert_eq!(golden_types.len(), 24);
+    assert_eq!(golden_types.len(), 27);
 }
 
 #[derive(Debug, PartialEq, Eq)]

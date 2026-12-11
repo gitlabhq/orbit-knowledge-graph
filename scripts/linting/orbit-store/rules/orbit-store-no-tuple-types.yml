@@ -1,0 +1,23 @@
+id: orbit-store-no-tuple-types
+language: rust
+severity: error
+message: Use a named struct instead of a tuple type in function signatures.
+note: Positional tuples hide field meaning and break silently on reorder. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/**
+ignores:
+  - crates/orbit-store/src/testkit/**
+rule:
+  all:
+    - kind: tuple_type
+    - not:
+        regex: '^\(\)$'
+    - inside:
+        any:
+          - kind: function_item
+          - kind: function_signature_item
+        stopBy: end
+    - not:
+        inside:
+          kind: block
+          stopBy: end

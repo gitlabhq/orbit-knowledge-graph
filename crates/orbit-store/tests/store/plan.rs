@@ -6,7 +6,7 @@ use orbit_store::protocol::plan::{
 };
 use orbit_store::{
     BinaryVersion, Checksum, Dialect, MIGRATIONS_TABLE, MigrationRecord, MigrationStatus,
-    ServerVersion, StepVersion, StoreBundle, StoreError, StoreName, StorePolicy,
+    ServerVersion, StepSource, StepVersion, StoreBundle, StoreError, StoreName, StorePolicy,
 };
 
 fn sample_bundle(policy: StorePolicy) -> StoreBundle {
@@ -16,19 +16,17 @@ fn sample_bundle(policy: StorePolicy) -> StoreBundle {
         ServerVersion::new(26, 6, 0, 0),
         policy,
         vec![
-            (
-                "000_baseline.sql".to_owned(),
-                "CREATE TABLE IF NOT EXISTS engine_task (id UUID) ENGINE = MergeTree ORDER BY id;
-                 CREATE TABLE IF NOT EXISTS engine_schema_migrations (store String) ENGINE = MergeTree ORDER BY store;"
-                    .to_owned(),
+            StepSource::new(
+                "000_baseline.sql",
+                "CREATE TABLE IF NOT EXISTS engine_task (id UUID) ENGINE = MergeTree ORDER BY id;",
             ),
-            (
-                "001_expand_extra.sql".to_owned(),
-                "ALTER TABLE engine_task ADD COLUMN extra UInt16 DEFAULT 0;".to_owned(),
+            StepSource::new(
+                "001_expand_extra.sql",
+                "ALTER TABLE engine_task ADD COLUMN extra UInt16 DEFAULT 0;",
             ),
-            (
-                "002_contract_extra.sql".to_owned(),
-                "ALTER TABLE engine_task DROP COLUMN extra;".to_owned(),
+            StepSource::new(
+                "002_contract_extra.sql",
+                "ALTER TABLE engine_task DROP COLUMN extra;",
             ),
         ],
     )
