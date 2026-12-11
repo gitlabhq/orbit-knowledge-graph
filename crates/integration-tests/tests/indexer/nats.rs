@@ -688,6 +688,134 @@ async fn subscribe_with_multi_level_wildcard_does_not_reject_durable_name() {
     );
 }
 
+async fn assert_recovers_after_consumer_deleted(consumer_name: Option<&str>) {
+    let (_container, url) = start_nats_container().await;
+
+    let mut config = default_config(&url);
+    config.auto_create_streams = true;
+    config.consumer_name = consumer_name.map(str::to_string);
+    config.fetch_expires_secs = 1;
+    let broker = connect_broker(&config).await;
+
+    let subscription = TestEvent::subscription();
+    broker
+        .ensure_streams(std::slice::from_ref(&subscription))
+        .await
+        .expect("ensure streams");
+
+    let mut sub = broker
+        .subscribe(&subscription, Arc::new(EngineMetrics::new()))
+        .await
+        .expect("subscribe");
+
+    publish_event(&broker, &subscription, "before-delete", 1).await;
+    let first = receive_event(&mut sub).await;
+    assert_eq!(first.id, "before-delete");
+
+    let (stream_name, _) = NATS_VERSIONER.resolve_stream_and_subject(&subscription);
+    let jetstream = jetstream_client(&url).await;
+    let stream = jetstream
+        .get_stream(&stream_name)
+        .await
+        .expect("get stream");
+    let names: Vec<String> = stream
+        .consumer_names()
+        .map(|n| n.expect("consumer name"))
+        .collect()
+        .await;
+    assert_eq!(names.len(), 1, "expected exactly one consumer");
+    stream
+        .delete_consumer(&names[0])
+        .await
+        .expect("delete consumer");
+
+    publish_event(&broker, &subscription, "after-delete", 2).await;
+    let second = receive_event(&mut sub).await;
+    assert_eq!(second.id, "after-delete");
+
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn subscribe_recovers_after_consumer_deleted_without_forwarding_error() {
+    assert_recovers_after_consumer_deleted(Some("recovery-test")).await;
+}
+
+#[tokio::test]
+async fn subscribe_recovers_after_ephemeral_consumer_deleted_without_forwarding_error() {
+    assert_recovers_after_consumer_deleted(None).await;
+}
+
+#[tokio::test]
+async fn subscribe_recovers_after_ephemeral_consumer_deleted_between_pulls() {
+    let (_container, url) = start_nats_container().await;
+
+    let mut config = default_config(&url);
+    config.auto_create_streams = true;
+    config.consumer_name = None;
+    config.fetch_expires_secs = 1;
+    config.subscription_buffer_size = 1;
+    let broker = connect_broker(&config).await;
+
+    let subscription = Subscription::new("between_pull_stream", "between.pull.events.>");
+    broker
+        .ensure_streams(std::slice::from_ref(&subscription))
+        .await
+        .expect("ensure streams");
+
+    let mut sub = broker
+        .subscribe(&subscription, Arc::new(EngineMetrics::new()))
+        .await
+        .expect("subscribe");
+
+    for i in 1..=3 {
+        let sub_item = Subscription::new("between_pull_stream", format!("between.pull.events.{i}"));
+        publish_event(&broker, &sub_item, &format!("queued-{i}"), i).await;
+    }
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let (stream_name, _) = NATS_VERSIONER.resolve_stream_and_subject(&subscription);
+    let jetstream = jetstream_client(&url).await;
+    let stream = jetstream
+        .get_stream(&stream_name)
+        .await
+        .expect("get stream");
+    let names: Vec<String> = stream
+        .consumer_names()
+        .map(|n| n.expect("consumer name"))
+        .collect()
+        .await;
+    assert_eq!(names.len(), 1, "expected one ephemeral consumer");
+    stream
+        .delete_consumer(&names[0])
+        .await
+        .expect("delete ephemeral consumer between pulls");
+
+    for i in 1..=3 {
+        let received = receive_event(&mut sub).await;
+        assert_eq!(received.id, format!("queued-{i}"));
+    }
+
+    let after_sub = Subscription::new("between_pull_stream", "between.pull.events.after");
+    publish_event(&broker, &after_sub, "after-between-pull-delete", 4).await;
+
+    let mut seen_after = false;
+    for _ in 0..4 {
+        let received = receive_event(&mut sub).await;
+        if received.id == "after-between-pull-delete" {
+            seen_after = true;
+            break;
+        }
+    }
+    assert!(
+        seen_after,
+        "expected message published after between-pull consumer deletion"
+    );
+
+    broker.shutdown().await;
+}
+
 #[tokio::test]
 async fn release_gc_and_schema_cleanup_delete_their_own_entities() {
     let (_container, url) = start_nats_container().await;
