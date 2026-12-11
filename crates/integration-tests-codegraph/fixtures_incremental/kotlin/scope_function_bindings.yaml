@@ -1,0 +1,214 @@
+name: "Kotlin: a local assigned from apply, also or a reassigned branch takes the value's type"
+
+fixtures:
+  - path: com/example/App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      fun log() {}
+
+      fun applied() {
+          val c = Client().apply { }
+          c.get()
+      }
+
+      fun observed() {
+          val c = Client().also { log() }
+          c.get()
+      }
+
+      fun chained() {
+          val c = Client().apply { }.also { }
+          c.get()
+      }
+
+      fun fromLocal(x: Client) {
+          val c = x.apply { }
+          c.get()
+      }
+
+      fun alsoLocal(x: Client) {
+          val c = x.also { }
+          c.get()
+      }
+
+      fun reassigned() {
+          var c: Any = 1
+          c = Client().apply { }
+          c.get()
+      }
+
+      fun branched(flag: Boolean) {
+          var c: Any = 1
+          c = if (flag) Client() else Client()
+          c.get()
+      }
+
+      class Plugin {
+          fun apply(client: Client): Client { return client }
+          fun also(client: Client): Client { return client }
+      }
+
+      class Runner {
+          fun get() {}
+          fun apply(client: Client, block: () -> Unit): Client { return client }
+      }
+
+      class Builder {
+          fun get() {}
+          fun apply(block: () -> Unit): Client { return Client() }
+      }
+
+      class Holder {
+          val builder: Builder = Builder()
+          fun heldApply() { this.builder.apply { } }
+      }
+
+      fun ownApply(p: Plugin, x: Client) {
+          val c = p.apply(x)
+          c.get()
+      }
+
+      fun ownAlso(x: Client) { Plugin().also(x) }
+
+      fun ownArgsLambda(r: Runner, x: Client) {
+          val c = r.apply(x) { }
+          c.get()
+      }
+
+      fun ownDirectArgsLambda(x: Client) {
+          val c = Runner().apply(x) { }
+          c.get()
+      }
+
+      fun ownLambda(b: Builder) {
+          val c = b.apply { }
+          c.get()
+      }
+
+      fun ownDirectLambda() { Builder().apply { } }
+
+      fun ownMemberLambda(h: Holder) { h.builder.apply { } }
+
+      class Keeper {
+          val client: Client = Client()
+          fun fromField() {
+              val c = this.client.apply { }
+              c.get()
+          }
+      }
+
+      fun make(): Client { return Client() }
+
+      fun fromFactory() {
+          val c = make().apply { }
+          c.get()
+      }
+
+      fun builder(): Builder { return Builder() }
+
+      fun ownFactoryLambda() { builder().apply { } }
+
+      fun definesHelper() {
+          runCatching { fun helper() { log() }; helper() }.also { }
+      }
+
+      fun ranLocal(x: Client) {
+          val c = x.run { 1 }
+          c.get()
+      }
+
+      fun ran() {
+          val c = Client().run { 1 }
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from apply or also is typed from the receiver"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["applied", "observed", "chained", "fromLocal", "alsoLocal", "reassigned", "branched", "fromField", "fromFactory"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 9 }
+      - { row: { caller: fromFactory, owner: Client } }
+      - { row: { caller: fromField, owner: Client } }
+      - { row: { caller: applied, owner: Client } }
+      - { row: { caller: observed, owner: Client } }
+      - { row: { caller: chained, owner: Client } }
+      - { row: { caller: fromLocal, owner: Client } }
+      - { row: { caller: alsoLocal, owner: Client } }
+      - { row: { caller: reassigned, owner: Client } }
+      - { row: { caller: branched, owner: Client } }
+
+  - name: "a call inside the lambda is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "observed" AND callee.name = "log"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+
+  - name: "a call to a class's own apply or also is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["ownApply", "ownAlso", "ownLambda", "ownDirectLambda", "ownMemberLambda", "heldApply", "ownFactoryLambda"] AND callee.name IN ["apply", "also"]
+      RETURN caller.name AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 7 }
+      - { row: { caller: ownFactoryLambda, callee: com.example.Builder.apply } }
+      - { row: { caller: ownApply, callee: com.example.Plugin.apply } }
+      - { row: { caller: ownAlso, callee: com.example.Plugin.also } }
+      - { row: { caller: ownLambda, callee: com.example.Builder.apply } }
+      - { row: { caller: ownDirectLambda, callee: com.example.Builder.apply } }
+      - { row: { caller: ownMemberLambda, callee: com.example.Builder.apply } }
+      - { row: { caller: heldApply, callee: com.example.Builder.apply } }
+
+  - name: "the receiver is emitted once"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["applied", "observed", "chained"] AND callee.name = "Client"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 3 }
+
+  - name: "a function inside the receiver is defined once"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name = "helper"
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "a local assigned from a class's own apply takes the returned type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["ownApply", "ownArgsLambda", "ownDirectArgsLambda"] AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: ownApply, target: com.example.Client.get } }
+      - { row: { caller: ownArgsLambda, target: com.example.Client.get } }
+      - { row: { caller: ownDirectArgsLambda, target: com.example.Client.get } }
+
+  - name: "a class's own apply with only a lambda takes the returned type"
+    known_gap: "The local also takes the receiver's type, so Builder.get is linked too."
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "ownLambda" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: com.example.Client.get } }
+
+  - name: "Control: run returns the lambda's value, so its local is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["ran", "ranLocal"] AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
