@@ -116,7 +116,7 @@ include:
       bot_email: "orbit-automation-bot@noreply.${CI_SERVER_HOST}"
       mr_labels: "group::context-systems,Category:Orbit,type::maintenance"
       schedule_variable: SCHEDULE_ONLY
-      schedule_value: skill-sync
+      schedule_value: sync-skills
       allow_manual: false
   - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/guard@1.0.0
     inputs:
@@ -1764,4 +1764,4 @@ sync-skills:
   rules:
     - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
       when: never
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "skill-sync"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "sync-skills"
