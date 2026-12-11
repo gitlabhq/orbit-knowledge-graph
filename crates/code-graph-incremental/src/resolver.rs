@@ -207,13 +207,21 @@ impl Resolver {
                 .iter()
                 .filter_map(|&fi| main_rs_root(&trees[fi as usize].label))
                 .collect();
+            let root_files: Vec<String> = roots
+                .iter()
+                .flat_map(|root| {
+                    let names = env.lang_id.index_names().iter();
+                    names.map(move |name| format!("{root}{PATH_SEP}{name}"))
+                })
+                .collect();
             invalidated.extend(
                 self.reqs
                     .iter()
                     .filter(|req| {
-                        roots
-                            .iter()
-                            .any(|root| path_is_under(&req.target_path, root))
+                        roots.contains(req.target_path.as_str())
+                            || root_files
+                                .iter()
+                                .any(|file| path_is_under(&req.target_path, file))
                     })
                     .map(|req| req.fi),
             );
