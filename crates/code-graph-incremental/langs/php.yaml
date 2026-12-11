@@ -90,6 +90,8 @@ stages:
 
       - match: '(member_access_expression object: (variable_name (name "this")) name: $N:name)'
         replace: '(__ivar @$N)'
+      - match: '(scoped_property_access_expression scope: (relative_scope) name: (variable_name $N:name))'
+        replace: '(__ivar @$N)'
 
       - match: '(base_clause $$$S:name)'
         replace: '(base_clause $$$S=>__supertype)'
@@ -117,9 +119,19 @@ stages:
 
       - match: '(parenthesized_expression $E:object_creation_expression)'
         replace: '$E'
+      - match: '(parenthesized_expression $E:php_fqn_ref)'
+        replace: '$E'
+      - match: '(parenthesized_expression $E:conditional_expression)'
+        replace: '$E'
+      - match: '(parenthesized_expression (clone_expression $E:_*_named))'
+        replace: '$E'
 
   - name: retag-expressions
     rules:
+      - match: '(augmented_assignment_expression left: $N:__ivar ("??=") right: $R)'
+        replace: '(assignment_expression left: $N right: $R)'
+      - match: '(clone_expression $E:_*_named)'
+        replace: '$E'
       - match: '(member_access_expression object: $O:__ivar name: $M:name)'
         replace: '(__member @$M (__object $O))'
       - match: '(member_access_expression object: $O:__member name: $M:name)'
@@ -152,6 +164,10 @@ stages:
 
       - match: '(member_call_expression object: $O:__call name: $M:name arguments: $A)'
         replace: '(__call (__callee (__member @$M (__object $O))) $A)'
+      - match: '(member_call_expression object: (php_fqn_ref $I:__import $O:__call) name: $M:name arguments: $A)'
+        replace: '(php_fqn_ref $I (__call (__callee (__member @$M (__object $O))) $A))'
+      - match: '(nullsafe_member_call_expression object: (php_fqn_ref $I:__import $O:__call) name: $M:name arguments: $A)'
+        replace: '(php_fqn_ref $I (__call (__callee (__member @$M (__object $O))) $A))'
       - match: '(nullsafe_member_call_expression object: $O:__call name: $M:name arguments: $A)'
         replace: '(__call (__callee (__member @$M (__object $O))) $A)'
       - match: '(member_call_expression object: $O:__ivar name: $M:name arguments: $A)'
@@ -181,12 +197,16 @@ stages:
     rules:
       - match: '(assignment_expression left: $N:variable_name right: $B:(__binding "/^\$/"))'
         replace: '(php_chain @$N $B (__binding @$N $N (__rhs @$B)))'
+      - match: '(assignment_expression left: $N:__ivar right: $B:(__binding "/^\$/" (__rhs (__call (__callee $F:name)))))'
+        replace: '(php_chain $B (__binding $N (__ssa_typed @$F) (__rhs @$B)))'
       - match: '(assignment_expression left: $N:__ivar right: $R:__call)'
         replace: '(__binding $N (__rhs $R))'
       - match: '(assignment_expression left: $N:__ivar right: $B:(__ssa_branch (__ssa_arm (__call (__callee $F:name)))))'
         replace: '(__binding $N (__ssa_typed @$F $F) (__rhs $B))'
       - match: '(assignment_expression left: $N:__ivar right: $B:(__ssa_branch (__ssa_arm (__ssa_branch (__ssa_arm (__call (__callee $F:name)))))))'
         replace: '(__binding $N (__ssa_typed @$F $F) (__rhs $B))'
+      - match: '(assignment_expression left: $N:__ivar right: $B:(__ssa_branch (__ssa_arm (php_fqn_ref (__call (__callee $F:name))))))'
+        replace: '(__binding $N (__ssa_typed @$F) (__rhs $B))'
       - match: '(assignment_expression left: $N:__ivar right: $R)'
         replace: '(__binding $N (__rhs @$R $R))'
       - match: '(assignment_expression left: $N:variable_name right: $R:__call)'
@@ -201,8 +221,6 @@ stages:
         replace: '(__binding @$N $N (__rhs $R))'
       - match: '(assignment_expression left: $N:variable_name right: $R)'
         replace: '(__binding @$N $N (__rhs @$R $R))'
-      - match: '(augmented_assignment_expression left: $N:__ivar ("??=") right: $R)'
-        replace: '(__binding $N (__rhs $R))'
       - match: '(augmented_assignment_expression left: $N:variable_name ("??=") right: $R)'
         replace: '(__binding @$N (__rhs (__ssa_branch (__ssa_arm @$N $N) (__ssa_arm $R))))'
       - match: '(static_variable_declaration name: $N:variable_name value: $V:__call)'
@@ -222,6 +240,8 @@ stages:
         replace: '(__ssa_branch $C (__ssa_arm $B) (__ssa_arm $A))'
       - match: '(conditional_expression condition: $C alternative: $A)'
         replace: '(__ssa_branch (__ssa_arm $C) (__ssa_arm $A))'
+      - match: '(binary_expression left: $L ("??") right: (__ssa_branch $$$R))'
+        replace: '(__ssa_branch (__ssa_arm $L) $$$R)'
       - match: '(binary_expression left: $L ("??") right: $R)'
         replace: '(__ssa_branch (__ssa_arm $L) (__ssa_arm $R))'
       - match: '(foreach_statement body: $B)'
@@ -274,6 +294,8 @@ stages:
         replace: '(__ssa_return_type @$R|ancestor_sym("__class"))'
       - match: '(__ssa_return $V:variable_name)'
         replace: '(__ssa_return (__rhs @$V $V))'
+      - match: '(__ssa_arm $$$P $V:variable_name)'
+        replace: '(__ssa_arm @$V $$$P $V)'
 
   - name: tag-defs
     rules:
