@@ -185,7 +185,6 @@ tests:
       - { row: { caller: fromWrapped, owner: Wrapper } }
 
   - name: "Control: a field of a nested class does not type the outer class"
-    known_gap: "The field index of a class also collects the fields of classes nested in its methods."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = "fromInner" AND callee.name = "get"

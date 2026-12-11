@@ -403,6 +403,8 @@ stages:
       - match: '(abstract_class_declaration name: $N body: $B $$$ANN:__supertype)'
         replace: '(__def (__defname @$N) (__class) $$$ANN $B)'
         tag: { flavor: abstract }
+      - match: '(class name: $N body: $B $$$ANN:__supertype)'
+        replace: '(__def (__defname @$N) (__class) $$$ANN $B)'
 
   - name: lexical-scopes
     rules:

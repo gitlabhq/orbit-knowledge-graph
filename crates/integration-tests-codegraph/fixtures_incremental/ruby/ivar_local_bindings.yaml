@@ -156,7 +156,6 @@ tests:
       - { row_count: 0 }
 
   - name: "An instance variable of a nested class does not type the outer class's local"
-    known_gap: "own_ivar_type collects instance variable bindings from nested classes too"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'Outer::run' AND callee.name = 'get'
