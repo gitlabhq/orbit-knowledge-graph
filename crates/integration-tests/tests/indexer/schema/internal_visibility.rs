@@ -53,7 +53,9 @@ async fn visibility_dictionary_reflects_transitions_and_survives_optimize_cleanu
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
 
     let ontology = embedded_ontology();
-    ensure_enabled_namespaces_table(&client).await.unwrap();
+    ensure_enabled_namespaces_table(&client, &ontology)
+        .await
+        .unwrap();
     ensure_path_visibility_dictionary(
         &client,
         &ontology,
@@ -135,7 +137,9 @@ async fn reconcile_enabled_namespaces_backfills_pre_upgrade_disabled_and_reenrol
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
 
     let ontology = embedded_ontology();
-    ensure_enabled_namespaces_table(&client).await.unwrap();
+    ensure_enabled_namespaces_table(&client, &ontology)
+        .await
+        .unwrap();
     ensure_path_visibility_dictionary(
         &client,
         &ontology,
@@ -196,7 +200,9 @@ async fn reconcile_older_datalake_timestamp_does_not_overwrite_newer_cdc_disable
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
 
     let ontology = embedded_ontology();
-    ensure_enabled_namespaces_table(&client).await.unwrap();
+    ensure_enabled_namespaces_table(&client, &ontology)
+        .await
+        .unwrap();
     ensure_path_visibility_dictionary(
         &client,
         &ontology,
@@ -249,7 +255,10 @@ async fn periodic_reconciler_populates_mirror_and_creates_deferred_dictionary() 
     let client = ctx.create_client();
     ensure_version_table(&client).await.unwrap();
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
-    ensure_enabled_namespaces_table(&client).await.unwrap();
+    let ontology = embedded_ontology();
+    ensure_enabled_namespaces_table(&client, &ontology)
+        .await
+        .unwrap();
 
     let dict_name = path_visibility_dict_name(*SCHEMA_VERSION);
     let group_table = t("gl_group");

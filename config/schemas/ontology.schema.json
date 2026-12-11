@@ -954,7 +954,7 @@
         },
         "auxiliary_dictionaries": {
           "type": "array",
-          "description": "ClickHouse dictionaries over node tables (e.g. traversal_path resolution). ClickHouse-only; skipped for DuckDB local.",
+          "description": "ClickHouse dictionaries over node tables or MiniJinja SQL templates. ClickHouse-only; skipped for DuckDB local.",
           "items": {
             "type": "object",
             "properties": {
@@ -963,6 +963,16 @@
               },
               "source_table": {
                 "type": "string"
+              },
+              "query_file": {
+                "type": "string",
+                "pattern": "^.+\\.sql\\.j2$",
+                "description": "MiniJinja SQL QUERY template path relative to the ontology directory. Use the .sql.j2 suffix."
+              },
+              "invalidate_query_file": {
+                "type": "string",
+                "pattern": "^.+\\.sql\\.j2$",
+                "description": "Optional MiniJinja SQL INVALIDATE_QUERY template path relative to the ontology directory. Use the .sql.j2 suffix."
               },
               "key": {
                 "type": "string"
@@ -980,6 +990,10 @@
                     },
                     "type": {
                       "$ref": "#/definitions/propertyType"
+                    },
+                    "storage_type": {
+                      "type": "string",
+                      "description": "Optional explicit ClickHouse storage type override (e.g. UInt32)."
                     }
                   },
                   "required": [
@@ -1019,15 +1033,37 @@
                   "max"
                 ],
                 "additionalProperties": false
+              },
+              "create_on_migration": {
+                "type": "boolean",
+                "description": "Whether the dictionary is created automatically during schema migration. Defaults to true."
               }
             },
             "required": [
               "name",
-              "source_table",
               "key",
               "attributes",
               "layout",
               "lifetime"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "source_table"
+                ],
+                "properties": {
+                  "query_file": false,
+                  "invalidate_query_file": false
+                }
+              },
+              {
+                "required": [
+                  "query_file"
+                ],
+                "properties": {
+                  "source_table": false
+                }
+              }
             ],
             "additionalProperties": false
           }

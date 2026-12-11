@@ -249,9 +249,6 @@ pub async fn run_dispatcher(
     orbit_migrations::execute::create_unversioned_definitions(&graph, &graph_schema)
         .await
         .map_err(schema::migration::DispatcherMigrationError::from)?;
-    orbit_migrations::internal_visibility::ensure_enabled_namespaces_table(&graph)
-        .await
-        .map_err(schema::migration::DispatcherMigrationError::from)?;
     let startup_reconcile_ok = if enable_path_visibility_dict {
         match orchestrator::siphon::enabled_namespaces::reconcile_enabled_namespaces_with_retry(
             &datalake, &graph,
@@ -302,6 +299,7 @@ pub async fn run_dispatcher(
     }
     serving.store(true, std::sync::atomic::Ordering::Relaxed);
 
+    let mut dictionary_ensured = false;
     match schema::version::read_active_version(&graph).await {
         Ok(Some(active_version)) => {
             if enable_path_visibility_dict && startup_reconcile_ok {
@@ -313,6 +311,7 @@ pub async fn run_dispatcher(
                 )
                 .await
                 .map_err(schema::migration::DispatcherMigrationError::from)?;
+                dictionary_ensured = true;
             }
             if active_version == *schema::version::SCHEMA_VERSION {
                 orbit_migrations::execute::replace_refreshable_views(
@@ -454,7 +453,7 @@ pub async fn run_dispatcher(
                 Arc::new(ontology),
                 dictionary_credentials,
                 config.schedule.tasks.namespace_freshness.schedule.clone(),
-                startup_reconcile_ok,
+                dictionary_ensured,
             ),
         ));
     }

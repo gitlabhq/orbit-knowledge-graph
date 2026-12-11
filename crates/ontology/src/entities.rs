@@ -159,20 +159,31 @@ pub struct AuxiliaryTable {
 pub struct AuxiliaryColumn {
     pub name: String,
     pub data_type: DataType,
+    pub storage_type: Option<String>,
     pub nullable: bool,
     pub codec: Option<Vec<String>>,
     pub default: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictionarySource {
+    Table(String),
+    Query {
+        query_template: String,
+        invalidate_query_template: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuxiliaryDictionary {
     pub name: String,
-    pub source_table: String,
+    pub source: DictionarySource,
     pub key: String,
     pub key_type: Option<DataType>,
     pub attributes: Vec<AuxiliaryColumn>,
     pub layout: DictionaryLayout,
     pub lifetime: DictionaryLifetime,
+    pub create_on_migration: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,11 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
+- version: 140
+  scope: none
+  note: >-
+    Declare the unversioned enabled_namespaces mirror table and query-backed
+    gl_path_visibility_dict dictionary in schema.yaml and sql/*.sql.j2 templates. Existing
+    graph tables and indexed rows are unchanged.
 - version: 139
   scope: code
   note: >-

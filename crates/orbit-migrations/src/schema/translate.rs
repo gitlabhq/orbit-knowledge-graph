@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
+use ontology::Ontology;
 use ontology::constants::{DELETED_COLUMN, VERSION_COLUMN};
 use query_data_model::DataModelError;
 
 use super::{
-    Column, Dictionary, Engine, Index, Projection, RefreshableView, Table, UnversionedDefinition,
-    View,
+    Column, Dictionary, DictionarySource, Engine, Index, Projection, RefreshableView, Table,
+    UnversionedDefinition, View,
 };
 use query_data_model::Relational;
 use query_data_model::implementations::clickhouse::layout::{self, ClickHouse, MaterializedJoin};
@@ -25,19 +28,32 @@ pub fn build_dictionaries(storage: &Relational<ClickHouse>) -> Vec<Dictionary> {
     storage
         .dictionaries()
         .iter()
-        .map(|dictionary_definition| Dictionary {
-            name: dictionary_definition.name.clone(),
-            source_table: dictionary_definition.source_table.clone(),
-            key: dictionary_definition.key.clone(),
-            attributes: dictionary_definition
-                .attributes
-                .iter()
-                .map(column_from_catalog)
-                .collect(),
-            layout_kind: dictionary_definition.layout.clone(),
-            layout_size_in_cells: dictionary_definition.size_in_cells,
-            lifetime_min: dictionary_definition.lifetime_min,
-            lifetime_max: dictionary_definition.lifetime_max,
+        .map(|dictionary_definition| {
+            let source = match &dictionary_definition.source {
+                layout::DictionarySource::Table(table) => DictionarySource::Table(table.clone()),
+                layout::DictionarySource::Query {
+                    query_template,
+                    invalidate_query_template,
+                } => DictionarySource::Query {
+                    query_template: query_template.clone(),
+                    invalidate_query_template: invalidate_query_template.clone(),
+                },
+            };
+            Dictionary {
+                name: dictionary_definition.name.clone(),
+                source,
+                key: dictionary_definition.key.clone(),
+                attributes: dictionary_definition
+                    .attributes
+                    .iter()
+                    .map(column_from_catalog)
+                    .collect(),
+                layout_kind: dictionary_definition.layout.clone(),
+                layout_size_in_cells: dictionary_definition.size_in_cells,
+                lifetime_min: dictionary_definition.lifetime_min,
+                lifetime_max: dictionary_definition.lifetime_max,
+                create_on_migration: dictionary_definition.create_on_migration,
+            }
         })
         .collect()
 }
@@ -338,6 +354,57 @@ struct RefreshableViewTableContext {
     physical_name: String,
     global: bool,
     has_traversal_path: bool,
+}
+
+pub fn render_dictionary_query(
+    template: &str,
+    ontology: &Ontology,
+    database: &str,
+    version: u32,
+    version_prefix: &str,
+) -> Result<String, ontology::sql_template::Error> {
+    let nodes: BTreeMap<String, DictionaryNodeContext> = ontology
+        .nodes()
+        .map(|node| {
+            let logical_table = strip_version_prefix(&node.destination_table).to_string();
+            let physical_table = format!("{version_prefix}{logical_table}");
+            (
+                node.name.clone(),
+                DictionaryNodeContext {
+                    logical_table,
+                    physical_table,
+                },
+            )
+        })
+        .collect();
+    ontology::sql_template::render(
+        template,
+        ontology::sql_template::context! {
+            database => database,
+            schema => ontology::sql_template::context! { version => version },
+            nodes => nodes,
+        },
+    )
+}
+
+#[derive(serde::Serialize)]
+struct DictionaryNodeContext {
+    logical_table: String,
+    physical_table: String,
+}
+
+fn strip_version_prefix(table: &str) -> &str {
+    let Some(rest) = table.strip_prefix('v') else {
+        return table;
+    };
+    let Some((digits, tail)) = rest.split_once('_') else {
+        return table;
+    };
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        tail
+    } else {
+        table
+    }
 }
 
 fn refreshable_view_table_contexts(

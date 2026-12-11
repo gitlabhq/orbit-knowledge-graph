@@ -35,9 +35,16 @@ pub fn run_remote(
         .map(|table| format!("{};\n", table.to_create_sql(&prefix)))
         .collect();
 
-    for dictionary in &schema.dictionaries {
+    for dictionary in schema
+        .dictionaries
+        .iter()
+        .filter(|dictionary| dictionary.create_on_migration)
+    {
         let prefixed = dictionary.clone().with_schema_version_prefix(&prefix);
-        generated.push(format!("{};\n", prefixed.to_create_sql(&credentials, None)));
+        generated.push(format!(
+            "{};\n",
+            prefixed.to_create_sql(&credentials, None)?
+        ));
     }
 
     let all_table_names: Vec<String> = schema
