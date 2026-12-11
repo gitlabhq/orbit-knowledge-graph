@@ -543,7 +543,6 @@ fn progress_of(attempts_used: u16) -> TaskProgress {
     TaskProgress {
         attempts_used,
         first_started_at: UNIX_EPOCH + Duration::from_secs(1),
-        dead_letter: None,
     }
 }
 

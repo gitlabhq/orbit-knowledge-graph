@@ -23,13 +23,12 @@ use crate::engine::{ErasedWorker, describe_panic};
 use crate::ports::clock::Clock;
 use crate::ports::dead_letter::DeadLetter;
 use crate::ports::ledger::{LedgerEntry, TaskEnd, TaskResult};
-use crate::ports::queue::{Delivery, PendingDeadLetter, TaskMessage, TaskProgress};
+use crate::ports::queue::{Delivery, TaskMessage, TaskProgress};
 use crate::ports::store::{Revision, Versioned, WriteOutcome};
 use crate::protocol::lease::Hold;
 use crate::protocol::retry::{Attempt, FailedRun, NextStep};
 
 const MAX_DELIVERIES: u64 = 1_000;
-const MAX_DEAD_LETTER_PUBLISH_ATTEMPTS: u16 = 5;
 const MAX_REASON_BYTES: usize = 4_096;
 const TRUNCATED_SUFFIX: &str = "...";
 
@@ -104,12 +103,6 @@ impl Runner {
             Ok(run) => run,
             Err(error) => return self.abandon_run(message, "start_failed", error).await,
         };
-        if let Some(pending) = run.progress.dead_letter.clone() {
-            self.settle_dead_letter(&delivery, hold.as_ref(), &run, pending, Duration::ZERO)
-                .await;
-            drop(slot);
-            return;
-        }
 
         let fence = hold.as_ref().map_or_else(Fence::default, Hold::fence);
         let permit_lost = Arc::new(Notify::new());
@@ -177,13 +170,11 @@ impl Runner {
         let pending = self.engine.backend.pending();
         let _ = clear_if_still_pending(&pending, message).await?;
 
-        if run.progress.dead_letter.is_none() {
-            self.engine.telemetry.record_task_started(
-                message,
-                message.waited_until(now),
-                run.progress.attempts_used + 1,
-            );
-        }
+        self.engine.telemetry.record_task_started(
+            message,
+            message.waited_until(now),
+            run.progress.attempts_used + 1,
+        );
         Ok(run)
     }
 
@@ -191,7 +182,6 @@ impl Runner {
         let stored = self.read_stored_progress(delivery).await;
         let progress = stored
             .value
-            .clone()
             .unwrap_or_else(|| TaskProgress::first_run(started_at));
         RunProgress {
             started_at,
@@ -283,7 +273,7 @@ impl Runner {
         let message = &delivery.message;
         let failure = failed.build_failure();
         let stored = &run.stored;
-        let progress = &run.progress;
+        let progress = run.progress;
 
         let now = self.engine.backend.clock.now().await;
         let next = NextStep::decide(failed, progress.attempts_used, progress.age_at(now), lane);
@@ -293,12 +283,12 @@ impl Runner {
                     .await;
             }
             NextStep::Redeliver { after } => {
-                self.redeliver(delivery, hold, stored, progress.clone(), *after)
+                self.redeliver(delivery, hold, stored, progress, *after)
                     .await;
             }
             NextStep::PauseLane { after } => {
                 self.pause_lane(message, now + *after);
-                self.redeliver(delivery, hold, stored, progress.clone(), *after)
+                self.redeliver(delivery, hold, stored, progress, *after)
                     .await;
             }
             NextStep::MoveLane { to } => {
@@ -310,84 +300,29 @@ impl Runner {
                 }
             }
             NextStep::DeadLetter { class, reason } => {
-                let pending = PendingDeadLetter {
-                    class: (*class).to_owned(),
+                let letter = DeadLetter::from_task(
+                    message,
+                    run.progress.attempts_used + 1,
+                    class,
+                    truncate_reason(reason.clone()),
+                    now,
+                );
+                if let Err(error) = self.engine.backend.dead_letters.publish(letter).await {
+                    self.report_port_error(message, "dead_letter_publish_failed", error);
+                }
+                let result = TaskResult::DeadLetter {
+                    class,
                     reason: reason.clone(),
-                    failure_kind: failure.kind.to_owned(),
-                    publish_attempts: 0,
                 };
-                self.settle_dead_letter(delivery, hold, run, pending, duration)
-                    .await;
-                return;
+                if let Err(error) = self.record_end(message, run, result, BTreeMap::new()).await {
+                    return self
+                        .abandon_run(message, "ledger_write_failed", error)
+                        .await;
+                }
+                self.close_task(delivery, hold, stored).await;
             }
         }
 
-        self.engine
-            .telemetry
-            .record_task_failed(message, &failure, &next, duration);
-    }
-
-    async fn settle_dead_letter(
-        &self,
-        delivery: &Delivery,
-        hold: Option<&Hold>,
-        run: &RunProgress,
-        pending: PendingDeadLetter,
-        duration: Duration,
-    ) {
-        let message = &delivery.message;
-        let class = resolve_dead_letter_class(&pending.class);
-        let failure_kind = resolve_failure_kind(&pending.failure_kind);
-        let now = self.engine.backend.clock.now().await;
-        let letter = DeadLetter::from_task(
-            message,
-            run.progress.attempts_used + 1,
-            class,
-            truncate_reason(pending.reason.clone()),
-            now,
-        );
-        if let Err(error) = self.engine.backend.dead_letters.publish(letter).await {
-            let attempts = pending.publish_attempts.saturating_add(1);
-            if attempts < MAX_DEAD_LETTER_PUBLISH_ATTEMPTS
-                && delivery.delivery_count <= MAX_DELIVERIES
-            {
-                let next_pending = PendingDeadLetter {
-                    publish_attempts: attempts,
-                    ..pending
-                };
-                let updated = run.progress.with_dead_letter(next_pending);
-                self.record_progress(message, run.stored.revision, updated)
-                    .await;
-                self.release_lease(message, hold).await;
-                self.abandon_run(message, "dead_letter_publish_failed", error)
-                    .await;
-                return;
-            }
-            self.report_port_error(message, "dead_letter_publish_failed", error);
-        }
-
-        let result = TaskResult::DeadLetter {
-            class,
-            reason: pending.reason.clone(),
-        };
-        if let Err(error) = self.record_end(message, run, result, BTreeMap::new()).await {
-            if run.progress.dead_letter.as_ref() != Some(&pending) {
-                let updated = run.progress.with_dead_letter(pending);
-                self.record_progress(message, run.stored.revision, updated)
-                    .await;
-            }
-            self.release_lease(message, hold).await;
-            return self
-                .abandon_run(message, "ledger_write_failed", error)
-                .await;
-        }
-
-        self.close_task(delivery, hold, &run.stored).await;
-        let failure = Failure::new(failure_kind, &pending.reason);
-        let next = NextStep::DeadLetter {
-            class,
-            reason: pending.reason,
-        };
         self.engine
             .telemetry
             .record_task_failed(message, &failure, &next, duration);
@@ -403,7 +338,7 @@ impl Runner {
     ) {
         let message = &delivery.message;
 
-        if stored.value.as_ref() != Some(&progress) {
+        if stored.value != Some(progress) {
             self.record_progress(message, stored.revision, progress)
                 .await;
         }
@@ -595,27 +530,4 @@ fn truncate_reason(mut reason: String) -> String {
     reason.truncate(cutoff);
     reason.push_str(TRUNCATED_SUFFIX);
     reason
-}
-
-fn resolve_dead_letter_class(class: &str) -> &'static str {
-    match class {
-        "expired" => "expired",
-        "poison" => "poison",
-        "panicked" => "panicked",
-        "permanent" => "permanent",
-        _ => "failed",
-    }
-}
-
-fn resolve_failure_kind(kind: &str) -> &'static str {
-    match kind {
-        "permanent" => "permanent",
-        "timed_out" => "timed_out",
-        "delivered_too_often" => "delivered_too_often",
-        "worker_panicked" => "worker_panicked",
-        "deferred" => "deferred",
-        "throttled" => "throttled",
-        "incompatible" => "incompatible",
-        _ => "failed",
-    }
 }

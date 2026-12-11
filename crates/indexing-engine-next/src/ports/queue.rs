@@ -34,20 +34,10 @@ pub struct Delivery {
     pub delivery_count: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskProgress {
     pub attempts_used: u16,
     pub first_started_at: SystemTime,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dead_letter: Option<PendingDeadLetter>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingDeadLetter {
-    pub class: String,
-    pub reason: String,
-    pub failure_kind: String,
-    pub publish_attempts: u16,
 }
 
 #[async_trait]
@@ -119,23 +109,13 @@ impl TaskProgress {
         Self {
             attempts_used: 0,
             first_started_at: started_at,
-            dead_letter: None,
         }
     }
 
-    pub(crate) fn use_attempt(&self) -> Self {
+    pub(crate) fn use_attempt(self) -> Self {
         Self {
             attempts_used: self.attempts_used + 1,
-            first_started_at: self.first_started_at,
-            dead_letter: self.dead_letter.clone(),
-        }
-    }
-
-    pub(crate) fn with_dead_letter(&self, dead_letter: PendingDeadLetter) -> Self {
-        Self {
-            attempts_used: self.attempts_used,
-            first_started_at: self.first_started_at,
-            dead_letter: Some(dead_letter),
+            ..self
         }
     }
 

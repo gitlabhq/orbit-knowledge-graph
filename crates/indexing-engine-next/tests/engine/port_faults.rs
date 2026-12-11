@@ -19,20 +19,6 @@ use crate::support::{
     nonzero, task_key, tenant,
 };
 
-struct FailFirstDeadLetter {
-    dead_letters: Arc<dyn DeadLetterQueue>,
-    failed: AtomicBool,
-}
-
-#[async_trait]
-impl DeadLetterQueue for FailFirstDeadLetter {
-    async fn publish(&self, letter: DeadLetter) -> anyhow::Result<()> {
-        if !self.failed.swap(true, Ordering::SeqCst) {
-            return Err(anyhow!("the dead-letter stream is unreachable"));
-        }
-        self.dead_letters.publish(letter).await
-    }
-}
 fn store_did_not_answer() -> Run {
     Run::Error(anyhow!("the store did not answer").into())
 }
@@ -89,14 +75,6 @@ fn fail_the_first_end_record(ledger: Arc<dyn Ledger>) -> Arc<dyn Ledger> {
             inner.record(entry).await
         }
     }))
-}
-
-fn fail_the_first_dead_letter(backend: Backend) -> Backend {
-    let dead_letters = Arc::new(FailFirstDeadLetter {
-        dead_letters: Arc::clone(&backend.dead_letters),
-        failed: AtomicBool::new(false),
-    });
-    backend.with_dead_letters(dead_letters)
 }
 
 #[tokio::test(start_paused = true)]
@@ -211,40 +189,84 @@ async fn a_submit_retried_after_a_failed_ledger_write_records_its_job() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_dead_letter_publish_redelivers_and_publishes_on_the_next_delivery() {
-    let permanent = || Run::Error(TaskError::permanent(anyhow!("bad input")));
-    let worker = TestWorker::default().runs(1, [permanent()]);
-    let builder = Engine::builder().module(|engine| {
-        engine.worker(worker).planner(TestPlanner::default());
-    });
+async fn a_failed_dead_letter_publish_reports_the_error_writes_the_ledger_and_acks() {
     let memory = MemoryBackend::default();
-    let backend = fail_the_first_dead_letter(memory.backend());
+    let worker_runs = Arc::new(AtomicUsize::new(0));
+    let publish_attempts = Arc::new(AtomicUsize::new(0));
+    let recorded_result = Arc::new(parking_lot::Mutex::new(None));
+    let ledger = InterceptLedger::on_record(memory.ledger(), {
+        let recorded_result = Arc::clone(&recorded_result);
+        move |entry, inner| {
+            let recorded_result = Arc::clone(&recorded_result);
+            async move {
+                if let LedgerEntry::TaskEnded(end) = &entry {
+                    *recorded_result.lock() = Some(end.result.clone());
+                }
+                inner.record(entry).await
+            }
+        }
+    });
+    let backend = memory
+        .backend()
+        .with_dead_letters(Arc::new(CountingAlwaysFailDeadLetter {
+            attempts: Arc::clone(&publish_attempts),
+        }));
+    let metrics = MetricHarness::new();
+    let builder = Engine::builder()
+        .meter(&metrics.meter)
+        .ledger(ledger)
+        .module(|engine| {
+            engine
+                .worker(CountingPermanentFailWorker {
+                    runs: Arc::clone(&worker_runs),
+                })
+                .planner(crate::support::TaskPlanner::<CountingPermanentFailWorker>::default());
+        });
     let kit = Testkit::start_on(builder, memory, backend);
 
-    kit.fire::<TestPlanner>(events([1])).await;
+    kit.fire::<crate::support::TaskPlanner<CountingPermanentFailWorker>>(events([1]))
+        .await;
     kit.run_until_idle().await;
+    metrics.flush();
 
     assert_eq!(
         kit.timeline(),
         [
-            "0s test.worker/default task:1 submitted",
-            "0s test.worker/default task:1 started attempt 1",
-            "30s test.worker/default task:1 permanent, dead-letter as permanent: bad input",
+            "0s counting.permanent/default task:1 submitted",
+            "0s counting.permanent/default task:1 started attempt 1",
+            "0s counting.permanent/default task:1 permanent, dead-letter as permanent: bad input",
         ]
     );
-    let letters = kit.find_dead_letters::<TestWorker>();
-    assert_eq!(letters.len(), 1);
-    assert_eq!(letters[0].class, "permanent");
-    assert_eq!(letters[0].reason, "bad input");
+    assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
+    assert_eq!(publish_attempts.load(Ordering::SeqCst), 1);
+    assert!(
+        kit.find_dead_letters::<CountingPermanentFailWorker>()
+            .is_empty()
+    );
     assert_eq!(kit.count_progress_entries(), 0);
-    let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
-    assert!(job.is_failed(), "{job:?}");
+    assert_eq!(
+        *recorded_result.lock(),
+        Some(TaskResult::DeadLetter {
+            class: "permanent",
+            reason: "bad input".to_owned(),
+        })
+    );
+    let publish_errors = metrics.counter(
+        metric::TASK_ERRORS.otel_name,
+        &[
+            ("worker", CountingPermanentFailWorker::NAME),
+            ("lane", "default"),
+            ("step", "port_call_failed"),
+            ("error_kind", "dead_letter_publish_failed"),
+        ],
+    );
+    assert_eq!(publish_errors, 1);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_ledger_failure_after_dead_letter_publish_deduplicates_the_dead_letter() {
     let permanent = || Run::Error(TaskError::permanent(anyhow!("bad input")));
-    let worker = TestWorker::default().runs(1, [permanent()]);
+    let worker = TestWorker::default().runs(1, [permanent(), permanent()]);
     let memory = MemoryBackend::default();
     let ledger = fail_the_first_end_record(memory.ledger());
     let backend = memory.backend();
@@ -295,78 +317,6 @@ impl DeadLetterQueue for CountingAlwaysFailDeadLetter {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         Err(anyhow!("the dead letter exceeds the broker payload limit"))
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_permanently_failing_dead_letter_publish_does_not_rerun_the_worker_and_keeps_the_real_class()
- {
-    let memory = MemoryBackend::default();
-    let worker_runs = Arc::new(AtomicUsize::new(0));
-    let publish_attempts = Arc::new(AtomicUsize::new(0));
-    let recorded_result = Arc::new(parking_lot::Mutex::new(None));
-    let ledger = InterceptLedger::on_record(memory.ledger(), {
-        let recorded_result = Arc::clone(&recorded_result);
-        move |entry, inner| {
-            let recorded_result = Arc::clone(&recorded_result);
-            async move {
-                if let LedgerEntry::TaskEnded(end) = &entry {
-                    *recorded_result.lock() = Some(end.result.clone());
-                }
-                inner.record(entry).await
-            }
-        }
-    });
-    let backend = memory
-        .backend()
-        .with_dead_letters(Arc::new(CountingAlwaysFailDeadLetter {
-            attempts: Arc::clone(&publish_attempts),
-        }));
-    let metrics = MetricHarness::new();
-    let builder = Engine::builder()
-        .meter(&metrics.meter)
-        .ledger(ledger)
-        .module(|engine| {
-            engine
-                .worker(CountingPermanentFailWorker {
-                    runs: Arc::clone(&worker_runs),
-                })
-                .planner(crate::support::TaskPlanner::<CountingPermanentFailWorker>::default());
-        });
-    let kit = Testkit::start_on(builder, memory, backend);
-
-    kit.fire::<crate::support::TaskPlanner<CountingPermanentFailWorker>>(events([1]))
-        .await;
-    let settled = tokio::time::timeout(10 * MINUTE, kit.run_until_idle()).await;
-    metrics.flush();
-
-    assert!(
-        settled.is_ok(),
-        "a permanently failing dead-letter publish must settle within its retry budget"
-    );
-    assert_eq!(
-        worker_runs.load(Ordering::SeqCst),
-        1,
-        "publish retries must not re-run the worker"
-    );
-    assert_eq!(publish_attempts.load(Ordering::SeqCst), 5);
-    assert_eq!(kit.count_progress_entries(), 0);
-    assert_eq!(
-        *recorded_result.lock(),
-        Some(TaskResult::DeadLetter {
-            class: "permanent",
-            reason: "bad input".to_owned(),
-        })
-    );
-    let given_up = metrics.counter(
-        metric::TASK_ERRORS.otel_name,
-        &[
-            ("worker", CountingPermanentFailWorker::NAME),
-            ("lane", "default"),
-            ("step", "port_call_failed"),
-            ("error_kind", "dead_letter_publish_failed"),
-        ],
-    );
-    assert_eq!(given_up, 1);
 }
 
 struct AlwaysFailDeadLetter;
