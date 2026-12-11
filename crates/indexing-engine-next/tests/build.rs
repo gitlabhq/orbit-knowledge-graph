@@ -7,7 +7,7 @@ use indexing_engine_next::backend::Backend;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{
-    BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_TASK_AGE, PoolConfig,
+    BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_LANE_AGE, PoolConfig,
 };
 use support::{DownstreamPlanner, TestPlanner, TestWorker, nonzero};
 
@@ -118,24 +118,14 @@ fn a_config_lane_must_belong_to_a_registered_worker() {
 }
 
 #[test]
-fn an_on_timeout_lane_must_belong_to_the_same_worker() {
-    let config = EngineConfig::default().with_lane(
+fn a_lane_max_age_must_not_exceed_the_max_lane_age() {
+    let at_limit = EngineConfig::default().with_lane(
         LaneId::new("test.worker", Lane::DEFAULT),
-        lane().on_timeout(LaneId::new("downstream.worker", Lane::new("big"))),
+        lane().max_age(MAX_LANE_AGE),
     );
+    assert_eq!(build_test_flow(at_limit), None);
 
-    assert_eq!(
-        build_test_flow(config),
-        Some(BuildError::UnknownTimeoutLane {
-            lane: LaneId::new("test.worker", Lane::DEFAULT),
-            on_timeout: LaneId::new("downstream.worker", Lane::new("big"))
-        })
-    );
-}
-
-#[test]
-fn a_lane_max_age_must_stay_below_the_max_task_age() {
-    let too_old = MAX_TASK_AGE;
+    let too_old = MAX_LANE_AGE + Duration::from_secs(1);
     let config = EngineConfig::default().with_lane(
         LaneId::new("test.worker", Lane::DEFAULT),
         lane().max_age(too_old),
@@ -143,7 +133,7 @@ fn a_lane_max_age_must_stay_below_the_max_task_age() {
 
     assert_eq!(
         build_test_flow(config),
-        Some(BuildError::LaneOlderThanMaxTaskAge {
+        Some(BuildError::LaneOlderThanMaxLaneAge {
             lane: LaneId::new("test.worker", Lane::DEFAULT),
             max_age: too_old,
         })
@@ -152,7 +142,7 @@ fn a_lane_max_age_must_stay_below_the_max_task_age() {
 
 #[test]
 fn a_config_pool_must_be_registered_by_a_module() {
-    let config = EngineConfig::default().with_pool("parse", PoolConfig::Pod(nonzero(4)));
+    let config = EngineConfig::default().with_pool("parse", PoolConfig::Local(nonzero(4)));
 
     assert_eq!(
         build_test_flow(config),
@@ -230,29 +220,6 @@ fn two_reconcilers_must_not_write_one_table() {
             table: "task_status",
             first: "first.status.writer",
             second: "second.status.writer"
-        })
-    );
-}
-
-#[test]
-fn a_planner_that_fires_on_events_needs_a_backend_with_an_event_stream() {
-    let backend = Backend {
-        events: None,
-        ..memory_backend()
-    };
-
-    let built = Engine::builder()
-        .module(|engine| {
-            engine
-                .worker(TestWorker::default())
-                .planner(DownstreamPlanner::default());
-        })
-        .build(backend);
-
-    assert_eq!(
-        built.err(),
-        Some(BuildError::NoEventStream {
-            planner: "downstream.planner"
         })
     );
 }

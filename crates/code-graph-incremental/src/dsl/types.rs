@@ -152,6 +152,8 @@ pub enum Pat {
     },
     Not(Box<Pat>),
     Desc(Box<Pat>),
+    Preceding(Box<Pat>),
+    Enclosing(Box<Pat>),
     Spread {
         slot: u16,
         inject: Vec<Pat>,

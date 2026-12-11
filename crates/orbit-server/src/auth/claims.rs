@@ -53,6 +53,10 @@ pub struct Claims {
     #[serde(default)]
     pub root_namespace_id: Option<i64>,
     #[serde(default)]
+    pub billing_entity_type: Option<String>,
+    #[serde(default)]
+    pub billing_entity_id: Option<i64>,
+    #[serde(default)]
     pub deployment_type: Option<String>,
     #[serde(default)]
     pub realm: Option<String>,
@@ -184,6 +188,23 @@ mod tests {
         json["orbit_quota_exempt"] = json!(true);
         let claims: Claims = serde_json::from_value(json).unwrap();
         assert_eq!(claims.orbit_quota_exempt, Some(true));
+    }
+
+    #[test]
+    fn billing_entity_pair_is_optional() {
+        let absent = parse_claims(None);
+        assert_eq!(absent.billing_entity_type, None);
+        assert_eq!(absent.billing_entity_id, None);
+
+        let mut json = claims_json(None);
+        json["billing_entity_type"] = json!("top_level_group");
+        json["billing_entity_id"] = json!(42);
+        let claims: Claims = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            claims.billing_entity_type.as_deref(),
+            Some("top_level_group")
+        );
+        assert_eq!(claims.billing_entity_id, Some(42));
     }
 
     #[test]

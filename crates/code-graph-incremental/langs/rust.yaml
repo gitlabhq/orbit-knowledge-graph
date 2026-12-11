@@ -71,6 +71,8 @@ stages:
         replace: '(__obj $$$F)'
       - match: '(field_expression value: $O:__ivar field: $F)'
         replace: '(__member @$F (__object $O))'
+      - match: '(field_expression value: (call_expression function: (__member "/^(unwrap|unwrap_or_default)$/" $O:__object)) field: $F)'
+        replace: '(__member @$F $O)'
       - match: '(field_expression value: $O field: $F)'
         replace: '(__member @$F (__object @$O $O))'
 
@@ -207,6 +209,13 @@ stages:
       - match: '(use_group $$$I:__import)'
         replace: '$$$I'
 
+  - name: if-let
+    rules:
+      - match: '(if_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier "/^(Some|Ok)$/") $C:identifier) value: $V:__call) consequence: (block $$$B) alternative:? $A)'
+        replace: '(__ssa_branch (__ssa_arm (block (__binding @$C (__declaration) (__rhs $V)) $$$B)) (__ssa_arm? $A))'
+      - match: '(if_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier "/^(Some|Ok)$/") $C:identifier) value: $V:identifier) consequence: (block $$$B) alternative:? $A)'
+        replace: '(__ssa_branch (__ssa_arm (block (__binding @$C (__declaration) (__rhs @$V $V)) $$$B)) (__ssa_arm? $A))'
+
   - name: patterns
     rules:
       - match: '(tuple_struct_pattern type: $T !(remaining_field_pattern) $$$P:_*_named)'
@@ -221,6 +230,15 @@ stages:
         replace: '(unpack_field @$N (__name @$N))'
       - match: '(struct_pattern $$$P:unpack_field)'
         replace: '(unpack_pattern (__object @$ROOT|tree_node_id|prepend("$binding:")) $$$P)'
+
+  - name: wrapper-types
+    rules:
+      - match: '(parameter pattern: $N type: (generic_type type: (type_identifier "/^(Box|Rc|Arc|Option)$/") type_arguments: (type_arguments $T:type_identifier)))'
+        replace: '(parameter pattern: $N type: $T)'
+      - match: '(parameter pattern: $N type: (reference_type type: (generic_type type: (type_identifier "/^(Box|Rc|Arc|Option)$/") type_arguments: (type_arguments $T:type_identifier))))'
+        replace: '(parameter pattern: $N type: (reference_type type: $T))'
+      - match: '(field_declaration $$$V:visibility_modifier name: $N type: (generic_type type: (type_identifier "/^(Box|Rc|Arc|Option)$/") type_arguments: (type_arguments $T:type_identifier)))'
+        replace: '(field_declaration $$$V name: $N type: $T)'
 
   - name: classify
     rules:
@@ -258,6 +276,8 @@ stages:
         replace: '(__binding @$N $N (__rhs $R))'
       - match: '(assignment_expression left: $N:__member right: $R)'
         replace: '(__binding $N (__rhs @$R $R))'
+      - match: '(assignment_expression left: $N right: (reference_expression value: $R:identifier))'
+        replace: '(__binding @$N $N (__rhs @$R $R))'
       - match: '(assignment_expression left: $N right: $R)'
         replace: '(__binding @$N $N (__rhs @$R $R))'
       - match: '(const_item name: $N)'

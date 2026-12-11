@@ -12,20 +12,21 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::sync::watch;
 
-use crate::backend::Backend;
-use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
-use crate::config::LaneConfig;
-use crate::lane::Lane;
-use crate::lease::HolderId;
-use crate::ledger::{JobSummary, Ledger};
-use crate::payload::{Key, Tenant};
-use crate::planner::{Plan, PlanError, Planner};
-use crate::reconciler::ReconcileHost;
-use crate::serve::list_event_sources;
-use crate::stream::{EventConsumer, EventStream, StreamEvent};
-use crate::trigger::Fired;
-use crate::worker::Worker;
+use crate::api::config::LaneConfig;
+use crate::api::lane::Lane;
+use crate::api::payload::{Key, Tenant};
+use crate::api::planner::{Plan, PlanError, Planner};
+use crate::api::reconciler::{JobSummary, ReconcileHost};
+use crate::api::trigger::{Fired, StreamEvent};
+use crate::api::worker::Worker;
+use crate::engine::{Engine, EngineBuilder, ErasedPlanner, list_event_sources};
+use crate::ports::Backend;
+use crate::ports::events::{EventConsumer, EventStream};
+use crate::ports::ledger::Ledger;
+use crate::ports::observer::TriggerKind;
+use crate::protocol::lease::HolderId;
 
 pub use ledger::{MemoryLedger, TaskSummary};
 pub use port_faults::fail_every_nth_progress_read;
@@ -49,6 +50,13 @@ struct KitPod {
     backend: Backend,
     memory: MemoryBackend,
     timeline: Arc<Timeline>,
+    stop: watch::Sender<bool>,
+}
+
+impl Drop for KitPod {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+    }
 }
 
 impl Testkit {
@@ -73,18 +81,30 @@ impl Testkit {
             Ok(engine) => engine,
             Err(error) => panic!("the testkit engine failed to build: {error}"),
         };
+        let consumers: Vec<EventConsumer> = list_event_sources(&engine.registry)
+            .into_iter()
+            .map(|source| source.consumer)
+            .collect();
+        for consumer in &consumers {
+            memory.events().register(consumer);
+        }
+        let (stop, mut stopped) = watch::channel(false);
         let serving = engine.clone();
-        tokio::spawn(async move { serving.serve().await });
+        tokio::spawn(async move {
+            serving
+                .serve(async move {
+                    let _ = stopped.wait_for(|done| *done).await;
+                })
+                .await
+        });
 
         let pod = KitPod {
-            consumers: list_event_sources(&engine.registry)
-                .into_iter()
-                .map(|source| source.consumer)
-                .collect(),
+            consumers,
             engine,
             backend,
             memory,
             timeline,
+            stop,
         };
         Self { pod: Arc::new(pod) }
     }
@@ -161,9 +181,20 @@ impl KitPod {
         }
     }
 
-    async fn fire(&self, planner: &str, fired: Fired) -> Result<Option<String>, PlanError> {
-        let planner = self.find_planner(planner);
-        self.engine.fire_planner(planner.as_ref(), fired).await
+    async fn fire(&self, name: &'static str, fired: Fired) -> Result<Option<String>, PlanError> {
+        let planner = self.find_planner(name);
+        let kind = match &fired {
+            Fired::Timer(_) => TriggerKind::Timer,
+            Fired::Events(batch) if batch.is_done() => TriggerKind::Done,
+            Fired::Events(_) => TriggerKind::Stream,
+            Fired::Manual { .. } => TriggerKind::Manual,
+            Fired::Sweep { .. } => TriggerKind::Sweep,
+        };
+        let report = self
+            .engine
+            .fire_planner(name, planner.as_ref(), fired, kind)
+            .await?;
+        Ok(report.next_page)
     }
 
     async fn run_until_idle(&self) {

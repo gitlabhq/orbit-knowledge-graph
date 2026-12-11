@@ -1,0 +1,128 @@
+name: "TypeScript: a class field initialized with new takes the created class"
+
+fixtures:
+  - path: src/models.ts
+    content: |
+      export class Client {
+        get() {}
+      }
+
+      export class Other {
+        get() {}
+      }
+
+      export function make() {
+        return null;
+      }
+
+  - path: src/probe.ts
+    content: |
+      import { Client, Other, make } from "./models";
+
+      class Holder {
+        bare = new Client();
+        private readonly hidden = new Client();
+        static shared = new Client();
+        generic: Wrapper<Other> = new Client();
+        declared: Other = make();
+        plain = make();
+        member = factory.make();
+        handler = () => {
+          make();
+        };
+        count = 1;
+        late;
+
+        constructor() {
+          this.late = new Client();
+        }
+
+        fromBare() {
+          this.bare.get();
+        }
+
+        fromHidden() {
+          this.hidden.get();
+        }
+
+        fromGeneric() {
+          this.generic.get();
+        }
+
+        fromDeclared() {
+          this.declared.get();
+        }
+
+        fromLate() {
+          this.late.get();
+        }
+
+        fromPlain() {
+          this.plain.get();
+        }
+
+        fromMember() {
+          this.member.get();
+        }
+
+        fromCount() {
+          this.count.get();
+        }
+      }
+
+      function fromParam(h: Holder) {
+        h.bare.get();
+      }
+
+  - path: src/probe.js
+    content: |
+      import { Client } from "./models";
+
+      class JsHolder {
+        client = new Client();
+
+        fromJs() {
+          this.client.get();
+        }
+      }
+
+tests:
+  - name: "a field initialized with new is typed from the class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromBare", "fromHidden", "fromGeneric", "fromParam", "fromJs"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: fromBare, owner: Client } }
+      - { row: { caller: fromHidden, owner: Client } }
+      - { row: { caller: fromGeneric, owner: Client } }
+      - { row: { caller: fromParam, owner: Client } }
+      - { row: { caller: fromJs, owner: Client } }
+
+  - name: "a declared type or a constructor assignment still types the field"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromDeclared", "fromLate"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: fromDeclared, owner: Other } }
+      - { row: { caller: fromLate, owner: Client } }
+
+  - name: "Control: a field with any other initializer is not linked"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromPlain", "fromMember", "fromCount"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { empty: true }
+
+  - name: "a call inside an arrow function field is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "make"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: handler } }

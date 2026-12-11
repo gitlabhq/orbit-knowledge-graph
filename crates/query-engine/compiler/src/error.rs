@@ -4,7 +4,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum QueryError {
     #[error("parse error: {0}")]
-    Parse(#[from] serde_json::Error),
+    Parse(String),
 
     #[error("schema violation: {0}")]
     Validation(String),
@@ -41,6 +41,12 @@ pub enum QueryError {
 
     #[error("ontology error: {0}")]
     Ontology(#[from] OntologyError),
+}
+
+impl From<serde_json::Error> for QueryError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Parse(error.to_string())
+    }
 }
 
 impl QueryError {
@@ -102,12 +108,10 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: Lowering, Codegen, Security, PipelineInvariant, and Ontology errors cannot be provoked by any query, so only a direct call can pin that they stay out of the client-safe allowlist
     fn is_client_safe_covers_all_variants() {
         let cases: Vec<(QueryError, bool)> = vec![
-            (
-                QueryError::Parse(serde_json::from_str::<()>("!").unwrap_err()),
-                true,
-            ),
+            (QueryError::Parse("bad".into()), true),
             (QueryError::Validation("bad".into()), true),
             (QueryError::ReferenceError("bad".into()), true),
             (QueryError::DepthExceeded("bad".into()), true),

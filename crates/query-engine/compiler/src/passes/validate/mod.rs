@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use crate::constants::internal_column_prefix;
 use crate::error::{QueryError, Result};
@@ -18,81 +17,8 @@ use ontology::{DataType, TRAVERSAL_PATH_COLUMN};
 use query_data_model::ClickHouseDataModel;
 use query_data_model::PropertyId;
 
-use super::errors::format_schema_error;
-
 mod conditions;
 use conditions::{check_condition_column, check_condition_counts};
-
-pub(crate) const BASE_SCHEMA_JSON: &str =
-    include_str!(concat!(env!("SCHEMA_DIR"), "/graph_query.schema.json"));
-
-static BASE_SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
-static BASE_SCHEMA_VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
-
-pub(crate) fn base_schema() -> &'static serde_json::Value {
-    BASE_SCHEMA.get_or_init(|| {
-        serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON")
-    })
-}
-
-pub(crate) fn base_validator() -> &'static jsonschema::Validator {
-    BASE_SCHEMA_VALIDATOR.get_or_init(|| {
-        jsonschema::validator_for(base_schema()).expect("schema.json must be a valid JSON Schema")
-    })
-}
-
-pub(crate) fn order_by_regex() -> &'static regex::Regex {
-    static ORDER_BY_REGEX: OnceLock<regex::Regex> = OnceLock::new();
-    ORDER_BY_REGEX.get_or_init(|| {
-        let schema: serde_json::Value =
-            serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON");
-        let pattern = schema["properties"]["order_by"]["pattern"]
-            .as_str()
-            .expect("schema.json must define an order_by pattern");
-        regex::Regex::new(pattern).expect("order_by pattern must be a valid regex")
-    })
-}
-
-pub(crate) fn aggregation_sort_regex() -> &'static regex::Regex {
-    static AGGREGATION_SORT_REGEX: OnceLock<regex::Regex> = OnceLock::new();
-    AGGREGATION_SORT_REGEX.get_or_init(|| {
-        let schema: serde_json::Value =
-            serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON");
-        let pattern = schema["properties"]["aggregation_sort"]["pattern"]
-            .as_str()
-            .expect("schema.json must define an aggregation_sort pattern");
-        regex::Regex::new(pattern).expect("aggregation_sort pattern must be a valid regex")
-    })
-}
-
-pub(crate) fn node_ref_regex() -> &'static regex::Regex {
-    static NODE_REF_REGEX: OnceLock<regex::Regex> = OnceLock::new();
-    NODE_REF_REGEX.get_or_init(|| {
-        let schema: serde_json::Value =
-            serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON");
-        let pattern = schema["$defs"]["NodeOrPropertyRef"]["pattern"]
-            .as_str()
-            .expect("schema.json must define a NodeOrPropertyRef pattern");
-        regex::Regex::new(pattern).expect("NodeOrPropertyRef pattern must be a valid regex")
-    })
-}
-
-pub(crate) fn collect_schema_errors(
-    validator: &jsonschema::Validator,
-    schema: &serde_json::Value,
-    value: &serde_json::Value,
-) -> Result<()> {
-    let errors: Vec<_> = validator
-        .iter_errors(value)
-        .map(|e| format_schema_error(&e, schema))
-        .collect();
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(QueryError::Validation(errors.join("; ")))
-    }
-}
 
 fn check_value_type(value: &serde_json::Value, expected: DataType) -> Option<String> {
     match expected {
@@ -397,12 +323,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
                     "unknown entity '{entity}'"
                 )));
             }
-            if !node.negated_filters.is_empty() {
-                return Err(QueryError::PipelineInvariant(format!(
-                    "node \"{}\" has not conditions the frontend did not lift",
-                    node.id
-                )));
-            }
             self.check_field(entity, &node.id_property)?;
             if let Some(ColumnSelection::List(columns)) = &node.columns {
                 if columns.is_empty() {
@@ -610,17 +530,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
             )));
         }
         for rel in &input.relationships {
-            // "both" generates OR joins that defeat CH index usage; schema also rejects it,
-            // but this guard covers code paths that bypass schema validation.
-            if rel.direction == crate::input::Direction::Both
-                && input.query_type == QueryType::Aggregation
-            {
-                return Err(QueryError::Validation(
-                    "aggregation does not support direction: \"both\" on relationships; \
-                     use separate queries for outgoing and incoming directions"
-                        .into(),
-                ));
-            }
             if rel.hops.max > MAX_HOPS_CAP {
                 return Err(QueryError::Validation(format!(
                     "hops upper bound ({}) must not exceed {MAX_HOPS_CAP}",
@@ -1220,11 +1129,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
 
     fn check_aggregations(&self, input: &Input) -> Result<()> {
         if input.query_type != QueryType::Aggregation {
-            if !input.aggregation.group_by.is_empty() {
-                return Err(QueryError::Validation(
-                    "group_by is only supported for aggregation queries".into(),
-                ));
-            }
             return Ok(());
         }
 
@@ -1235,16 +1139,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
         }
 
         let node_ids: Vec<&str> = input.nodes.iter().map(|n| n.id.as_str()).collect();
-
-        if input.aggregation.group_by.is_empty()
-            && input.nodes.len() > 1
-            && input.relationships.is_empty()
-        {
-            return Err(QueryError::Validation(
-                "multi-node aggregation without group_by requires relationships to constrain node joins"
-                    .into(),
-            ));
-        }
 
         let group_output_names = group_by_output_names(&input.aggregation.group_by);
         let mut seen_group_output_names = HashSet::new();
@@ -1683,10 +1577,8 @@ mod tests {
             skip: Skip::default(),
         }
     }
-    use crate::input::parse_input;
 
-    fn assert_rejects(json: &str, expected: &str) {
-        let input = parse_input(json).unwrap();
+    fn assert_input_rejects(input: Input, expected: &str) {
         let ontology = Ontology::load_embedded().unwrap();
         let err = validator(&ontology).check_references(&input).unwrap_err();
         assert!(
@@ -1695,104 +1587,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn epoch_boundary_rejects_dates_on_or_before_1970() {
-        for value in ["1970-01-01", "1970-01-01T00:00:00Z", "1969-12-31T23:59:59Z"] {
-            assert!(at_or_before_epoch(value), "{value}");
-        }
-        for value in ["1970-01-02", "2024-06-10T00:00:00Z", "now", "0"] {
-            assert!(!at_or_before_epoch(value), "{value}");
-        }
+    fn mutated(query: &str, mutate: impl FnOnce(&mut Input)) -> Input {
+        let mut input = crate::gql::parse(query).unwrap();
+        mutate(&mut input);
+        input
     }
 
     #[test]
-    fn per_property_filter_entry_cap_rejects_overlong_and_chains() {
-        let ontology = Ontology::load_embedded().unwrap();
-        let validator = validator(&ontology);
-
-        let eleven_conditions: String = (0..11)
-            .map(|_| r#"{"gte": "2020-01-01"}"#)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let over_cap = parse_input(&format!(
-            r#"{{
-                "query_type": "traversal",
-                "nodes": [{{"id": "u", "entity": "User", "filters": {{"created_at": [{eleven_conditions}]}}}}]
-            }}"#
-        ))
-        .unwrap();
-        let err = validator.check_depth(&over_cap).unwrap_err();
-        assert!(
-            err.to_string().contains("filter entry count (11)"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn rejects_group_by_on_traversal() {
-        assert_rejects(
-            r#"{
-                "query_type": "traversal",
-                "nodes": [{"id": "p", "entity": "Project", "node_ids": [1]}],
-                "group_by": ["p.visibility_level"]
-            }"#,
-            "only supported for aggregation",
-        );
-    }
-
-    #[test]
-    fn rejects_disconnected_multi_node_aggregation_without_group_by() {
-        assert_rejects(
-            r#"{
-                "query_type": "aggregation",
-                "nodes": [
-                    {"id": "mr", "entity": "MergeRequest"},
-                    {"id": "p", "entity": "Project", "node_ids": [278964]}
-                ],
-                "aggregations": [
-                    {"count": "mr", "as": "total"}
-                ]
-            }"#,
-            "without group_by requires relationships",
-        );
-    }
-
-    #[test]
-    fn rejects_aggregation_direction_both() {
-        assert_rejects(
-            r#"{
-                "query_type": "aggregation",
-                "nodes": [
-                    {"id": "u", "entity": "User", "node_ids": [1]},
-                    {"id": "mr", "entity": "MergeRequest"}
-                ],
-                "relationships": [{"type": "AUTHORED", "from": "u", "to": "mr", "direction": "both"}],
-                "group_by": ["u"],
-                "aggregations": [{"count": "mr", "as": "count"}]
-            }"#,
-            "does not support direction",
-        );
-    }
-
-    #[test]
-    fn identifier_regex_rejects_non_ascii() {
-        let schema: serde_json::Value = serde_json::from_str(BASE_SCHEMA_JSON).unwrap();
-        let pattern = schema["$defs"]["Identifier"]["pattern"]
-            .as_str()
-            .expect("Identifier pattern missing from schema");
-        let re = regex::Regex::new(pattern).unwrap();
-
-        assert!(re.is_match("user"));
-        assert!(re.is_match("_foo"));
-        assert!(re.is_match("User123"));
-
-        assert!(!re.is_match("usеr"));
-        assert!(!re.is_match("ᴜser"));
-        assert!(!re.is_match("üser"));
-        assert!(!re.is_match("用户"));
-    }
-
-    #[test]
+    // unit-test: GQL rejects nesting past MAX_NESTING at parse and JSON has no predicate trees, so validate's depth bound and a predicate on relationship index 7 are reachable only from a hand-built Input
     fn native_predicate_trees_are_bounded_before_planning() {
         use crate::input::{BooleanExpression, Condition, InputFilter, PredicateTarget};
         let ontology = Ontology::load_embedded().unwrap();
@@ -1831,6 +1633,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: an empty property name and an empty NOT(AND()) cannot be written in either grammar, so validate's rejection of them is reachable only from a hand-built Input
     fn native_conditions_need_a_column() {
         use crate::input::{BooleanExpression, InputFilter};
         let base = crate::passes::frontend::gql::parse("MATCH (u:User {id: 1}) RETURN u").unwrap();
@@ -1857,5 +1660,78 @@ mod tests {
             .unwrap_err();
             assert!(error.to_string().contains(CONDITION_COLUMN_RULE), "{error}");
         }
+    }
+
+    #[test]
+    // unit-test: GQL binds every relationship and path endpoint from MATCH patterns, so undefined relationship/path node references are reachable only from a hand-built Input
+    fn rejects_references_to_undefined_nodes() {
+        let traversal = "MATCH (u:User {id: 1})-[:AUTHORED]->(mr:MergeRequest) RETURN u, mr";
+        let path = "MATCH p = ANY SHORTEST (g:Group {id: 1})-[:CONTAINS*1..2]->(pr:Project {id: 2}) RETURN p";
+        for input in [
+            mutated(traversal, |input| {
+                input.relationships[0].from = "ghost".into()
+            }),
+            mutated(traversal, |input| {
+                input.relationships[0].to = "ghost".into()
+            }),
+            mutated(path, |input| {
+                input.path.as_mut().unwrap().from = "ghost".into()
+            }),
+            mutated(path, |input| {
+                input.path.as_mut().unwrap().to = "ghost".into()
+            }),
+        ] {
+            assert_input_rejects(input, "undefined node \"ghost\"");
+        }
+    }
+
+    #[test]
+    // unit-test: GQL merges repeated node variables during lowering, so duplicate node ids are reachable only from a hand-built Input
+    fn rejects_duplicate_node_ids() {
+        assert_input_rejects(
+            mutated(
+                "MATCH (u:User {id: 1})-[:AUTHORED]->(mr:MergeRequest) RETURN u, mr",
+                |input| input.nodes[1].id = "u".into(),
+            ),
+            "duplicate node id \"u\"",
+        );
+    }
+
+    #[test]
+    // unit-test: GQL rejects disconnected patterns at parse, so validate's n-1 relationship count guard is reachable only from a hand-built Input
+    fn rejects_traversal_node_outside_the_relationship_chain() {
+        assert_input_rejects(
+            mutated(
+                "MATCH (g:Group {id: 1})-[:CONTAINS]->(p:Project) RETURN g, p",
+                |input| {
+                    input.nodes.push(crate::input::InputNode {
+                        id: "orphan".into(),
+                        entity: Some("Note".into()),
+                        ..Default::default()
+                    })
+                },
+            ),
+            "traversal requires exactly n-1 relationships for n nodes",
+        );
+    }
+
+    #[test]
+    // unit-test: GQL rejects inline properties on variable-length relationships at parse, so validate's mixed endpoint-pair edge column check is reachable only from a hand-built Input
+    fn rejects_edge_column_missing_for_some_endpoint_pairs() {
+        assert_input_rejects(
+            mutated(
+                "MATCH (g:Group {id: 1})-[:CONTAINS*1..2]->(p:Project) RETURN g, p",
+                |input| {
+                    input.relationships[0].filters.insert(
+                        "project_id".into(),
+                        vec![InputFilter {
+                            value: Some(serde_json::json!(1)),
+                            ..Default::default()
+                        }],
+                    );
+                },
+            ),
+            "relationship[0] CONTAINS column \"project_id\" is missing or has a different type for some endpoint pairs",
+        );
     }
 }

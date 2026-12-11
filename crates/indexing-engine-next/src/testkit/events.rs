@@ -8,8 +8,10 @@ use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 use tokio::time::Instant;
 
-use crate::stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
-use crate::task::InFlight;
+use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy, StreamEvent};
+use crate::ports::queue::InFlight;
+
+const ACK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
 pub struct MemoryEventStream {
@@ -28,45 +30,51 @@ struct EventLog {
     consumers: HashMap<String, ConsumerCursor>,
 }
 
-#[derive(Default)]
 struct ConsumerCursor {
     subjects: Vec<String>,
+    max_in_flight: usize,
     next: usize,
-    held: Option<HeldBatch>,
+    pending: Vec<PendingEvent>,
 }
 
-struct HeldBatch {
-    indexes: Vec<usize>,
+struct PendingEvent {
+    event_index: usize,
+    state: DeliveryState,
     deliveries: u64,
-    redeliver_at: Option<Instant>,
 }
 
-struct MemoryEventsInFlight {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeliveryState {
+    ReadyAt(Instant),
+    InFlightUntil(Instant),
+    Acked,
+}
+
+struct MemoryEventInFlight {
     shared: Arc<SharedLog>,
     consumer: String,
-}
-
-enum HeldState {
-    Free,
-    Due {
-        indexes: Vec<usize>,
-        deliveries: u64,
-    },
-    Waiting(Option<Instant>),
-}
-
-enum NextPull {
-    Ready(Vec<StreamEvent>, u64),
-    WaitUntil(Option<Instant>),
+    pending_index: usize,
 }
 
 impl MemoryEventStream {
+    pub fn register(&self, consumer: &EventConsumer) {
+        if self.shared.log.lock().register(consumer) {
+            self.shared.changed.notify_waiters();
+        }
+    }
+
     pub fn is_idle(&self, consumers: &[EventConsumer]) -> bool {
         let log = self.shared.log.lock();
         consumers
             .iter()
             .all(|consumer| match log.consumers.get(&consumer.name) {
-                Some(cursor) => cursor.held.is_none() && log.find_ready(cursor).is_empty(),
+                Some(cursor) => {
+                    cursor
+                        .pending
+                        .iter()
+                        .all(|entry| entry.state == DeliveryState::Acked)
+                        && !log.has_unseen_matching(cursor)
+                }
                 None => !log
                     .events
                     .iter()
@@ -77,39 +85,6 @@ impl MemoryEventStream {
     pub fn changed(&self) -> Notified<'_> {
         self.shared.changed.notified()
     }
-
-    fn take_next_pull(
-        &self,
-        consumer: &EventConsumer,
-        first_seen: &mut Option<Instant>,
-    ) -> (NextPull, bool) {
-        let now = Instant::now();
-        let mut log = self.shared.log.lock();
-        let registered = log.register(consumer);
-
-        match log.check_held_batch(&consumer.name, now) {
-            HeldState::Due {
-                indexes,
-                deliveries,
-            } => return (NextPull::Ready(log.copy_events(&indexes), deliveries), true),
-            HeldState::Waiting(at) => return (NextPull::WaitUntil(at), registered),
-            HeldState::Free => {}
-        }
-
-        let ready = log.find_ready(&log.consumers[&consumer.name]);
-        if ready.is_empty() {
-            return (NextPull::WaitUntil(None), registered);
-        }
-        let seen = *first_seen.get_or_insert(now);
-        let linger_ends = seen + consumer.linger;
-        if ready.len() < consumer.batch && now < linger_ends {
-            return (NextPull::WaitUntil(Some(linger_ends)), registered);
-        }
-
-        let indexes: Vec<usize> = ready.into_iter().take(consumer.batch).collect();
-        log.hold_batch(&consumer.name, &indexes);
-        (NextPull::Ready(log.copy_events(&indexes), 1), true)
-    }
 }
 
 impl EventLog {
@@ -117,76 +92,74 @@ impl EventLog {
         if self.consumers.contains_key(&consumer.name) {
             return false;
         }
+        let next = match consumer.start_from {
+            StartPolicy::Beginning => 0,
+            StartPolicy::New => self.events.len(),
+        };
         let cursor = ConsumerCursor {
             subjects: consumer.subjects.clone(),
-            ..ConsumerCursor::default()
+            max_in_flight: consumer.max_in_flight,
+            next,
+            pending: Vec::new(),
         };
         self.consumers.insert(consumer.name.clone(), cursor);
         true
     }
 
-    fn check_held_batch(&mut self, consumer: &str, now: Instant) -> HeldState {
-        let Some(held) = self
-            .consumers
-            .get_mut(consumer)
-            .and_then(|cursor| cursor.held.as_mut())
-        else {
-            return HeldState::Free;
-        };
-        match held.redeliver_at {
-            Some(at) if at <= now => {
-                held.redeliver_at = None;
-                held.deliveries += 1;
-                HeldState::Due {
-                    indexes: held.indexes.clone(),
-                    deliveries: held.deliveries,
-                }
-            }
-            waiting => HeldState::Waiting(waiting),
-        }
-    }
-
-    fn find_ready(&self, cursor: &ConsumerCursor) -> Vec<usize> {
-        (cursor.next..self.events.len())
-            .filter(|index| matches_any(&cursor.subjects, &self.events[*index].subject))
-            .collect()
-    }
-
-    fn hold_batch(&mut self, consumer: &str, indexes: &[usize]) {
-        let Some(cursor) = self.consumers.get_mut(consumer) else {
-            return;
-        };
-        if let Some(last) = indexes.last() {
-            cursor.next = last + 1;
-        }
-        cursor.held = Some(HeldBatch {
-            indexes: indexes.to_vec(),
-            deliveries: 1,
-            redeliver_at: None,
-        });
-    }
-
-    fn copy_events(&self, indexes: &[usize]) -> Vec<StreamEvent> {
-        indexes
+    fn has_unseen_matching(&self, cursor: &ConsumerCursor) -> bool {
+        self.events[cursor.next..]
             .iter()
-            .map(|index| self.events[*index].clone())
-            .collect()
+            .any(|event| matches_any(&cursor.subjects, &event.subject))
     }
 
-    fn release_batch(&mut self, consumer: &str) {
-        if let Some(cursor) = self.consumers.get_mut(consumer) {
-            cursor.held = None;
+    fn find_next_ready(&self, consumer: &EventConsumer, now: Instant) -> Option<Instant> {
+        let cursor = self.consumers.get(&consumer.name)?;
+        let earliest_pending = cursor
+            .pending
+            .iter()
+            .filter_map(PendingEvent::next_delivery)
+            .min();
+        if cursor.count_unacked() < cursor.max_in_flight && self.has_unseen_matching(cursor) {
+            return Some(earliest_pending.map_or(now, |at| at.min(now)));
+        }
+        earliest_pending
+    }
+}
+
+impl ConsumerCursor {
+    fn count_unacked(&self) -> usize {
+        self.pending
+            .iter()
+            .filter(|entry| entry.state != DeliveryState::Acked)
+            .count()
+    }
+}
+
+impl PendingEvent {
+    fn next_delivery(&self) -> Option<Instant> {
+        match self.state {
+            DeliveryState::ReadyAt(at) | DeliveryState::InFlightUntil(at) => Some(at),
+            DeliveryState::Acked => None,
         }
     }
 
-    fn delay_batch(&mut self, consumer: &str, redeliver_at: Instant) {
-        if let Some(held) = self
+    fn is_deliverable_at(&self, now: Instant) -> bool {
+        self.next_delivery().is_some_and(|at| at <= now)
+    }
+}
+
+impl SharedLog {
+    fn update(&self, consumer: &str, pending_index: usize, change: impl FnOnce(&mut PendingEvent)) {
+        let mut log = self.log.lock();
+        if let Some(entry) = log
             .consumers
             .get_mut(consumer)
-            .and_then(|cursor| cursor.held.as_mut())
+            .and_then(|cursor| cursor.pending.get_mut(pending_index))
         {
-            held.redeliver_at = Some(redeliver_at);
+            change(entry);
         }
+        drop(log);
+        self.changed.notify_waiters();
     }
 }
 
@@ -198,58 +171,125 @@ impl EventStream for MemoryEventStream {
         Ok(())
     }
 
-    async fn pull(&self, consumer: &EventConsumer) -> anyhow::Result<EventDelivery> {
-        let mut first_seen = None;
-        loop {
-            let changed = self.shared.changed.notified();
-            let (next, state_changed) = self.take_next_pull(consumer, &mut first_seen);
-            if state_changed {
-                self.shared.changed.notify_waiters();
+    async fn pull(
+        &self,
+        consumer: &EventConsumer,
+        max: usize,
+    ) -> anyhow::Result<Vec<EventDelivery>> {
+        let now = Instant::now();
+        let mut log = self.shared.log.lock();
+        let registered = log.register(consumer);
+        let mut claimed = Vec::new();
+        {
+            let EventLog { events, consumers } = &mut *log;
+            let Some(cursor) = consumers.get_mut(&consumer.name) else {
+                return Ok(Vec::new());
+            };
+            let mut unacked = cursor.count_unacked();
+
+            for (pending_index, entry) in cursor.pending.iter_mut().enumerate() {
+                if claimed.len() == max {
+                    break;
+                }
+                if !entry.is_deliverable_at(now) {
+                    continue;
+                }
+                entry.state = DeliveryState::InFlightUntil(now + ACK_WAIT);
+                entry.deliveries += 1;
+                claimed.push((
+                    events[entry.event_index].clone(),
+                    entry.deliveries,
+                    pending_index,
+                ));
             }
 
-            match next {
-                NextPull::Ready(events, delivery_count) => {
-                    let in_flight = MemoryEventsInFlight {
-                        shared: Arc::clone(&self.shared),
-                        consumer: consumer.name.clone(),
-                    };
-                    return Ok(EventDelivery {
-                        events,
-                        delivery_count,
-                        in_flight: Box::new(in_flight),
-                    });
+            while claimed.len() < max
+                && unacked < cursor.max_in_flight
+                && cursor.next < events.len()
+            {
+                let event_index = cursor.next;
+                cursor.next += 1;
+                if !matches_any(&cursor.subjects, &events[event_index].subject) {
+                    continue;
                 }
-                NextPull::WaitUntil(Some(at)) => {
+                let pending_index = cursor.pending.len();
+                cursor.pending.push(PendingEvent {
+                    event_index,
+                    state: DeliveryState::InFlightUntil(now + ACK_WAIT),
+                    deliveries: 1,
+                });
+                unacked += 1;
+                claimed.push((events[event_index].clone(), 1, pending_index));
+            }
+        }
+        drop(log);
+        if registered || !claimed.is_empty() {
+            self.shared.changed.notify_waiters();
+        }
+
+        Ok(claimed
+            .into_iter()
+            .map(|(event, delivery_count, pending_index)| EventDelivery {
+                event,
+                delivery_count,
+                in_flight: Box::new(MemoryEventInFlight {
+                    shared: Arc::clone(&self.shared),
+                    consumer: consumer.name.clone(),
+                    pending_index,
+                }),
+            })
+            .collect())
+    }
+
+    async fn wait_for_ready(&self, consumer: &EventConsumer) {
+        loop {
+            let changed = self.shared.changed.notified();
+            let next = {
+                let mut log = self.shared.log.lock();
+                log.register(consumer);
+                log.find_next_ready(consumer, Instant::now())
+            };
+            match next {
+                Some(at) if at <= Instant::now() => return,
+                Some(at) => {
                     tokio::select! {
-                        () = tokio::time::sleep_until(at) => {}
+                        () = tokio::time::sleep_until(at) => return,
                         () = changed => {}
                     }
                 }
-                NextPull::WaitUntil(None) => changed.await,
+                None => changed.await,
             }
         }
     }
 }
 
 #[async_trait]
-impl InFlight for MemoryEventsInFlight {
+impl InFlight for MemoryEventInFlight {
     async fn ack(&self) -> anyhow::Result<()> {
-        self.shared.log.lock().release_batch(&self.consumer);
-        self.shared.changed.notify_waiters();
+        self.shared
+            .update(&self.consumer, self.pending_index, |entry| {
+                entry.state = DeliveryState::Acked;
+            });
         Ok(())
     }
 
     async fn ack_progress(&self) -> anyhow::Result<()> {
+        self.shared
+            .update(&self.consumer, self.pending_index, |entry| {
+                if let DeliveryState::InFlightUntil(_) = entry.state {
+                    entry.state = DeliveryState::InFlightUntil(Instant::now() + ACK_WAIT);
+                }
+            });
         Ok(())
     }
 
     async fn nack(&self, delay: Duration) -> anyhow::Result<()> {
-        let redeliver_at = Instant::now() + delay;
         self.shared
-            .log
-            .lock()
-            .delay_batch(&self.consumer, redeliver_at);
-        self.shared.changed.notify_waiters();
+            .update(&self.consumer, self.pending_index, |entry| {
+                if let DeliveryState::InFlightUntil(_) = entry.state {
+                    entry.state = DeliveryState::ReadyAt(Instant::now() + delay);
+                }
+            });
         Ok(())
     }
 }

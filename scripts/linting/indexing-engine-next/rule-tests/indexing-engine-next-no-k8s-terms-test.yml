@@ -1,0 +1,10 @@
+id: indexing-engine-next-no-k8s-terms
+valid:
+  - 'struct LocalPoolConfig { size: u32 }'
+  - 'let process = "indexer-1";'
+  - 'let unpadded = 1;'
+invalid:
+  - 'struct PodPoolConfig { size: u32 }'
+  - 'let pod_id = "indexer-1";'
+  - 'struct Holder { pod: String }'
+  - 'let msg = "the pod crashed";'

@@ -8,16 +8,18 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::backend::Backend;
-use crate::clock::Clock;
-use crate::config::MAX_TASK_AGE;
-use crate::lane::LaneId;
-use crate::lease::LeaseRules;
-use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue};
+use crate::api::TaskId;
+use crate::api::config::MAX_TASK_AGE;
+use crate::api::lane::LaneId;
+use crate::ports::Backend;
+use crate::ports::clock::Clock;
+use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue};
+use crate::ports::store::{
+    DeleteOutcome, PoolPermitKey, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
+};
+use crate::protocol::lease::{Lease, LeaseRules};
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
-use crate::trigger::TimerKey;
-use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 const ACK_WAIT: Duration = Duration::from_secs(30);
 const LEASE_RULES: LeaseRules = LeaseRules {
@@ -90,6 +92,7 @@ trait Wipe: Send + Sync {
 impl Default for MemoryBackend {
     fn default() -> Self {
         let leases = Arc::new(MemoryStore::default());
+        let pool_permits = Arc::new(MemoryStore::default());
         let timers = Arc::new(MemoryStore::default());
         let pending = Arc::new(MemoryStore::default());
         let progress = Arc::new(MemoryStore::expiring_after(MAX_TASK_AGE));
@@ -104,9 +107,10 @@ impl Default for MemoryBackend {
                 state: queue.clone(),
             }),
             leases: leases.clone(),
+            pool_permits: pool_permits.clone(),
             pending: pending.clone(),
             progress: progress.clone(),
-            events: Some(Arc::new(events.clone())),
+            events: Arc::new(events.clone()),
             timers: timers.clone(),
             lease_rules: LEASE_RULES,
         };
@@ -116,7 +120,7 @@ impl Default for MemoryBackend {
             ledger,
             events,
             queue,
-            stores: vec![leases, pending, progress, timers],
+            stores: vec![leases, pool_permits, pending, progress, timers],
         }
     }
 }
@@ -282,7 +286,9 @@ impl TaskQueue for MemoryQueue {
     async fn publish(&self, message: TaskMessage) -> anyhow::Result<()> {
         let mut messages = self.state.messages.lock();
         let has_live_copy = messages.iter().any(|queued| {
-            queued.message.task == message.task && queued.state != MessageState::Acked
+            queued.message.task == message.task
+                && queued.message.moves == message.moves
+                && queued.state != MessageState::Acked
         });
         if has_live_copy {
             return Ok(());
@@ -408,5 +414,9 @@ impl InFlight for MemoryInFlight {
 }
 
 pub(crate) fn build_timer_store() -> Arc<dyn VersionedStore<TimerKey, u64>> {
+    Arc::new(MemoryStore::default())
+}
+
+pub(crate) fn build_pool_permit_store() -> Arc<dyn VersionedStore<PoolPermitKey, Lease>> {
     Arc::new(MemoryStore::default())
 }

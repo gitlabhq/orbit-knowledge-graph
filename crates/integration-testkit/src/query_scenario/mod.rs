@@ -212,7 +212,7 @@ impl engine::Engine for ClickhouseEngine<'_> {
         server_extensions.insert(resolvers);
         let mut ctx = QueryPipelineContext {
             frontend,
-            query_json: query.to_owned(),
+            query: query.to_owned(),
             compiled: None,
             ontology: Arc::clone(&self.ontology),
             security_context: Some(self.security.clone()),
@@ -447,12 +447,11 @@ fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
     }
     for field in &expect.edge_prop_absent {
         assert!(
-            ["depth", "path_id", "step"].contains(&field.as_str()),
-            "{label}: edge_prop_absent takes depth, path_id, or step, got {field}"
+            ["path_id", "step"].contains(&field.as_str()),
+            "{label}: edge_prop_absent takes path_id or step, got {field}"
         );
         for edge in view.edges() {
             let present = match field.as_str() {
-                "depth" => edge.depth.is_some(),
                 "path_id" => edge.path_id.is_some(),
                 _ => edge.step.is_some(),
             };
@@ -783,29 +782,9 @@ mod tests {
     use query_engine::compiler::compile;
 
     #[test]
-    fn json_and_gql_keys_map_to_their_frontends() {
-        assert_eq!("json".parse(), Ok(Frontend::JsonDsl));
+    fn query_keys_map_to_their_frontends() {
         assert_eq!("gql".parse(), Ok(Frontend::Gql));
-        assert!("sql".parse::<Frontend>().is_err());
-    }
-
-    #[test]
-    fn both_frontends_compile_the_same_query_identically() {
-        let ontology = load_ontology();
-        let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
-        let json = compile(r#"{"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["username"]}],"limit":5}"#, Frontend::JsonDsl, &ontology, &security)
-        .unwrap();
-        let gql = compile(
-            "MATCH (u:User {id: 1}) RETURN u.username LIMIT 5",
-            Frontend::Gql,
-            &ontology,
-            &security,
-        )
-        .unwrap();
-        assert_eq!(json.base.sql, gql.base.sql);
-        assert_eq!(json.base.params, gql.base.params);
-        assert_eq!(json.query_type, gql.query_type);
-        assert_eq!(json.hydration, gql.hydration);
+        assert!("json".parse::<Frontend>().is_err());
     }
 
     #[test]

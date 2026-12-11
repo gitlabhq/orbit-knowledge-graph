@@ -167,6 +167,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: observers emit metrics and spans, which no scenario reads, so only counting observers can show that MultiObserver forwards each success-path call to every observer
     fn multi_observer_forwards_success_path_to_all() {
         let a = CountingObserver::default();
         let b = CountingObserver::default();
@@ -196,6 +197,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: observers emit metrics and spans, which no scenario reads, so only counting observers can show that an error reaches every observer and finish is not called
     fn multi_observer_forwards_error_path_to_all() {
         let a = CountingObserver::default();
         let b = CountingObserver::default();
@@ -212,13 +214,5 @@ mod tests {
             assert_eq!(handle.record_error_calls.load(Ordering::Relaxed), 1);
             assert_eq!(handle.finish_calls.load(Ordering::Relaxed), 0);
         }
-    }
-
-    #[test]
-    fn multi_observer_empty_is_valid_noop() {
-        let mut obs = MultiObserver::new(vec![]);
-        obs.set_query_type("traversal");
-        obs.compiled(Duration::from_millis(1));
-        obs.finish(1, 0);
     }
 }

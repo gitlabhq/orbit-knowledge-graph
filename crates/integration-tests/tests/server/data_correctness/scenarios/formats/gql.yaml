@@ -1,0 +1,173 @@
+cases:
+  - name: traversal_keeps_repeated_rows_and_reports_more_pages
+    description: A traversal prints one table row per result row, even when a node repeats, and the footer reports more pages
+    query:
+      gql: |
+        MATCH (u:User {id: 1})-[:AUTHORED|APPROVED]->(mr:MergeRequest)
+        RETURN u, mr ORDER BY mr.id LIMIT 2
+    expect:
+      has_more: true
+      nodes:
+        MergeRequest: { order: [2000, 2001] }
+      edges:
+        AUTHORED: [[1, 2000], [1, 2001]]
+      format:
+        gql:
+          ends_with: "\n2 rows, more available\n"
+          value:
+            columns:
+              u:
+                - '(:User {id: 1, name: "Alice Admin", username: "alice", state: "active"})'
+                - '(:User {id: 1, name: "Alice Admin", username: "alice", state: "active"})'
+
+  - name: returned_relationships_follow_return_order
+    description: RETURN type(r) AS kind, mr, r prints the kind and relationship columns in RETURN order, then the other nodes
+    query:
+      gql: |
+        MATCH (u:User {id: 1})-[r:AUTHORED|APPROVED]->(mr:MergeRequest)
+        RETURN type(r) AS kind, mr, r ORDER BY mr.id LIMIT 10
+    expect:
+      nodes:
+        MergeRequest: { order: [2000, 2001, 2002] }
+      edges:
+        AUTHORED: [[1, 2000], [1, 2001]]
+        APPROVED: [[1, 2002]]
+      format:
+        gql:
+          value:
+            header: [kind, mr, r, u]
+            columns:
+              kind: ['"AUTHORED"', '"AUTHORED"', '"APPROVED"']
+              r: ["[:AUTHORED]", "[:AUTHORED]", "[:APPROVED]"]
+
+  - name: neighbors_follow_the_stored_edge_direction
+    description: Neighbors in both directions print incoming edges with <- and outgoing edges with ->
+    query:
+      gql: |
+        MATCH (g:Group {id: 100})-[r]-(n) RETURN g, n LIMIT 50
+    expect:
+      edges:
+        MEMBER_OF: [[1, 100], [2, 100], [6, 100]]
+        CONTAINS: [[100, 1000], [100, 1002], [100, 200]]
+        IN_GROUP: [[4000, 100], [4001, 100]]
+      format:
+        gql:
+          contains:
+            - '| (:Group {id: 100})<-[:MEMBER_OF]-(:User {id: 1, name: "Alice Admin", username: "alice", state: "active"}) '
+            - "| (:Group {id: 100})-[:CONTAINS]->(:Project {id: 1000, "
+          ends_with: "\n8 rows\n"
+
+  - name: aggregation_prints_group_nodes_as_node_literals
+    description: An aggregation grouped by a node prints the group node as a node literal next to its count
+    query:
+      gql: |
+        MATCH (g:Group {id: 100})<-[:MEMBER_OF]-(u:User) RETURN g, count(u) AS user_count
+    expect:
+      groups:
+        g:
+          rows:
+            - { entity: Group, id: 100, values: { user_count: 3 } }
+      format:
+        gql:
+          ends_with: "\n1 row\n"
+          contains: ['| (:Group {id: 100, full_path: "public-group", name: "Public Group", visibility_level: "public"}) | 3          |']
+          value:
+            header: [g, user_count]
+            columns:
+              user_count: ["3"]
+
+  - name: table_pads_cells_and_prints_booleans
+    description: The table pads every cell to its column width, prints flags as TRUE and FALSE, and ends with the row count
+    query:
+      gql: |
+        MATCH (wi:WorkItem) WHERE wi.id IN [4000, 4001, 4002] RETURN wi.title, wi.weight, wi.confidential ORDER BY wi.id
+    expect:
+      nodes:
+        WorkItem:
+          order: [4000, 4001, 4002]
+      format:
+        gql:
+          equals: "+---------------------------------------------------------------------------------------+\n| wi                                                                                    |\n+---------------------------------------------------------------------------------------+\n| (:WorkItem {id: 4000, confidential: FALSE, weight: 3, title: \"Implement login page\"}) |\n| (:WorkItem {id: 4001, confidential: TRUE, weight: 8, title: \"Fix auth bug\"})          |\n| (:WorkItem {id: 4002, confidential: FALSE, title: \"Write unit tests\"})                |\n+---------------------------------------------------------------------------------------+\n\n3 rows\n"
+
+  - name: a_limited_page_reports_more_rows
+    description: A page cut short by LIMIT says more rows are available after the row count
+    query:
+      gql: |
+        MATCH (wi:WorkItem) WHERE wi.id IN [4000, 4001, 4002] RETURN wi.title ORDER BY wi.id LIMIT 1
+    expect:
+      format:
+        gql:
+          equals: "+-------------------------------------------------------+\n| wi                                                    |\n+-------------------------------------------------------+\n| (:WorkItem {id: 4000, title: \"Implement login page\"}) |\n+-------------------------------------------------------+\n\n1 row, more available\n"
+
+  - name: an_empty_result_keeps_the_header
+    description: A query with no rows still prints the header and borders and reports zero rows
+    query:
+      gql: |
+        MATCH (wi:WorkItem {id: 99999}) RETURN wi.title
+    expect:
+      format:
+        gql:
+          equals: "+----+\n| wi |\n+----+\n+----+\n\n0 rows\n"
+
+  - name: node_literals_escape_quotes
+    description: A node literal escapes double quotes in a string property
+    config:
+      redaction:
+        allow:
+          user: [9101]
+      extra_seed:
+        gl_user:
+          - { id: 9101, username: 'zoë "z"', name: Quote User, state: active, user_type: human }
+    query:
+      gql: |
+        MATCH (u:User {id: 9101}) RETURN u{.id, .username}
+    expect:
+      format:
+        gql:
+          equals: "+-------------------------------------------+\n| u                                         |\n+-------------------------------------------+\n| (:User {id: 9101, username: \"zoë \\\"z\\\"\"}) |\n+-------------------------------------------+\n\n1 row\n"
+
+  - name: averages_print_as_float_literals
+    description: An average prints as a float literal with a decimal point
+    query:
+      gql: |
+        MATCH (wi:WorkItem) WHERE wi.id IN [4000, 4001] RETURN avg(wi.weight) AS mean
+    expect:
+      row_values:
+        - { mean: 5.5 }
+      format:
+        gql:
+          equals: "+------+\n| mean |\n+------+\n| 5.5  |\n+------+\n\n1 row\n"
+
+  - name: long_text_is_truncated_and_long_cells_skip_padding
+    description: A 250-character description prints truncated with its length, and its cell is not padded to the 120-character limit
+    config:
+      redaction:
+        allow:
+          work_item: [9201, 9202]
+      extra_seed:
+        gl_work_item:
+          - { id: 9201, iid: 91, title: Long, description: { sql: "repeat('x', 250)" }, state: opened, work_item_type: issue, confidential: false, created_at: "2024-03-01 09:00:00", updated_at: "2024-03-01 09:00:00", project_id: 1000, author_id: 1, namespace_id: 100, traversal_path: "1/100/" }
+          - { id: 9202, iid: 92, title: Short, description: short, state: opened, work_item_type: issue, confidential: false, created_at: "2024-03-01 09:00:00", updated_at: "2024-03-01 09:00:00", project_id: 1000, author_id: 1, namespace_id: 100, traversal_path: "1/100/" }
+    query:
+      gql: |
+        MATCH (wi:WorkItem) WHERE wi.id IN [9201, 9202] RETURN wi{.id, .description} ORDER BY wi.id
+    expect:
+      nodes:
+        WorkItem:
+          order: [9201, 9202]
+      format:
+        gql:
+          equals: "+--------------------------------------------------------------------------------------------------------------------------+\n| wi                                                                                                                       |\n+--------------------------------------------------------------------------------------------------------------------------+\n| (:WorkItem {id: 9201, description: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...\", description_len: 250}) |\n| (:WorkItem {id: 9202, description: \"short\"})                                                                             |\n+--------------------------------------------------------------------------------------------------------------------------+\n\n2 rows\n"
+
+  - name: a_null_group_key_prints_as_null
+    description: A null group key prints as NULL in the table
+    query:
+      gql: |
+        MATCH (wi:WorkItem) WHERE wi.id IN [4000, 4002] RETURN wi.weight AS weight, count(wi) AS n ORDER BY weight
+    expect:
+      row_values:
+        - { weight: 3, n: 1 }
+        - { weight: null, n: 1 }
+      format:
+        gql:
+          equals: "+------------+\n| weight | n |\n+------------+\n| 3      | 1 |\n| NULL   | 1 |\n+------------+\n\n2 rows\n"

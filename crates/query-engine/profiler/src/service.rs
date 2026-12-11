@@ -37,8 +37,7 @@ impl ProfilerPipelineService {
     pub async fn run_query(
         &self,
         security_ctx: SecurityContext,
-        query_json: &str,
-        frontend: compiler::Frontend,
+        query: &str,
     ) -> Result<PipelineOutput, PipelineError> {
         let mut obs = NoOpObserver;
 
@@ -47,8 +46,8 @@ impl ProfilerPipelineService {
         server_extensions.insert(Arc::clone(&self.data_model));
 
         let mut ctx = QueryPipelineContext {
-            frontend,
-            query_json: query_json.to_string(),
+            frontend: compiler::Frontend::Gql,
+            query: query.to_string(),
             compiled: None,
             ontology: Arc::clone(&self.ontology),
             security_context: Some(security_ctx),
@@ -185,29 +184,5 @@ impl PipelineStage for MockAuthorizationStage {
             query_result: input.query_result,
             authorizations,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::{EnvFilter, Layer};
-
-    #[test]
-    fn correlation_id_resolves_within_profile_span() {
-        let subscriber = tracing_subscriber::registry()
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_writer(std::io::sink)
-                    .with_filter(EnvFilter::new("error")),
-            )
-            .with(labkit::correlation::CorrelationCaptureLayer::new());
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let id = labkit::correlation::generate_id();
-        let span = labkit::context::span_with_id("profile", &id);
-        let resolved = span.in_scope(labkit::correlation::current);
-
-        assert_eq!(resolved.as_deref(), Some(id.as_str()));
     }
 }

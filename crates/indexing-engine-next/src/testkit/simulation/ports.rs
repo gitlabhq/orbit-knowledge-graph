@@ -5,17 +5,18 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use rand::RngExt;
 
-use crate::backend::Backend;
-use crate::clock::Clock;
-use crate::event::{EngineEvent, Observer};
-use crate::lane::LaneId;
-use crate::lease::{Lease, LeaseRules};
-use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
-use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
+use crate::api::TaskId;
+use crate::api::lane::LaneId;
+use crate::ports::Backend;
+use crate::ports::clock::Clock;
+use crate::ports::observer::{EngineEvent, Observer};
+use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
+use crate::ports::store::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
+use crate::protocol::lease::{Lease, LeaseRules};
 
 use super::SimulatedKeyValue;
 use super::world::{Actor, SharedWorld, StepKind, ticks_in};
-use crate::testkit::memory::build_timer_store;
+use crate::testkit::memory::{build_pool_permit_store, build_timer_store};
 
 struct SimulatedPorts {
     world: SharedWorld,
@@ -44,10 +45,11 @@ pub(super) fn build_backend(world: &SharedWorld, actor: Actor) -> Backend {
         clock: ports.clone(),
         queue: ports.clone(),
         leases: ports.clone(),
+        pool_permits: build_pool_permit_store(),
         pending: ports.clone(),
         progress: ports,
         timers: build_timer_store(),
-        events: Some(world.events.clone()),
+        events: world.events.clone(),
         lease_rules: LEASE_RULES,
     }
 }
@@ -236,7 +238,11 @@ impl Observer for SimulatedPorts {
                     world.apply_task_event(self.actor, event);
                 }
             }
-            EngineEvent::Lane(_) | EngineEvent::Trigger(_) | EngineEvent::Reconcile(_) => {}
+            EngineEvent::Lane(_)
+            | EngineEvent::Slot(_)
+            | EngineEvent::Pool(_)
+            | EngineEvent::Trigger(_)
+            | EngineEvent::Reconcile(_) => {}
         }
     }
 }

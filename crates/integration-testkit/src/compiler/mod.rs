@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use compiler::Frontend;
 use compiler::config::{self, CompilerCtx};
 use compiler::passes::{frontend, normalize, plan};
 use duckdb_client::{DuckDbClient, OpenMode};
@@ -197,12 +198,15 @@ impl TryFrom<RawScenario> for Scenario {
 
 impl Scenario {
     fn validate_frontends(&self) -> Result<(), String> {
+        if self.query.is_empty() {
+            return Err("a fixture needs a query".into());
+        }
         for language in self.query.keys().chain(self.missing_frontends.keys()) {
-            if !matches!(language.as_str(), "json" | "gql") {
+            if language.parse::<Frontend>().is_err() {
                 return Err(format!("unknown frontend {language}"));
             }
         }
-        for language in ["json", "gql"] {
+        for &language in Frontend::names() {
             match (
                 self.query.get(language),
                 self.missing_frontends.get(language),
@@ -566,9 +570,7 @@ fn defined_ctes(tree: &pattern::Expression) -> Vec<String> {
 }
 
 fn check_ctes_defined_before_use(ast: &compiler::Node, label: &str) -> Result<(), String> {
-    let compiler::Node::Query(query) = ast else {
-        return Ok(());
-    };
+    let compiler::Node::Query(query) = ast;
     for (index, cte) in query.ctes.iter().enumerate() {
         let mut reads = Vec::new();
         clickhouse::query_cte_reads(&cte.query, &mut reads);
@@ -762,14 +764,10 @@ fn check_pipeline(
 
 fn hydration_input(
     setup: &HydrationSetup,
-    language: &str,
     raw: &str,
     model: &ClickHouseDataModel,
 ) -> compiler::Result<(compiler::input::Input, plan::HydrationCompileOptions)> {
-    let input = match language {
-        "json" => frontend::json_dsl::parse(raw, model)?,
-        _ => frontend::gql::parse(raw)?,
-    };
+    let input = frontend::gql::parse(raw)?;
     let mut input = normalize::normalize(input, model)?;
     input.query_type = compiler::input::QueryType::Hydration;
     for (alias, columns) in &setup.columns {
@@ -1202,28 +1200,15 @@ fn check_dir(directory: &Path, ontology: Arc<ontology::Ontology>) -> Result<(), 
 }
 
 #[test]
-fn yaml_requires_both_frontends_or_an_explicit_exception() {
+fn yaml_requires_every_frontend_or_an_explicit_exception() {
     for (query, exceptions, valid) in [
-        ("{json: query, gql: query}", "{}", true),
-        (
-            "{json: query}",
-            "{gql: Normalizes the tested direction}",
-            true,
-        ),
-        (
-            "{gql: query}",
-            "{json: Cannot express property comparisons}",
-            true,
-        ),
-        ("{json: query}", "{}", false),
-        ("{json: query}", "{gql: ' '}", false),
-        (
-            "{json: query, gql: query}",
-            "{gql: Redundant exception}",
-            false,
-        ),
-        ("{json: query, gql: query, sql: query}", "{}", false),
-        ("{json: query, gql: ' '}", "{}", false),
+        ("{gql: query}", "{}", true),
+        ("{}", "{gql: Cannot express the tested shape}", false),
+        ("{}", "{}", false),
+        ("{gql: ' '}", "{}", false),
+        ("{gql: query}", "{gql: Redundant exception}", false),
+        ("{gql: query, json: query}", "{}", false),
+        ("{gql: query}", "{json: Removed frontend}", false),
     ] {
         let yaml = format!(
             "name: frontends\nquery: {query}\nmissing_frontends: {exceptions}\nphysical: {{}}"
@@ -1242,7 +1227,6 @@ fn directory_runner_reports_every_fixture_failure() {
 cases:
   - name: first failure
     query:
-      json: '{"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1]}]}'
       gql: 'MATCH (u:User {id: 1}) RETURN u'
     physical:
       clickhouse:
@@ -1251,7 +1235,6 @@ cases:
             expect: ['(Input neighbors (...))']
   - name: second failure
     query:
-      json: '{"query_type":"traversal","nodes":[{"id":"p","entity":"Project","node_ids":[1]}]}'
       gql: 'MATCH (p:Project {id: 1}) RETURN p'
     physical:
       clickhouse:
@@ -1268,7 +1251,7 @@ cases:
     )
     .unwrap_err();
 
-    assert_eq!(failures.len(), 4);
+    assert_eq!(failures.len(), 2);
     assert!(
         failures
             .iter()
@@ -1277,22 +1260,12 @@ cases:
     assert!(
         failures
             .iter()
-            .any(|failure| failure.contains("first failure [json/clickhouse]"))
-    );
-    assert!(
-        failures
-            .iter()
             .any(|failure| failure.contains("second failure [gql/clickhouse]"))
-    );
-    assert!(
-        failures
-            .iter()
-            .any(|failure| failure.contains("second failure [json/clickhouse]"))
     );
 }
 
 #[test]
-fn languages_compile_to_the_same_output_unless_a_reason_says_why() {
+fn language_differs_entries_are_validated() {
     let run = |cases: &str| {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1309,37 +1282,17 @@ fn languages_compile_to_the_same_output_unless_a_reason_says_why() {
         .err()
         .unwrap_or_default()
     };
-    let query = |limit: u32| {
-        format!(
-            "{{json: '{{\"query_type\":\"traversal\",\"nodes\":[{{\"id\":\"u\",\"entity\":\"User\",\"node_ids\":[1]}}],\"limit\":{limit}}}', gql: 'MATCH (u:User {{id: 1}}) RETURN u LIMIT 5'}}"
-        )
-    };
-    let differing = query(6);
-    let matching = query(5);
+    let matching = "{gql: 'MATCH (u:User {id: 1}) RETURN u LIMIT 5'}";
 
     assert!(run(&format!("  - {{name: same, query: {matching}}}")).is_empty());
-    let failures = run(&format!("  - {{name: differs, query: {differing}}}"));
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert!(
-        failures[0].contains("differs [clickhouse]: "),
-        "{failures:?}"
-    );
-    assert!(failures[0].contains(" vs json ["), "{failures:?}");
-    assert!(
-        run(&format!(
-            "  - {{name: explained, query: {differing}, language_differs: {{json: The limits differ}}}}"
-        ))
-        .is_empty()
-    );
     for (differs, expected) in [
-        ("{json: Stale}", "language_differs.json is stale"),
         (
             "{sql: Unknown}",
             "language_differs.sql names no query language",
         ),
-        ("{json: ' '}", "language_differs.json needs a reason"),
+        ("{gql: ' '}", "language_differs.gql needs a reason"),
         (
-            "{json: Both, gql: Both}",
+            "{gql: Only}",
             "language_differs must leave one language to compare against",
         ),
     ] {
@@ -1362,7 +1315,6 @@ fn fixtures_name_phases_that_run_and_fields_they_write() {
 cases:
   - name: targets
     query:
-      json: '{"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1]}]}'
       gql: 'MATCH (u:User {id: 1}) RETURN u'
     physical:
       clickhouse:
@@ -1382,21 +1334,21 @@ cases:
     )
     .unwrap_err();
 
-    for frontend in ["json", "gql"] {
-        assert!(failures.iter().any(|failure| failure.contains(&format!(
-            "[{frontend}/clickhouse]: phase planner does not run"
-        ))));
-        assert!(failures.iter().any(|failure| failure.contains(&format!(
-            "[{frontend}/clickhouse].normalize: phase normalize does not write output"
-        ))));
-    }
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains("[gql/clickhouse]: phase planner does not run"))
+    );
+    assert!(failures.iter().any(|failure| {
+        failure.contains("[gql/clickhouse].normalize: phase normalize does not write output")
+    }));
 }
 
 #[test]
 fn aliases_resolve_to_state_fields_and_reject_double_targets() {
     let parse = |physical: &str| {
         orbit_utils::yaml::from_str::<Scenario>(&format!(
-            "name: aliases\nquery: {{json: q, gql: q}}\nlogical: {{expect: ['(_)']}}\nphysical: {physical}"
+            "name: aliases\nquery: {{gql: q}}\nlogical: {{expect: ['(_)']}}\nphysical: {physical}"
         ))
     };
     let scenario = parse("{clickhouse: {planned: {expect: ['(_)']}, point_lookup: true, sql: {contains: [x]}, indexes: [{table: t, name: i}]}, duckdb: {emitted: {expect: ['(_)']}}}").unwrap();
@@ -1425,24 +1377,24 @@ fn rejections_check_the_phase_reason_and_message() {
     let directory = tempfile::tempdir().unwrap();
     let case = |name: &str, gql: &str, rejected: &str| {
         format!(
-            "  - name: {name}\n    query: {{gql: '{gql}'}}\n    missing_frontends: {{json: GQL only}}\n    physical:\n      clickhouse:\n{rejected}"
+            "  - name: {name}\n    query: {{gql: '{gql}'}}\n    physical:\n      clickhouse:\n{rejected}"
         )
     };
     let cases = [
         case(
             "right",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: schema, contains: [Orbit query syntax], not_contains: [CREATE]}\n",
+            "        rejected: {phase: gql_parse, reason: parse, contains: [Orbit query syntax], not_contains: [CREATE]}\n",
         ),
         case(
             "wrong phase",
             "CREATE (u:User)",
-            "        rejected: {phase: validate, reason: schema, contains: [Orbit query syntax]}\n",
+            "        rejected: {phase: validate, reason: parse, contains: [Orbit query syntax]}\n",
         ),
         case(
             "wrong reason",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: parse, contains: [Orbit query syntax]}\n",
+            "        rejected: {phase: gql_parse, reason: schema, contains: [Orbit query syntax]}\n",
         ),
         case(
             "unknown reason",
@@ -1452,7 +1404,7 @@ fn rejections_check_the_phase_reason_and_message() {
         case(
             "missing fragment",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: schema, contains: [absent-fragment]}\n",
+            "        rejected: {phase: gql_parse, reason: parse, contains: [absent-fragment]}\n",
         ),
         case(
             "compiles",
@@ -1462,7 +1414,7 @@ fn rejections_check_the_phase_reason_and_message() {
         case(
             "after rejection",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: schema, contains: [Orbit query syntax]}\n        emitted: {expect: ['(_)']}\n",
+            "        rejected: {phase: gql_parse, reason: parse, contains: [Orbit query syntax]}\n        emitted: {expect: ['(_)']}\n",
         ),
     ];
     std::fs::write(
@@ -1491,7 +1443,7 @@ fn rejections_check_the_phase_reason_and_message() {
         "wrong phase",
         "rejected at gql_parse, expected validate"
     ));
-    assert!(failed("wrong reason", "rejected as schema, expected parse"));
+    assert!(failed("wrong reason", "rejected as parse, expected schema"));
     assert!(failed(
         "unknown reason",
         "unknown rejection reason 'syntax'"
@@ -1517,7 +1469,7 @@ fn state_assertions_match_serialized_state_by_json_path() {
         std::fs::write(
             directory.path().join("fields.yaml"),
             format!(
-                "name: fields\nquery:\n  json: '{{\"query_type\":\"traversal\",\"nodes\":[{{\"id\":\"u\",\"entity\":\"User\",\"node_ids\":[1],\"filters\":{{\"username\":\"alice\"}}}}]}}'\n  gql: \"MATCH (u:User {{id: 1, username: 'alice'}}) RETURN u\"\nphysical:\n  clickhouse: {physical}\n"
+                "name: fields\nquery:\n  gql: \"MATCH (u:User {{id: 1, username: 'alice'}}) RETURN u\"\nphysical:\n  clickhouse: {physical}\n"
             ),
         )
         .unwrap();
@@ -1593,7 +1545,7 @@ fn run_one(fixture: &str, ontology: ontology::Ontology) -> String {
 fn schema_version_prefix_renames_the_tables_a_fixture_sees() {
     let fixture = |prefix: &str| {
         format!(
-            "name: prefix\n{prefix}query:\n  json: '{{\"query_type\":\"traversal\",\"nodes\":[{{\"id\":\"u\",\"entity\":\"User\",\"node_ids\":[1]}}]}}'\n  gql: 'MATCH (u:User {{id: 1}}) RETURN u'\nphysical:\n  clickhouse:\n    final_ast: {{expect: ['(Scan Table(v1_gl_user) AS u)']}}\n"
+            "name: prefix\n{prefix}query:\n  gql: 'MATCH (u:User {{id: 1}}) RETURN u'\nphysical:\n  clickhouse:\n    final_ast: {{expect: ['(Scan Table(v1_gl_user) AS u)']}}\n"
         )
     };
     let ontology = || ontology::Ontology::new().with_nodes(["User"]);
@@ -1608,7 +1560,7 @@ fn schema_version_prefix_renames_the_tables_a_fixture_sees() {
 fn hydration_columns_replace_the_selected_columns() {
     let fixture = |alias: &str| {
         format!(
-            "name: columns\nhydration: {{columns: {{{alias}: []}}}}\nquery:\n  json: '{{\"query_type\":\"traversal\",\"nodes\":[{{\"id\":\"u\",\"entity\":\"User\",\"node_ids\":[1],\"columns\":[\"username\"]}}]}}'\n  gql: 'MATCH (u:User {{id: 1}}) RETURN u.username'\nphysical:\n  clickhouse:\n    emitted: {{expect: [\"(Project u.id AS u_id, 'User' AS u_entity_type, '{{}}' AS u_props (...))\"]}}\n"
+            "name: columns\nhydration: {{columns: {{{alias}: []}}}}\nquery:\n  gql: 'MATCH (u:User {{id: 1}}) RETURN u.username'\nphysical:\n  clickhouse:\n    emitted: {{expect: [\"(Project u.id AS u_id, 'User' AS u_entity_type, '{{}}' AS u_props (...))\"]}}\n"
         )
     };
     let ontology = || {
@@ -1624,7 +1576,7 @@ fn hydration_columns_replace_the_selected_columns() {
 fn rejections_need_contains_for_every_language() {
     let parse = |contains: &str| {
         orbit_utils::yaml::from_str::<Scenario>(&format!(
-            "name: r\nquery: {{json: q, gql: q}}\nphysical: {{clickhouse: {{rejected: {{phase: validate, reason: schema{contains}}}}}}}"
+            "name: r\nquery: {{gql: q}}\nphysical: {{clickhouse: {{rejected: {{phase: validate, reason: schema{contains}}}}}}}"
         ))
         .err()
         .map(|error| error.to_string())
@@ -1633,8 +1585,7 @@ fn rejections_need_contains_for_every_language() {
     for (contains, language) in [
         ("", "gql"),
         (", contains: []", "gql"),
-        (", contains: {json: [x], gql: []}", "gql"),
-        (", contains: {gql: [x]}", "json"),
+        (", contains: {gql: []}", "gql"),
     ] {
         let error = parse(contains).expect(contains);
         assert!(

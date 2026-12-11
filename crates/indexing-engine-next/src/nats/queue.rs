@@ -12,8 +12,8 @@ use parking_lot::Mutex;
 
 use super::NatsSettings;
 use super::resources::{OpenedStreams, consumer_name, lane_subject, wait_until_streams_change};
-use crate::lane::LaneId;
-use crate::task::{Delivery, InFlight, TaskMessage, TaskQueue};
+use crate::api::lane::LaneId;
+use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskQueue};
 
 pub(super) struct NatsTaskQueue {
     jetstream: jetstream::Context,
@@ -26,8 +26,14 @@ pub(super) struct NatsTaskQueue {
     consumers: Mutex<HashMap<LaneId, PullConsumer>>,
 }
 
-struct NatsInFlight {
+pub(super) struct NatsInFlight {
     message: Message,
+}
+
+impl NatsInFlight {
+    pub(super) fn new(message: Message) -> Self {
+        Self { message }
+    }
 }
 
 impl NatsTaskQueue {
@@ -74,7 +80,7 @@ impl TaskQueue for NatsTaskQueue {
         let payload = serde_json::to_vec(&message)?;
         let publish = PublishMessage::build()
             .payload(payload.into())
-            .message_id(message.task.as_uuid().to_string());
+            .message_id(format!("{}-{}", message.task.as_uuid(), message.moves));
         self.jetstream
             .send_publish(lane_subject(&lane), publish)
             .await?
@@ -103,7 +109,7 @@ impl TaskQueue for NatsTaskQueue {
             };
             deliveries.push(Delivery {
                 message: task,
-                in_flight: Box::new(NatsInFlight { message }),
+                in_flight: Box::new(NatsInFlight::new(message)),
                 delivery_count,
             });
         }

@@ -1,0 +1,20 @@
+ontology_overlay: hydration_guards
+
+cases:
+  - name: Default neighbor columns drop an administrator-only column for other users
+    query:
+      gql: |
+        MATCH (g:Group {id: 100})<-[:MEMBER_OF]-(n) RETURN g, n LIMIT 10
+    physical:
+      clickhouse:
+        hydration:
+          dynamic:
+            User: { columns: [id, username, name, state] }
+
+  - name: A disabled virtual property is not hydrated
+    query:
+      gql: |
+        MATCH (f:File {id: 1}) RETURN f.id, f.content LIMIT 5
+    physical:
+      clickhouse:
+        hydration: none

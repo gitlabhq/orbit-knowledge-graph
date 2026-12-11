@@ -1,5 +1,15 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
+- version: 139
+  scope: code
+  note: >-
+    Dockerfile FROM lines that name an earlier stage or use a variable no longer
+    record an image import; re-index code to drop the stale rows.
+- version: 138
+  scope: sdlc
+  entities:
+  - MergeRequest
+  note: "The MergeRequest pipeline stops writing REVIEWER and APPROVED edges. Their link-table pipelines are now the only writers, so a merge request update no longer replaces those edges with copies that lack user tags (#1559). MergeRequest writes the shared edge table, so the dispatcher widens this to a full rebuild, which restores the tags on stored edges."
 - version: 137
   scope: code
   note: "CI images from image:, services: and image variables in .gitlab-ci.yml become ImportedSymbol rows; re-index code to backfill them."
