@@ -9,8 +9,6 @@ use crate::api::payload::{Key, Tenant};
 use crate::api::{JobId, TaskId};
 
 pub(crate) const DEAD_LETTER_DUPLICATE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
-const MAX_REASON_BYTES: usize = 4_096;
-const TRUNCATED_SUFFIX: &str = "...";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeadLetter {
@@ -55,18 +53,8 @@ impl DeadLetter {
             attempts,
             moves: message.moves,
             class: class.to_owned(),
-            reason: truncate_reason(reason),
+            reason,
             input: message.input.clone(),
         }
     }
-}
-
-fn truncate_reason(mut reason: String) -> String {
-    if reason.len() <= MAX_REASON_BYTES {
-        return reason;
-    }
-    let cutoff = reason.floor_char_boundary(MAX_REASON_BYTES - TRUNCATED_SUFFIX.len());
-    reason.truncate(cutoff);
-    reason.push_str(TRUNCATED_SUFFIX);
-    reason
 }
