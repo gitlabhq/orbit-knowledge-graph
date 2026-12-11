@@ -1,13 +1,13 @@
 use orbit_store::protocol::sql_guard::check_step_sql;
 use orbit_store::protocol::sql_rules::{AlterAction, DdlStatement, parse_clickhouse_ddl};
-use orbit_store::{SqlPolicyError, StepKind};
+use orbit_store::{Dialect, SqlPolicyError, StepKind};
 
 #[test]
 fn baseline_accepts_the_real_engine_baseline_sql() {
     let sql = include_str!("../../../../stores/engine/clickhouse/000_baseline.sql");
-    let checked = check_step_sql(StepKind::Baseline, sql).unwrap();
+    let checked = check_step_sql(Dialect::ClickHouse, StepKind::Baseline, sql).unwrap();
 
-    assert_eq!(checked.statements.len(), 6);
+    assert_eq!(checked.statements.len(), 5);
     assert_eq!(
         checked.created_tables,
         vec![
@@ -15,7 +15,6 @@ fn baseline_accepts_the_real_engine_baseline_sql() {
             "engine_job",
             "engine_check",
             "engine_campaign",
-            "engine_schema_migrations",
             "engine_generation",
         ]
     );
@@ -24,6 +23,7 @@ fn baseline_accepts_the_real_engine_baseline_sql() {
 #[test]
 fn baseline_rejects_non_create_table_statements() {
     let err = check_step_sql(
+        Dialect::ClickHouse,
         StepKind::Baseline,
         "ALTER TABLE engine_task ADD COLUMN x UInt8 DEFAULT 0;",
     )
@@ -44,7 +44,7 @@ fn expand_accepts_metadata_only_ddl() {
     ];
     for sql in valid_expands {
         assert!(
-            check_step_sql(StepKind::Expand, sql).is_ok(),
+            check_step_sql(Dialect::ClickHouse, StepKind::Expand, sql).is_ok(),
             "expected expand SQL to pass: {sql}"
         );
     }
@@ -61,7 +61,7 @@ fn expand_rejects_data_rewrites_and_drops_and_missing_defaults() {
         "SELECT 1;",
     ];
     for sql in forbidden_statements {
-        let err = check_step_sql(StepKind::Expand, sql).unwrap_err();
+        let err = check_step_sql(Dialect::ClickHouse, StepKind::Expand, sql).unwrap_err();
         assert!(
             matches!(err, SqlPolicyError::ForbiddenStatement { .. }),
             "expected ForbiddenStatement for {sql}, got {err:?}"
@@ -79,7 +79,7 @@ fn expand_rejects_data_rewrites_and_drops_and_missing_defaults() {
         "ALTER TABLE engine_task ADD COLUMN ok UInt8 DEFAULT 0, DROP COLUMN attempts;",
     ];
     for sql in forbidden_alters {
-        let err = check_step_sql(StepKind::Expand, sql).unwrap_err();
+        let err = check_step_sql(Dialect::ClickHouse, StepKind::Expand, sql).unwrap_err();
         assert!(
             matches!(err, SqlPolicyError::ForbiddenAlterAction { .. }),
             "expected ForbiddenAlterAction for {sql}, got {err:?}"
@@ -87,6 +87,7 @@ fn expand_rejects_data_rewrites_and_drops_and_missing_defaults() {
     }
 
     let missing_default = check_step_sql(
+        Dialect::ClickHouse,
         StepKind::Expand,
         "ALTER TABLE engine_task ADD COLUMN tag_v2 String;",
     )
@@ -105,12 +106,13 @@ fn contract_accepts_only_drop_table_drop_column_and_drop_index() {
         "ALTER TABLE engine_task DROP INDEX IF EXISTS idx_old;",
     ] {
         assert!(
-            check_step_sql(StepKind::Contract, sql).is_ok(),
+            check_step_sql(Dialect::ClickHouse, StepKind::Contract, sql).is_ok(),
             "expected contract SQL to pass: {sql}"
         );
     }
 
     let err = check_step_sql(
+        Dialect::ClickHouse,
         StepKind::Contract,
         "ALTER TABLE engine_task ADD COLUMN extra UInt16 DEFAULT 0;",
     )
@@ -118,6 +120,7 @@ fn contract_accepts_only_drop_table_drop_column_and_drop_index() {
     assert!(matches!(err, SqlPolicyError::ForbiddenAlterAction { .. }));
 
     let create_err = check_step_sql(
+        Dialect::ClickHouse,
         StepKind::Contract,
         "CREATE TABLE engine_x (id UInt64) ENGINE = MergeTree ORDER BY id;",
     )
@@ -131,7 +134,7 @@ fn contract_accepts_only_drop_table_drop_column_and_drop_index() {
 #[test]
 fn rejects_empty_sql() {
     assert_eq!(
-        check_step_sql(StepKind::Expand, "   ").unwrap_err(),
+        check_step_sql(Dialect::ClickHouse, StepKind::Expand, "   ").unwrap_err(),
         SqlPolicyError::EmptySql
     );
 }
@@ -171,7 +174,34 @@ fn parses_clickhouse_ddl_into_typed_ast_statements() {
                     AlterAction::DropColumn,
                 ],
             },
-            DdlStatement::DropTable,
+            DdlStatement::DropTable {
+                table: "engine_old".to_owned(),
+            },
         ]
+    );
+}
+
+#[test]
+fn tokenizer_splits_statements_ignoring_semicolons_in_strings_and_comments() {
+    let sql = "\
+        CREATE TABLE IF NOT EXISTS engine_extra (note String DEFAULT 'a;b') ENGINE = MergeTree ORDER BY note;\n\
+        -- a comment with ; and an unmatched ' quote\n\
+        DROP TABLE IF EXISTS engine_old;";
+
+    let parsed = parse_clickhouse_ddl(sql).unwrap();
+
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(
+        parsed[0].1,
+        DdlStatement::CreateTable {
+            table: "engine_extra".to_owned(),
+            has_select: false,
+        }
+    );
+    assert_eq!(
+        parsed[1].1,
+        DdlStatement::DropTable {
+            table: "engine_old".to_owned(),
+        }
     );
 }

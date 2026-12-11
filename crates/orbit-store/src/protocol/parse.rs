@@ -87,7 +87,7 @@ pub fn assemble_bundle(
                 "duplicate step version {version}"
             )));
         }
-        let checked = check_step_sql(kind, &sql)?;
+        let checked = check_step_sql(dialect, kind, &sql)?;
         let checksum = hash_sql(&sql);
         steps.push(MigrationStep {
             version,

@@ -4,10 +4,10 @@ use anyhow::{anyhow, bail};
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
-use crate::api::{MIGRATIONS_TABLE, MigrationRecord, StepVersion, StoreName};
+use crate::api::{Dialect, MIGRATIONS_TABLE, MigrationRecord, StepVersion, StoreName};
 use crate::ports::clock::Clock;
 use crate::ports::database::SqlDatabase;
-use crate::protocol::sql_rules::{RuleKind, check_clickhouse_sql};
+use crate::protocol::sql_rules::{DdlStatement, parse_clickhouse_ddl};
 
 pub struct FakeClock {
     now_micros: Mutex<i64>,
@@ -84,6 +84,10 @@ impl MemoryDatabase {
 
 #[async_trait]
 impl SqlDatabase for MemoryDatabase {
+    fn dialect(&self) -> Dialect {
+        Dialect::ClickHouse
+    }
+
     async fn server_version(&self) -> anyhow::Result<String> {
         Ok(self.state.lock().server_version.clone())
     }
@@ -135,9 +139,17 @@ impl SqlDatabase for MemoryDatabase {
             return Err(anyhow!("injected DDL failure matching {needle}"));
         }
         state.executed_ddl.push(statement.to_owned());
-        if let Ok(checked) = check_clickhouse_sql(RuleKind::Baseline, statement) {
-            for table in checked.created_tables {
-                state.tables.insert(table);
+        if let Ok(parsed) = parse_clickhouse_ddl(statement) {
+            for (_, stmt) in parsed {
+                match stmt {
+                    DdlStatement::CreateTable { table, .. } => {
+                        state.tables.insert(table);
+                    }
+                    DdlStatement::DropTable { table } => {
+                        state.tables.remove(&table);
+                    }
+                    DdlStatement::AlterTable { .. } | DdlStatement::Other(_) => {}
+                }
             }
         }
         Ok(())

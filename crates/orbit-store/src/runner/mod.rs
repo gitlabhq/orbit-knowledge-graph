@@ -32,6 +32,14 @@ impl StoreMigrator {
     }
 
     pub async fn migrate(&self, bundle: &StoreBundle) -> Result<MigrationOutcome, StoreError> {
+        let database_dialect = self.database.dialect();
+        if bundle.dialect != database_dialect {
+            return Err(StoreError::DialectMismatch {
+                bundle: bundle.dialect,
+                database: database_dialect,
+            });
+        }
+
         self.check_server_version(bundle).await?;
         self.database
             .create_migrations_table()
@@ -61,13 +69,6 @@ impl StoreMigrator {
             .map_err(StoreError::Database)?;
         let current = parse_server_version(&raw_version)?;
         check_minimum_version(current, bundle.minimum_server_version)?;
-
-        let version_text = current.to_string();
-        orbit_log_fields::info!(
-            safe(CLICKHOUSE_VERSION) = version_text.as_str(),
-            safe(RELEASE) = self.binary.as_str(),
-            "store database version satisfies minimum requirement"
-        );
 
         Ok(())
     }

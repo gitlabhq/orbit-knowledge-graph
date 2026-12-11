@@ -241,3 +241,26 @@ async fn protected_store_halts_on_failed_step_without_rebuilding() {
             .any(|r| { r.version == StepVersion(1) && r.status == MigrationStatus::Failed })
     );
 }
+
+#[tokio::test]
+async fn drop_table_contract_removes_table_in_memory_database() {
+    let db = Arc::new(MemoryDatabase::new("26.6.8.7-stable"));
+    let clock = Arc::new(FakeClock::new(1_000));
+
+    let v1 = build_bundle(StorePolicy::Rebuildable, &[]);
+    migrator(&db, &clock, "1.0.0").migrate(&v1).await.unwrap();
+    assert!(db.tables().contains(&"engine_job".to_owned()));
+
+    let v2 = build_bundle(
+        StorePolicy::Rebuildable,
+        &[(
+            "001_contract_drop_job.sql",
+            "DROP TABLE IF EXISTS engine_job;",
+        )],
+    );
+    migrator(&db, &clock, "1.1.0").migrate(&v2).await.unwrap();
+    assert!(db.tables().contains(&"engine_job".to_owned()));
+
+    migrator(&db, &clock, "1.2.0").migrate(&v2).await.unwrap();
+    assert!(!db.tables().contains(&"engine_job".to_owned()));
+}

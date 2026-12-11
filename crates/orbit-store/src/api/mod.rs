@@ -76,6 +76,12 @@ impl Dialect {
     }
 }
 
+impl fmt::Display for Dialect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StepVersion(pub u32);
 
@@ -287,6 +293,8 @@ pub enum SqlPolicyError {
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("store bundle dialect {bundle} does not match database dialect {database}")]
+    DialectMismatch { bundle: Dialect, database: Dialect },
     #[error("database server version {current} is below minimum {minimum}")]
     ServerTooOld {
         current: ServerVersion,

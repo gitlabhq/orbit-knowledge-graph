@@ -67,18 +67,6 @@ CREATE TABLE IF NOT EXISTS engine_campaign (
 ) ENGINE = ReplacingMergeTree(_version)
 ORDER BY (tag, planner);
 
-CREATE TABLE IF NOT EXISTS engine_schema_migrations (
-    store LowCardinality(String),
-    version UInt32,
-    name String,
-    checksum FixedString(64),
-    status Enum8('seen' = 1, 'applied' = 2, 'failed' = 3),
-    error String DEFAULT '',
-    binary LowCardinality(String),
-    applied_at DateTime64(6, 'UTC') DEFAULT now64(6)
-) ENGINE = ReplacingMergeTree(applied_at)
-ORDER BY (store, version);
-
 CREATE TABLE IF NOT EXISTS engine_generation (
     generation UInt32,
     binary LowCardinality(String),

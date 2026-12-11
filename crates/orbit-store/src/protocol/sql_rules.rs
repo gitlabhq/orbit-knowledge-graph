@@ -1,5 +1,5 @@
 use sqlparser::dialect::ClickHouseDialect;
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleKind {
@@ -26,7 +26,7 @@ pub struct CheckedSql {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DdlStatement {
     CreateTable { table: String, has_select: bool },
-    DropTable,
+    DropTable { table: String },
     AlterTable { actions: Vec<AlterAction> },
     Other(String),
 }
@@ -47,22 +47,26 @@ pub enum AlterAction {
 }
 
 pub fn parse_clickhouse_ddl(sql: &str) -> Result<Vec<(String, DdlStatement)>, RuleViolation> {
-    let raw_statements = split_sql_statements(sql);
-    if raw_statements.is_empty() {
-        return Err(RuleViolation::EmptySql);
-    }
+    let all_tokens = Tokenizer::new(&ClickHouseDialect {}, sql)
+        .tokenize_with_location()
+        .map_err(|error| RuleViolation::ParseFailed(error.to_string()))?;
+    let line_starts = compute_line_starts(sql);
 
-    let mut parsed = Vec::with_capacity(raw_statements.len());
+    let mut parsed = Vec::new();
+    let mut current: Vec<TokenWithSpan> = Vec::new();
 
-    for raw in raw_statements {
-        let tokens = tokenize_statement(raw)?;
-        if tokens.is_empty() {
+    for token in all_tokens {
+        if matches!(token.token, Token::Whitespace(_)) {
             continue;
         }
-        let statement = parse_statement(raw, &tokens)?;
-        parsed.push((raw.to_owned(), statement));
+        if matches!(token.token, Token::SemiColon) {
+            flush_statement(sql, &line_starts, &mut current, &mut parsed)?;
+            continue;
+        }
+        current.push(token);
     }
 
+    flush_statement(sql, &line_starts, &mut current, &mut parsed)?;
     if parsed.is_empty() {
         return Err(RuleViolation::EmptySql);
     }
@@ -88,6 +92,24 @@ pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, Rul
     })
 }
 
+fn flush_statement(
+    sql: &str,
+    line_starts: &[usize],
+    current: &mut Vec<TokenWithSpan>,
+    out: &mut Vec<(String, DdlStatement)>,
+) -> Result<(), RuleViolation> {
+    if current.is_empty() {
+        return Ok(());
+    }
+
+    let raw = slice_token_span(sql, line_starts, current);
+    let tokens: Vec<Token> = current.drain(..).map(|item| item.token).collect();
+    let statement = parse_statement(&raw, &tokens)?;
+
+    out.push((raw, statement));
+    Ok(())
+}
+
 fn check_statement_policy(
     kind: RuleKind,
     raw: &str,
@@ -101,7 +123,7 @@ fn check_statement_policy(
                 has_select: false,
             },
         ) => Ok(Some(table.clone())),
-        (RuleKind::Contract, DdlStatement::DropTable) => Ok(None),
+        (RuleKind::Contract, DdlStatement::DropTable { .. }) => Ok(None),
         (RuleKind::Expand, DdlStatement::AlterTable { actions }) => {
             for action in actions {
                 check_expand_action(action)?;
@@ -165,7 +187,7 @@ fn parse_statement(raw: &str, tokens: &[Token]) -> Result<DdlStatement, RuleViol
     }
 
     if is_keyword(tokens.first(), "DROP") && is_keyword(tokens.get(1), "TABLE") {
-        return Ok(DdlStatement::DropTable);
+        return parse_drop_table(tokens);
     }
 
     if is_keyword(tokens.first(), "ALTER") && is_keyword(tokens.get(1), "TABLE") {
@@ -176,11 +198,18 @@ fn parse_statement(raw: &str, tokens: &[Token]) -> Result<DdlStatement, RuleViol
 }
 
 fn parse_create_table(tokens: &[Token]) -> Result<DdlStatement, RuleViolation> {
-    let table = extract_table_name(tokens, 2, true)
+    let table = extract_table_name(tokens, 2, TableGuardClause::IfNotExists)
         .ok_or_else(|| RuleViolation::ParseFailed("CREATE TABLE missing table name".to_owned()))?;
     let has_select = has_top_level_select(tokens);
 
     Ok(DdlStatement::CreateTable { table, has_select })
+}
+
+fn parse_drop_table(tokens: &[Token]) -> Result<DdlStatement, RuleViolation> {
+    let table = extract_table_name(tokens, 2, TableGuardClause::IfExists)
+        .ok_or_else(|| RuleViolation::ParseFailed("DROP TABLE missing table name".to_owned()))?;
+
+    Ok(DdlStatement::DropTable { table })
 }
 
 fn parse_alter_table(tokens: &[Token]) -> Result<DdlStatement, RuleViolation> {
@@ -253,15 +282,52 @@ fn parse_add_column(action: &[Token]) -> Result<AlterAction, RuleViolation> {
     })
 }
 
-fn tokenize_statement(raw: &str) -> Result<Vec<Token>, RuleViolation> {
-    let tokens = Tokenizer::new(&ClickHouseDialect {}, raw)
-        .tokenize()
-        .map_err(|error| RuleViolation::ParseFailed(error.to_string()))?;
+#[derive(Clone, Copy)]
+enum TableGuardClause {
+    IfNotExists,
+    IfExists,
+}
 
-    Ok(tokens
-        .into_iter()
-        .filter(|token| !matches!(token, Token::Whitespace(_)))
-        .collect())
+fn extract_table_name(tokens: &[Token], start: usize, guard: TableGuardClause) -> Option<String> {
+    let cursor = skip_table_guard(tokens, start, guard);
+    let mut name = word_value(tokens.get(cursor))?.to_owned();
+
+    if matches!(tokens.get(cursor + 1), Some(Token::Period)) {
+        name = word_value(tokens.get(cursor + 2))?.to_owned();
+    }
+
+    Some(name)
+}
+
+fn skip_table_guard(tokens: &[Token], start: usize, guard: TableGuardClause) -> usize {
+    match guard {
+        TableGuardClause::IfNotExists
+            if is_keyword(tokens.get(start), "IF")
+                && is_keyword(tokens.get(start + 1), "NOT")
+                && is_keyword(tokens.get(start + 2), "EXISTS") =>
+        {
+            start + 3
+        }
+        TableGuardClause::IfExists
+            if is_keyword(tokens.get(start), "IF")
+                && is_keyword(tokens.get(start + 1), "EXISTS") =>
+        {
+            start + 2
+        }
+        _ => start,
+    }
+}
+
+fn skip_table_name(tokens: &[Token], start: usize) -> Option<usize> {
+    let mut cursor = start;
+    word_value(tokens.get(cursor))?;
+    cursor += 1;
+    if matches!(tokens.get(cursor), Some(Token::Period)) {
+        word_value(tokens.get(cursor + 1))?;
+        cursor += 2;
+    }
+
+    Some(cursor)
 }
 
 fn has_top_level_select(tokens: &[Token]) -> bool {
@@ -323,37 +389,6 @@ fn step_paren_depth(token: &Token, depth: &mut usize) {
     }
 }
 
-fn extract_table_name(tokens: &[Token], start: usize, allow_if_not_exists: bool) -> Option<String> {
-    let mut cursor = start;
-    if allow_if_not_exists
-        && is_keyword(tokens.get(cursor), "IF")
-        && is_keyword(tokens.get(cursor + 1), "NOT")
-        && is_keyword(tokens.get(cursor + 2), "EXISTS")
-    {
-        cursor += 3;
-    }
-
-    let mut name = word_value(tokens.get(cursor))?.to_owned();
-    cursor += 1;
-    if matches!(tokens.get(cursor), Some(Token::Period)) {
-        name = word_value(tokens.get(cursor + 1))?.to_owned();
-    }
-
-    Some(name)
-}
-
-fn skip_table_name(tokens: &[Token], start: usize) -> Option<usize> {
-    let mut cursor = start;
-    word_value(tokens.get(cursor))?;
-    cursor += 1;
-    if matches!(tokens.get(cursor), Some(Token::Period)) {
-        word_value(tokens.get(cursor + 1))?;
-        cursor += 2;
-    }
-
-    Some(cursor)
-}
-
 fn is_keyword(token: Option<&Token>, expected: &str) -> bool {
     word_value(token).is_some_and(|word| word.eq_ignore_ascii_case(expected))
 }
@@ -373,35 +408,44 @@ fn format_tokens(tokens: &[Token]) -> String {
         .join(" ")
 }
 
-fn split_sql_statements(sql: &str) -> Vec<&str> {
-    let mut statements = Vec::new();
-    let mut start = 0;
-    let mut in_single = false;
-    let bytes = sql.as_bytes();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte == b'\'' {
-            if in_single && bytes.get(index + 1) == Some(&b'\'') {
-                index += 2;
-                continue;
-            }
-            in_single = !in_single;
-        } else if byte == b';' && !in_single {
-            push_non_empty_statement(&mut statements, &sql[start..index]);
-            start = index + 1;
+fn compute_line_starts(sql: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (index, byte) in sql.bytes().enumerate() {
+        if byte == b'\n' {
+            starts.push(index + 1);
         }
-        index += 1;
     }
-
-    push_non_empty_statement(&mut statements, &sql[start..]);
-    statements
+    starts
 }
 
-fn push_non_empty_statement<'a>(statements: &mut Vec<&'a str>, chunk: &'a str) {
-    let trimmed = chunk.trim();
-    if !trimmed.is_empty() {
-        statements.push(trimmed);
-    }
+fn location_to_byte_offset(sql: &str, line_starts: &[usize], location: Location) -> usize {
+    let line_index = usize::try_from(location.line)
+        .unwrap_or(1)
+        .saturating_sub(1);
+    let col_index = usize::try_from(location.column)
+        .unwrap_or(1)
+        .saturating_sub(1);
+
+    let line_start = line_starts.get(line_index).copied().unwrap_or(sql.len());
+    let rest = sql.get(line_start..).unwrap_or("");
+    let char_offset = rest
+        .char_indices()
+        .nth(col_index)
+        .map_or(rest.len(), |(offset, _)| offset);
+
+    line_start + char_offset
+}
+
+fn slice_token_span(sql: &str, line_starts: &[usize], tokens: &[TokenWithSpan]) -> String {
+    let Some(first) = tokens.first() else {
+        return String::new();
+    };
+    let Some(last) = tokens.last() else {
+        return String::new();
+    };
+
+    let start = location_to_byte_offset(sql, line_starts, first.span.start);
+    let end = location_to_byte_offset(sql, line_starts, last.span.end);
+
+    sql.get(start..end).unwrap_or("").trim().to_owned()
 }

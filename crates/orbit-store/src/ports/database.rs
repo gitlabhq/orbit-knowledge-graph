@@ -1,9 +1,11 @@
 use async_trait::async_trait;
 
-use crate::api::{MigrationRecord, StoreName};
+use crate::api::{Dialect, MigrationRecord, StoreName};
 
 #[async_trait]
 pub trait SqlDatabase: Send + Sync {
+    fn dialect(&self) -> Dialect;
+
     async fn server_version(&self) -> anyhow::Result<String>;
 
     async fn create_migrations_table(&self) -> anyhow::Result<()>;

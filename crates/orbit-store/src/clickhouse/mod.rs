@@ -6,8 +6,7 @@ use clickhouse::{Client, Row};
 use serde::Deserialize;
 
 use crate::api::{
-    BinaryVersion, Checksum, MIGRATIONS_TABLE, MigrationRecord, MigrationStatus, StepVersion,
-    StoreName,
+    BinaryVersion, Checksum, Dialect, MigrationRecord, MigrationStatus, StepVersion, StoreName,
 };
 use crate::ports::database::SqlDatabase;
 
@@ -75,12 +74,20 @@ impl ClickHouseDatabase {
 
 #[async_trait]
 impl SqlDatabase for ClickHouseDatabase {
+    fn dialect(&self) -> Dialect {
+        Dialect::ClickHouse
+    }
+
     async fn server_version(&self) -> anyhow::Result<String> {
-        Ok(self.client.query("SELECT version()").fetch_one().await?)
+        let version: String = self.client.query("SELECT version()").fetch_one().await?;
+        orbit_log_fields::info!(
+            safe(CLICKHOUSE_VERSION) = version.as_str(),
+            "read ClickHouse server version for store migration"
+        );
+        Ok(version)
     }
 
     async fn create_migrations_table(&self) -> anyhow::Result<()> {
-        let _ = MIGRATIONS_TABLE;
         self.client
             .query(CREATE_MIGRATIONS_TABLE_SQL)
             .execute()
