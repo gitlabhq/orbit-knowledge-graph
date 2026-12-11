@@ -663,76 +663,18 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    ontology.auxiliary_dictionaries = schema
+    let mut dictionaries: Vec<crate::entities::AuxiliaryDictionary> = schema
         .settings
         .auxiliary_dictionaries
         .into_iter()
         .map(|d| {
-            let source = match (d.source_table, d.query_file) {
-                (Some(source_table), None) => {
-                    if d.invalidate_query_file.is_some() {
-                        return Err(OntologyError::Validation(format!(
-                            "dictionary '{}': invalidate_query_file requires query_file",
-                            d.name
-                        )));
-                    }
-                    crate::entities::DictionarySource::Table(source_table)
-                }
-                (None, Some(query_file)) => {
-                    let query_template = read_sql_template(
-                        reader,
-                        "dictionary",
-                        &d.name,
-                        "query_file",
-                        &query_file,
-                    )?;
-                    let invalidate_query_template = d
-                        .invalidate_query_file
-                        .map(|path| {
-                            read_sql_template(
-                                reader,
-                                "dictionary",
-                                &d.name,
-                                "invalidate_query_file",
-                                &path,
-                            )
-                        })
-                        .transpose()?;
-                    crate::entities::DictionarySource::Query {
-                        query_template,
-                        invalidate_query_template,
-                    }
-                }
-                (Some(_), Some(_)) => {
-                    return Err(OntologyError::Validation(format!(
-                        "dictionary '{}': specify either source_table or query_file, not both",
-                        d.name
-                    )));
-                }
-                (None, None) => {
-                    return Err(OntologyError::Validation(format!(
-                        "dictionary '{}': must specify either source_table or query_file",
-                        d.name
-                    )));
-                }
-            };
+            let attributes = convert_auxiliary_columns(&d.name, d.attributes)?;
             Ok(crate::entities::AuxiliaryDictionary {
                 name: d.name,
-                source,
+                source: crate::entities::DictionarySource::Table(d.source_table),
                 key: d.key,
                 key_type: d.key_type,
-                attributes: d
-                    .attributes
-                    .into_iter()
-                    .map(|c| crate::entities::AuxiliaryColumn {
-                        name: c.name,
-                        data_type: c.data_type,
-                        storage_type: c.storage_type,
-                        nullable: c.nullable,
-                        codec: c.codec,
-                        default: c.default,
-                    })
-                    .collect(),
+                attributes,
                 layout: crate::entities::DictionaryLayout {
                     kind: d.layout.kind,
                     size_in_cells: d.layout.size_in_cells,
@@ -741,10 +683,53 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
                     min: d.lifetime.min,
                     max: d.lifetime.max,
                 },
-                create_on_migration: d.create_on_migration,
+                create_on_migration: true,
             })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, OntologyError>>()?;
+
+    for d in schema.settings.query_dictionaries {
+        let query_template = read_sql_template(
+            reader,
+            "query_dictionary",
+            &d.name,
+            "query_file",
+            &d.query_file,
+        )?;
+        let invalidate_query_template = d
+            .invalidate_query_file
+            .map(|path| {
+                read_sql_template(
+                    reader,
+                    "query_dictionary",
+                    &d.name,
+                    "invalidate_query_file",
+                    &path,
+                )
+            })
+            .transpose()?;
+        let attributes = convert_auxiliary_columns(&d.name, d.attributes)?;
+        dictionaries.push(crate::entities::AuxiliaryDictionary {
+            name: d.name,
+            source: crate::entities::DictionarySource::Query {
+                query_template,
+                invalidate_query_template,
+            },
+            key: d.key,
+            key_type: d.key_type,
+            attributes,
+            layout: crate::entities::DictionaryLayout {
+                kind: d.layout.kind,
+                size_in_cells: d.layout.size_in_cells,
+            },
+            lifetime: crate::entities::DictionaryLifetime {
+                min: d.lifetime.min,
+                max: d.lifetime.max,
+            },
+            create_on_migration: d.create_on_migration,
+        });
+    }
+    ontology.auxiliary_dictionaries = dictionaries;
 
     ontology.statistics = schema
         .settings
@@ -1349,6 +1334,50 @@ fn validate_traversal_path_lookups(ontology: &crate::Ontology) -> Result<(), Ont
     }
 
     Ok(())
+}
+
+const ALLOWED_STORAGE_TYPES: &[&str] = &[
+    "Bool",
+    "Date32",
+    "DateTime64(6, 'UTC')",
+    "Float32",
+    "Float64",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "String",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+];
+
+fn convert_auxiliary_columns(
+    owner: &str,
+    columns: Vec<schema::AuxiliaryColumnYaml>,
+) -> Result<Vec<crate::entities::AuxiliaryColumn>, OntologyError> {
+    columns
+        .into_iter()
+        .map(|c| {
+            if let Some(ref storage_type) = c.storage_type
+                && !ALLOWED_STORAGE_TYPES.contains(&storage_type.as_str())
+            {
+                return Err(OntologyError::Validation(format!(
+                    "'{owner}': column '{}' has unsupported storage_type '{storage_type}'",
+                    c.name
+                )));
+            }
+            Ok(crate::entities::AuxiliaryColumn {
+                name: c.name,
+                data_type: c.data_type,
+                storage_type: c.storage_type,
+                nullable: c.nullable,
+                codec: c.codec,
+                default: c.default,
+            })
+        })
+        .collect()
 }
 
 fn read_sql_template(

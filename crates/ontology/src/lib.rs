@@ -1486,7 +1486,7 @@ impl fmt::Display for Ontology {
     }
 }
 
-pub(crate) fn strip_schema_version_prefix(table: &str) -> &str {
+pub fn strip_schema_version_prefix(table: &str) -> &str {
     let Some(rest) = table.strip_prefix('v') else {
         return table;
     };

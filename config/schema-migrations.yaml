@@ -4,8 +4,9 @@ migrations:
   scope: none
   note: >-
     Declare the unversioned enabled_namespaces mirror table and query-backed
-    gl_path_visibility_dict dictionary in schema.yaml and sql/*.sql.j2 templates. Existing
-    graph tables and indexed rows are unchanged.
+    gl_path_visibility_dict dictionary in schema.yaml (under query_dictionaries for v139
+    archive forward-compatibility) and sql/*.sql.j2 templates. Existing graph tables
+    and indexed rows are unchanged.
 - version: 139
   scope: code
   note: >-

@@ -308,6 +308,7 @@ settings:
         - {name: traversal_path, type: string}
       layout: {kind: hashed}
       lifetime: {min: 60, max: 300}
+  query_dictionaries:
     - name: gl_path_visibility_dict
       query_file: sql/path_visibility_dict.sql.j2
       invalidate_query_file: sql/path_visibility_dict_invalidate.sql.j2
@@ -317,7 +318,6 @@ settings:
         - {name: capability_mask, type: int64, storage_type: UInt32}
       layout: {kind: complex_key_hashed}
       lifetime: {min: 5, max: 15}
-      create_on_migration: false
   refreshable_materialized_views:
     - name: namespace_storage_snapshot_refresh
       versioned: true

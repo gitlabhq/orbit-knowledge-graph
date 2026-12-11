@@ -366,7 +366,8 @@ pub fn render_dictionary_query(
     let nodes: BTreeMap<String, DictionaryNodeContext> = ontology
         .nodes()
         .map(|node| {
-            let logical_table = strip_version_prefix(&node.destination_table).to_string();
+            let logical_table =
+                ontology::strip_schema_version_prefix(&node.destination_table).to_string();
             let physical_table = format!("{version_prefix}{logical_table}");
             (
                 node.name.clone(),
@@ -391,20 +392,6 @@ pub fn render_dictionary_query(
 struct DictionaryNodeContext {
     logical_table: String,
     physical_table: String,
-}
-
-pub(crate) fn strip_version_prefix(table: &str) -> &str {
-    let Some(rest) = table.strip_prefix('v') else {
-        return table;
-    };
-    let Some((digits, tail)) = rest.split_once('_') else {
-        return table;
-    };
-    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        tail
-    } else {
-        table
-    }
 }
 
 fn refreshable_view_table_contexts(

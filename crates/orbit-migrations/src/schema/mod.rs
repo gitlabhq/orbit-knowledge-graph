@@ -5,7 +5,7 @@ use ontology::constants::{DELETED_COLUMN, VERSION_COLUMN};
 use orbit_utils::clickhouse::quote_sql_literal;
 use query_data_model::DataModelError;
 
-pub use translate::{render_dictionary_query, render_refreshable_view_select};
+pub use translate::render_refreshable_view_select;
 
 #[derive(Debug)]
 pub struct GraphSchema {
@@ -135,10 +135,10 @@ pub struct Dictionary {
 
 impl Dictionary {
     pub fn with_schema_version_prefix(mut self, prefix: &str) -> Self {
-        let base_name = translate::strip_version_prefix(&self.name);
+        let base_name = ontology::strip_schema_version_prefix(&self.name);
         self.name = format!("{prefix}{base_name}");
         if let DictionarySource::Table(ref mut source_table) = self.source {
-            let base_table = translate::strip_version_prefix(source_table);
+            let base_table = ontology::strip_schema_version_prefix(source_table);
             *source_table = format!("{prefix}{base_table}");
         }
         self
