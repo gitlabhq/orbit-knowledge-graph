@@ -92,6 +92,8 @@ impl LangEntry {
 #[derive(serde::Deserialize)]
 struct Family {
     members: Vec<SupportLang>,
+    #[serde(default)]
+    resolution_order: Vec<SupportLang>,
 }
 
 #[derive(serde::Deserialize)]
@@ -182,6 +184,15 @@ impl SupportLang {
                 .map(|(lang, _)| lang)
                 .find(|lang| <&str>::from(*lang) == name),
         }
+    }
+
+    pub fn resolution_rank(self) -> usize {
+        let family = LANG_CONFIG.families.get(self.family());
+        let order = family.map_or(&[][..], |family| family.resolution_order.as_slice());
+        order
+            .iter()
+            .position(|lang| *lang == self)
+            .unwrap_or(order.len())
     }
 
     pub fn family_members(self) -> Vec<Self> {

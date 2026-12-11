@@ -5,6 +5,7 @@ families:
     members: [java, kotlin, scala]
   js_ts:
     members: [javascript, typescript, tsx]
+    resolution_order: [typescript, tsx, javascript]
 
 languages:
   bash:

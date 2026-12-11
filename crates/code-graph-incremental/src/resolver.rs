@@ -2282,22 +2282,29 @@ fn build_file_index(
     index_names: &[String],
 ) -> FileIndex {
     let mut idx = FileIndex::default();
-    insert_emitted_paths(&mut idx, trees, support_lang);
+    let file_langs: Vec<SupportLang> = trees
+        .iter()
+        .map(|tree| SupportLang::from_path(&tree.label).unwrap_or(support_lang))
+        .collect();
+    let mut by_rank: Vec<usize> = (0..trees.len()).collect();
+    by_rank.sort_by_key(|&fi| file_langs[fi].resolution_rank());
+    for &fi in &by_rank {
+        for emitted in file_langs[fi].emitted_paths(&trees[fi].label) {
+            idx.insert(emitted, Loc::new(fi, 0));
+        }
+    }
     let stems: Vec<&str> = trees
         .iter()
-        .map(|tree| {
-            let path = tree.label.as_str();
-            let file_lang = SupportLang::from_path(path).unwrap_or(support_lang);
-            file_lang.strip_extension(path)
-        })
+        .zip(&file_langs)
+        .map(|(tree, file_lang)| file_lang.strip_extension(&tree.label))
         .collect();
-    for (fi, (tree, stem)) in trees.iter().zip(&stems).enumerate() {
-        idx.insert(tree.label.clone(), Loc::new(fi, 0));
-        idx.insert(stem.to_string(), Loc::new(fi, 0));
+    for &fi in &by_rank {
+        idx.insert(trees[fi].label.clone(), Loc::new(fi, 0));
+        idx.insert(stems[fi].to_string(), Loc::new(fi, 0));
     }
     for name in index_names {
-        for (fi, stem) in stems.iter().enumerate() {
-            if let Some(dir) = index_dir(stem, name) {
+        for &fi in &by_rank {
+            if let Some(dir) = index_dir(stems[fi], name) {
                 idx.insert(dir.to_string(), Loc::new(fi, 0));
             }
         }
@@ -2329,15 +2336,6 @@ fn index_dir<'a>(stem: &'a str, name: &str) -> Option<&'a str> {
         return Some(dir);
     }
     dir.strip_suffix(PATH_SEP).filter(|dir| !dir.is_empty())
-}
-
-fn insert_emitted_paths(idx: &mut FileIndex, trees: &[Tree], support_lang: SupportLang) {
-    for (fi, path) in trees.iter().map(|t| t.label.as_str()).enumerate() {
-        let file_lang = SupportLang::from_path(path).unwrap_or(support_lang);
-        for emitted in file_lang.emitted_paths(path) {
-            idx.insert(emitted, Loc::new(fi, 0));
-        }
-    }
 }
 
 fn source_root<'a>(tree: &'a Tree, lang: &Lang, root_relative: u32) -> Option<&'a str> {

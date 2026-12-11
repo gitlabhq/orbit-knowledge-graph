@@ -1,0 +1,69 @@
+name: "TypeScript incremental: the .ts file wins a shared stem over .tsx and .js in any edit order"
+
+fixtures:
+  - path: src/event.ts
+    content: |
+      export function fire() {}
+
+  - path: src/event.tsx
+    content: |
+      export function fire() {}
+
+  - path: src/event.js
+    content: |
+      export function fire() {}
+
+  - path: src/emitted.ts
+    content: |
+      import { fire } from './event.js';
+      export function viaEmitted() { fire(); }
+
+  - path: src/bare.ts
+    content: |
+      import { fire } from './event';
+      export function viaBare() { fire(); }
+
+tests:
+  - name: "a .js specifier resolves to the .ts file"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'viaEmitted'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/event.ts } }
+
+  - name: "an extensionless specifier resolves to the .ts file"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'viaBare'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/event.ts } }
+
+steps:
+  - name: "the .ts file is edited"
+    modify:
+      - path: src/event.ts
+        content: |
+          export function fire() {}
+          export function stop() {}
+    tests:
+      - name: "a .js specifier stays on the .ts file"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'viaEmitted'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/event.ts } }
+
+      - name: "an extensionless specifier stays on the .ts file"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'viaBare'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/event.ts } }
