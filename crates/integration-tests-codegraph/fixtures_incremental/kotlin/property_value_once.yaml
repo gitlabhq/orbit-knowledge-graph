@@ -1,0 +1,79 @@
+name: "Kotlin: the value of a val or var is kept once"
+
+limits: default
+
+fixtures:
+  - path: com/example/App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      fun log() {}
+
+      fun local() {
+          val c = runCatching { fun localHelper() { log() }; localHelper() }
+      }
+
+      class Holder {
+          val field = runCatching { fun fieldHelper() { log() }; fieldHelper() }
+          val client = Client()
+
+          fun fromField() {
+              this.client.get()
+          }
+      }
+
+      fun fromLocal() {
+          val c = Client()
+          c.get()
+      }
+
+  - path: com/example/Nested.kt
+    content: |
+      package com.example
+
+      fun nested() {
+          val v = run { val v1 = run { val v2 = run { val v3 = run { val v4 = run { val v5 = run { val v6 = run { val v7 = run { val v8 = run { val v9 = run { val v10 = run { val v11 = run { val v12 = run { val v13 = run { val v14 = run { val v15 = run { val v16 = run { val v17 = run { val v18 = run { val v19 = run { val v20 = run { Client() }; v20 }; v19 }; v18 }; v17 }; v16 }; v15 }; v14 }; v13 }; v12 }; v11 }; v10 }; v9 }; v8 }; v7 }; v6 }; v5 }; v4 }; v3 }; v2 }; v1 }
+      }
+
+tests:
+  - name: "a function inside the value is defined once"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ["localHelper", "fieldHelper"]
+      RETURN d.name AS name
+    assert:
+      - { row_count: 2 }
+      - { row: { name: localHelper } }
+      - { row: { name: fieldHelper } }
+
+  - name: "a call inside the value is linked once"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "log"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: localHelper } }
+      - { row: { caller: fieldHelper } }
+
+  - name: "a file with nested values is indexed"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name = "nested"
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "a local and a field are still typed from the value"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: fromLocal, target: com.example.Client.get } }
+      - { row: { caller: fromField, target: com.example.Client.get } }

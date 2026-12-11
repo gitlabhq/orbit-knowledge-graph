@@ -1,0 +1,32 @@
+name: "Java: an interface defines its methods"
+
+fixtures:
+  - path: p/Store.java
+    content: |
+      package p;
+
+      interface Store {
+          void get();
+
+          default void put() {
+              get();
+          }
+      }
+
+tests:
+  - name: "the interface has a DEFINES edge to each method"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(method:Definition)
+      RETURN owner.name AS owner, method.name AS method
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Store, method: get } }
+      - { row: { owner: Store, method: put } }
+
+  - name: "a default method links to its sibling"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: put, callee: get } }

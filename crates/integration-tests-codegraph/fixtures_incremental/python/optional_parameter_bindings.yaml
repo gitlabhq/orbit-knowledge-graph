@@ -80,6 +80,42 @@ fixtures:
       def qualified_list(c: typing.List[Client]):
           c.get()
 
+
+      def qualified_union(c: typing.Union[Client, None]):
+          c.get()
+
+
+      def qualified_none_first(c: typing.Union[None, Client]):
+          c.get()
+
+
+      def keyword_only(*, c: Optional[Client] = None):
+          c.get()
+
+
+      def qualified_either(c: typing.Union[Client, Other]):
+          c.get()
+
+
+      def qualified_three(c: typing.Union[Client, Other, None]):
+          c.get()
+
+
+      def qualified_none_middle(c: typing.Union[Client, None, Other]):
+          c.get()
+
+
+      def star_args(*c: Client):
+          c.get()
+
+
+      def star_kwargs(**c: Client):
+          c.get()
+
+
+      def optional_list(c: Optional[List[Client]]):
+          c.get()
+
 tests:
   - name: "an Optional or None-union parameter is typed from its inner type"
     query: |
@@ -100,6 +136,25 @@ tests:
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name IN ["listed", "either", "none_last", "none_middle", "none_first", "pipe_three", "pipe_middle", "pipe_either", "qualified_list"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }
+
+  - name: "a typing.Union parameter with None is typed from its class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["qualified_union", "qualified_none_first", "keyword_only"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: qualified_union, owner: Client } }
+      - { row: { caller: qualified_none_first, owner: Client } }
+      - { row: { caller: keyword_only, owner: Client } }
+
+  - name: "Control: a typing.Union of two or more classes, or a star parameter, is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["qualified_either", "qualified_three", "qualified_none_middle", "star_args", "star_kwargs", "optional_list"] AND callee.name = "get"
       RETURN caller.name AS caller
     assert:
       - { empty: true }

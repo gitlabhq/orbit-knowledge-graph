@@ -1,8 +1,22 @@
 name: "Python: an annotated self attribute takes its annotated type"
 
 fixtures:
+  - path: app/__init__.py
+    content: ""
+
+  - path: app/models.py
+    content: |
+      class Remote:
+          def get(self):
+              pass
+
   - path: app/probe.py
     content: |
+      from typing import Optional
+
+      from app import models
+
+
       class Client:
           def get(self):
               pass
@@ -46,6 +60,40 @@ fixtures:
               self.bare.get()
 
 
+      class Wrapped:
+          def __init__(self):
+              self.opt: Optional[Client] = None
+              self.piped: Client | None = None
+              self.dotted: models.Remote = make()
+              self.listed: list[Client] = []
+
+          def setup(self):
+              self.late: Client = make()
+
+          @classmethod
+          def build(cls):
+              cls.shared: Client = make()
+
+          def use_opt(self):
+              self.opt.get()
+
+          def use_piped(self):
+              self.piped.get()
+
+          def use_dotted(self):
+              self.dotted.get()
+
+          def use_listed(self):
+              self.listed.get()
+
+          def use_late(self):
+              self.late.get()
+
+          @classmethod
+          def use_shared(cls):
+              cls.shared.get()
+
+
       class Plain:
           def __init__(self):
               self.made = make()
@@ -81,6 +129,44 @@ tests:
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = "use_plain" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "an Optional or None-union self attribute annotation is typed from its class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["use_opt", "use_piped"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: use_opt, owner: Client } }
+      - { row: { caller: use_piped, owner: Client } }
+
+  - name: "a dotted self attribute annotation is typed from the class in that module"
+    known_gap: "resolve_chain does not resolve a type qualified by a module, so models.Remote has no target"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "use_dotted" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: use_dotted, owner: Remote } }
+
+  - name: "an annotated attribute set outside __init__ or on cls is typed from its annotation"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["use_late", "use_shared"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: use_late, owner: Client } }
+      - { row: { caller: use_shared, owner: Client } }
+
+  - name: "Control: a self attribute annotated with a generic is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "use_listed" AND callee.name = "get"
       RETURN callee.fqn AS target
     assert:
       - { empty: true }
