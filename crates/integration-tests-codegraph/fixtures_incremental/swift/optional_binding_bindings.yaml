@@ -107,6 +107,58 @@ fixtures:
           }
       }
 
+      func ifLetCast(x: Any?) {
+          if let c = x as? Client {
+              c.get()
+          }
+      }
+
+      func guardLetCast(x: Any?) {
+          guard let c = x as? Client else { return }
+          c.get()
+      }
+
+      func whileLet(x: Client?) {
+          while let c = x {
+              c.get()
+          }
+      }
+
+      func castThenCondition(x: Any?) {
+          if let c = x as? Client, ready() {
+              c.get()
+          }
+      }
+
+      func elseIfCast(x: Any?) {
+          if let c = find() {
+              c.get()
+          } else if let c = x as? Other {
+              c.ok()
+          }
+      }
+
+      func emptyThen(x: Client?) {
+          if let c = x {
+          } else {
+              c.get()
+          }
+      }
+
+      func emptyThenShadow(x: Client?) {
+          let c = Other()
+          if let c = x {
+          } else {
+              c.ok()
+          }
+      }
+
+      func whileLetScope(x: Client?) {
+          while let c = x {
+          }
+          c.get()
+      }
+
 tests:
   - name: "a name bound by if let or guard let is typed from its value"
     query: |
@@ -143,6 +195,39 @@ tests:
       - { row: { caller: leadingGuardCall } }
       - { row: { caller: leadingIf } }
       - { row: { caller: leadingGuard } }
+
+  - name: "a name bound by if let, guard let or while let from a cast or a later condition is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["ifLetCast", "guardLetCast", "whileLet", "castThenCondition", "elseIfCast"] AND callee.name IN ["get", "ok"]
+      RETURN caller.name AS caller, owner.name AS owner, callee.name AS callee
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: ifLetCast, owner: Client, callee: get } }
+      - { row: { caller: guardLetCast, owner: Client, callee: get } }
+      - { row: { caller: whileLet, owner: Client, callee: get } }
+      - { row: { caller: castThenCondition, owner: Client, callee: get } }
+      - { row: { caller: elseIfCast, owner: Client, callee: get } }
+      - { row: { caller: elseIfCast, owner: Other, callee: ok } }
+
+  - name: "with two bindings the first name is typed from its own value"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["twoBindings", "twoBindingsCall"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: twoBindings, owner: Other } }
+      - { row: { caller: twoBindingsCall, owner: Other } }
+
+  - name: "Control: a name bound by if let is not visible in the else block"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["emptyThen", "emptyThenShadow", "whileLetScope"] AND callee.name IN ["get", "ok"]
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: emptyThenShadow, target: Other.ok } }
 
   - name: "Control: with two bindings the first name is not typed from the second value"
     query: |

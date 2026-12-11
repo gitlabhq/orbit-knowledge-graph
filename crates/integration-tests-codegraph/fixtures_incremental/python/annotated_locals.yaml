@@ -8,12 +8,35 @@ fixtures:
               pass
 
 
+      class Other:
+          def get(self):
+              pass
+
+
+      class Remote:
+          def get(self):
+              pass
+
+
       def make():
           return None
 
+  - path: app/__init__.py
+    content: ""
+
+  - path: app/legacy.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
   - path: app/probe.py
     content: |
-      from app.models import Client, make
+      from dataclasses import dataclass
+      from typing import Optional, Union
+
+      from app import legacy, models
+      from app.models import Client, Other, make
 
 
       class Local:
@@ -62,6 +85,76 @@ fixtures:
       def module_plain():
           client = make()
           client.get()
+
+
+      def optional_local():
+          c: Optional[Client] = make()
+          c.get()
+
+
+      def pipe_local():
+          c: Client | None = make()
+          c.get()
+
+
+      def none_pipe_local():
+          c: None | Client = make()
+          c.get()
+
+
+      def dotted_local():
+          c: models.Remote = make()
+          c.get()
+
+
+      def dotted_other_module():
+          c: legacy.Client = make()
+          c.get()
+
+
+      def on_other_object(holder):
+          holder.client: Client = make()
+
+
+      shared: Client = make()
+
+
+      def reads_module_global():
+          shared.get()
+
+
+      def shadowed_by_param(shared):
+          shared.get()
+
+
+      def dotted_param_other_module(c: legacy.Client):
+          c.get()
+
+
+      def union_local():
+          c: Union[Client, Other] = make()
+          c.get()
+
+
+      def value_disagrees():
+          c: Client = Other()
+          c.get()
+
+
+      @dataclass
+      class Config:
+          client: Client
+          maybe: Optional[Client] = None
+          many: list[Client] = None
+
+          def use_field(self):
+              self.client.get()
+
+          def use_maybe(self):
+              self.maybe.get()
+
+          def use_many(self):
+              self.many.get()
 
   - path: app/use.py
     content: |
@@ -123,5 +216,106 @@ tests:
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
       WHERE caller.name IN ["plain", "param", "module_plain"] AND callee.name = "get"
       RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { empty: true }
+
+  - name: "the call on the right of an annotated local is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["in_function", "value_disagrees", "on_other_object"] AND callee.name IN ["make", "Other"]
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: in_function, callee: make } }
+      - { row: { caller: value_disagrees, callee: Other } }
+      - { row: { caller: on_other_object, callee: make } }
+
+  - name: "an Optional or None-union local annotation is typed from its class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["optional_local", "pipe_local", "none_pipe_local"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: optional_local, owner: Client } }
+      - { row: { caller: pipe_local, owner: Client } }
+      - { row: { caller: none_pipe_local, owner: Client } }
+
+  - name: "a dotted local annotation is typed from the class in that module"
+    known_gap: "resolve_chain does not resolve a type qualified by a module, so models.Remote has no target"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "dotted_local" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: dotted_local, owner: Remote } }
+
+  - name: "Control: a dotted local annotation does not link a same-named class imported from another module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "dotted_other_module" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: the annotation wins over a value of another class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "value_disagrees" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: value_disagrees, owner: Client } }
+
+  - name: "Control: a union of two classes is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "union_local" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a class-level annotated field is typed through self"
+    known_gap: "the self attribute index only reads self.x bindings, not the annotated field in the class body"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["use_field", "use_maybe"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: use_field, owner: Client } }
+      - { row: { caller: use_maybe, owner: Client } }
+
+  - name: "Control: a class-level field annotated with a generic is not linked through self"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "use_many" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "an annotated module variable is typed in a function that reads it"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "reads_module_global" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: reads_module_global, owner: Client } }
+
+  - name: "Control: a parameter that shadows an annotated module variable is not typed from it"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "shadowed_by_param" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: a dotted parameter annotation does not link a same-named class imported from another module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "dotted_param_other_module" AND callee.name = "get"
+      RETURN callee.fqn AS target
     assert:
       - { empty: true }

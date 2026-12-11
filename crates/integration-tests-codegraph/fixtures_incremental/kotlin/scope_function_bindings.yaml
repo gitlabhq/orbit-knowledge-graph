@@ -127,6 +127,27 @@ fixtures:
           c.get()
       }
 
+      fun letLocal(x: Client) {
+          val c = x.let { 1 }
+          c.get()
+      }
+
+      fun withLocal(x: Client) {
+          val c = with(x) { 1 }
+          c.get()
+      }
+
+      fun notNullApply(x: Client?) {
+          val c = x!!.apply { }
+          c.get()
+      }
+
+      fun branchedNames(flag: Boolean, a: Client, b: Client) {
+          var c: Any = 1
+          c = if (flag) a else b
+          c.get()
+      }
+
 tests:
   - name: "a local assigned from apply or also is typed from the receiver"
     query: |
@@ -205,10 +226,20 @@ tests:
       - { row_count: 1 }
       - { row: { target: com.example.Client.get } }
 
-  - name: "Control: run returns the lambda's value, so its local is not linked"
+  - name: "a local assigned from apply on a !! receiver or from a branch of names is typed"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
-      WHERE caller.name IN ["ran", "ranLocal"] AND callee.name = "get"
+      WHERE caller.name IN ["notNullApply", "branchedNames"] AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: notNullApply, target: com.example.Client.get } }
+      - { row: { caller: branchedNames, target: com.example.Client.get } }
+
+  - name: "Control: run, let and with return the lambda's value, so their local is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["ran", "ranLocal", "letLocal", "withLocal"] AND callee.name = "get"
       RETURN callee.fqn AS target
     assert:
       - { empty: true }

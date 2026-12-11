@@ -85,6 +85,60 @@ fixtures:
       	m.Get()
       }
 
+      type Holder struct {
+      	other *Other
+      }
+
+      func Pair() (*Other, *Client) { return nil, nil }
+
+      func SlicedLiteral() ([]*Other, *Client) { return nil, &Client{} }
+
+      func Named() (c *Client, err error) { return nil, nil }
+
+      func NamedSliced() (xs []*Other, c *Client) { return nil, nil }
+
+      func (f *Factory) NamedNew() (c *Client, err error) { return nil, nil }
+
+      type NamedMaker interface {
+      	NamedMake() (c *Client, err error)
+      }
+
+      func fieldFirst(h *Holder) {
+      	var c *Client
+      	h.other, c = Pair()
+      	c.Get()
+      }
+
+      func blankFirst() {
+      	_, c := Pair()
+      	c.Get()
+      }
+
+      func slicedLiteral() {
+      	s, _ := SlicedLiteral()
+      	s.Get()
+      }
+
+      func named() {
+      	c, _ := Named()
+      	c.Get()
+      }
+
+      func namedMethod(f *Factory) {
+      	c, _ := f.NamedNew()
+      	c.Get()
+      }
+
+      func namedIface(m NamedMaker) {
+      	c, _ := m.NamedMake()
+      	c.Get()
+      }
+
+      func namedSliced() {
+      	s, _ := NamedSliced()
+      	s.Get()
+      }
+
 tests:
   - name: "a local assigned from the first result is typed from it"
     query: |
@@ -113,5 +167,49 @@ tests:
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name IN ["sliced", "mapped"] AND callee.name = "Get"
       RETURN caller.name AS caller
+    assert:
+      - { empty: true }
+
+  - name: "Control: a later return value does not type a first result that is not a plain type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "slicedLiteral" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: a variable after a field target keeps its declared type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "fieldFirst" AND callee.name = "Get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Client } }
+
+  - name: "Control: a variable that takes the second result is not typed from the first"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "blankFirst" AND owner.name = "Other"
+      RETURN callee.name AS callee
+    assert:
+      - { empty: true }
+
+  - name: "a local assigned from a function with named results is typed from the first result"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["named", "namedMethod", "namedIface"] AND callee.name = "Get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: named, owner: Client } }
+      - { row: { caller: namedMethod, owner: Client } }
+      - { row: { caller: namedIface, owner: Client } }
+
+  - name: "Control: a later named result does not type the first one"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "namedSliced" AND callee.name = "Get"
+      RETURN callee.fqn AS target
     assert:
       - { empty: true }
