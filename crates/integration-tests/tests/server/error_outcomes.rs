@@ -249,7 +249,7 @@ async fn malformed_gql_is_a_compiler_rejection() {
     server
         .assert_recorded("compile_error", "caller_error")
         .await;
-    assert_eq!(server.compiler_rejections(), [["schema"]]);
+    assert_eq!(server.compiler_rejections(), [["parse"]]);
 }
 
 #[tokio::test]
