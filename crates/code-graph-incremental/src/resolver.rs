@@ -950,6 +950,12 @@ fn gather_imports_for(
                     .unwrap_or_else(|| root.to_owned())
             });
             let crate_root = own_root.filter(|root| is_file(file_index, root));
+            let own_prefixes: Vec<String> = lookup
+                .prefixes
+                .iter()
+                .filter(|prefix| path_is_under(&tree.label, prefix))
+                .cloned()
+                .collect();
             let root_item = |name: &str| {
                 let root_file = file_index
                     .get(crate_path.as_deref()?)
@@ -1014,7 +1020,7 @@ fn gather_imports_for(
                                 crate_root,
                                 root_item,
                                 file_index,
-                                prefixes,
+                                &own_prefixes,
                             );
                             target_path = path;
                             found
@@ -2462,7 +2468,8 @@ fn resolve_in_root(
         return (resolve_glob(target, idx, None, prefixes), target.to_owned());
     };
     let module_path = join_path(root, target);
-    let module = resolve_glob(&module_path, idx, None, &[]);
+    let mut module = resolve_glob(&module_path, idx, None, &[]);
+    module.retain(|loc| loc.node == 0);
     if !module.is_empty() {
         return (module, module_path);
     }

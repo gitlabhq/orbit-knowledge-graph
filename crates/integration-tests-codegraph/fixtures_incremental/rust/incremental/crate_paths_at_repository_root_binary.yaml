@@ -1,0 +1,70 @@
+name: "Rust incremental: crate:: in a binary crate at the repository root follows main.rs only"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "rb"
+      version = "0.1.0"
+      edition = "2021"
+
+      [workspace]
+      members = ["crates/other"]
+
+  - path: main.rs
+    content: |
+      mod cli;
+      mod app {
+          pub fn run() {}
+      }
+      fn main() { cli::go(); }
+
+  - path: cli.rs
+    content: |
+      use crate::app::run;
+      pub fn go() { run(); }
+
+  - path: crates/other/Cargo.toml
+    content: |
+      [package]
+      name = "other"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: crates/other/src/lib.rs
+    content: |
+      pub mod app {
+          pub fn run() {}
+      }
+
+tests:
+  - name: "the inline module of main.rs wins over another crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'go'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: main.rs } }
+
+steps:
+  - name: "main.rs drops app and a lib.rs with app appears"
+    modify:
+      - path: main.rs
+        content: |
+          mod cli;
+          fn main() { cli::go(); }
+    add:
+      - path: lib.rs
+        content: |
+          pub mod app {
+              pub fn run() {}
+          }
+    tests:
+      - name: "the binary module links nowhere"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'go'
+          RETURN callee.file_path AS target
+        assert:
+          - { empty: true }

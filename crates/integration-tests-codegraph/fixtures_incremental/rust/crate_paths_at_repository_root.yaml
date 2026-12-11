@@ -37,6 +37,9 @@ fixtures:
   - path: crates/b/src/lib.rs
     content: |
       pub mod gone;
+      pub mod clock {
+          pub fn tick() {}
+      }
 
   - path: crates/b/src/gone.rs
     content: |
@@ -51,7 +54,7 @@ tests:
     assert:
       - { empty: true }
 
-  - name: "an inline module of the root lib.rs resolves"
+  - name: "an inline module of the root lib.rs wins over a same-named module in another crate"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'run' AND callee.name = 'tick'

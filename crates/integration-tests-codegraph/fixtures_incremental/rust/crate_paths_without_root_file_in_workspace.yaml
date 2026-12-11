@@ -1,0 +1,55 @@
+name: "Rust: crate:: paths in a workspace crate without lib.rs or main.rs stay out of other crates"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [workspace]
+      members = ["crates/a", "crates/b"]
+
+  - path: crates/a/Cargo.toml
+    content: |
+      [package]
+      name = "a"
+      version = "0.1.0"
+      edition = "2021"
+
+      [lib]
+      path = "src/entry.rs"
+
+  - path: crates/a/src/entry.rs
+    content: |
+      pub mod y;
+      pub mod x;
+
+  - path: crates/a/src/x.rs
+    content: |
+      use crate::y::f;
+      pub fn go() { f(); }
+
+  - path: crates/a/src/y.rs
+    content: |
+      pub fn f() {}
+
+  - path: crates/b/Cargo.toml
+    content: |
+      [package]
+      name = "b"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: crates/b/src/lib.rs
+    content: |
+      pub mod y;
+
+  - path: crates/b/src/y.rs
+    content: |
+      pub fn f() {}
+
+tests:
+  - name: "crate:: never resolves into the other workspace crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'go' AND callee.file_path = 'crates/b/src/y.rs'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
