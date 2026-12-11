@@ -173,7 +173,7 @@ tests:
       - { column_values: { field: to_stage, values: ["builder"] } }
 
   - name: "stage referencing duplicate mixed-case stage calls only the later builder stage"
-    known_gap: "The incremental linker resolves duplicate stage names to all matching definitions instead of shadowing earlier stages like Docker."
+    known_gap: "The incremental engine assigns duplicate stage names the same Definition id, so they collapse into one node and the edge cannot target only the later stage like Docker."
     query: |
       MATCH (a:Definition)-[:CALLS]->(b:Definition)
       WHERE a.file_path = 'duplicate/Dockerfile'
