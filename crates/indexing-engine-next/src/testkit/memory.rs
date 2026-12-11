@@ -12,7 +12,7 @@ use crate::api::config::MAX_TASK_AGE;
 use crate::api::lane::LaneId;
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
-use crate::ports::dead_letter::{DeadLetter, DeadLetterQueue};
+use crate::ports::dead_letter::{DEAD_LETTER_DUPLICATE_WINDOW, DeadLetter, DeadLetterQueue};
 use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskQueue};
 use crate::ports::store::{DeleteOutcome, KeyValueStore, Revision, Versioned, WriteOutcome};
 use crate::protocol::lease::LeaseRules;
@@ -39,7 +39,7 @@ pub struct MemoryBackend {
 
 #[derive(Default)]
 pub(crate) struct MemoryDeadLetterQueue {
-    letters: Mutex<Vec<DeadLetter>>,
+    letters: Mutex<Vec<(Instant, DeadLetter)>>,
 }
 
 struct MemoryClock {
@@ -412,7 +412,11 @@ impl InFlight for MemoryInFlight {
 }
 impl MemoryDeadLetterQueue {
     pub(crate) fn list(&self) -> Vec<DeadLetter> {
-        self.letters.lock().clone()
+        self.letters
+            .lock()
+            .iter()
+            .map(|(_, letter)| letter.clone())
+            .collect()
     }
 
     pub(crate) fn clear(&self) {
@@ -423,11 +427,15 @@ impl MemoryDeadLetterQueue {
 #[async_trait]
 impl DeadLetterQueue for MemoryDeadLetterQueue {
     async fn publish(&self, letter: DeadLetter) -> anyhow::Result<()> {
+        let now = Instant::now();
         let mut letters = self.letters.lock();
-        if letters.iter().any(|stored| stored.task == letter.task) {
+        if letters.iter().any(|(published_at, stored)| {
+            stored.task == letter.task
+                && now.saturating_duration_since(*published_at) < DEAD_LETTER_DUPLICATE_WINDOW
+        }) {
             return Ok(());
         }
-        letters.push(letter);
+        letters.push((now, letter));
         Ok(())
     }
 }

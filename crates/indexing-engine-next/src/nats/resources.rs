@@ -9,6 +9,7 @@ use async_nats::jetstream::{self, ErrorCode};
 use super::NatsSettings;
 use crate::api::config::MAX_TASK_AGE;
 use crate::api::lane::LaneId;
+use crate::ports::dead_letter::DEAD_LETTER_DUPLICATE_WINDOW;
 
 const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";
@@ -58,6 +59,7 @@ pub(super) async fn open_resources(
         EVENT_SUBJECT,
         EVENT_RETENTION,
         EVENT_MAX_BYTES,
+        Duration::ZERO,
         settings.replicas,
     )
     .await?;
@@ -67,6 +69,7 @@ pub(super) async fn open_resources(
         DEAD_LETTER_SUBJECTS,
         DEAD_LETTER_RETENTION,
         DEAD_LETTER_MAX_BYTES,
+        DEAD_LETTER_DUPLICATE_WINDOW,
         settings.replicas,
     )
     .await?;
@@ -130,6 +133,7 @@ async fn open_limited_stream(
     subject: &str,
     max_age: Duration,
     max_bytes: i64,
+    duplicate_window: Duration,
     replicas: usize,
 ) -> anyhow::Result<stream::Info> {
     Ok(jetstream
@@ -138,6 +142,7 @@ async fn open_limited_stream(
             subjects: vec![subject.to_owned()],
             max_age,
             max_bytes,
+            duplicate_window,
             num_replicas: replicas,
             ..Default::default()
         })

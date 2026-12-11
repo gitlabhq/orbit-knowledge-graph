@@ -168,6 +168,10 @@ async fn the_nats_dead_letter_stream_keeps_failed_tasks_and_deduplicates_by_task
     );
     assert_eq!(info.config.max_age, Duration::from_secs(30 * 24 * 60 * 60));
     assert_eq!(info.config.max_bytes, 256 * 1024 * 1024);
+    assert_eq!(
+        info.config.duplicate_window,
+        Duration::from_secs(24 * 60 * 60)
+    );
 
     let letter = DeadLetter {
         task: TaskId::new(Uuid::from_u128(77)),

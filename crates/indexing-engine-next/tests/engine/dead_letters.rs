@@ -152,3 +152,45 @@ async fn a_dead_letter_truncates_an_oversized_reason_on_a_utf8_boundary() {
     assert!(letter.reason.starts_with("aé"));
     assert!(letter.reason.ends_with("..."));
 }
+
+#[tokio::test(start_paused = true)]
+async fn memory_dead_letter_queue_deduplicates_only_within_its_window() {
+    let memory = indexing_engine_next::testkit::memory::MemoryBackend::default();
+    let backend = memory.backend();
+    let letter = DeadLetter {
+        task: TaskId::new(Uuid::from_u128(55)),
+        job: JobId::new(Uuid::from_u128(56)),
+        tenant: tenant(),
+        worker: TestWorker::NAME.to_owned(),
+        key: task_key(55),
+        lane: Lane::DEFAULT,
+        submitted_at: UNIX_EPOCH + Duration::from_secs(1),
+        failed_at: UNIX_EPOCH + Duration::from_secs(2),
+        attempts: 1,
+        moves: 0,
+        class: "permanent".to_owned(),
+        reason: "bad input".to_owned(),
+        input: br#"{"id":55}"#.to_vec(),
+    };
+
+    backend
+        .dead_letters
+        .publish(letter.clone())
+        .await
+        .expect("first publish succeeds");
+    tokio::time::sleep(Duration::from_secs(23 * 60 * 60)).await;
+    backend
+        .dead_letters
+        .publish(letter.clone())
+        .await
+        .expect("publish within window deduplicates");
+    assert_eq!(memory.list_dead_letters().len(), 1);
+
+    tokio::time::sleep(Duration::from_secs(2 * 60 * 60)).await;
+    backend
+        .dead_letters
+        .publish(letter)
+        .await
+        .expect("publish after window stores a new entry");
+    assert_eq!(memory.list_dead_letters().len(), 2);
+}

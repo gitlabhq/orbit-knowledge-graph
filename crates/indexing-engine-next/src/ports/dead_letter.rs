@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use crate::api::lane::Lane;
 use crate::api::payload::{Key, Tenant};
 use crate::api::{JobId, TaskId};
 
+pub(crate) const DEAD_LETTER_DUPLICATE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_REASON_BYTES: usize = 4_096;
 const TRUNCATED_SUFFIX: &str = "...";
 
