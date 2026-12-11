@@ -1761,6 +1761,9 @@ fn chain<'a>(
     let receiver = stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || chain(ctx, object, root))?;
     let targets = member_targets(ctx, m, receiver, c.role());
     let member = targets.into_iter().exactly_one().ok()?;
+    if let Some(ty) = member.annotation().and_then(Cursor::typed) {
+        return resolve_chain(ctx, ty);
+    }
     value_type(ctx, member)
 }
 

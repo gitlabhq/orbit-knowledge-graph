@@ -155,7 +155,7 @@ stages:
       - match: '(assignment left: $N:__ivar type: $T:type)'
         replace: '(py_attr (__def (__defname @$N) (__field_def)) (__binding $N (__ssa_typed @$T)))'
       - match: '(assignment left: $N:identifier type: $T:type)'
-        replace: '(__def (__defname @$N $N) (__field_def) (__binding @$N (__ssa_typed @$T)))'
+        replace: '(py_annotated (__def (__defname @$N $N) (__field_def)) (__binding @$N (__ssa_typed @$T)))'
       - match: '(assignment left: $N type: $T:type)'
         replace: '(__def (__defname @$N $N) (__field_def))'
       - match: '(typed_default_parameter name: $N type: (type $T) value: $V)'

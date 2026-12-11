@@ -53,6 +53,13 @@ impl<'a, S: Storage> Cursor<'a, S> {
         self.tree().storage.parent(self.id).map(|id| self.at(id))
     }
 
+    pub fn next_sibling(self) -> Option<Self> {
+        self.tree()
+            .storage
+            .next_sibling(self.id)
+            .map(|id| self.at(id))
+    }
+
     pub fn children(self) -> impl Iterator<Item = Self> + 'a {
         std::iter::successors(self.tree().storage.first_child(self.id), move |&id| {
             self.tree().storage.next_sibling(id)
