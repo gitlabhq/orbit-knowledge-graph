@@ -1762,6 +1762,7 @@ fn chain<'a>(
         return value_type(ctx, root(c)?);
     };
     if c.labelled()
+        && !c.is(C::SsaTyped)
         && let Some(found) = root(c).and_then(|r| value_type(ctx, r))
     {
         return Some(found);

@@ -313,7 +313,6 @@ tests:
       - { empty: true }
 
   - name: "Control: a dotted parameter annotation does not link a same-named class imported from another module"
-    known_gap: "the labelled __ssa_typed of a dotted type resolves its last segment as a bare name"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = "dotted_param_other_module" AND callee.name = "get"
