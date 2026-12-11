@@ -928,27 +928,31 @@ fn gather_imports_for(
                         return;
                     };
                     let raw_path = lang.syms.resolve(resolved_sym);
-                    let mapped = lookup.aliases.iter().find_map(|alias| {
-                        if alias.scope.is_some() && alias.scope != cur.tag(tags.alias_scope) {
-                            return None;
-                        }
-                        let path = apply_alias(source_str, &alias.pattern, &alias.replacement)?;
-                        (!alias.if_exists || !resolve_glob(&path, file_index, &[]).is_empty())
-                            .then_some(path)
-                    });
-                    if mapped.is_none() && is_external(source_str, &config.external) {
+                    let anchored =
+                        cur.tag(tags.source_root_anchored).is_some() && !raw_path.is_empty();
+                    let mapped = match anchored {
+                        true => None,
+                        false => lookup.aliases.iter().find_map(|alias| {
+                            if alias.scope.is_some() && alias.scope != cur.tag(tags.alias_scope) {
+                                return None;
+                            }
+                            let path = apply_alias(source_str, &alias.pattern, &alias.replacement)?;
+                            (!alias.if_exists || !resolve_glob(&path, file_index, &[]).is_empty())
+                                .then_some(path)
+                        }),
+                    };
+                    let unmapped = mapped.is_none() && !anchored;
+                    if unmapped && is_external(source_str, &config.external) {
                         return;
                     }
                     let node_idx = cur.index();
-                    let stdlib = mapped.is_none() && is_external(source_str, &config.stdlib);
+                    let stdlib = unmapped && is_external(source_str, &config.stdlib);
                     let prefixes = if stdlib {
                         &stdlib_prefixes
                     } else {
                         &lookup.prefixes
                     };
                     let mut target_path = mapped.unwrap_or_else(|| raw_path.to_owned());
-                    let anchored =
-                        cur.tag(tags.source_root_anchored).is_some() && !target_path.is_empty();
                     if config.submodule_imports
                         && target_path.is_empty()
                         && let Some(root) = source_root(tree, lang, root_relative)
@@ -960,7 +964,7 @@ fn gather_imports_for(
                     let mut direct = match anchored {
                         true => {
                             let (found, path) =
-                                resolve_in_root(&target_path, own_root, file_index, trees);
+                                resolve_in_root(&target_path, own_root, file_index, prefixes);
                             target_path = path;
                             found
                         }
@@ -2343,25 +2347,20 @@ fn resolve_in_root(
     target: &str,
     root: Option<&str>,
     idx: &FileIndex,
-    trees: &[Tree],
+    prefixes: &[String],
 ) -> (Vec<Loc>, String) {
     let Some(root) = root.filter(|root| !root.is_empty()) else {
-        return (resolve_glob(target, idx, &[]), target.to_owned());
+        return (resolve_glob(target, idx, prefixes), target.to_owned());
     };
     let module_path = format!("{root}{PATH_SEP}{target}");
     let module = resolve_glob(&module_path, idx, &[]);
     if !module.is_empty() {
         return (module, module_path);
     }
-    let inside_root = |loc: &Loc| {
-        let label = trees[loc.fi as usize].label.as_str();
-        label
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with(PATH_SEP))
-    };
+    let root_file = idx.get(root).map(|loc| loc.fi);
     let root_items: Vec<Loc> = resolve_glob(target, idx, &[])
         .into_iter()
-        .filter(inside_root)
+        .filter(|loc| Some(loc.fi) == root_file)
         .collect();
     match root_items.is_empty() {
         true => (root_items, module_path),

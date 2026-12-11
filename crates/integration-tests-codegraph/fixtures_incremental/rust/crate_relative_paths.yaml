@@ -41,9 +41,11 @@ fixtures:
 
   - path: crates/b/src/lib.rs
     content: |
+      pub mod c;
       pub mod nested;
       pub mod observer;
       pub mod user;
+      pub mod util;
 
       pub mod clock {
           pub fn now() {}
@@ -53,14 +55,27 @@ fixtures:
     content: |
       pub fn make() {}
 
+  - path: crates/b/src/c.rs
+    content: |
+      pub fn local() {}
+
+  - path: crates/b/src/util.rs
+    content: |
+      pub fn gauge() {}
+      pub fn read() {}
+
   - path: crates/b/src/user.rs
     content: |
+      use crate::c::local;
       use crate::clock::now;
+      use crate::gauge::read;
       use crate::missing::gone;
       use crate::observer::make;
       pub fn watch() { make(); }
       pub fn probe() { gone(); }
       pub fn tick() { now(); }
+      pub fn near() { local(); }
+      pub fn meter() { read(); }
 
   - path: crates/b/src/nested/mod.rs
     content: |
@@ -130,3 +145,20 @@ tests:
     assert:
       - { row_count: 1 }
       - { row: { target: crates/b/src/lib.rs } }
+
+  - name: "a crate:: module named like a workspace crate stays in the importing crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'near'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: crates/b/src/c.rs } }
+
+  - name: "crate:: does not take an item of a non-root file as a module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'meter'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
