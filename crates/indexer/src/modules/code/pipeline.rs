@@ -362,7 +362,9 @@ impl CodeIndexer {
             }
             Err(ResolveError::EmptyRepository { reason, detail }) => {
                 let redelivered = match reason {
-                    EmptyRepositoryReason::EmptyArchive => context.redelivered_on_failure,
+                    EmptyRepositoryReason::EmptyArchive | EmptyRepositoryReason::NotFound => {
+                        context.redelivered_on_failure
+                    }
                     _ => !reason.is_permanent(),
                 };
                 if request.commit_sha.is_some() && redelivered {
