@@ -106,7 +106,7 @@ include:
         when: never
       - when: always
   - component: $CI_SERVER_FQDN/gitlab-com/gl-infra/common-ci-tasks/code-signer@v5.55.0
-  - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/sync@1.0.0
+  - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/sync@1.2.0
     inputs:
       stage: review
       manifest: .gitlab/synced-skills.yml
@@ -115,10 +115,11 @@ include:
       bot_name: "Orbit automation bot"
       bot_email: "orbit-automation-bot@noreply.${CI_SERVER_HOST}"
       mr_labels: "group::context-systems,Category:Orbit,type::maintenance"
+      mr_reviewers: "gitlab-org/orbit/maintainers"
       schedule_variable: SCHEDULE_ONLY
       schedule_value: sync-skills
       allow_manual: false
-  - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/guard@1.0.0
+  - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/guard@1.2.0
     inputs:
       stage: lint
       manifest: .gitlab/synced-skills.yml
