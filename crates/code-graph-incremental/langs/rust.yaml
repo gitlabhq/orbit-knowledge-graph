@@ -193,7 +193,7 @@ stages:
         tag: { import_type: Use }
 
       - match: '(use_declaration argument: $A:identifier)'
-        replace: '(__import (__source @$A) (__source_path "") (__name @$A))'
+        replace: '(__import (__source @$A) (__source_path "self") (__name @$A))'
         tag: { import_type: Use }
 
   - name: import-entries

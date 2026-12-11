@@ -18,6 +18,7 @@ fixtures:
     content: |
       pub mod app;
       pub mod net;
+      pub mod tools;
       pub mod utils;
 
   - path: crates/a/src/net.rs
@@ -35,6 +36,14 @@ fixtures:
   - path: crates/a/src/utils.rs
     content: |
       pub fn parse() {}
+
+  - path: crates/a/src/tools.rs
+    content: |
+      pub mod check;
+
+  - path: crates/a/src/tools/check.rs
+    content: |
+      pub fn run() {}
 
   - path: crates/a/src/app.rs
     content: |
@@ -60,6 +69,7 @@ fixtures:
     content: |
       pub mod app;
       pub mod net;
+      pub mod tools;
       pub mod utils;
 
   - path: crates/b/src/net.rs
@@ -82,10 +92,15 @@ fixtures:
     content: |
       pub fn run() {}
 
+  - path: crates/b/src/tools.rs
+    content: |
+      pub fn check() {}
+
   - path: crates/b/src/app.rs
     content: |
       use crate::net;
       use crate::net::Client;
+      use crate::tools::check;
 
       pub fn via_module() {
           net::connect();
@@ -103,6 +118,10 @@ fixtures:
           Client::new();
       }
 
+      pub fn via_item() {
+          check();
+      }
+
 tests:
   - name: "use crate::module resolves in the importing crate"
     query: |
@@ -118,13 +137,13 @@ tests:
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'via_item'
-      RETURN callee.file_path AS tgt
+      RETURN caller.file_path AS src, callee.file_path AS tgt
     assert:
-      - { row_count: 1 }
-      - { row: { tgt: "crates/a/src/utils.rs" } }
+      - { row_count: 2 }
+      - { row: { src: "crates/a/src/app.rs", tgt: "crates/a/src/utils.rs" } }
+      - { row: { src: "crates/b/src/app.rs", tgt: "crates/b/src/tools.rs" } }
 
   - name: "A crate:: path below the crate root resolves in the importing crate"
-    known_gap: "the resolver tries every source root in order for a crate:: path, so the first crate wins; it must try the importing file's own source root first."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name IN ['via_path', 'via_type_path', 'via_item_import'] AND callee.name IN ['connect', 'new']

@@ -12,7 +12,9 @@ fixtures:
     content: |
       pub mod admin;
       pub mod app;
+      pub mod bare;
       pub mod grouped;
+      pub mod log;
       pub mod net;
       pub mod outer;
       pub mod sibling;
@@ -29,6 +31,18 @@ fixtures:
   - path: src/net.rs
     content: |
       pub fn connect() {}
+
+  - path: src/log.rs
+    content: |
+      pub fn info() {}
+
+  - path: src/bare.rs
+    content: |
+      use log;
+
+      pub fn via_bare_use() {
+          log::info();
+      }
 
   - path: src/outer.rs
     content: |
@@ -115,10 +129,15 @@ fixtures:
 
   - path: src/sibling.rs
     content: |
+      use super::helper;
       use super::net;
 
       pub fn via_super_module() {
           net::connect();
+      }
+
+      pub fn via_super_item() {
+          helper();
       }
 
 tests:
@@ -146,11 +165,12 @@ tests:
   - name: "Control: use super::module still resolves"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
-      WHERE caller.name = 'via_super_module'
-      RETURN callee.file_path AS tgt
+      WHERE caller.name IN ['via_super_module', 'via_super_item']
+      RETURN caller.name AS caller, callee.file_path AS tgt
     assert:
-      - { row_count: 1 }
-      - { row: { tgt: "src/net.rs" } }
+      - { row_count: 2 }
+      - { row: { caller: via_super_module, tgt: "src/net.rs" } }
+      - { row: { caller: via_super_item, tgt: "src/lib.rs" } }
 
   - name: "Control: a wildcard import keeps the parent module file"
     query: |
@@ -174,3 +194,11 @@ tests:
       - { row: { caller: via_group_aliased_module, tgt: "src/tree/leaf.rs" } }
       - { row: { caller: via_group_path, tgt: "src/net.rs" } }
       - { row: { caller: via_group_reexport, tgt: "src/outer/inner.rs" } }
+
+  - name: "A bare use of an extern crate does not resolve to a same-named module of the crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'via_bare_use'
+      RETURN callee.file_path AS tgt
+    assert:
+      - { row_count: 0 }
