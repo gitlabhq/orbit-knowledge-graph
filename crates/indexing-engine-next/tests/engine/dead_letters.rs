@@ -127,3 +127,28 @@ fn dead_letter_serializes_input_as_embedded_json_and_round_trips() {
         serde_json::from_value(json).expect("dead letter deserializes from JSON");
     assert_eq!(decoded, letter);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_dead_letter_truncates_an_oversized_reason_on_a_utf8_boundary() {
+    let oversized = format!("a{}", "é".repeat(3_000));
+    let worker =
+        TestWorker::default().runs(11, [Run::Error(TaskError::permanent(anyhow!(oversized)))]);
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine.worker(worker).planner(TestPlanner::default());
+    }));
+
+    kit.fire::<TestPlanner>(events([11])).await;
+    kit.run_until_idle().await;
+
+    let letters = kit.find_dead_letters::<TestWorker>();
+    let [letter] = letters.as_slice() else {
+        panic!("expected 1 dead letter, got {letters:?}");
+    };
+    assert!(
+        letter.reason.len() <= 4_096,
+        "dead letter reason must stay capped, got {} bytes",
+        letter.reason.len()
+    );
+    assert!(letter.reason.starts_with("aé"));
+    assert!(letter.reason.ends_with("..."));
+}

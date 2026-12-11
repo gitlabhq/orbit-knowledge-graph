@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
@@ -12,10 +12,11 @@ use indexing_engine_next::testkit::{
 };
 use indexing_engine_next::{Engine, EngineConfig};
 use indexing_engine_next::{LaneConfig, LaneId, MAX_TASK_AGE};
+use orbit_observability::indexer::engine_next as metric;
 
 use crate::support::{
-    ExclusivePlanner, ExclusiveWorker, MINUTE, Run, TestPlanner, TestWorker, events, nonzero,
-    task_key, tenant,
+    ExclusivePlanner, ExclusiveWorker, MINUTE, MetricHarness, Run, TestPlanner, TestWorker, events,
+    nonzero, task_key, tenant,
 };
 
 struct FailFirstDeadLetter {
@@ -260,4 +261,76 @@ async fn a_ledger_failure_after_dead_letter_publish_deduplicates_the_dead_letter
     assert_eq!(letters[0].reason, "bad input");
     let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
     assert!(job.is_failed(), "{job:?}");
+}
+
+struct AlwaysFailDeadLetter;
+
+#[async_trait]
+impl DeadLetterQueue for AlwaysFailDeadLetter {
+    async fn publish(&self, _letter: DeadLetter) -> anyhow::Result<()> {
+        Err(anyhow!("the dead letter exceeds the broker payload limit"))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poison_delivery_still_acks_and_records_the_ledger_when_dead_letter_publish_fails() {
+    let memory = MemoryBackend::default();
+    let base = memory.backend();
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let queue = InterceptQueue::new(Arc::clone(&base.queue)).on_pull({
+        let delivered = Arc::clone(&delivered);
+        move |lane, max, inner| {
+            let delivered = Arc::clone(&delivered);
+            async move {
+                let mut batch = inner.pull(&lane, max).await?;
+                if batch.is_empty() {
+                    return Ok(batch);
+                }
+                delivered.fetch_add(1, Ordering::SeqCst);
+                for item in &mut batch {
+                    item.delivery_count = 1_001;
+                }
+                Ok(batch)
+            }
+        }
+    });
+    let backend = base
+        .with_queue(Arc::new(queue))
+        .with_dead_letters(Arc::new(AlwaysFailDeadLetter));
+    let metrics = MetricHarness::new();
+    let builder = Engine::builder().meter(&metrics.meter).module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(TestPlanner::default());
+    });
+    let kit = Testkit::start_on(builder, memory, backend);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    let settled = tokio::time::timeout(MINUTE, kit.run_until_idle()).await;
+    metrics.flush();
+
+    assert!(
+        settled.is_ok(),
+        "a poison delivery must settle instead of looping when dead-letter publish fails"
+    );
+
+    assert_eq!(
+        delivered.load(Ordering::SeqCst),
+        1,
+        "a poison delivery must ack instead of redelivering forever when dead-letter publish fails"
+    );
+    let job = kit
+        .last_job::<TestWorker>(&tenant(), &task_key(1))
+        .expect("the ledger records the poison task");
+    assert!(job.is_failed(), "{job:?}");
+    let publish_errors = metrics.counter(
+        metric::TASK_ERRORS.otel_name,
+        &[
+            ("worker", TestWorker::NAME),
+            ("lane", "default"),
+            ("step", "port_call_failed"),
+            ("error_kind", "dead_letter_publish_failed"),
+        ],
+    );
+    assert_eq!(publish_errors, 1);
 }

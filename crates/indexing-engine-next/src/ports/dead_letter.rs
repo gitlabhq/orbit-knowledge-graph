@@ -8,6 +8,9 @@ use crate::api::lane::Lane;
 use crate::api::payload::{Key, Tenant};
 use crate::api::{JobId, TaskId};
 
+const MAX_REASON_BYTES: usize = 4_096;
+const TRUNCATED_SUFFIX: &str = "...";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeadLetter {
     pub task: TaskId,
@@ -51,8 +54,18 @@ impl DeadLetter {
             attempts,
             moves: message.moves,
             class: class.to_owned(),
-            reason,
+            reason: truncate_reason(reason),
             input: message.input.clone(),
         }
     }
+}
+
+fn truncate_reason(mut reason: String) -> String {
+    if reason.len() <= MAX_REASON_BYTES {
+        return reason;
+    }
+    let cutoff = reason.floor_char_boundary(MAX_REASON_BYTES - TRUNCATED_SUFFIX.len());
+    reason.truncate(cutoff);
+    reason.push_str(TRUNCATED_SUFFIX);
+    reason
 }

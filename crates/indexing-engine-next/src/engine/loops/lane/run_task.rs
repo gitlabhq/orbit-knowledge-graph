@@ -298,17 +298,17 @@ impl Runner {
                 }
             }
             NextStep::DeadLetter { class, reason } => {
-                let letter = DeadLetter::from_task(
-                    message,
-                    run.progress.attempts_used + 1,
-                    class,
-                    reason.clone(),
-                    now,
-                );
-                if let Err(error) = self.engine.backend.dead_letters.publish(letter).await {
-                    return self
-                        .abandon_run(message, "dead_letter_publish_failed", error)
-                        .await;
+                if !self
+                    .publish_dead_letter(
+                        delivery,
+                        run.progress.attempts_used + 1,
+                        class,
+                        reason.clone(),
+                        now,
+                    )
+                    .await
+                {
+                    return;
                 }
                 let result = TaskResult::DeadLetter {
                     class,
@@ -326,6 +326,28 @@ impl Runner {
         self.engine
             .telemetry
             .record_task_failed(message, &failure, &next, duration);
+    }
+
+    async fn publish_dead_letter(
+        &self,
+        delivery: &Delivery,
+        attempts: u16,
+        class: &'static str,
+        reason: String,
+        now: SystemTime,
+    ) -> bool {
+        let message = &delivery.message;
+        let letter = DeadLetter::from_task(message, attempts, class, reason, now);
+        let Err(error) = self.engine.backend.dead_letters.publish(letter).await else {
+            return true;
+        };
+        if delivery.delivery_count > MAX_DELIVERIES {
+            self.report_port_error(message, "dead_letter_publish_failed", error);
+            return true;
+        }
+        self.abandon_run(message, "dead_letter_publish_failed", error)
+            .await;
+        false
     }
 
     async fn redeliver(
