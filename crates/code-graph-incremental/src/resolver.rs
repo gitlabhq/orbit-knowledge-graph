@@ -204,9 +204,15 @@ impl Resolver {
             .collect();
         invalidated.extend(dirty_fis);
         let roots: FxHashSet<&str> = match env.resolve.config.submodule_imports {
-            true => parsed
-                .filter_map(|fi| main_rs_root(&trees[fi as usize].label))
-                .collect(),
+            true => {
+                let deleted = previous_index
+                    .keys
+                    .keys()
+                    .filter(|key| !self.file_index.keys.contains_key(*key));
+                let parsed_labels = parsed.map(|fi| trees[fi as usize].label.as_str());
+                let main_rs_paths = parsed_labels.chain(deleted.map(String::as_str));
+                main_rs_paths.filter_map(main_rs_root).collect()
+            }
             false => FxHashSet::default(),
         };
         if !roots.is_empty() {

@@ -1,0 +1,47 @@
+name: "Rust incremental: an unresolved crate:: import links to lib.rs when main.rs is deleted"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "tool"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub mod app {
+          pub fn run() {}
+      }
+
+  - path: src/main.rs
+    content: |
+      mod cli;
+      fn main() {}
+
+  - path: src/cli.rs
+    content: |
+      use crate::app::run;
+      pub fn start() { run(); }
+
+tests:
+  - name: "main.rs owns the module and has no app"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'start'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+steps:
+  - name: "main.rs is deleted"
+    remove: [src/main.rs]
+    tests:
+      - name: "the unchanged importer links to lib.rs"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'start'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/lib.rs } }
