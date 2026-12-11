@@ -92,7 +92,6 @@ pub(super) fn dictionary(source: &ontology::AuxiliaryDictionary) -> Dictionary {
         size_in_cells: source.layout.size_in_cells,
         lifetime_min: source.lifetime.min,
         lifetime_max: source.lifetime.max,
-        create_on_migration: source.create_on_migration,
     }
 }
 
@@ -114,10 +113,7 @@ pub(super) fn view(source: &ontology::MaterializedViewDefinition) -> Materialize
 fn column(source: &ontology::AuxiliaryColumn) -> Column {
     Column {
         name: source.name.clone(),
-        storage_type: source
-            .storage_type
-            .clone()
-            .unwrap_or_else(|| storage_type(&source.data_type, source.nullable)),
+        storage_type: storage_type(&source.data_type, source.nullable),
         default: source.default.clone(),
         options: ColumnOptions {
             codecs: source.codec.clone().unwrap_or_default(),

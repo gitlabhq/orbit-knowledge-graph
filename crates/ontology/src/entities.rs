@@ -159,7 +159,6 @@ pub struct AuxiliaryTable {
 pub struct AuxiliaryColumn {
     pub name: String,
     pub data_type: DataType,
-    pub storage_type: Option<String>,
     pub nullable: bool,
     pub codec: Option<Vec<String>>,
     pub default: Option<String>,
@@ -183,7 +182,6 @@ pub struct AuxiliaryDictionary {
     pub attributes: Vec<AuxiliaryColumn>,
     pub layout: DictionaryLayout,
     pub lifetime: DictionaryLifetime,
-    pub create_on_migration: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

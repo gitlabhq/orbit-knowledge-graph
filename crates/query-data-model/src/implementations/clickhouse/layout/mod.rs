@@ -129,7 +129,6 @@ pub struct Dictionary {
     pub size_in_cells: Option<u64>,
     pub lifetime_min: u32,
     pub lifetime_max: u32,
-    pub create_on_migration: bool,
 }
 
 #[derive(Debug, Clone)]

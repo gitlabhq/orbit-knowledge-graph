@@ -52,7 +52,6 @@ pub fn build_dictionaries(storage: &Relational<ClickHouse>) -> Vec<Dictionary> {
                 layout_size_in_cells: dictionary_definition.size_in_cells,
                 lifetime_min: dictionary_definition.lifetime_min,
                 lifetime_max: dictionary_definition.lifetime_max,
-                create_on_migration: dictionary_definition.create_on_migration,
             }
         })
         .collect()

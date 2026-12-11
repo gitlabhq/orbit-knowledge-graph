@@ -1,5 +1,5 @@
 SELECT traversal_path, capability_mask FROM (
-    SELECT traversal_path, toUInt32(1) AS capability_mask
+    SELECT traversal_path, toInt64(1) AS capability_mask
     FROM `{{ database }}`.`{{ nodes.Group.physical_table }}`
     WHERE toInt64OrZero(splitByChar('/', traversal_path)[2]) NOT IN (
         SELECT root_namespace_id
@@ -11,7 +11,7 @@ SELECT traversal_path, capability_mask FROM (
     HAVING argMax(_deleted, _version) = false
        AND argMax(visibility_level, _version) IN ('internal', 'public')
     UNION ALL
-    SELECT traversal_path, toUInt32(6) AS capability_mask
+    SELECT traversal_path, toInt64(6) AS capability_mask
     FROM `{{ database }}`.`{{ nodes.Project.physical_table }}`
     WHERE toInt64OrZero(splitByChar('/', traversal_path)[2]) NOT IN (
         SELECT root_namespace_id

@@ -142,7 +142,7 @@ async fn fresh_install_creates_tables_and_records_version() {
     let expected_migration_dictionaries = expected_schema
         .dictionaries
         .iter()
-        .filter(|dictionary| dictionary.create_on_migration)
+        .filter(|dictionary| !dictionary.is_query_backed())
         .count() as i64;
     assert_eq!(
         dict_count,

@@ -596,7 +596,6 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
                     .map(|c| crate::entities::AuxiliaryColumn {
                         name: c.name,
                         data_type: c.data_type,
-                        storage_type: c.storage_type,
                         nullable: c.nullable,
                         codec: c.codec,
                         default: c.default,
@@ -667,26 +666,22 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
         .settings
         .auxiliary_dictionaries
         .into_iter()
-        .map(|d| {
-            let attributes = convert_auxiliary_columns(&d.name, d.attributes)?;
-            Ok(crate::entities::AuxiliaryDictionary {
-                name: d.name,
-                source: crate::entities::DictionarySource::Table(d.source_table),
-                key: d.key,
-                key_type: d.key_type,
-                attributes,
-                layout: crate::entities::DictionaryLayout {
-                    kind: d.layout.kind,
-                    size_in_cells: d.layout.size_in_cells,
-                },
-                lifetime: crate::entities::DictionaryLifetime {
-                    min: d.lifetime.min,
-                    max: d.lifetime.max,
-                },
-                create_on_migration: true,
-            })
+        .map(|d| crate::entities::AuxiliaryDictionary {
+            name: d.name,
+            source: crate::entities::DictionarySource::Table(d.source_table),
+            key: d.key,
+            key_type: d.key_type,
+            attributes: convert_auxiliary_columns(d.attributes),
+            layout: crate::entities::DictionaryLayout {
+                kind: d.layout.kind,
+                size_in_cells: d.layout.size_in_cells,
+            },
+            lifetime: crate::entities::DictionaryLifetime {
+                min: d.lifetime.min,
+                max: d.lifetime.max,
+            },
         })
-        .collect::<Result<Vec<_>, OntologyError>>()?;
+        .collect();
 
     for d in schema.settings.query_dictionaries {
         let query_template = read_sql_template(
@@ -708,7 +703,6 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
                 )
             })
             .transpose()?;
-        let attributes = convert_auxiliary_columns(&d.name, d.attributes)?;
         dictionaries.push(crate::entities::AuxiliaryDictionary {
             name: d.name,
             source: crate::entities::DictionarySource::Query {
@@ -717,7 +711,7 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
             },
             key: d.key,
             key_type: d.key_type,
-            attributes,
+            attributes: convert_auxiliary_columns(d.attributes),
             layout: crate::entities::DictionaryLayout {
                 kind: d.layout.kind,
                 size_in_cells: d.layout.size_in_cells,
@@ -726,7 +720,6 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
                 min: d.lifetime.min,
                 max: d.lifetime.max,
             },
-            create_on_migration: d.create_on_migration,
         });
     }
     ontology.auxiliary_dictionaries = dictionaries;
@@ -1336,46 +1329,17 @@ fn validate_traversal_path_lookups(ontology: &crate::Ontology) -> Result<(), Ont
     Ok(())
 }
 
-const ALLOWED_STORAGE_TYPES: &[&str] = &[
-    "Bool",
-    "Date32",
-    "DateTime64(6, 'UTC')",
-    "Float32",
-    "Float64",
-    "Int8",
-    "Int16",
-    "Int32",
-    "Int64",
-    "String",
-    "UInt8",
-    "UInt16",
-    "UInt32",
-    "UInt64",
-];
-
 fn convert_auxiliary_columns(
-    owner: &str,
     columns: Vec<schema::AuxiliaryColumnYaml>,
-) -> Result<Vec<crate::entities::AuxiliaryColumn>, OntologyError> {
+) -> Vec<crate::entities::AuxiliaryColumn> {
     columns
         .into_iter()
-        .map(|c| {
-            if let Some(ref storage_type) = c.storage_type
-                && !ALLOWED_STORAGE_TYPES.contains(&storage_type.as_str())
-            {
-                return Err(OntologyError::Validation(format!(
-                    "'{owner}': column '{}' has unsupported storage_type '{storage_type}'",
-                    c.name
-                )));
-            }
-            Ok(crate::entities::AuxiliaryColumn {
-                name: c.name,
-                data_type: c.data_type,
-                storage_type: c.storage_type,
-                nullable: c.nullable,
-                codec: c.codec,
-                default: c.default,
-            })
+        .map(|c| crate::entities::AuxiliaryColumn {
+            name: c.name,
+            data_type: c.data_type,
+            nullable: c.nullable,
+            codec: c.codec,
+            default: c.default,
         })
         .collect()
 }

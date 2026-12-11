@@ -979,10 +979,9 @@
               "invalidate_query_file": {"type": "string", "pattern": "^.+\\.sql\\.j2$"},
               "key": {"type": "string"},
               "key_type": {"$ref": "#/definitions/propertyType"},
-              "attributes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"$ref": "#/definitions/propertyType"}, "storage_type": {"type": "string"}}, "required": ["name", "type"], "additionalProperties": false}},
+              "attributes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"$ref": "#/definitions/propertyType"}}, "required": ["name", "type"], "additionalProperties": false}},
               "layout": {"type": "object", "properties": {"kind": {"type": "string"}, "size_in_cells": {"type": "integer"}}, "required": ["kind"], "additionalProperties": false},
-              "lifetime": {"type": "object", "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}, "required": ["min", "max"], "additionalProperties": false},
-              "create_on_migration": {"type": "boolean"}
+              "lifetime": {"type": "object", "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}, "required": ["min", "max"], "additionalProperties": false}
             },
             "required": ["name", "query_file", "key", "attributes", "layout", "lifetime"],
             "additionalProperties": false

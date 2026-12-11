@@ -130,10 +130,13 @@ pub struct Dictionary {
     pub layout_size_in_cells: Option<u64>,
     pub lifetime_min: u32,
     pub lifetime_max: u32,
-    pub create_on_migration: bool,
 }
 
 impl Dictionary {
+    pub fn is_query_backed(&self) -> bool {
+        matches!(self.source, DictionarySource::Query { .. })
+    }
+
     pub fn with_schema_version_prefix(mut self, prefix: &str) -> Self {
         let base_name = ontology::strip_schema_version_prefix(&self.name);
         self.name = format!("{prefix}{base_name}");
