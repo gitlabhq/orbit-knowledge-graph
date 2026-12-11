@@ -274,8 +274,6 @@ mod tests {
         assert!(params.iter().all(|(k, _)| *k != "billing_entity_id"));
     }
 
-    // Sent verbatim, like Duo Agent Platform's `x-gitlab-subject-type`: CustomersDot maps any
-    // value other than `human` to the non_human consumer, which takes no active seat.
     #[test]
     fn subject_type_is_sent_verbatim_and_keys_the_cache() {
         let mut inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
@@ -297,7 +295,11 @@ mod tests {
         let inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
         let req = CdotRequest::from_inputs(&inputs, "").unwrap();
 
-        assert!(req.as_query_params().iter().all(|(k, _)| *k != "subject_type"));
+        assert!(
+            req.as_query_params()
+                .iter()
+                .all(|(k, _)| *k != "subject_type")
+        );
     }
 
     #[test]

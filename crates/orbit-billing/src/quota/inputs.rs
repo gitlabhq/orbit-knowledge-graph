@@ -15,7 +15,5 @@ pub struct QuotaCheckInputs {
     pub license_checksum: Option<SecretString>,
     pub is_gitlab_team_member: bool,
     pub orbit_quota_exempt: bool,
-    /// The caller's GitLab user type (`human`, `service_account`, ...), sent to
-    /// CustomersDot as `subject_type` like Duo Agent Platform sends it.
     pub subject_type: Option<String>,
 }
