@@ -202,11 +202,14 @@ impl Resolver {
             .map(|req| req.fi)
             .collect();
         invalidated.extend(dirty_fis);
-        if env.resolve.config.submodule_imports {
-            let roots: FxHashSet<&str> = dirty_fis
+        let roots: FxHashSet<&str> = match env.resolve.config.submodule_imports {
+            true => dirty_fis
                 .iter()
                 .filter_map(|&fi| main_rs_root(&trees[fi as usize].label))
-                .collect();
+                .collect(),
+            false => FxHashSet::default(),
+        };
+        if !roots.is_empty() {
             let root_files: Vec<String> = roots
                 .iter()
                 .flat_map(|root| {
@@ -231,12 +234,17 @@ impl Resolver {
             .keys
             .keys()
             .any(|key| !previous_index.keys.contains_key(key));
-        if added_keys || self.lookup != *lookup {
+        let discover_all = added_keys || self.lookup != *lookup;
+        let discovery_files: FxHashSet<u32> = (0..trees.len() as u32)
+            .filter(|fi| !dirty_fis.contains(fi))
+            .filter(|&fi| {
+                let label = &trees[fi as usize].label;
+                discover_all || roots.iter().any(|root| path_is_under(label, root))
+            })
+            .collect();
+        if !discovery_files.is_empty() {
             let known_imports: FxHashSet<_> =
                 self.reqs.iter().map(|req| (req.fi, req.node)).collect();
-            let discovery_files = (0..trees.len() as u32)
-                .filter(|fi| !dirty_fis.contains(fi))
-                .collect();
             let (discovered, _) = gather_imports_for(
                 trees,
                 &env.lang,
