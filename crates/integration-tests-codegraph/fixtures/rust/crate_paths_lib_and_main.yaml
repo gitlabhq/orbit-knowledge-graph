@@ -1,0 +1,63 @@
+name: "Rust: crate:: paths pick the crate root file of a package with lib.rs and main.rs"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "tool"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub mod net {
+          pub fn connect() {}
+      }
+      pub mod user;
+
+  - path: src/user.rs
+    content: |
+      use crate::net::connect;
+      pub fn dial() { connect(); }
+
+  - path: src/main.rs
+    content: |
+      mod app {
+          pub fn run() {}
+      }
+      mod cli;
+      use crate::app::run;
+      fn main() { run(); }
+
+  - path: src/cli.rs
+    content: |
+      use crate::app::run;
+      pub fn start() { run(); }
+
+tests:
+  - name: "a library module reaches an inline module of lib.rs"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'dial'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/lib.rs } }
+
+  - name: "a binary module reaches an inline module of main.rs"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'start'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/main.rs } }
+
+  - name: "main.rs reaches its own inline module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'main'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/main.rs } }

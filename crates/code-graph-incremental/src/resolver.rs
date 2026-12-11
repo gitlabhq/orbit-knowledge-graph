@@ -231,6 +231,7 @@ impl Resolver {
                 &self.file_index,
                 lookup,
                 &env.resolve.config,
+                env.lang_id.index_names(),
                 &discovery_files,
             );
             invalidated.extend(
@@ -342,8 +343,15 @@ impl Resolver {
         self.lookup = lookup.clone();
 
         self.reqs.retain(|r| !dirty.contains(&r.fi));
-        let (new_reqs, mut cross_edges) =
-            gather_imports_for(trees, lang, &self.file_index, lookup, config, &dirty);
+        let (new_reqs, mut cross_edges) = gather_imports_for(
+            trees,
+            lang,
+            &self.file_index,
+            lookup,
+            config,
+            index_names,
+            &dirty,
+        );
         self.reqs.extend(new_reqs);
         let previous_visible = std::mem::replace(
             &mut self.visible,
@@ -369,8 +377,15 @@ impl Resolver {
         );
         if too_many_names.is_none() && run.check().is_ok() {
             let added = self.importers_of_changed_names(&previous_visible, &dirty);
-            let (_, import_edges) =
-                gather_imports_for(trees, lang, &self.file_index, lookup, config, &added);
+            let (_, import_edges) = gather_imports_for(
+                trees,
+                lang,
+                &self.file_index,
+                lookup,
+                config,
+                index_names,
+                &added,
+            );
             cross_edges.extend(import_edges);
             dirty.extend(added);
         }
@@ -891,6 +906,7 @@ fn gather_imports_for(
     file_index: &FileIndex,
     lookup: &LookupConfig,
     config: &ResolveConfig,
+    index_names: &[String],
     dirty_fis: &FxHashSet<u32>,
 ) -> (Vec<ImportReq>, Vec<Edge>) {
     let tags = ReservedTags::new(lang);
@@ -963,8 +979,22 @@ fn gather_imports_for(
                     }
                     let mut direct = match anchored {
                         true => {
-                            let (found, path) =
-                                resolve_in_root(&target_path, own_root, file_index, prefixes);
+                            let root_file = own_root.and_then(|root| {
+                                let crate_root = CrateRoot {
+                                    fi,
+                                    tree,
+                                    root,
+                                    root_relative,
+                                };
+                                crate_root.file(lang, trees, file_index, index_names)
+                            });
+                            let (found, path) = resolve_in_root(
+                                &target_path,
+                                own_root,
+                                root_file,
+                                file_index,
+                                prefixes,
+                            );
                             target_path = path;
                             found
                         }
@@ -2346,6 +2376,7 @@ fn resolve_glob(target: &str, idx: &FileIndex, prefixes: &[String]) -> Vec<Loc> 
 fn resolve_in_root(
     target: &str,
     root: Option<&str>,
+    root_file: Option<u32>,
     idx: &FileIndex,
     prefixes: &[String],
 ) -> (Vec<Loc>, String) {
@@ -2357,7 +2388,6 @@ fn resolve_in_root(
     if !module.is_empty() {
         return (module, module_path);
     }
-    let root_file = idx.get(root).map(|loc| loc.fi);
     let root_items: Vec<Loc> = resolve_glob(target, idx, &[])
         .into_iter()
         .filter(|loc| Some(loc.fi) == root_file)
@@ -2365,6 +2395,37 @@ fn resolve_in_root(
     match root_items.is_empty() {
         true => (root_items, module_path),
         false => (root_items, target.to_owned()),
+    }
+}
+
+struct CrateRoot<'a> {
+    fi: u32,
+    tree: &'a Tree,
+    root: &'a str,
+    root_relative: u32,
+}
+
+impl CrateRoot<'_> {
+    fn file(
+        &self,
+        lang: &Lang,
+        trees: &[Tree],
+        idx: &FileIndex,
+        index_names: &[String],
+    ) -> Option<u32> {
+        let index_file = |name: &str| {
+            let key = format!("{}{PATH_SEP}{name}", self.root);
+            idx.get(&key).filter(|loc| loc.node == 0).map(|loc| loc.fi)
+        };
+        let index_files: Vec<u32> = index_names.iter().filter_map(|n| index_file(n)).collect();
+        if index_files.contains(&self.fi) {
+            return Some(self.fi);
+        }
+        let binary = binary_crate_root(self.tree, self.root, lang, self.root_relative, trees, idx);
+        if let Some(main) = binary.and_then(|key| idx.get(&key)) {
+            return Some(main.fi);
+        }
+        index_files.first().copied()
     }
 }
 
