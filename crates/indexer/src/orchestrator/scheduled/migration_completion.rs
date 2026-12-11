@@ -393,6 +393,17 @@ impl MigrationCompletionChecker {
         split
             .paths
             .retain(|path| allows_traversal_path(allowlist, path));
+        let not_enabled: Vec<i64> = allowlist
+            .iter()
+            .copied()
+            .filter(|id| !split.ids.contains(id))
+            .collect();
+        if !not_enabled.is_empty() {
+            warn!(
+                expanded(ADDITIONAL_DETAILS) = ?not_enabled,
+                "allowlisted root namespaces are not enabled, so the migration does not wait for them"
+            );
+        }
         Ok(split)
     }
 

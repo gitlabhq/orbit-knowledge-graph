@@ -43,10 +43,10 @@ FROM {ENABLED_NAMESPACE_TABLE} \
 GROUP BY root_namespace_id, id \
 HAVING argMax({deleted}, {version}) = false \
 ) \
+AND {allowed} \
 GROUP BY id \
 HAVING argMax(deleted, version) = false \
-AND match(traversal_path, '{TOP_LEVEL_PREFIX_REGEX}$') \
-AND {allowed}"
+AND match(traversal_path, '{TOP_LEVEL_PREFIX_REGEX}$')"
     )
 });
 
@@ -95,9 +95,9 @@ mod tests {
 
     #[test]
     fn enabled_sql_limits_to_the_root_namespace_allowlist() {
-        assert!(resolved_enabled_namespaces_sql().ends_with(
+        assert!(resolved_enabled_namespaces_sql().contains(
             "AND (empty({root_namespace_allowlist:Array(Int64)}) \
-OR id IN {root_namespace_allowlist:Array(Int64)})"
+OR id IN {root_namespace_allowlist:Array(Int64)}) GROUP BY id"
         ));
     }
 
