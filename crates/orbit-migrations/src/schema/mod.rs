@@ -5,7 +5,7 @@ use ontology::constants::{DELETED_COLUMN, VERSION_COLUMN};
 use orbit_utils::clickhouse::quote_sql_literal;
 use query_data_model::DataModelError;
 
-pub use translate::render_refreshable_view_select;
+pub use translate::{render_dictionary_query, render_refreshable_view_select};
 
 #[derive(Debug)]
 pub struct GraphSchema {
@@ -112,22 +112,41 @@ pub struct View {
 }
 
 #[derive(Debug, Clone)]
+pub enum DictionarySource {
+    Table(String),
+    Query {
+        query_template: String,
+        invalidate_query_template: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct Dictionary {
     pub name: String,
-    pub source_table: String,
+    pub source: DictionarySource,
     pub key: String,
     pub attributes: Vec<Column>,
     pub layout_kind: String,
     pub layout_size_in_cells: Option<u64>,
     pub lifetime_min: u32,
     pub lifetime_max: u32,
+    pub create_on_migration: bool,
 }
 
 impl Dictionary {
     pub fn with_schema_version_prefix(mut self, prefix: &str) -> Self {
         self.name = format!("{prefix}{}", self.name);
-        self.source_table = format!("{prefix}{}", self.source_table);
+        if let DictionarySource::Table(ref mut source_table) = self.source {
+            *source_table = format!("{prefix}{source_table}");
+        }
         self
+    }
+
+    pub fn source_table(&self) -> Option<&str> {
+        match &self.source {
+            DictionarySource::Table(table) => Some(table.as_str()),
+            DictionarySource::Query { .. } => None,
+        }
     }
 }
 
@@ -414,26 +433,13 @@ impl Dictionary {
         &self,
         credentials: &DictionaryCredentials,
         compatibility: Option<&str>,
-    ) -> String {
-        let key_type = self
-            .attributes
-            .iter()
-            .find(|attribute| attribute.name == self.key)
-            .map(|attribute| attribute.column_type.as_str())
-            .unwrap_or("Int64");
-
-        let mut column_definitions: Vec<String> =
-            vec![format!("    {} {}", quote_identifier(&self.key), key_type)];
-        for attribute in &self.attributes {
-            if attribute.name == self.key {
-                continue;
-            }
-            column_definitions.push(format!(
-                "    {} {}",
-                quote_identifier(&attribute.name),
-                attribute.column_type,
-            ));
-        }
+    ) -> Result<String, DataModelError> {
+        let DictionarySource::Table(source_table) = &self.source else {
+            return Err(DataModelError::Invalid(format!(
+                "dictionary '{}' uses a SQL query template; render with render_create_sql",
+                self.name
+            )));
+        };
 
         let non_key_names: Vec<&str> = self
             .attributes
@@ -459,10 +465,100 @@ impl Dictionary {
             outer = outer_selects.join(", "),
             inner = inner_selects.join(", "),
             db = credentials.database,
-            table = self.source_table,
+            table = source_table,
             key = self.key,
             settings = compatibility_clause(compatibility),
         );
+
+        Ok(self.format_create_sql(credentials, &source_query, None, false))
+    }
+
+    pub fn render_create_sql(
+        &self,
+        ontology: &Ontology,
+        credentials: &DictionaryCredentials,
+        version: u32,
+        version_prefix: &str,
+        compatibility: Option<&str>,
+        replace: bool,
+    ) -> Result<String, DataModelError> {
+        let prefixed = self.clone().with_schema_version_prefix(version_prefix);
+        match &prefixed.source {
+            DictionarySource::Table(_) => prefixed.to_create_sql(credentials, compatibility),
+            DictionarySource::Query {
+                query_template,
+                invalidate_query_template,
+            } => {
+                let rendered_query = translate::render_dictionary_query(
+                    query_template,
+                    ontology,
+                    &credentials.database,
+                    version,
+                    version_prefix,
+                )
+                .map_err(|error| {
+                    DataModelError::Invalid(format!("dictionary '{}': {error}", prefixed.name))
+                })?;
+                let source_query = format!(
+                    "{}{}",
+                    rendered_query.trim(),
+                    compatibility_clause(compatibility)
+                );
+                let invalidate_query = invalidate_query_template
+                    .as_deref()
+                    .map(|template| {
+                        translate::render_dictionary_query(
+                            template,
+                            ontology,
+                            &credentials.database,
+                            version,
+                            version_prefix,
+                        )
+                        .map(|sql| sql.trim().to_string())
+                        .map_err(|error| {
+                            DataModelError::Invalid(format!(
+                                "dictionary '{}' invalidate query: {error}",
+                                prefixed.name
+                            ))
+                        })
+                    })
+                    .transpose()?;
+                Ok(prefixed.format_create_sql(
+                    credentials,
+                    &source_query,
+                    invalidate_query.as_deref(),
+                    replace,
+                ))
+            }
+        }
+    }
+
+    fn format_create_sql(
+        &self,
+        credentials: &DictionaryCredentials,
+        source_query: &str,
+        invalidate_query: Option<&str>,
+        replace: bool,
+    ) -> String {
+        let key_type = self
+            .attributes
+            .iter()
+            .find(|attribute| attribute.name == self.key)
+            .map(|attribute| attribute.column_type.as_str())
+            .unwrap_or("Int64");
+
+        let mut column_definitions: Vec<String> =
+            vec![format!("    {} {}", quote_identifier(&self.key), key_type)];
+        for attribute in &self.attributes {
+            if attribute.name == self.key {
+                continue;
+            }
+            column_definitions.push(format!(
+                "    {} {}",
+                quote_identifier(&attribute.name),
+                attribute.column_type,
+            ));
+        }
 
         let credentials_clause = match &credentials.password {
             Some(password) => format!(
@@ -473,15 +569,26 @@ impl Dictionary {
             None => format!("USER {} ", quote_sql_literal(&credentials.user)),
         };
 
+        let invalidate_clause = match invalidate_query {
+            Some(query) => format!(" INVALIDATE_QUERY $iq${query}$iq$"),
+            None => String::new(),
+        };
+
         let layout = match self.layout_size_in_cells {
             Some(size) => format!("{}(SIZE_IN_CELLS {size})", self.layout_kind.to_uppercase()),
             None => format!("{}()", self.layout_kind.to_uppercase()),
         };
 
+        let create_header = if replace {
+            "CREATE OR REPLACE DICTIONARY"
+        } else {
+            "CREATE DICTIONARY IF NOT EXISTS"
+        };
+
         format!(
-            "CREATE DICTIONARY IF NOT EXISTS {name} (\n{columns}\n)\n\
+            "{create_header} {name} (\n{columns}\n)\n\
              PRIMARY KEY {key}\n\
-             SOURCE(CLICKHOUSE({credentials_clause}QUERY $q${source_query}$q$))\n\
+             SOURCE(CLICKHOUSE({credentials_clause}QUERY $q${source_query}$q${invalidate_clause}))\n\
              LIFETIME(MIN {min} MAX {max})\n\
              LAYOUT({layout})",
             name = self.name,
@@ -639,7 +746,9 @@ mod tests {
         };
 
         for dictionary in &schema.dictionaries {
-            let sql = dictionary.to_create_sql(&credentials, Some("26.6"));
+            let sql = dictionary
+                .render_create_sql(&ontology, &credentials, 1, "v1_", Some("26.6"), false)
+                .unwrap();
             assert!(sql.contains(" SETTINGS compatibility = '26.6'$q$"), "{sql}");
         }
     }

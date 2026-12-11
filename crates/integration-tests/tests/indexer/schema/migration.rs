@@ -139,10 +139,15 @@ async fn fresh_install_creates_tables_and_records_version() {
         ))
         .await;
     let dict_count = i64::extract_column(&result, 0).unwrap();
+    let expected_migration_dictionaries = expected_schema
+        .dictionaries
+        .iter()
+        .filter(|dictionary| dictionary.create_on_migration)
+        .count() as i64;
     assert_eq!(
         dict_count,
-        vec![expected_schema.dictionaries.len() as i64],
-        "fresh install should create all ontology dictionaries"
+        vec![expected_migration_dictionaries],
+        "fresh install should create all migration-managed ontology dictionaries"
     );
 }
 

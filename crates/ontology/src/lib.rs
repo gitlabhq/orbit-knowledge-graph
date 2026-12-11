@@ -17,12 +17,13 @@ pub use constants::{
 };
 pub use entities::{
     AuxiliaryColumn, AuxiliaryDictionary, AuxiliaryTable, DataType, DenormDirection,
-    DenormalizedProperty, DerivedEntity, DictionaryLayout, DictionaryLifetime, DomainInfo,
-    EdgeColumn, EdgeEntity, EdgeTableStorage, EdgeVariantScope, EnumType, Field, FieldSelectivity,
-    FieldSource, MaterializedViewDefinition, NodeEntity, NodeStorage, NodeStyle, PartitionConfig,
-    PartitionStrategy, RedactionConfig, RefreshableMaterializedViewDefinition, RequiredRole,
-    StatisticsConfig, StatisticsExclude, StorageColumn, StorageIndex, StorageProjection,
-    TraversalPathKind, TraversalPathLookup, TraversalPathLookupSpec, VirtualSource,
+    DenormalizedProperty, DerivedEntity, DictionaryLayout, DictionaryLifetime, DictionarySource,
+    DomainInfo, EdgeColumn, EdgeEntity, EdgeTableStorage, EdgeVariantScope, EnumType, Field,
+    FieldSelectivity, FieldSource, MaterializedViewDefinition, NodeEntity, NodeStorage, NodeStyle,
+    PartitionConfig, PartitionStrategy, RedactionConfig, RefreshableMaterializedViewDefinition,
+    RequiredRole, StatisticsConfig, StatisticsExclude, StorageColumn, StorageIndex,
+    StorageProjection, TraversalPathKind, TraversalPathLookup, TraversalPathLookupSpec,
+    VirtualSource,
 };
 pub use etl::{
     ClickHouseExtract, ClickHouseExtractLookup, ClickHouseExtractLookupSource, DEFAULT_TRANSFORM,
@@ -565,7 +566,9 @@ impl Ontology {
 
         for dict in &mut self.auxiliary_dictionaries {
             dict.name = format!("{prefix}{}", dict.name);
-            dict.source_table = format!("{prefix}{}", dict.source_table);
+            if let DictionarySource::Table(source_table) = &mut dict.source {
+                *source_table = format!("{prefix}{source_table}");
+            }
         }
 
         for lookup in &mut self.traversal_path_lookups {
@@ -2901,11 +2904,18 @@ properties:
 
         for dict in prefixed.auxiliary_dictionaries() {
             assert!(
-                dict.name.starts_with("v1_") && dict.source_table.starts_with("v1_"),
-                "dictionary '{}' over '{}' should be prefixed",
-                dict.name,
-                dict.source_table
+                dict.name.starts_with("v1_"),
+                "dictionary '{}' should be prefixed",
+                dict.name
             );
+            if let DictionarySource::Table(source_table) = &dict.source {
+                assert!(
+                    source_table.starts_with("v1_"),
+                    "dictionary '{}' over '{}' should prefix source_table",
+                    dict.name,
+                    source_table
+                );
+            }
         }
 
         for lookup in prefixed.traversal_path_lookups() {

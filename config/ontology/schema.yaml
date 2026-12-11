@@ -257,6 +257,15 @@ settings:
         - {name: compressed_bytes, type: int64}
       order_by: [logical_table, top_level_namespace, snapshot_date]
       ttl: snapshot_date + INTERVAL 400 DAY
+    - name: enabled_namespaces
+      versioned: false
+      include_system_columns: false
+      version_only_engine: true
+      columns:
+        - {name: root_namespace_id, type: int64}
+        - {name: enabled, type: boolean}
+        - {name: _version, type: timestamp, default: "now64(6)"}
+      order_by: [root_namespace_id]
     - name: checkpoint
       columns:
         - {name: key, type: string, codec: ["ZSTD(1)"]}
@@ -299,6 +308,16 @@ settings:
         - {name: traversal_path, type: string}
       layout: {kind: hashed}
       lifetime: {min: 60, max: 300}
+    - name: gl_path_visibility_dict
+      query_file: sql/path_visibility_dict.sql.j2
+      invalidate_query_file: sql/path_visibility_dict_invalidate.sql.j2
+      key: traversal_path
+      key_type: string
+      attributes:
+        - {name: capability_mask, type: int64, storage_type: UInt32}
+      layout: {kind: complex_key_hashed}
+      lifetime: {min: 5, max: 15}
+      create_on_migration: false
   refreshable_materialized_views:
     - name: namespace_storage_snapshot_refresh
       versioned: true

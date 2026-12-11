@@ -140,6 +140,53 @@ pub async fn create_unversioned_definitions(
     Ok(())
 }
 
+pub async fn create_unversioned_definition(
+    graph: &ArrowClickHouseClient,
+    ontology: &ontology::Ontology,
+    name: &str,
+) -> Result<(), MigrationError> {
+    let schema = GraphSchema::from_ontology_replicated(ontology, graph.is_replicated())?;
+    let definition = schema
+        .unversioned_definitions
+        .iter()
+        .find(|definition| definition.name == name)
+        .ok_or_else(|| MigrationError::Ddl {
+            entity_name: name.to_string(),
+            reason: format!("unversioned definition '{name}' not found in ontology"),
+        })?;
+    run_ddl(graph, &definition.name, &definition.create_statement).await
+}
+
+pub async fn replace_dictionary(
+    graph: &ArrowClickHouseClient,
+    ontology: &ontology::Ontology,
+    credentials: &DictionaryCredentials,
+    version: u32,
+    dictionary_name: &str,
+) -> Result<(), MigrationError> {
+    let prefix = table_prefix(version);
+    let schema = GraphSchema::from_ontology(ontology)?;
+    let dictionary = schema
+        .dictionaries
+        .iter()
+        .find(|dictionary| dictionary.name == dictionary_name)
+        .ok_or_else(|| MigrationError::Ddl {
+            entity_name: dictionary_name.to_string(),
+            reason: format!("dictionary '{dictionary_name}' not found in ontology"),
+        })?;
+    let prefixed_name = format!("{prefix}{}", dictionary.name);
+    let ddl = dictionary.render_create_sql(
+        ontology,
+        credentials,
+        version,
+        &prefix,
+        session_compatibility(graph),
+        true,
+    )?;
+    orbit_log_fields::info!(safe(TABLE) = prefixed_name.as_str(), "replacing dictionary");
+    run_ddl(graph, &prefixed_name, ddl).await
+}
+
 pub async fn replace_refreshable_views(
     graph: &ArrowClickHouseClient,
     ontology: &ontology::Ontology,
@@ -393,16 +440,20 @@ async fn create_dictionaries_and_views(
     credentials: &DictionaryCredentials,
     version_prefix: &str,
 ) -> Result<(), MigrationError> {
-    for dictionary in &schema.dictionaries {
+    for dictionary in schema
+        .dictionaries
+        .iter()
+        .filter(|dictionary| dictionary.create_on_migration)
+    {
         let prefixed = dictionary
             .clone()
             .with_schema_version_prefix(version_prefix);
         orbit_log_fields::info!(
             safe(TABLE) = prefixed.name.as_str(),
-            safe(SOURCE_TABLE) = prefixed.source_table.as_str(),
+            safe(SOURCE_TABLE) = prefixed.source_table().unwrap_or(""),
             "creating dictionary"
         );
-        let ddl = prefixed.to_create_sql(credentials, session_compatibility(graph));
+        let ddl = prefixed.to_create_sql(credentials, session_compatibility(graph))?;
         run_ddl(graph, &prefixed.name, ddl).await?;
     }
 

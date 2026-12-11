@@ -13,3 +13,10 @@ ORDER BY (logical_table, top_level_namespace, snapshot_date)
 TTL snapshot_date + INTERVAL 400 DAY
 SETTINGS allow_experimental_replacing_merge_with_cleanup = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
+CREATE TABLE IF NOT EXISTS enabled_namespaces (
+    root_namespace_id Int64,
+    enabled Bool,
+    _version DateTime64(6, 'UTC') DEFAULT now64(6)
+) ENGINE = ReplacingMergeTree(_version)
+ORDER BY (root_namespace_id);
+

@@ -131,7 +131,8 @@ async fn dispatch_enabled_namespace_cdc(
             .publish_window,
     ));
     let graph = ctx.config.build_client("graph");
-    orbit_migrations::internal_visibility::ensure_enabled_namespaces_table(&graph)
+    let ontology = ontology::Ontology::load_embedded().unwrap();
+    orbit_migrations::internal_visibility::ensure_enabled_namespaces_table(&graph, &ontology)
         .await
         .unwrap();
     let route = EnabledNamespacesRoute::new(
