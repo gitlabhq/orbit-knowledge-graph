@@ -1,0 +1,17 @@
+id: orbit-store-no-domain-terms
+language: rust
+severity: error
+message: The store migration library knows no domain terms. Put this name in the caller that needs it.
+note: ADR 023, decision 1.
+files:
+  - crates/orbit-store/**
+rule:
+  any:
+    - kind: identifier
+      regex: '(?i)(project|namespace|gitaly|ontology)'
+    - kind: type_identifier
+      regex: '(?i)(project|namespace|gitaly|ontology)'
+    - kind: field_identifier
+      regex: '(?i)(project|namespace|gitaly|ontology)'
+    - kind: string_content
+      regex: '(?i)(project|namespace|gitaly|ontology)'

@@ -209,3 +209,26 @@ instructions:
          vague name that slipped past the static naming rule
       5. Audit or ledger metadata added to queue wire messages (TaskMessage)
          or validation deferred to build time when parse time can reject it
+
+  - name: Orbit-store crate guidance
+    fileFilters:
+      - "crates/orbit-store/**/*.rs"
+      - "stores/**/*.sql"
+    instructions: |
+      Review against crates/orbit-store/AGENTS.md. Clippy, ast-grep
+      (mise run lint:store), and tests/store/architecture.rs already enforce
+      format, comments, vague names, panics, and canonical layer/clock rules,
+      so skip routine lint nits and focus only on faults a reviewer would
+      block the MR for:
+      1. A test that still passes when the behavior under test breaks
+      2. Planning, checksum checks, or rebuild policy leaking into
+         src/clickhouse/ or src/testkit/ instead of src/protocol/ or
+         src/runner/
+      3. A SQL policy gap that lets data-rewriting DDL pass expand or
+         baseline checks, or a table rebuild that drops or renames
+         engine_schema_migrations
+      4. A rebuild loop bug where a second failure in the same release
+         rebuilds again, or where a Protected store rebuilds instead of
+         halting
+      5. Non-monotonic applied_at timestamps on ReplacingMergeTree writes
+         or missing FINAL on migration history reads

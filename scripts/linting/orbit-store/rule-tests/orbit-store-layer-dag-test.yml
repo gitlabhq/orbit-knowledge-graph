@@ -1,0 +1,65 @@
+id: orbit-store-no-parent-escape
+valid:
+  - 'use super::ClickHouseDatabase;'
+  - 'use crate::api::StoreName;'
+invalid:
+  - 'use super::runner::migrate_store;'
+  - 'use super::ports::SqlDatabase;'
+  - 'use super::super::clickhouse::ClickHouseDatabase;'
+---
+id: orbit-store-api-layer
+valid:
+  - 'use crate::api::StoreName;'
+  - 'use std::time::SystemTime;'
+invalid:
+  - 'use crate::ports::SqlDatabase;'
+  - 'use crate::runner::migrate_store;'
+  - 'use crate::StoreName;'
+  - 'fn f() { let _ = crate::protocol::plan::build_plan; }'
+---
+id: orbit-store-protocol-layer
+valid:
+  - 'use crate::api::StoreName;'
+  - 'use crate::protocol::version::parse_server_version;'
+  - 'use sha2::{Digest, Sha256};'
+  - 'use sqlparser::dialect::ClickHouseDialect;'
+  - 'fn decide(now_micros: i64) -> bool { now_micros > 0 }'
+invalid:
+  - 'use crate::ports::SqlDatabase;'
+  - 'use tokio::time::sleep;'
+  - 'use async_trait::async_trait;'
+  - 'async fn check() {}'
+  - 'fn now() -> SystemTime { SystemTime::now() }'
+---
+id: orbit-store-ports-layer
+valid:
+  - 'use crate::api::StoreName;'
+  - 'use crate::protocol::version::ServerVersion;'
+  - 'use crate::ports::clock::Clock;'
+invalid:
+  - 'use crate::runner::migrate_store;'
+  - 'use crate::clickhouse::ClickHouseDatabase;'
+  - 'fn f() { let _ = crate::testkit::MemoryDatabase::new; }'
+---
+id: orbit-store-runner-layer
+valid:
+  - 'use crate::ports::SqlDatabase;'
+  - 'use crate::protocol::plan::build_plan;'
+  - 'async fn run(clock: &dyn Clock) { let _ = clock.now().await; }'
+invalid:
+  - 'use crate::clickhouse::ClickHouseDatabase;'
+  - 'use crate::testkit::MemoryDatabase;'
+  - 'use clickhouse::Client;'
+  - 'use tokio::time::sleep;'
+  - 'fn now() -> SystemTime { SystemTime::now() }'
+  - 'fn pause() { std::thread::sleep(d); }'
+---
+id: orbit-store-clickhouse-layer
+valid:
+  - 'use crate::ports::SqlDatabase;'
+  - 'use parking_lot::Mutex;'
+invalid:
+  - 'use crate::runner::migrate_store;'
+  - 'use crate::testkit::MemoryDatabase;'
+  - 'use tokio::sync::Mutex;'
+  - 'struct Adapter(tokio::sync::Mutex<u32>);'

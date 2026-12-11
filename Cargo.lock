@@ -5233,6 +5233,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clickhouse",
+ "orbit-log-fields",
+ "orbit-store",
+ "parking_lot",
+ "serde",
+ "sha2 0.11.0",
+ "sqlparser",
+ "testcontainers",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "orbit-utils"
 version = "0.1.0"
 dependencies = [

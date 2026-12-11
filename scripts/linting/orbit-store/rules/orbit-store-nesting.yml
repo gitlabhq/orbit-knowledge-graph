@@ -1,0 +1,32 @@
+id: orbit-store-nesting
+language: rust
+severity: error
+message: Control flow is nested more than 3 levels deep; use early returns, continue, or a focused helper.
+note: Source-level nesting catches deep branching without penalizing tracing macros. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/**
+ignores:
+  - crates/orbit-store/src/testkit/**
+utils:
+  nested-branch:
+    all:
+      - any:
+          - kind: if_expression
+          - kind: match_expression
+          - kind: while_expression
+          - kind: for_expression
+          - kind: loop_expression
+      - not:
+          inside:
+            kind: else_clause
+rule:
+  matches: nested-branch
+  inside:
+    stopBy: end
+    matches: nested-branch
+    inside:
+      stopBy: end
+      matches: nested-branch
+      inside:
+        stopBy: end
+        matches: nested-branch

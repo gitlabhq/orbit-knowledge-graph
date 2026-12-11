@@ -251,6 +251,28 @@ run = [
 ]
 description = "Run all fast checks and tests for indexing-engine-next (no Docker)"
 
+[tasks."lint:store"]
+run = [
+  "ast-grep test --skip-snapshot-tests",
+  "ast-grep scan crates/orbit-store --globs '!**/tests/**' --globs '!**/testkit/**' --globs '!**/build.rs'",
+]
+description = "Check orbit-store architecture, naming, and domain-term rules"
+
+[tasks."store:verify"]
+run = [
+  "cargo fmt -p orbit-store -- --check",
+  "mise run lint:store",
+  "mise run lint:comments",
+  "uv run --quiet scripts/linting/prose_lint.py crates/orbit-store/AGENTS.md",
+  "cargo clippy -p orbit-store --all-targets --all-features -- -D warnings",
+  "cargo nextest run -p orbit-store -E 'not binary(clickhouse_containers)'",
+]
+description = "Run all fast checks and tests for orbit-store (no Docker)"
+
+[tasks."test:store:clickhouse"]
+run = "cargo test -p orbit-store --test clickhouse_containers -- --test-threads=1"
+description = "Run orbit-store real ClickHouse integration tests"
+
 [tasks."lint:deps"]
 run = [
   "cargo shear",

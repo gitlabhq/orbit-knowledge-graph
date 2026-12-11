@@ -1,0 +1,31 @@
+id: orbit-store-names
+valid:
+  - 'fn check_step_sql() {}'
+  - 'struct StoreMigrator;'
+invalid:
+  - 'fn validate_step() {}'
+  - 'fn execute_migration() {}'
+  - 'struct MigrationManager;'
+  - 'struct SqlHelper;'
+---
+id: orbit-store-nesting
+valid:
+  - 'fn ok(a: bool, b: bool, c: bool) { if a { if b { if c {} } } }'
+invalid:
+  - 'fn deep(a: bool, b: bool, c: bool, d: bool) { if a { if b { if c { if d {} } } } }'
+---
+id: orbit-store-no-domain-terms
+valid:
+  - 'fn store_tables() -> &str { "engine_task" }'
+invalid:
+  - 'fn load_project() {}'
+  - 'struct NamespaceTable;'
+  - 'const S: &str = "ontology";'
+---
+id: orbit-store-no-k8s-terms
+valid:
+  - 'fn instance_name() -> &str { "local" }'
+invalid:
+  - 'fn pod_name() {}'
+  - 'struct PodLease;'
+  - 'const S: &str = "pod failed";'

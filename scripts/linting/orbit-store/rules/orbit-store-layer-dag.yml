@@ -1,0 +1,178 @@
+id: orbit-store-no-parent-escape
+language: rust
+severity: error
+message: 'Do not use super:: paths to cross between top-level layers; import from the owning crate::<layer> module instead.'
+note: 'Relative super:: paths can cross layer boundaries unseen. See crates/orbit-store/AGENTS.md.'
+files:
+  - crates/orbit-store/src/api/**
+  - crates/orbit-store/src/protocol/**
+  - crates/orbit-store/src/ports/**
+  - crates/orbit-store/src/runner/**
+  - crates/orbit-store/src/clickhouse/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\b(super::)+(api|protocol|ports|runner|clickhouse|testkit)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\b(super::)+(api|protocol|ports|runner|clickhouse|testkit)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: orbit-store-api-layer
+language: rust
+severity: error
+message: Layer 1 (src/api) may only import crate::api::* internally (no other layers, crate-root re-exports, or grouped crate::{...} imports).
+note: Fixed positive allowlist enforces downward-only dependencies. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/api/**
+rule:
+  any:
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::api::'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '^crate::'
+        - not:
+            regex: '^crate::api::'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: orbit-store-protocol-layer
+language: rust
+severity: error
+message: 'Layer 2 (src/protocol) must stay pure sync sans-IO: only std, core, serde, sha2, sqlparser, crate::api::*, and crate::protocol::* imports are allowed, with no async or wall clocks.'
+note: Pass timestamps as arguments into protocol state machines. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/protocol/**
+rule:
+  any:
+    - kind: function_modifiers
+      regex: '\basync\b'
+    - kind: async_block
+    - kind: await_expression
+    - kind: closure_expression
+      regex: '^\s*async\b'
+    - kind: attribute_item
+      regex: '\basync_trait\b'
+    - all:
+        - kind: use_declaration
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+(std|core|serde|sha2|sqlparser|super|self|crate::(api|protocol))::'
+    - kind: token_tree
+      regex: '(SystemTime|Instant)\s*::\s*now|tokio\s*::'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - any:
+            - all:
+                - regex: '^crate::'
+                - not:
+                    regex: '^crate::(api|protocol)::'
+            - regex: '\b(tokio|async_trait|clickhouse|SystemTime::now|Instant::now)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: orbit-store-ports-layer
+language: rust
+severity: error
+message: Layer 3 (src/ports) may only import crate::api::*, crate::protocol::*, or crate::ports::* internally.
+note: Ports define backend contracts below runner and adapters. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/ports/**
+rule:
+  any:
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::(api|protocol|ports)::'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '^crate::'
+        - not:
+            regex: '^crate::(api|protocol|ports)::'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: orbit-store-runner-layer
+language: rust
+severity: error
+message: Layer 4 (src/runner) may only import crate::{api,protocol,ports,runner}::* internally, and cannot use clickhouse, tokio::time, std::thread::sleep, or wall clocks.
+note: Route all time through Clock and keep database transport behind ports. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/runner/**
+rule:
+  any:
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::(api|protocol|ports|runner)::'
+    - kind: use_declaration
+      regex: '\b(clickhouse|tokio::time|tokio::\{[^}]*\btime\b|std::thread::sleep)\b'
+    - kind: token_tree
+      regex: 'tokio\s*::\s*time|(SystemTime|Instant)\s*::\s*now|std\s*::\s*thread\s*::\s*sleep'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - any:
+            - all:
+                - regex: '^crate::'
+                - not:
+                    regex: '^crate::(api|protocol|ports|runner)::'
+            - regex: '\b(clickhouse|tokio::time|SystemTime::now|Instant::now|std::thread::sleep)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: orbit-store-clickhouse-layer
+language: rust
+severity: error
+message: Layer 5 (src/clickhouse) may only import crate::{api,protocol,ports,clickhouse}::* internally, and cannot use tokio::sync::Mutex.
+note: Keep ClickHouse adapters stateless and thin. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/clickhouse/**
+rule:
+  any:
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::(api|protocol|ports|clickhouse)::'
+    - kind: use_declaration
+      regex: '\b(tokio::sync::Mutex|tokio::sync::\{[^}]*\bMutex\b|tokio::\{[^}]*sync::\{[^}]*\bMutex\b)'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - any:
+            - all:
+                - regex: '^crate::'
+                - not:
+                    regex: '^crate::(api|protocol|ports|clickhouse)::'
+            - regex: '\btokio::sync::Mutex\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end

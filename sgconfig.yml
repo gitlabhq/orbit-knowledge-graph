@@ -1,10 +1,12 @@
 ruleDirs:
   - scripts/linting/logs/rules
   - scripts/linting/indexing-engine-next/rules
+  - scripts/linting/orbit-store/rules
   - scripts/linting/unit-tests/rules
 utilDirs:
   - scripts/linting/logs/utils
 testConfigs:
   - testDir: scripts/linting/logs/rule-tests
   - testDir: scripts/linting/indexing-engine-next/rule-tests
+  - testDir: scripts/linting/orbit-store/rule-tests
   - testDir: scripts/linting/unit-tests/rule-tests

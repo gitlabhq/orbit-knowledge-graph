@@ -1,0 +1,19 @@
+id: orbit-store-no-k8s-terms
+language: rust
+severity: error
+message: The store migration library stays cluster-neutral and avoids Kubernetes terms such as pod.
+note: Use instance or local instead of pod outside testkit. See crates/orbit-store/AGENTS.md.
+files:
+  - crates/orbit-store/src/**
+ignores:
+  - crates/orbit-store/src/testkit/**
+rule:
+  any:
+    - kind: identifier
+      regex: '(?i)(^|_)pods?(_|$)'
+    - kind: field_identifier
+      regex: '(?i)(^|_)pods?(_|$)'
+    - kind: type_identifier
+      regex: '(^|[a-z0-9])Pods?([A-Z0-9]|$)|^PODS?(_|$)|_PODS?(_|$)'
+    - kind: string_content
+      regex: '(?i)\bpods?\b'

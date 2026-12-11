@@ -1,0 +1,32 @@
+[package]
+name = "orbit-store"
+version.workspace = true
+edition = "2024"
+license = "LicenseRef-EE"
+
+[features]
+default = []
+testkit = ["dep:parking_lot"]
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+clickhouse = { workspace = true }
+orbit-log-fields = { workspace = true }
+parking_lot = { workspace = true, optional = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+sqlparser = { workspace = true }
+thiserror = { workspace = true }
+
+[build-dependencies]
+sqlparser = { workspace = true }
+
+[dev-dependencies]
+orbit-store = { workspace = true, features = ["testkit"] }
+parking_lot = { workspace = true }
+testcontainers = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
