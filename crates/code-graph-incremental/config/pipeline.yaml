@@ -120,11 +120,6 @@ phases:
   - files
   budget:
     tree: file_link_ms
-- name: link
-  walks:
-  - files
-  budget:
-    tree: file_link_ms
 - name: project
   walks:
   - project
@@ -140,6 +135,29 @@ phases:
   - files
   - project
   - failures
+- name: imports
+  walks:
+  - files
+  reads:
+  - files
+  - project
+  - failures
+- name: supertypes
+  walks:
+  - files
+  reads:
+  - files
+  - project
+  - failures
+- name: link
+  walks:
+  - files
+  reads:
+  - files
+  - project
+  - failures
+  budget:
+    tree: file_link_ms
 - name: resolve
   walks:
   - files

@@ -19,7 +19,7 @@ define:
   'package_path($ROOT)': '$ROOT | text(regex, "[.]|::|[\\\\]", "/")'
   'files($path)': 'find(%search, $place => locate($place, $path))'
   'locate($place, $path)':
-    _: 'if($place | text(match, "^external$"), outside($path, %external) or none) or if($place | text(match, "^stdlib$"), outside($path, %stdlib) or none) or if($place | text(match, "^roots$"), file_at($path) or rooted($path) or none)'
+    _: 'if(intersect($place, "external"), outside($path, %external) or none) or if(intersect($place, "stdlib"), outside($path, %stdlib) or none) or if(intersect($place, "roots"), file_at($path) or rooted($path) or none)'
   'rooted($path)':
     _: 'if($path | text(match, "(^|/)[*]$"), source_of(reach(project, (__file), by: rooted_keys($ROOT) | text(regex, "[^/]*$", "."), key: $path | text(regex, "(^|/)[*]$", "$1."))) or none) or source_of(group(reach(project, (__file), by: rooted_keys($ROOT) | stem, key: $path), $ex => "k", only)) or source_of(group(reach(project, (__file), by: rooted_keys($ROOT), key: $path), $ex => "k", only)) or source_of(group(reach(project, (__file), by: rooted_keys($ROOT) | collapse_index(%index_files), key: $path), $ex => "k", only))'
   'rooted_keys($ROOT)': 'parent($ROOT) | dir_prefixes | joined($ROOT)'
@@ -39,7 +39,7 @@ define:
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
   'submodule($ROOT, $N)': 'files($ROOT | attr(tag: resolved_source) | union(text($N)) | text(join, "/"))'
   'exported($name, $module)':
-    _: 'if($name | text(match, "^[*]$"), none) or starred($name, $module) or map($module, $m => reach($m, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: $name) | reach(imports, 1)) or map($module, $m => reach($m, (__module_export $ROOT:(__name)), by: local_name($ROOT), 1, key: $name) | reach(imports, 1))'
+    _: 'if(intersect(text($name), "*"), none) or starred($name, $module) or map($module, $m => reach($m, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: $name) | reach(imports, 1)) or map($module, $m => reach($m, (__module_export $ROOT:(__name)), by: local_name($ROOT), 1, key: $name) | reach(imports, 1))'
   'starred($name, $module)': 'map($module, $m => own_export($name, $m) or reach($m, stars, $f => group(own_export($name, $f) | is_def, $x => "k", only)))'
   'own_export($name, $module)': 'reach($module, (__def $N:(__defname)), 1, (__def (__function|__method|__lambda))|(__lambda), key: $name) or reach($module, (__def)|(__module_export)|(__name), (__def (__function|__method|__lambda))|(__lambda), by: export_keys($ROOT), key: $name) | exported_as($name)'
   'export_keys($ROOT)':
@@ -54,7 +54,7 @@ define:
     '(%import_kinds $ROOT:(__name "*" (__alias)))': 'namespace_module($ROOT) or reexported($ROOT, $name) | is_def'
     '(%import_kinds $ROOT:(__name))': 'reexported($ROOT, $name) | is_def'
   'top($ROOT, $key)': 'if(intersect(reach($ROOT, scope, 1), (_ #root)), $key)'
-  'star_sources($module)': 'map(reach($module, (%import_kinds $ROOT:(__name)), by: $ROOT | written, 1, key: "*"), $i => difference(namespace_module($i), map(intersect(namespace_module($i), $module), $x => namespace_module($i))))'
+  'star_sources($module)': 'map(reach($module, (%import_kinds $ROOT:(__name)), by: $ROOT | written, 1, key: "*"), $i => with(namespace_module($i), $m => if(intersect($m, $module), none, $m)))'
   'namespace_module($ROOT)':
     '$I:(%import_kinds $ROOT)': '$I | modules'
   'namespace_name($ROOT)': 'reach(file($ROOT), (%import_kinds $ROOT:(__name "*" (__alias))), by: local_name($ROOT), key: text($ROOT))'
@@ -73,13 +73,14 @@ define:
     '$I:(%import_kinds $ROOT:(__name))': 'export_or_module($ROOT, $I | modules)'
   'producing($ROOT)':
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return or none'
-    '(__call (__callee $M:(__member)))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type or none'
-    (__call): '$ROOT | reach(calls.site, 1) | returned or $ROOT | type or none'
+    '(__call (__callee $M:(__member)))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or none'
+    (__call): '$ROOT | reach(calls.site, 1) | returned or none'
     '(__binding $R:(__rhs))': '$R | tail | producing or none'
     (__phi): 'read($ROOT) | producing'
     '(__binding $T:(__ssa_typed))': '$T | type or none'
+    '(__binding !(__qualifier) !(__ivar))': 'none'
     _: '$ROOT | type'
-  'chained($ROOT, $M)': 'lub($ROOT, $ROOT | reach(type_flow.site, 1) | producing) | member(text($M), site_role($M)) or $ROOT | reach(type_flow.site, 1) | producing | member(text($M), site_role($M))'
+  'chained($ROOT, $M)': 'with($ROOT | reach(type_flow.site, 1) | producing, $p => with(site_role($M), $mr => if(only($p), $p | member(text($M), $mr), lub($ROOT, $p) | member(text($M), $mr) or $p | member(text($M), $mr))))'
   'annotated($ROOT)':
     '(__binding $T:(__ssa_typed))': 'group($T | type, $x => "k", only)'
   'dispatched($ROOT, $contract, $M)':
@@ -95,55 +96,33 @@ define:
     (__phi): 'read($ROOT) | site_imports'
     _: 'reach($ROOT, imports.site, 1)'
   'returned($ROOT)':
-    _: 'if($ROOT | returns | is_class, $ROOT | returns or none) or visible($ROOT | returns, $ROOT | returns)'
+    _: 'with($ROOT | returns, $r => if($r | is_class, $r or none) or visible($r, $r))'
 phases:
   stars:
   - name: source
     rules:
     - (__source_file): 'edge(stars, $ROOT, star_sources($ROOT))'
-  resolve:
-  - name: destructure
-    rules:
-    - '(__destructure $S:(__rhs) $ROOT:(__binding))': 'edge(calls, reach($ROOT, scope, 1), aligned($S | source_class | components, $ROOT), site: $ROOT)'
-  - name: link
-    rules:
-    - '(__link $A:(__anchor))': 'if(linked_section($ROOT, $A), edge(links, file($ROOT), linked_section($ROOT, $A)))'
-      (__link): 'if(linked_file($ROOT), edge(links, file($ROOT), linked_file($ROOT)))'
+  imports:
   - name: import
     rules:
-    - '$I:(%import_kinds $ROOT:(__name (__package)))': 'if($I | modules | elsewhere(file($ROOT)), edge(imports, $ROOT, $I | modules | elsewhere(file($ROOT))))'
-      '$I:(%import_kinds $ROOT:(__name))': 'edge(imports, $ROOT, export_or_module(written($ROOT), $I | modules) | elsewhere(file($ROOT)) or export_or_module(written($ROOT), $I | submodule($ROOT)) | elsewhere(file($ROOT)))'
-  - name: call
-    rules:
-    - '(__call (__callee $M:(__member $O:(__object (__member)))))': 'if($O | namespace_of, edge(calls, reach($ROOT, scope, 1), export_or_module($M, $O | namespace_of) | callable | elsewhere(file($ROOT)), site: $ROOT))'
-      '(__call (__callee $M:(__member $O:(__object) $D:(__dispatch !(__object)))))': 'edge(calls, reach($ROOT, scope, 1), $O | type | dispatched($D | type, $M), site: $ROOT) or none'
-      '(__call (__callee $M:(__member $O:(__object) (__dispatch (__object)))))': 'if($O | type | is_contract, edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | producing | member(text($M), site_role($M)) or $O | type | member(text($M), site_role($M)) | elsewhere(file($ROOT)), site: $ROOT))'
-      '(__call (__callee $M:(__member $O:(__object))))': 'if(export_or_module($M, $O | read | is_file) | callable | elsewhere(file($ROOT)), union(edge(calls, reach($ROOT, scope, 1), export_or_module($M, $O | read | is_file) | callable | elsewhere(file($ROOT)), site: $ROOT), edge(imports, $O | namespace_name, export_or_module($M, $O | read | is_file) | callable | elsewhere(file($ROOT))))) or union(edge(calls, reach($ROOT, scope, 1), $O | type | member(text($M), site_role($M)) | elsewhere(file($ROOT)) or $O | type | member(text($M), site_role($M)) | impl_member, site: $ROOT), edge(calls, reach($ROOT, scope, 1), chained($ROOT, $M), site: $ROOT))'
-      '(__call (__callee $M:(__member $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))))': 'union(edge(calls, reach($ROOT, scope, 1), $O | type | member(text($M), site_role($M)) | elsewhere(file($ROOT)) or $O | type | member(text($M), site_role($M)) | impl_member, site: $ROOT), edge(calls, reach($ROOT, scope, 1), chained($ROOT, $M) or $ROOT | reach(type_flow.site, 1) | annotated | member(text($M), site_role($M)), site: $ROOT))'
-      '(__call (__type) (__callee $I:(__ivar)))': 'edge(calls, reach($ROOT, scope, 1), $I | ivar | type_node | type | callable | elsewhere(file($ROOT)), site: $ROOT)'
-      '(__call (__callee $I:(__ivar)))': 'edge(calls, reach($ROOT, scope, 1), lookup(text($I), site_role($ROOT), class(reach($ROOT, scope, 1) or $ROOT)) | elsewhere(file($ROOT)), site: $ROOT)'
-      '(__call #implicit_self (__callee /./))': 'edge(calls, reach($ROOT, scope, 1), targets($ROOT) | callable | elsewhere(file($ROOT)), site: $ROOT)'
-      (__call (__callee /./)): 'union(edge(calls, reach($ROOT, scope, 1), targets($ROOT) | callable | elsewhere(file($ROOT)), site: $ROOT), edge(calls, reach($ROOT, scope, 1), $ROOT | impl_targets | callable, site: $ROOT))'
-  - name: member
-    rules:
-    - '(__callee $ROOT:(__member))': 'none'
-      '(__member (__object $ROOT:(__member)))': 'none'
-      '(__member /./ $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))': 'edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | producing | member(text($ROOT), site_role($ROOT)) | elsewhere(file($ROOT)), resolution: reference)'
-  - name: imported_receiver
-    rules:
-    - '(__call (__callee (__member $O:(__object))))': 'if(receiver_imports($ROOT), edge(calls, reach($ROOT, scope, 1), receiver_imports($ROOT) | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT))'
-  - name: produced_call
-    rules:
-    - (__call (__callee /./)): 'if($ROOT | reach(type_flow.site, 1) | producing, edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | producing | called, site: $ROOT))'
-  - name: bound_import_call
-    rules:
-    - (__call (__callee /./)): 'if($ROOT | reach(type_flow.site, 1) | site_imports, union(edge(calls, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | site_imports | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT), edge(imports, reach($ROOT, scope, 1), $ROOT | reach(type_flow.site, 1) | site_imports, site: $ROOT)))'
-  - name: bound_import
-    rules:
-    - '(__binding (__rhs !(%kinds)))': 'if($ROOT | reach(imports.site, 1), edge(calls, reach($ROOT, scope, 1), $ROOT | reach(imports.site, 1) | reach(imports, 1) | initialized | elsewhere(file($ROOT)), site: $ROOT))'
-  - name: decorator
-    rules:
-    - '$D:(__def $ROOT:(__decorator))': 'edge(calls, $D, $ROOT | type | is_def | elsewhere(file($ROOT)))'
+    - '$I:(%import_kinds $ROOT:(__name (__package)))': 'with($I | modules | elsewhere(file($ROOT)), $m => edge(imports, $ROOT, $m))'
+      '$I:(%import_kinds $ROOT:(__name))': 'with(file($ROOT), $f => with(written($ROOT), $w => with($I | modules, $ms => edge(imports, $ROOT, export_or_module($w, $ms) | elsewhere($f) or if(union(intersect($ms, opaque), intersect($w, "*")), none, export_or_module($w, $I | submodule($ROOT)) | elsewhere($f)))) or if(intersect($w, "*"), none, edge(imports, $ROOT, export_or_module($w, $I | submodule($ROOT)) | elsewhere($f)))))'
+  supertypes:
   - name: supertype
     rules:
     - '$D:(__def $ROOT:(__supertype))': 'edge(extends, $D, $ROOT | type | is_def | elsewhere(file($ROOT)))'
+  resolve:
+  - name: all
+    rules:
+    - '(__destructure $S:(__rhs) $ROOT:(__binding))': 'edge(calls, reach($ROOT, scope, 1), aligned($S | source_class | components, $ROOT), site: $ROOT) or none'
+      '(__binding (__rhs !(%kinds)))': 'with($ROOT | reach(imports.site, 1), $im => edge(calls, reach($ROOT, scope, 1), $im | reach(imports, 1) | initialized | elsewhere(file($ROOT)), site: $ROOT))'
+      '(__link $A:(__anchor))': 'with(linked_section($ROOT, $A), $ls => edge(links, file($ROOT), $ls))'
+      (__link): 'with(linked_file($ROOT), $lf => edge(links, file($ROOT), $lf))'
+      '(__callee $ROOT:(__member))': 'none'
+      '(__member (__object $ROOT:(__member)))': 'none'
+      '(__member /./ $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))': 'with($ROOT | reach(type_flow.site, 1), $tf => edge(calls, reach($ROOT, scope, 1), $tf | producing | member(text($ROOT), site_role($ROOT)) | elsewhere(file($ROOT)), resolution: reference))'
+      '(__call (__callee $M:(__member $O:(__object) $D:(__dispatch !(__object)))))': 'with(reach($ROOT, scope, 1), $s => union(edge(calls, $s, $O | type | dispatched($D | type, $M), site: $ROOT), if(file_import_edges(file($ROOT)), with(receiver_imports($ROOT), $ri => edge(calls, $s, $ri | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT))))) or none'
+      '(__call (__callee $M:(__member $O:(__object) (__dispatch (__object)))))': 'with(reach($ROOT, scope, 1), $s => with(file($ROOT), $f => union(with($O | type | is_contract, $ct => edge(calls, $s, $ROOT | reach(type_flow.site, 1) | producing | member(text($M), site_role($M)) or $ct | member(text($M), site_role($M)) | elsewhere($f), site: $ROOT)), if(file_import_edges($f), with(receiver_imports($ROOT), $ri => edge(calls, $s, $ri | reach(imports, 1) | callable | elsewhere($f), site: $ROOT)))))) or none'
+      '(__call (__callee $M:(__member $O:(__object))))': 'with(reach($ROOT, scope, 1), $s => with(file($ROOT), $f => union(if(file_import_edges($f), union(if(intersect($O, (__object (__member))), with($O | namespace_of, $ns => edge(calls, $s, export_or_module($M, $ns) | callable | elsewhere($f), site: $ROOT))), if(intersect($O, (__object !(__call) !(__member))), with($O | read | is_file, $mf => with(export_or_module($M, $mf) | callable | elsewhere($f), $ex => union(edge(calls, $s, $ex, site: $ROOT), edge(imports, $O | namespace_name, $ex))))), with(receiver_imports($ROOT), $ri => edge(calls, $s, $ri | reach(imports, 1) | callable | elsewhere($f), site: $ROOT)))), with($ROOT | reach(type_flow.site, 1), $tf => edge(calls, $s, with($tf | producing, $p => with(site_role($M), $mr => if(only($p), $p | member(text($M), $mr), lub($ROOT, $p) | member(text($M), $mr) or $p | member(text($M), $mr)))) or if(intersect($O, (__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar))), $tf | annotated | member(text($M), site_role($M))), site: $ROOT))))) or none'
+      '(__call (__type) (__callee $I:(__ivar)))': 'edge(calls, reach($ROOT, scope, 1), $I | ivar | type_node | type | callable | elsewhere(file($ROOT)), site: $ROOT) or none'
+      (__call (__callee /./)): 'with($ROOT | reach(type_flow.site, 1), $tf => with(reach($ROOT, scope, 1), $s => union(with($tf | producing, $p => edge(calls, $s, $p | called, site: $ROOT)), with($tf | site_imports, $si => union(edge(calls, $s, $si | reach(imports, 1) | callable | elsewhere(file($ROOT)), site: $ROOT), edge(imports, $s, $si, site: $ROOT))))))'

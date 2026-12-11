@@ -9,7 +9,7 @@ use crate::ir::{Env, Event, EventSink, OutputSink, Pass, Phase};
 use crate::load::Plan;
 use crate::store::{DepKey, State};
 use crate::tree::{NONE, Tree};
-use crate::val::{Loc, Val, intern};
+use crate::val::{Loc, Val, intern, kind_bit};
 
 struct ItemResult {
     f: u32,
@@ -135,7 +135,7 @@ fn run_phase(
     let memo_cap = if state.cfg.max_memos > 0 {
         state.cfg.max_memos
     } else if state.cfg.drop_memos {
-        1_000_000
+        4_000_000
     } else {
         0
     };
@@ -234,7 +234,7 @@ fn run_phase(
                     .insert((pi, f), res.deps.into_iter().collect());
             }
             if memo_cap > 0 && state.crag.len() >= memo_cap {
-                state.crag.reset();
+                state.crag.evict(memo_cap / 8);
             }
         }
 
@@ -355,13 +355,16 @@ fn run_pass(
                     .get(n as usize / 64)
                     .is_none_or(|w| (w >> (n % 64)) & 1 == 1));
         let mut next = None;
-        for run in pass
-            .by_kind
-            .get(&kind)
-            .unwrap_or(&pass.any_kind)
-            .chunk_by(|a, b| a.0 == b.0)
-            .filter(|_| !skip)
-        {
+        let matches = if skip {
+            &[][..]
+        } else if (pass.kind_mask & kind_bit(kind)) != 0 {
+            pass.by_kind
+                .get(&kind)
+                .map_or(pass.any_kind.as_slice(), Vec::as_slice)
+        } else {
+            pass.any_kind.as_slice()
+        };
+        for run in matches.chunk_by(|a, b| a.0 == b.0) {
             let (g, loc) = (&pass.groups[run[0].0], Loc::new(f, n));
             cx.s.anchor = loc;
             env.clear();

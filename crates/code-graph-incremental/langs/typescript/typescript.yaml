@@ -180,7 +180,7 @@ define:
     '(__name "default" #cjs_require)': '"%require" or none'
     _: 'shared.written($ROOT)'
   'override exported($name, $module)':
-    _: 'if($name | text(match, "^%require$"), reach($module, (__def $N:(__default_export)), 1, key: "default") or reach($module, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: "default") | target_of or none) or shared.exported($name, $module)'
+    _: 'if(intersect(text($name), "%require"), reach($module, (__def $N:(__default_export)), 1, key: "default") or reach($module, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: "default") | target_of or none) or shared.exported($name, $module)'
   'override declared_in($name, $at)': 'reach($at, scope, $s => reach($s, (__def $N:(__defname)), 1, key: $name) or reach($s, (__binding (__declaration)), by: $ROOT, 1, key: $name))'
   'object_field($ROOT, $M)':
     '(__def (__variable) $B:(__binding))': 'reach($B, (__field), by: $ROOT, key: $M) | child("__binding") | child("__rhs") | resolved'
@@ -199,10 +199,10 @@ define:
   'ts_matched($ROOT, $imp)':
     _: 'if(alias_target($ROOT, $imp), $ROOT or none)'
 phases:
-  resolve:
+  link:
   - name: object_member
     rules:
-    - '(__call (__callee $M:(__member $O:(__object))))': 'edge(calls, reach($ROOT, scope, 1), $O | type | object_field($M) | callable | elsewhere(file($ROOT)), site: $ROOT)'
+    - '(__call (__callee $M:(__member $O:(__object))))': 'if(file_import_edges(file($ROOT)), edge(calls, reach($ROOT, scope, 1), $O | type | object_field($M) | callable | elsewhere(file($ROOT)), site: $ROOT))'
   canonicalize:
   - name: normalize
     rules:

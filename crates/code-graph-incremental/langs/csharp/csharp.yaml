@@ -38,6 +38,9 @@ define:
   'override named_value_of($ROOT)': 'implicit_field_value($ROOT)'
   'arity($t)': '$t | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
   'qualifier($t)': '$t | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
+  'override resolved_free($ROOT)':
+    '(_ #qualifier)': 'with(exported(text($ROOT), files($ROOT | attr(tag: qualifier) | union(text($ROOT)) | text(join, "/"))) | elsewhere(file($ROOT)), $r => same_arity($r, $ROOT) or $r) or shared.resolved_free($ROOT) or none'
+    _: 'shared.resolved_free($ROOT)'
   'override resolved_name($ROOT)':
     '(_ #qualifier)': 'exported(text($ROOT), files($ROOT | attr(tag: qualifier) | union(text($ROOT)) | text(join, "/"))) or shared.resolved_name($ROOT) or none'
     _: 'shared.resolved_name($ROOT)'

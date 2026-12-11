@@ -1,8 +1,11 @@
 use std::borrow::Cow;
 
+use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use tree_vm_next::eval::{Cx, Native};
 use tree_vm_next::ir::{Call, Env};
-use tree_vm_next::val::{Loc, Val, Vals, intern};
+use tree_vm_next::store::DepKey;
+use tree_vm_next::val::{Loc, Val, Vals, dedup, intern, live};
 
 pub fn host_builtins() -> Vec<(&'static str, Native)> {
     let mut fns: Vec<(&'static str, Native)> = vec![
@@ -16,6 +19,9 @@ pub fn host_builtins() -> Vec<(&'static str, Native)> {
         ("stem", |cx, c, env| edit(cx, c, env, 0, stem)),
         ("grammar", grammar),
         ("collapse_index", collapse_index_fn),
+        ("file", file_fn),
+        ("elsewhere", |cx, c, env| filter_files(cx, c, env, false)),
+        ("in_files", |cx, c, env| filter_files(cx, c, env, true)),
     ];
     fns.extend(crate::ssa::functions());
     fns
@@ -189,4 +195,59 @@ fn collapse_index<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
         }
     }
     s.into()
+}
+
+fn file_loc(cx: &mut Cx<'_>, l: Loc) -> Loc {
+    cx.read_key(DepKey::Tree(l.tree));
+    let t = cx.tree(l.tree);
+    let r = if t.mounts.is_empty() {
+        t.root
+    } else {
+        let rk = intern("root");
+        t.ancestors(l.node)
+            .find(|&n| t.tag(n, rk).is_some())
+            .unwrap_or(t.root)
+    };
+    Loc::new(l.tree, r)
+}
+
+fn file_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
+    let xs = live(cx.arg(c, 0, env));
+    dedup(
+        xs.into_iter()
+            .filter_map(Val::loc)
+            .map(|l| Val::Node(file_loc(cx, l)))
+            .collect(),
+    )
+}
+
+fn filter_files(cx: &mut Cx<'_>, c: &Call, env: &mut Env, keep: bool) -> Vals {
+    let xs = live(cx.arg(c, 0, env));
+    if xs.is_empty() {
+        return xs;
+    }
+    let locs: SmallVec<[Loc; 16]> = live(cx.arg(c, 1, env))
+        .into_iter()
+        .filter_map(Val::loc)
+        .collect();
+    if locs.is_empty() {
+        return if keep { Vals::new() } else { dedup(xs) };
+    }
+    let set: Option<FxHashSet<_>> = (locs.len() > 16).then(|| locs.iter().copied().collect());
+    let trees: Option<FxHashSet<_>> = set.as_ref().map(|s| s.iter().map(|l| l.tree).collect());
+    dedup(
+        xs.into_iter()
+            .filter(|v| {
+                v.loc().is_some_and(|l| {
+                    let hit = match (&set, &trees) {
+                        (Some(s), Some(t)) => t.contains(&l.tree) && s.contains(&file_loc(cx, l)),
+                        _ => {
+                            locs.iter().any(|f| f.tree == l.tree) && locs.contains(&file_loc(cx, l))
+                        }
+                    };
+                    hit == keep
+                })
+            })
+            .collect(),
+    )
 }

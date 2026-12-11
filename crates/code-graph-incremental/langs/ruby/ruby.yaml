@@ -113,21 +113,20 @@ data:
   - block
   - do_block
 define:
-  'override resolved($ROOT)': 'shared.resolved($ROOT) or constant_ref($ROOT)'
+  'override resolved_free($ROOT)':
+    '$D:(__def $ROOT:(__supertype))': 'if(file_import_edges(file($ROOT)), shared.resolved_free($ROOT)) or if($ROOT | text(match, "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$"), if(declared_in(text($ROOT), $D), none, constant_ref($ROOT) | elsewhere(file($ROOT)) or none)) or none'
+    _: 'if(file_import_edges(file($ROOT)), shared.resolved_free($ROOT)) or if($ROOT | text(match, "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$"), if(declared_in(text($ROOT), $ROOT), none, constant_ref($ROOT) | elsewhere(file($ROOT)) or none))'
+  'override resolved($ROOT)': 'shared.resolved($ROOT) or if($ROOT | text(match, "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$"), constant_ref($ROOT) or none)'
   'constant_ref($ROOT)':
-    _: 'if(outside($ROOT | text(regex, "::.*$", "") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), %external), required($ROOT, declared_constant(text($ROOT))) or none) or if($ROOT | text(match, "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$"), $ROOT | outer_namespace | constant_def(text($ROOT)) or declared_constant(text($ROOT)) or none)'
+    _: 'if(outside($ROOT | text(regex, "::.*$", "") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), %external), required($ROOT, declared_constant(text($ROOT))) or none) or $ROOT | outer_namespace | constant_def(text($ROOT)) or declared_constant(text($ROOT)) or none'
   'required($ROOT, $defs)':
     _: 'if(intersect(file($defs), reach(file($ROOT), (__import), by: "x", key: "x") | modules), $defs or none)'
-  'outer_namespace($ROOT)':
-    '$P:(__def (__class) $ROOT)': '$P or none'
-    '$P:(_ $ROOT)': '$P | outer_namespace'
+  'outer_namespace($ROOT)': 'reach($ROOT, scope, $s => intersect($s, (__def (__class))))'
   'lexical_name($ROOT)':
-    '(__def $N:(__defname))': 'if($ROOT | outer_namespace, $ROOT | outer_namespace | lexical_name | text(regex, "$", text($N) | text(regex, "^", "::")) or none) or text($N)'
+    '(__def $N:(__defname))': 'with($ROOT | outer_namespace, $o => $o | lexical_name | text(regex, "$", text($N) | text(regex, "^", "::"))) or text($N)'
   'declared_constant($name)': 'reach(files, (__def), by: lexical_name($ROOT), key: $name)'
   'constant_def($ROOT, $name)':
-    (__def): 'if(declared_constant($ROOT | lexical_name | text(regex, "$", $name | text(regex, "^", "::"))), declared_constant($ROOT | lexical_name | text(regex, "$", $name | text(regex, "^", "::"))) or none) or $ROOT | outer_namespace | constant_def($name)'
-  'receiver_source($ROOT)':
-    '$P:(__source $ROOT)': '$P'
+    (__def): 'declared_constant($ROOT | lexical_name | text(regex, "$", $name | text(regex, "^", "::"))) or $ROOT | outer_namespace | constant_def($name)'
   'override receiver_imports($ROOT)':
     (__call): '$ROOT | reach(imports.site, 1)'
 phases:
@@ -232,7 +231,7 @@ phases:
     rules:
     - (identifier): '(__call #implicit_self (__callee @$ROOT))'
     - (constant): '(__call (__callee @$ROOT))'
-    - (scope_resolution): 'if(receiver_source($ROOT), (__call (__callee (__member @{$ROOT | text(regex, "(?s)^.*::", "")} (__object @{$ROOT | text(regex, "^::", "") | text(regex, "::[^:]+$", "")})))))'
+    - (scope_resolution): 'if($ROOT | text(match, "^(::)?[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$"), (__call (__callee @{$ROOT | text(regex, "^::", "")})))'
     - (scope_resolution): '(__call (__callee (__member @{$ROOT | text(regex, "(?s)^.*::", "")} (__object @{$ROOT | text(regex, "^::", "") | text(regex, "::[^:]+$", "")}))))'
   - name: ssa-cleanup
     rules:

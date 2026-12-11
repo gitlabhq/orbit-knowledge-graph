@@ -1,5 +1,5 @@
 use std::mem::{size_of, size_of_val};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -41,9 +41,11 @@ pub struct Edge {
     pub attrs: Id,
 }
 
-#[derive(Clone, Copy)]
 pub struct Memo {
     pub meta: u32,
+    pub cost: u32,
+    pub rev: u32,
+    pub prio: AtomicU32,
     pub key: Id,
     pub val: Id,
     pub edges: Id,
@@ -58,8 +60,8 @@ fn meta(phase: u16, func: u32) -> u32 {
 }
 
 #[inline]
-fn fbit(phase: u16, func: u32) -> (usize, u64) {
-    let b = ((phase as usize) * 37 + (func as usize)) & 1023;
+fn fbit(mt: u32) -> (usize, u64) {
+    let b = (mt.wrapping_mul(0x9E37_79B9) >> 22) as usize;
     (b >> 6, 1u64 << (b & 63))
 }
 
@@ -70,8 +72,10 @@ type SubShard = RwLock<(FxHashMap<u64, Arc<SubSlice>>, FxHashMap<u64, Arc<SubSli
 
 pub struct Crag {
     pub memos: Segs<Memo>,
+    clock: AtomicU32,
     index: Box<[MemoShard; MEMO_SHARDS]>,
     has_func: [AtomicU64; 16],
+    stats: Box<[(AtomicU32, AtomicU32); 512]>,
     pub vals: Pool<Val>,
     pub edges: Pool<Edge>,
     pub out: Pool<u8>,
@@ -84,7 +88,7 @@ impl Default for Crag {
         const {
             assert!(
                 size_of::<DepKey>() == 16
-                    && size_of::<Memo>() == 28
+                    && size_of::<Memo>() == 40
                     && size_of::<EdgeRec>() == 24
                     && size_of::<Adj>() == 16
             );
@@ -92,8 +96,12 @@ impl Default for Crag {
         let l = Layout::default();
         Self {
             memos: Segs::new(l),
+            clock: AtomicU32::new(0),
             index: Box::new(std::array::from_fn(|_| RwLock::default())),
             has_func: std::array::from_fn(|_| AtomicU64::new(0)),
+            stats: Box::new(std::array::from_fn(|_| {
+                (AtomicU32::new(0), AtomicU32::new(0))
+            })),
             vals: Pool::new(l),
             edges: Pool::new(l),
             out: Pool::new(l),
@@ -113,12 +121,31 @@ impl Crag {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
-    pub fn find(&self, h: u64, phase: u16, func: u32, key: &[Val]) -> SmallVec<[Id; 4]> {
-        let (w, m) = fbit(phase, func);
+    #[inline]
+    fn stat_slot(func: u32) -> usize {
+        (func.wrapping_mul(0x9E37_79B9) as usize) & 511
+    }
+    #[inline]
+    pub fn memoize(&self, func: u32) -> bool {
+        let (h, m) = &self.stats[Self::stat_slot(func)];
+        let misses = m.load(Ordering::Relaxed);
+        misses < 8192 || h.load(Ordering::Relaxed).saturating_mul(2000) >= misses
+    }
+    #[inline]
+    pub fn note(&self, func: u32, hit: bool) {
+        let (h, m) = &self.stats[Self::stat_slot(func)];
+        if hit {
+            h.fetch_add(1, Ordering::Relaxed);
+        } else {
+            m.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    pub fn find(&self, h: u64, phase: u16, func: u32, key: &[Val]) -> SmallVec<[Id; 2]> {
+        let mt = meta(phase, func);
+        let (w, m) = fbit(mt);
         if self.has_func[w].load(Ordering::Relaxed) & m == 0 {
             return SmallVec::new();
         }
-        let mt = meta(phase, func);
         let g = self.index[(h as usize) & (MEMO_SHARDS - 1)]
             .read()
             .expect("crag");
@@ -133,12 +160,22 @@ impl Crag {
             })
             .collect()
     }
+    pub fn touch(&self, id: Id) {
+        let m = self.memos.get(id);
+        let p = self.clock.load(Ordering::Relaxed).saturating_add(m.cost) | 0x8000_0000;
+        if m.prio.load(Ordering::Relaxed) != p {
+            m.prio.store(p, Ordering::Relaxed);
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn push(
         &self,
         h: u64,
         phase: u16,
         func: u32,
+        cost: u32,
+        rev: u32,
+        prio: Option<u32>,
         key: &[Val],
         val: &[Val],
         wrote: &[Edge],
@@ -146,8 +183,19 @@ impl Crag {
         dk: &[(DepKey, u32)],
         dm: &[u32],
     ) -> Id {
+        let mt = if prio.is_some() {
+            func
+        } else {
+            meta(phase, func)
+        };
+        let p = prio.unwrap_or_else(|| {
+            self.clock.load(Ordering::Relaxed).saturating_add(cost) & 0x7FFF_FFFF
+        });
         let id = self.memos.push(Memo {
-            meta: meta(phase, func),
+            meta: mt,
+            cost,
+            rev,
+            prio: AtomicU32::new(p),
             key: self.vals.push(key),
             val: self.vals.push(val),
             edges: self.edges.push(wrote),
@@ -164,11 +212,76 @@ impl Crag {
         } else {
             list[0] = id;
         }
-        let (w, m) = fbit(phase, func);
+        let (w, m) = fbit(mt);
         if self.has_func[w].load(Ordering::Relaxed) & m == 0 {
             self.has_func[w].fetch_or(m, Ordering::Relaxed);
         }
         id
+    }
+    pub fn evict(&mut self, target: usize) {
+        let memos = &self.memos;
+        let mut all: Vec<(u32, u64, Id)> = self
+            .index
+            .iter_mut()
+            .flat_map(|sh| sh.get_mut().expect("crag").iter())
+            .flat_map(|(&h, list)| {
+                list.iter().filter_map(move |&id| {
+                    let p = memos.get(id).prio.load(Ordering::Relaxed);
+                    (p >= 0x8000_0000).then_some((p, h, id))
+                })
+            })
+            .collect();
+        let next = Self::default();
+        for (dst, src) in next.stats.iter().zip(self.stats.iter()) {
+            dst.0
+                .store(src.0.load(Ordering::Relaxed) >> 1, Ordering::Relaxed);
+            dst.1
+                .store(src.1.load(Ordering::Relaxed) >> 1, Ordering::Relaxed);
+        }
+        let start = if all.len() > target {
+            let cut = all.len() - target;
+            next.clock.store(
+                all.select_nth_unstable_by_key(cut, |x| x.0).1.0 & 0x7FFF_FFFF,
+                Ordering::Relaxed,
+            );
+            cut
+        } else {
+            0
+        };
+        for &(prio, h, id) in &all[start..] {
+            let m = self.memos.get(id);
+            let (raw_dk, raw_dm) = (
+                self.dep_keys.get(m.dep_keys),
+                self.dep_memos.get(m.dep_memos),
+            );
+            let flat: Vec<_>;
+            let dk = if raw_dm.is_empty() {
+                raw_dk
+            } else if raw_dm.len() <= 8 {
+                flat = self.flatten_deps(raw_dk, raw_dm).into_iter().collect();
+                if flat.len() > 64 {
+                    continue;
+                }
+                &flat
+            } else {
+                continue;
+            };
+            next.push(
+                h,
+                0,
+                m.meta,
+                m.cost,
+                m.rev,
+                Some(prio & 0x7FFF_FFFF),
+                self.vals.get(m.key),
+                self.vals.get(m.val),
+                self.edges.get(m.edges),
+                self.out.get(m.out),
+                dk,
+                &[],
+            );
+        }
+        *self = next;
     }
     pub fn flatten_deps(
         &self,
@@ -373,7 +486,10 @@ impl Rel {
         new_edges: &[Edge],
         src_vals: &Pool<Val>,
     ) -> Vec<(u32, bool)> {
-        let mut seen = FxHashSet::default();
+        if new_edges.is_empty() && !self.owner_edges.contains_key(&(phase, item)) {
+            return Vec::new();
+        }
+        let mut seen = FxHashSet::with_capacity_and_hasher(new_edges.len(), Default::default());
         let new_ids: Vec<u32> = new_edges
             .iter()
             .map(|&e| self.intern_edge(phase, e, src_vals.get(e.attrs)))

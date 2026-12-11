@@ -1,4 +1,4 @@
-use std::collections::hash_map::DefaultHasher;
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::sync::{OnceLock, RwLock};
 
@@ -38,19 +38,35 @@ pub fn intern(s: &str) -> u32 {
         "true" => return 3,
         _ => {}
     }
+    thread_local! {
+        static TL: RefCell<FxHashMap<&'static str, u32>> = RefCell::default();
+    }
+    if let Some(id) = TL.with(|c| c.borrow().get(s).copied()) {
+        return id;
+    }
     let si = (hash(s) as usize) & (SHARDS - 1);
     let shard = &shards()[si];
-    if let Some(&id) = shard.map.read().expect("intern").get(s) {
-        return id;
-    }
-    let mut g = shard.map.write().expect("intern");
-    if let Some(&id) = g.get(s) {
-        return id;
-    }
-    let start = shard.buf.append(0, s.as_bytes());
-    let text = std::str::from_utf8(shard.buf.slice(0, start, s.len())).expect("utf8");
-    let id = ((shard.vec.push_at(0, text) + 1) << 6) | (si as u32);
-    g.insert(text, id);
+    let (text, id) = if let Some((&t, &id)) = shard.map.read().expect("intern").get_key_value(s) {
+        (t, id)
+    } else {
+        let mut g = shard.map.write().expect("intern");
+        if let Some((&t, &id)) = g.get_key_value(s) {
+            (t, id)
+        } else {
+            let start = shard.buf.append(0, s.as_bytes());
+            let text = std::str::from_utf8(shard.buf.slice(0, start, s.len())).expect("utf8");
+            let id = ((shard.vec.push_at(0, text) + 1) << 6) | (si as u32);
+            g.insert(text, id);
+            (text, id)
+        }
+    };
+    TL.with(|c| {
+        let mut m = c.borrow_mut();
+        if m.len() >= 65_536 {
+            m.clear();
+        }
+        m.insert(text, id);
+    });
     id
 }
 
@@ -161,8 +177,12 @@ pub fn dedup(v: Vals) -> Vals {
     }
 }
 
-pub fn live(v: &Vals) -> Vals {
-    v.iter().copied().filter(|x| *x != Val::Stop).collect()
+#[inline]
+pub fn live(mut v: Vals) -> Vals {
+    if v.contains(&Val::Stop) {
+        v.retain(|x| *x != Val::Stop);
+    }
+    v
 }
 
 pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T, &mut Vec<T>)) -> Vec<T> {
@@ -177,8 +197,9 @@ pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T, &mut Vec<T>)) -> Vec<
 }
 
 pub fn hash_vals_128(vals: &[Val]) -> u128 {
-    let (mut h1, mut h2) = (FxHasher::default(), DefaultHasher::new());
+    let (mut h1, mut h2) = (FxHasher::default(), FxHasher::default());
     vals.hash(&mut h1);
+    0x9E37_79B9_7F4A_7C15u64.hash(&mut h2);
     vals.hash(&mut h2);
     ((h1.finish() as u128) << 64) | (h2.finish() as u128)
 }

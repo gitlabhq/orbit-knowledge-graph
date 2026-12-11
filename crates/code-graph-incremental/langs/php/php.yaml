@@ -40,6 +40,7 @@ data:
   - while_statement
   - do_statement
 define:
+  'override resolved_free($ROOT)': 'shared.resolved_free($ROOT) or if($ROOT | text(match, "\\"), if(declared_in(text($ROOT), $ROOT) or alias_owner(text($ROOT), $ROOT), none, declared_fqn($ROOT) | elsewhere(file($ROOT)) or none))'
   'override resolved($ROOT)': 'shared.resolved($ROOT) or declared_fqn($ROOT)'
   'declared_fqn($ROOT)':
     _: 'if($ROOT | text(match, "\\"), parent(reach(files, (__source_file $P:(__package) (__def $ROOT:(__defname))), by: package_path($P) | union($ROOT) | text(join, "/"), key: package_path($ROOT))) or none)'

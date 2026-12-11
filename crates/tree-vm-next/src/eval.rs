@@ -35,9 +35,9 @@ pub struct Program {
     pub root: u32,
 }
 
-type Busy = (u32, SmallVec<[Val; 4]>, Vals, bool);
+type Busy = (u32, SmallVec<[Val; 8]>, Vals, bool);
 
-enum Stage {
+pub(crate) enum Stage {
     Tag(Loc, u32, Val),
     Kid(Loc, u32),
 }
@@ -65,8 +65,10 @@ pub(crate) struct Scratch {
     dk_floor: usize,
     dm_floor: usize,
     low: usize,
-    staged: Vec<Stage>,
-    steps: u64,
+    busy_funcs: SmallVec<[u32; 8]>,
+    pub(crate) no_crag: bool,
+    pub(crate) staged: Vec<Stage>,
+    pub(crate) steps: u64,
 }
 
 impl Scratch {
@@ -205,6 +207,7 @@ impl<'a> Cx<'a> {
         }
     }
 
+    #[inline]
     pub fn read_key(&mut self, k: DepKey) {
         if !self.track_deps
             || (self.state.cfg.drop_memos
@@ -474,8 +477,7 @@ impl<'a> Cx<'a> {
                 Some(&f) => match &self.program.functions[f as usize] {
                     Function::Native(n) => n(self, c, env),
                     Function::Define(d) => {
-                        let args: SmallVec<[Vals; 4]> =
-                            (0..c.args.len()).map(|i| self.arg(c, i, env)).collect();
+                        let args = c.args.iter().map(|e| self.eval(e, env)).collect();
                         self.call_define(d, f, args)
                     }
                 },
@@ -483,20 +485,28 @@ impl<'a> Cx<'a> {
         }
     }
 
+    #[inline]
     fn verify_memo(&mut self, id: u32) -> bool {
+        let crag = &self.state.crag;
+        let m = crag.memos.get(Id(id));
+        if self.s.local_tree_rev == 0
+            && self.s.local_tag_vers.is_empty()
+            && m.rev == self.state.rel.rev
+        {
+            return true;
+        }
         if let Some(&ok) = self.s.verified.get(&id) {
             return ok;
         }
-        let crag = &self.state.crag;
-        let m = *crag.memos.get(Id(id));
+        let (dk, dm) = (m.dep_keys, m.dep_memos);
         let ok = crag
             .dep_keys
-            .get(m.dep_keys)
+            .get(dk)
             .iter()
             .all(|&(k, v)| self.dep_version(k) == v)
             && crag
                 .dep_memos
-                .get(m.dep_memos)
+                .get(dm)
                 .iter()
                 .all(|&c| stacker::maybe_grow(1 << 16, 1 << 22, || self.verify_memo(c)));
         self.s.verified.insert(id, ok);
@@ -510,7 +520,26 @@ impl<'a> Cx<'a> {
         args: &[Vals],
         mut body: impl FnMut(&mut Self) -> Vals,
     ) -> Vals {
-        let mut key: SmallVec<[Val; 4]> = SmallVec::from_elem(Val::Int(self.scope as i64), 1);
+        if self.s.in_emit {
+            return body(self);
+        }
+        let cache = self.track_deps && !self.state.cfg.reference && self.state.crag.memoize(memo_f);
+        if !cache && !self.s.busy_funcs.contains(&memo_f) {
+            let t0 = (memo_f == stat_f && self.state.cfg.observe && self.s.counts[1] & 15 == 0)
+                .then(Instant::now);
+            self.s.busy_funcs.push(memo_f);
+            let vals = stacker::maybe_grow(1 << 16, 1 << 22, || body(self));
+            self.s.busy_funcs.pop();
+            if memo_f == stat_f {
+                self.record(
+                    stat_f,
+                    Outcome::Miss,
+                    t0.map_or(0, |t| (t.elapsed().as_nanos() as u64) * 16),
+                );
+            }
+            return vals;
+        }
+        let mut key: SmallVec<[Val; 8]> = SmallVec::from_elem(Val::Int(self.scope as i64), 1);
         for a in args {
             if a.len() <= 4 {
                 key.extend_from_slice(a);
@@ -537,20 +566,21 @@ impl<'a> Cx<'a> {
             self.record(stat_f, Outcome::Cycle, 0);
             return self.s.busy[d].2.clone();
         }
-        let cache = self.track_deps
-            && !self.state.cfg.reference
-            && !(self.s.in_emit && key.iter().any(|v| matches!(v, Val::Tmp(_))));
         if cache {
             for id in self.state.crag.find(h, self.phase_idx, memo_f, &key) {
                 if self.verify_memo(id.0) {
+                    self.state.crag.note(memo_f, true);
+                    self.state.crag.touch(id);
                     push_u(&mut self.s.dep_memos, self.s.dm_floor, id.0);
-                    let (crag, m) = (&self.state.crag, *self.state.crag.memos.get(id));
+                    let crag = &self.state.crag;
+                    let m = crag.memos.get(id);
                     self.s.wrote.extend_from_slice(crag.edges.get(m.edges));
                     self.s.out.extend_from_slice(crag.out.get(m.out));
                     self.record(stat_f, Outcome::Hit, 0);
                     return Vals::from_slice(crag.vals.get(m.val));
                 }
             }
+            self.state.crag.note(memo_f, false);
         }
         let t0 = (memo_f == stat_f && self.state.cfg.observe && self.s.counts[1] & 15 == 0)
             .then(Instant::now);
@@ -583,14 +613,12 @@ impl<'a> Cx<'a> {
         let key = self.s.busy.pop().expect("busy").1;
         (self.s.dk_floor, self.s.dm_floor) = (pfk, pfm);
         let raw_k = &self.s.dep_keys[dkm..];
+        let cost = if cyc { 64 } else { self.s.steps - st };
         let store = cache
+            && !self.s.no_crag
             && !self.is_cut()
-            && !(self.s.in_emit && vals.iter().any(|v| matches!(v, Val::Tmp(_))))
             && self.s.low >= depth
-            && (cyc
-                || self.s.steps - st >= 8
-                || !self.s.wrote[wm..].is_empty()
-                || !self.s.out[om..].is_empty())
+            && (cost >= 8 || !self.s.wrote[wm..].is_empty() || !self.s.out[om..].is_empty())
             && raw_k
                 .iter()
                 .all(|&(k, v)| self.local_delta(k) == 0 && self.dep_version(k) == v);
@@ -602,6 +630,9 @@ impl<'a> Cx<'a> {
                 h,
                 self.phase_idx,
                 memo_f,
+                cost.clamp(1, u32::MAX as u64) as u32,
+                self.state.rel.rev,
+                None,
                 &key,
                 &vals,
                 &self.s.wrote[wm..],
@@ -609,7 +640,9 @@ impl<'a> Cx<'a> {
                 &dk,
                 &dm,
             );
-            self.s.verified.insert(id.0, true);
+            if self.s.local_tree_rev != 0 || !self.s.local_tag_vers.is_empty() {
+                self.s.verified.insert(id.0, true);
+            }
             self.s.dep_keys.truncate(dkm);
             self.s.dep_memos.truncate(dmm);
             self.s.dep_memos.push(id.0);
@@ -626,6 +659,9 @@ impl<'a> Cx<'a> {
     }
 
     fn call_define(&mut self, d: &Define, f: u32, args: SmallVec<[Vals; 4]>) -> Vals {
+        if let Body::Expr(Expr::Lit(v)) = &d.body {
+            return v.clone();
+        }
         let one = |cx: &mut Self, a: &[Vals]| {
             cx.memo(f, f, a, |cx| {
                 let mut env: Env = d.params.iter().copied().zip(a.iter().cloned()).collect();
@@ -646,7 +682,11 @@ impl<'a> Cx<'a> {
             }
             dedup(out)
         };
-        if args[0].len() > 4 && self.track_deps && !self.state.cfg.reference {
+        if args[0].len() > 4
+            && self.track_deps
+            && !self.state.cfg.reference
+            && self.state.crag.memoize(f | 0x8000_0000)
+        {
             self.memo(f, f | 0x8000_0000, &args, |cx| batch(cx, args.clone()))
         } else {
             batch(self, args)
@@ -667,7 +707,7 @@ impl<'a> Cx<'a> {
                 let v = self.eval(&c.body, env);
                 if !v.is_empty() {
                     env.truncate(mark);
-                    return live(&v);
+                    return live(v);
                 }
             }
         }
@@ -931,7 +971,7 @@ impl<'a> Cx<'a> {
                         Text::Lit(s) => *s,
                         Text::Hole(x) => {
                             let mut s = String::new();
-                            for v in live(&self.eval(x, env)) {
+                            for v in live(self.eval(x, env)) {
                                 s.push_str(&self.text(v));
                             }
                             intern(&s)

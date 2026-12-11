@@ -1,6 +1,5 @@
 use std::sync::{Arc, RwLock};
 
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -9,7 +8,7 @@ use crate::eval::{Cx, Program};
 use crate::ir::{Call, Elem, Env, Expr, Outcome, root_path};
 use crate::store::{DepKey, SetIndex, SetSlice, State, SubSlice};
 use crate::tree::Tree;
-use crate::val::{Loc, Val, Vals, dedup, kind_bit, live};
+use crate::val::{Loc, Val, Vals, dedup, kind_bit};
 
 pub fn options(c: &Call, mut depth: usize) -> (Option<&Expr>, usize, Option<&Elem>) {
     let (mut lam, mut stop) = (None, None);
@@ -146,7 +145,7 @@ pub fn lookup(cx: &mut Cx<'_>, c: &Call, env: &mut Env, from: &Vals, t: &Arc<Ele
         cx.track_deps && !cx.state.cfg.reference,
         cx.program.functions.len() as u32,
     );
-    for v in live(from) {
+    for v in from.iter().copied().filter(|x| *x != Val::Stop) {
         if cached && let Val::Sym(set_sym) = v {
             let id = sig(cx, c, env, v);
             let slot = cx.state.rel.set_index(id, || SetIndex {
@@ -318,26 +317,44 @@ fn sync_set(cx: &mut Cx<'_>, slot: &RwLock<SetIndex>) -> (usize, FxHashSet<u32>)
             rebuilt += 1;
             drop_tree(&mut idx, &mut touched, ti);
         }
-        let (call, elem, qenv, keyed) = (&idx.call, &idx.elem, &idx.env, idx.keyed);
-        let one = |&(ti, root, ver): &(u32, u32, u32)| {
-            let mut sub = Cx::new(cx.program, cx.state, u32::MAX, phase, cx.scope, true);
+        let (call, elem, qenv, keyed, program, state, scope) = (
+            &idx.call, &idx.elem, &idx.env, idx.keyed, cx.program, cx.state, cx.scope,
+        );
+        let one = |&(ti, root, ver): &(u32, u32, u32), no_crag: bool| {
+            let mut sub = Cx::new(program, state, u32::MAX, phase, scope, true);
+            sub.s.no_crag = no_crag;
             let map = scan(&mut sub, call, qenv, Loc::new(ti, root), elem, keyed);
             let mut deps = sub.take_deps((0, 0, 0, 0));
             deps.retain(|k, _| !matches!(*k, DepKey::Tree(t) | DepKey::Tag(t, _) if t == ti));
             (ti, ver, map, deps.drain().collect::<Box<[_]>>())
         };
-        let built: Vec<_> = if todo.len() >= 64
-            && !cx.state.cfg.reference
-            && rayon::current_thread_index().is_none()
-        {
-            todo.par_iter()
-                .filter(|_| !cx.state.aborted())
-                .map(one)
-                .collect()
+        let built: Vec<_> = if todo.len() >= 256 && !state.cfg.reference {
+            let n = rayon::current_num_threads().min(todo.len() / 128).max(1);
+            let chunk = todo.len().div_ceil(n);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = todo
+                    .chunks(chunk)
+                    .map(|ch| {
+                        std::thread::Builder::new()
+                            .stack_size(8 * 1024 * 1024)
+                            .spawn_scoped(s, move || {
+                                ch.iter()
+                                    .take_while(|_| !state.aborted())
+                                    .map(|x| one(x, true))
+                                    .collect::<Vec<_>>()
+                            })
+                            .expect("sync_set spawn")
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().expect("sync_set"))
+                    .collect()
+            })
         } else {
             todo.iter()
-                .take_while(|_| !cx.state.aborted() && !cx.is_cut())
-                .map(one)
+                .take_while(|_| !state.aborted() && !cx.is_cut())
+                .map(|x| one(x, false))
                 .collect()
         };
         for (ti, ver, map, deps) in built {
