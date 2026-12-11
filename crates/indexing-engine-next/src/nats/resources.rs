@@ -12,19 +12,24 @@ use crate::api::lane::LaneId;
 
 const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";
+
 const EVENT_STREAM: &str = "ORBIT_ENGINE_EVENTS";
 const EVENT_SUBJECT: &str = "orbit.done.>";
 const EVENT_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 const EVENT_MAX_BYTES: i64 = 256 * 1024 * 1024;
+
 const DEAD_LETTER_STREAM: &str = "ORBIT_ENGINE_DEAD_LETTERS";
 const DEAD_LETTER_SUBJECTS: &str = "orbit.engine.dlq.>";
 const DEAD_LETTER_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DEAD_LETTER_MAX_BYTES: i64 = 256 * 1024 * 1024;
+
 const STATE_BUCKET: &str = "orbit_engine_state";
-pub(super) const DELETED_ENTRY_TTL: Duration = Duration::from_secs(1);
 const STATE_STREAM: &str = "KV_orbit_engine_state";
+
 const PROGRESS_BUCKET: &str = "orbit_engine_progress";
 const PROGRESS_STREAM: &str = "KV_orbit_engine_progress";
+
+pub(super) const DELETED_ENTRY_TTL: Duration = Duration::from_secs(1);
 
 pub(super) struct OpenResources {
     pub(super) stream: Stream,
