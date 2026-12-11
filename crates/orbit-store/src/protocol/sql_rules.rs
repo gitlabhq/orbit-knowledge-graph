@@ -23,28 +23,63 @@ pub struct CheckedSql {
     pub created_tables: Vec<String>,
 }
 
-pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, RuleViolation> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DdlStatement {
+    CreateTable { table: String, has_select: bool },
+    DropTable,
+    AlterTable { actions: Vec<AlterAction> },
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AlterAction {
+    AddColumn {
+        name: String,
+        has_default_or_nullable: bool,
+    },
+    AddIndex,
+    ModifyTtl,
+    ModifyComment,
+    CommentColumn,
+    DropColumn,
+    DropIndex,
+    Other(String),
+}
+
+pub fn parse_clickhouse_ddl(sql: &str) -> Result<Vec<(String, DdlStatement)>, RuleViolation> {
     let raw_statements = split_sql_statements(sql);
     if raw_statements.is_empty() {
         return Err(RuleViolation::EmptySql);
     }
 
-    let mut statements = Vec::with_capacity(raw_statements.len());
-    let mut created_tables = Vec::new();
+    let mut parsed = Vec::with_capacity(raw_statements.len());
 
     for raw in raw_statements {
         let tokens = tokenize_statement(raw)?;
         if tokens.is_empty() {
             continue;
         }
-        if let Some(table) = check_statement_tokens(kind, raw, &tokens)? {
-            created_tables.push(table);
-        }
-        statements.push(raw.to_owned());
+        let statement = parse_statement(raw, &tokens)?;
+        parsed.push((raw.to_owned(), statement));
     }
 
-    if statements.is_empty() {
+    if parsed.is_empty() {
         return Err(RuleViolation::EmptySql);
+    }
+
+    Ok(parsed)
+}
+
+pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, RuleViolation> {
+    let parsed = parse_clickhouse_ddl(sql)?;
+    let mut statements = Vec::with_capacity(parsed.len());
+    let mut created_tables = Vec::new();
+
+    for (raw, statement) in parsed {
+        if let Some(table) = check_statement_policy(kind, &raw, &statement)? {
+            created_tables.push(table);
+        }
+        statements.push(raw);
     }
 
     Ok(CheckedSql {
@@ -53,107 +88,148 @@ pub fn check_clickhouse_sql(kind: RuleKind, sql: &str) -> Result<CheckedSql, Rul
     })
 }
 
-fn tokenize_statement(raw: &str) -> Result<Vec<Token>, RuleViolation> {
-    let tokens = Tokenizer::new(&ClickHouseDialect {}, raw)
-        .tokenize()
-        .map_err(|error| RuleViolation::ParseFailed(error.to_string()))?;
-    Ok(tokens
-        .into_iter()
-        .filter(|token| !matches!(token, Token::Whitespace(_)))
-        .collect())
-}
-
-fn check_statement_tokens(
+fn check_statement_policy(
     kind: RuleKind,
     raw: &str,
-    tokens: &[Token],
+    statement: &DdlStatement,
 ) -> Result<Option<String>, RuleViolation> {
+    match (kind, statement) {
+        (
+            RuleKind::Baseline | RuleKind::Expand,
+            DdlStatement::CreateTable {
+                table,
+                has_select: false,
+            },
+        ) => Ok(Some(table.clone())),
+        (RuleKind::Contract, DdlStatement::DropTable) => Ok(None),
+        (RuleKind::Expand, DdlStatement::AlterTable { actions }) => {
+            for action in actions {
+                check_expand_action(action)?;
+            }
+            Ok(None)
+        }
+        (RuleKind::Contract, DdlStatement::AlterTable { actions }) => {
+            for action in actions {
+                check_contract_action(action)?;
+            }
+            Ok(None)
+        }
+        (_, DdlStatement::Other(other)) => Err(RuleViolation::ForbiddenStatement(other.clone())),
+        _ => Err(RuleViolation::ForbiddenStatement(raw.to_owned())),
+    }
+}
+
+fn check_expand_action(action: &AlterAction) -> Result<(), RuleViolation> {
+    match action {
+        AlterAction::AddColumn {
+            has_default_or_nullable: true,
+            ..
+        }
+        | AlterAction::AddIndex
+        | AlterAction::ModifyTtl
+        | AlterAction::ModifyComment
+        | AlterAction::CommentColumn => Ok(()),
+        AlterAction::AddColumn {
+            name,
+            has_default_or_nullable: false,
+        } => Err(RuleViolation::MissingColumnDefault(name.clone())),
+        AlterAction::DropColumn => Err(RuleViolation::ForbiddenAlterAction(
+            "DROP COLUMN".to_owned(),
+        )),
+        AlterAction::DropIndex => Err(RuleViolation::ForbiddenAlterAction("DROP INDEX".to_owned())),
+        AlterAction::Other(raw) => Err(RuleViolation::ForbiddenAlterAction(raw.clone())),
+    }
+}
+
+fn check_contract_action(action: &AlterAction) -> Result<(), RuleViolation> {
+    match action {
+        AlterAction::DropColumn | AlterAction::DropIndex => Ok(()),
+        AlterAction::AddColumn { name, .. } => Err(RuleViolation::ForbiddenAlterAction(format!(
+            "ADD COLUMN {name}"
+        ))),
+        AlterAction::AddIndex => Err(RuleViolation::ForbiddenAlterAction("ADD INDEX".to_owned())),
+        AlterAction::ModifyTtl => Err(RuleViolation::ForbiddenAlterAction("MODIFY TTL".to_owned())),
+        AlterAction::ModifyComment => Err(RuleViolation::ForbiddenAlterAction(
+            "MODIFY COMMENT".to_owned(),
+        )),
+        AlterAction::CommentColumn => Err(RuleViolation::ForbiddenAlterAction(
+            "COMMENT COLUMN".to_owned(),
+        )),
+        AlterAction::Other(raw) => Err(RuleViolation::ForbiddenAlterAction(raw.clone())),
+    }
+}
+
+fn parse_statement(raw: &str, tokens: &[Token]) -> Result<DdlStatement, RuleViolation> {
     if is_keyword(tokens.first(), "CREATE") && is_keyword(tokens.get(1), "TABLE") {
-        return check_create_table(kind, raw, tokens).map(Some);
+        return parse_create_table(tokens);
     }
 
     if is_keyword(tokens.first(), "DROP") && is_keyword(tokens.get(1), "TABLE") {
-        check_drop_table(kind, raw)?;
-        return Ok(None);
+        return Ok(DdlStatement::DropTable);
     }
 
     if is_keyword(tokens.first(), "ALTER") && is_keyword(tokens.get(1), "TABLE") {
-        check_alter_table(kind, raw, tokens)?;
-        return Ok(None);
+        return parse_alter_table(tokens);
     }
 
-    Err(RuleViolation::ForbiddenStatement(raw.to_owned()))
+    Ok(DdlStatement::Other(raw.to_owned()))
 }
 
-fn check_create_table(
-    kind: RuleKind,
-    raw: &str,
-    tokens: &[Token],
-) -> Result<String, RuleViolation> {
-    if kind == RuleKind::Contract {
-        return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
-    }
-    if has_top_level_select(tokens) {
-        return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
-    }
-    extract_table_name(tokens, 2, true)
-        .ok_or_else(|| RuleViolation::ParseFailed("CREATE TABLE missing table name".to_owned()))
+fn parse_create_table(tokens: &[Token]) -> Result<DdlStatement, RuleViolation> {
+    let table = extract_table_name(tokens, 2, true)
+        .ok_or_else(|| RuleViolation::ParseFailed("CREATE TABLE missing table name".to_owned()))?;
+    let has_select = has_top_level_select(tokens);
+
+    Ok(DdlStatement::CreateTable { table, has_select })
 }
 
-fn check_drop_table(kind: RuleKind, raw: &str) -> Result<(), RuleViolation> {
-    if kind != RuleKind::Contract {
-        return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
-    }
-    Ok(())
-}
-
-fn check_alter_table(kind: RuleKind, raw: &str, tokens: &[Token]) -> Result<(), RuleViolation> {
-    if kind == RuleKind::Baseline {
-        return Err(RuleViolation::ForbiddenStatement(raw.to_owned()));
-    }
-
+fn parse_alter_table(tokens: &[Token]) -> Result<DdlStatement, RuleViolation> {
     let actions_start = skip_table_name(tokens, 2)
         .ok_or_else(|| RuleViolation::ParseFailed("ALTER TABLE missing table name".to_owned()))?;
-    let actions = split_top_level_commas(&tokens[actions_start..]);
-    if actions.is_empty() {
+    let raw_actions = split_top_level_commas(&tokens[actions_start..]);
+    if raw_actions.is_empty() {
         return Err(RuleViolation::ParseFailed(
             "ALTER TABLE missing action".to_owned(),
         ));
     }
 
-    for action in actions {
-        match kind {
-            RuleKind::Expand => check_expand_action(action)?,
-            RuleKind::Contract => check_contract_action(action)?,
-            RuleKind::Baseline => return Err(RuleViolation::ForbiddenStatement(raw.to_owned())),
-        }
-    }
+    let actions = raw_actions
+        .into_iter()
+        .map(parse_alter_action)
+        .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(())
+    Ok(DdlStatement::AlterTable { actions })
 }
 
-fn check_expand_action(action: &[Token]) -> Result<(), RuleViolation> {
+fn parse_alter_action(action: &[Token]) -> Result<AlterAction, RuleViolation> {
     if is_keyword(action.first(), "ADD") && is_keyword(action.get(1), "COLUMN") {
-        return check_add_column(action);
+        return parse_add_column(action);
     }
     if is_keyword(action.first(), "ADD") && is_keyword(action.get(1), "INDEX") {
-        return Ok(());
+        return Ok(AlterAction::AddIndex);
     }
 
     if is_keyword(action.first(), "MODIFY") && is_keyword(action.get(1), "TTL") {
-        return Ok(());
+        return Ok(AlterAction::ModifyTtl);
     }
     if is_keyword(action.first(), "MODIFY") && is_keyword(action.get(1), "COMMENT") {
-        return Ok(());
+        return Ok(AlterAction::ModifyComment);
     }
     if is_keyword(action.first(), "COMMENT") && is_keyword(action.get(1), "COLUMN") {
-        return Ok(());
+        return Ok(AlterAction::CommentColumn);
     }
 
-    Err(RuleViolation::ForbiddenAlterAction(format_tokens(action)))
+    if is_keyword(action.first(), "DROP") && is_keyword(action.get(1), "COLUMN") {
+        return Ok(AlterAction::DropColumn);
+    }
+    if is_keyword(action.first(), "DROP") && is_keyword(action.get(1), "INDEX") {
+        return Ok(AlterAction::DropIndex);
+    }
+
+    Ok(AlterAction::Other(format_tokens(action)))
 }
 
-fn check_add_column(action: &[Token]) -> Result<(), RuleViolation> {
+fn parse_add_column(action: &[Token]) -> Result<AlterAction, RuleViolation> {
     let mut cursor = 2;
     if is_keyword(action.get(cursor), "IF")
         && is_keyword(action.get(cursor + 1), "NOT")
@@ -162,37 +238,42 @@ fn check_add_column(action: &[Token]) -> Result<(), RuleViolation> {
         cursor += 3;
     }
 
-    let column_name = word_value(action.get(cursor))
+    let name = word_value(action.get(cursor))
         .ok_or_else(|| RuleViolation::ParseFailed("ADD COLUMN missing column name".to_owned()))?
         .to_owned();
     let type_and_options = action.get(cursor + 1..).unwrap_or(&[]);
 
     let is_nullable = word_value(type_and_options.first())
         .is_some_and(|word| word.eq_ignore_ascii_case("nullable"));
-    if is_nullable || has_top_level_default_keyword(type_and_options) {
-        return Ok(());
-    }
+    let has_default_or_nullable = is_nullable || has_top_level_default_keyword(type_and_options);
 
-    Err(RuleViolation::MissingColumnDefault(column_name))
+    Ok(AlterAction::AddColumn {
+        name,
+        has_default_or_nullable,
+    })
 }
 
-fn check_contract_action(action: &[Token]) -> Result<(), RuleViolation> {
-    if is_keyword(action.first(), "DROP")
-        && (is_keyword(action.get(1), "COLUMN") || is_keyword(action.get(1), "INDEX"))
-    {
-        return Ok(());
-    }
-    Err(RuleViolation::ForbiddenAlterAction(format_tokens(action)))
+fn tokenize_statement(raw: &str) -> Result<Vec<Token>, RuleViolation> {
+    let tokens = Tokenizer::new(&ClickHouseDialect {}, raw)
+        .tokenize()
+        .map_err(|error| RuleViolation::ParseFailed(error.to_string()))?;
+
+    Ok(tokens
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)))
+        .collect())
 }
 
 fn has_top_level_select(tokens: &[Token]) -> bool {
     let mut depth: usize = 0;
+
     for token in tokens {
         step_paren_depth(token, &mut depth);
         if depth == 0 && is_keyword(Some(token), "SELECT") {
             return true;
         }
     }
+
     false
 }
 

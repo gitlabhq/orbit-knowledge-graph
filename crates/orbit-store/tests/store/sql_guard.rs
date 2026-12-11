@@ -1,4 +1,5 @@
 use orbit_store::protocol::sql_guard::check_step_sql;
+use orbit_store::protocol::sql_rules::{AlterAction, DdlStatement, parse_clickhouse_ddl};
 use orbit_store::{SqlPolicyError, StepKind};
 
 #[test]
@@ -132,5 +133,45 @@ fn rejects_empty_sql() {
     assert_eq!(
         check_step_sql(StepKind::Expand, "   ").unwrap_err(),
         SqlPolicyError::EmptySql
+    );
+}
+
+#[test]
+fn parses_clickhouse_ddl_into_typed_ast_statements() {
+    let sql = "\
+        CREATE TABLE IF NOT EXISTS engine_extra (id UUID) ENGINE = MergeTree ORDER BY id;
+        ALTER TABLE engine_extra
+            ADD COLUMN IF NOT EXISTS retries UInt16 DEFAULT 0,
+            ADD COLUMN note Nullable(String),
+            MODIFY TTL toDateTime(created_at) + INTERVAL 30 DAY,
+            DROP COLUMN IF EXISTS legacy;
+        DROP TABLE IF EXISTS engine_old;";
+
+    let parsed = parse_clickhouse_ddl(sql).unwrap();
+    let statements: Vec<DdlStatement> = parsed.into_iter().map(|(_, stmt)| stmt).collect();
+
+    assert_eq!(
+        statements,
+        vec![
+            DdlStatement::CreateTable {
+                table: "engine_extra".to_owned(),
+                has_select: false,
+            },
+            DdlStatement::AlterTable {
+                actions: vec![
+                    AlterAction::AddColumn {
+                        name: "retries".to_owned(),
+                        has_default_or_nullable: true,
+                    },
+                    AlterAction::AddColumn {
+                        name: "note".to_owned(),
+                        has_default_or_nullable: true,
+                    },
+                    AlterAction::ModifyTtl,
+                    AlterAction::DropColumn,
+                ],
+            },
+            DdlStatement::DropTable,
+        ]
     );
 }
