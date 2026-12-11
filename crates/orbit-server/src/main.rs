@@ -224,7 +224,7 @@ async fn run_webserver(
         Arc::new(config.analytics.clone()),
     )
     .with_resolver_registry(Arc::new(resolver_registry))
-    .with_root_namespace_allowlist(config.schedule.root_namespace_allowlist.clone())
+    .with_root_namespace_allowlist(config.root_namespace_allowlist.clone())
     .with_shutdown(shutdown);
 
     orbit_billing::register_metrics();

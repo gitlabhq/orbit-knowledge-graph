@@ -902,5 +902,6 @@ fn dispatcher_config(context: &TestContext) -> DispatcherConfig {
         gitlab: None,
         analytics: orbit_server_config::AppConfig::embedded_defaults().analytics,
         engine_next: None,
+        root_namespace_allowlist: Vec::new(),
     }
 }

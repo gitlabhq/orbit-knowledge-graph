@@ -233,7 +233,7 @@ pub async fn run_dispatcher(
         );
     }
 
-    let allowlist = config.schedule.root_namespace_allowlist.clone();
+    let allowlist = config.root_namespace_allowlist.clone();
     if !allowlist.is_empty() {
         info!(
             expanded(ADDITIONAL_DETAILS) = ?allowlist,

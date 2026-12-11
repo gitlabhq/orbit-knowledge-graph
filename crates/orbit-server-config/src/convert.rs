@@ -61,7 +61,7 @@ pub enum ConvertError {
     )]
     AnalyticsConsentConflict,
     #[error(
-        "schedule.require_root_namespace_allowlist is true, so schedule.root_namespace_allowlist must list at least one root namespace ID"
+        "require_root_namespace_allowlist is true, so root_namespace_allowlist must list at least one root namespace ID"
     )]
     EmptyRootNamespaceAllowlist,
 }
@@ -120,6 +120,10 @@ impl TryFrom<proto::Config> for AppConfig {
             features: features(config.features),
             object_storage: object_storage(present(config.object_storage))?,
             engine_next: config.engine_next.map(engine_next).transpose()?,
+            root_namespace_allowlist: root_namespace_allowlist(
+                config.root_namespace_allowlist,
+                present(config.require_root_namespace_allowlist),
+            )?,
         })
     }
 }
@@ -350,11 +354,14 @@ fn code_indexing_pipeline(value: proto::CodeIndexingPipeline) -> CodeIndexingPip
     }
 }
 
-fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
-    if present(value.require_root_namespace_allowlist) && value.root_namespace_allowlist.is_empty()
-    {
+fn root_namespace_allowlist(allowlist: Vec<i64>, required: bool) -> Result<Vec<i64>> {
+    if required && allowlist.is_empty() {
         return Err(ConvertError::EmptyRootNamespaceAllowlist);
     }
+    Ok(allowlist)
+}
+
+fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
     let tasks = present(value.tasks);
     let global = present(tasks.global);
     let namespace = present(tasks.namespace);
@@ -441,7 +448,6 @@ fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
                 )?,
             },
         },
-        root_namespace_allowlist: value.root_namespace_allowlist,
     })
 }
 

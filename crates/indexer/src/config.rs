@@ -18,6 +18,7 @@ pub struct IndexerConfig {
     pub schema: SchemaConfig,
     pub analytics: AnalyticsConfig,
     pub engine_next: Option<EngineNextConfiguration>,
+    pub root_namespace_allowlist: Vec<i64>,
 }
 
 impl From<&AppConfig> for IndexerConfig {
@@ -29,6 +30,7 @@ impl From<&AppConfig> for IndexerConfig {
             engine: config.engine.clone(),
             gitlab: config.gitlab_client_config(),
             schedule: config.schedule.clone(),
+            root_namespace_allowlist: config.root_namespace_allowlist.clone(),
             schema: config.schema.clone(),
             analytics: config.analytics.clone(),
             engine_next: config.engine_next.clone(),
@@ -75,6 +77,7 @@ pub struct DispatcherConfig {
     pub gitlab: Option<GitlabClientConfiguration>,
     pub analytics: AnalyticsConfig,
     pub engine_next: Option<EngineNextConfiguration>,
+    pub root_namespace_allowlist: Vec<i64>,
 }
 
 impl From<&AppConfig> for DispatcherConfig {
@@ -84,6 +87,7 @@ impl From<&AppConfig> for DispatcherConfig {
             graph: config.graph.clone(),
             datalake: config.datalake.clone(),
             schedule: config.schedule.clone(),
+            root_namespace_allowlist: config.root_namespace_allowlist.clone(),
             schema: config.schema.clone(),
             gitlab: config.gitlab_client_config(),
             analytics: config.analytics.clone(),

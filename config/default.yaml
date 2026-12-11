@@ -68,6 +68,9 @@ tls:
 clickhouse_setup:
   admin_username: default
 
+root_namespace_allowlist: []
+require_root_namespace_allowlist: false
+
 engine:
   concurrency_groups: {}
   topics: {}
@@ -110,8 +113,6 @@ engine:
         small_repo_max_files: 650
 
 schedule:
-  root_namespace_allowlist: []
-  require_root_namespace_allowlist: false
   tasks:
     global:
       cron: "0 */1 * * * *"

@@ -61,6 +61,8 @@ pub struct AppConfig {
     pub features: FeaturesConfig,
     pub object_storage: ObjectStorageConfig,
     pub engine_next: Option<EngineNextConfiguration>,
+    /// Root namespace IDs to index and report on. Empty means every enabled namespace.
+    pub root_namespace_allowlist: Vec<i64>,
 }
 
 impl AppConfig {
@@ -309,7 +311,6 @@ graph:
     fn root_namespace_allowlist_is_empty_by_default() {
         assert!(
             AppConfig::embedded_defaults()
-                .schedule
                 .root_namespace_allowlist
                 .is_empty()
         );
@@ -318,17 +319,16 @@ graph:
     #[test]
     fn root_namespace_allowlist_loads_its_ids() {
         let config = AppConfig::with_overlay(
-            "schedule:\n  require_root_namespace_allowlist: true\n  root_namespace_allowlist: [9970, 6543]\n",
+            "require_root_namespace_allowlist: true\nroot_namespace_allowlist: [9970, 6543]\n",
         )
         .unwrap();
 
-        assert_eq!(config.schedule.root_namespace_allowlist, vec![9970, 6543]);
+        assert_eq!(config.root_namespace_allowlist, vec![9970, 6543]);
     }
 
     #[test]
     fn a_required_root_namespace_allowlist_cannot_be_empty() {
-        let err = AppConfig::with_overlay("schedule:\n  require_root_namespace_allowlist: true\n")
-            .unwrap_err();
+        let err = AppConfig::with_overlay("require_root_namespace_allowlist: true\n").unwrap_err();
 
         assert!(
             matches!(
