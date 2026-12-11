@@ -1,3 +1,261 @@
+## [1.14.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.13.0...v1.14.0) (2026-12-11)
+
+### Features
+
+* **billing:** pass billing entity pair to billing events and quota checks ([e8edd72](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e8edd72023a98795969c1d2e777ca9bd4b50a63a)) by Aaron Algutifan
+* **indexing-engine-next:** add OTel metrics, tracing spans, and richer logs ([96a7cc8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/96a7cc883abbb701b183e5ba6b5fd4940d7dbfd9)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** add panic isolation, NATS cluster pools, and max lane age cap ([071e73f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/071e73f5aaedc792f02f79957700d7e09ec768c9)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** persist dead-lettered tasks on a NATS stream ([e8f1305](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e8f130529a5ea5554b6a72064316b01a54eaf45a)) by Jean-Gabriel Doyon
+* **query:** remove the JSON Query DSL ([b7aa41e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b7aa41ebea4c0f440094ecb8e5bf41e8abd8a66d)) by Aaron Algutifan
+
+### Fixes
+
+* **ci:** turn off git auto maintenance in the mr-base self-test ([ce6cb91](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ce6cb9185c5fbf751437842353aa08c727c9143f)) by Dmitry Gruzd
+* **code-graph-incremental:** bind a Java try-with-resources variable like a local ([e493dc4](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e493dc4863ba9ea0e996b1293ebd0ff8a31e28d4)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** bind the name in a Rust if let Some or Ok inside its block ([55ab127](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/55ab127c793ae6f87f7d29c07931f12cf478b9b5)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** bind the name of a Swift if let or guard let ([85ece32](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/85ece32bc6aea3866b05640c5b1e55457321ba2b)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** close gaps in the recent type-binding fixes ([40bdb7b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/40bdb7b401aaca3e8660432867ad3b621e95e803)) by Jean-Gabriel Doyon
+* **code-graph-incremental:** define an interface's methods in seven languages ([3236b13](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3236b13ef86e7bb7b978331e69bad42be8b07185)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** keep a Python annotation's type on the annotated name ([e183197](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e183197d48effbc5194d00482c068245be963263)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** keep the value of a Kotlin val or var once ([b5c61b9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b5c61b96d6fd0e8495e6051409af296ed9e13982)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Go local from the first of several results ([378abb8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/378abb839ee8859ff3f0fdae201bfd0760820139)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Kotlin local assigned from an as or as? cast ([5f628fb](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5f628fbf9a3ff493a8414ad4169ecc1adcfd5f4f)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Kotlin local assigned from apply or also ([2cbae69](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/2cbae693eacd43072e56c40b1573a86e8cae2067)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Ruby instance variable assigned from || or && with a new object ([0472a71](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/0472a71f4ab4b4e3295eac69f6b7b2c4578b3689)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Ruby local assigned from || or && ([ae2e2a9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ae2e2a98d4ad7157e3e062c33a487f1aa80ffe13)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a TypeScript class field from its initializer ([476836b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/476836b5cec409627bdec6bfda2211dbe671b7b2)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a TypeScript field or variable assigned with ??= or ||= ([9430bf1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9430bf1b2c102a69775b746af7626c28849777a2)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type an annotated Python self attribute from its annotation ([d3823ff](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/d3823ff8c8938f3ae4ef029bc9a4a539b2e7055e)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type Rust Box, Rc, Arc and Option bindings by the inner type ([58b9375](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/58b937580ec1fabe1131e648419e2f2cf52b2dea)) by ANBUCHELVAN GANESAN CSE
+* **code-graph:** fix four Dockerfile indexing gaps in the incremental engine ([cfc695a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/cfc695a3e13f23b218d85c0c8448932344ed839e)) by Dmitry Gruzd
+* **code-graph:** index C# const and field definitions and references ([0408401](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/0408401cf8fc6ac17aae6099274e3573ce006514)) by Jean-Gabriel Doyon
+* **code-graph:** type Go variables assigned from call results (v2) ([1175191](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/117519188708fc905309447ff9cc69560398c9cf)) by Aditya Parida
+* **gitalisk-core:** refuse git directories found inside a checkout ([b7e074f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b7e074f89ed3a37696e99d0ca7694782bec23971)) by Igor
+* **indexer:** checkpoint empty on final archive 404 delivery ([b87aefb](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b87aefbc7c12bff1b1c4a6309385bf61844fb621)) by Jean-Gabriel Doyon
+* **indexer:** retry NATS fetch errors with backoff and consumer reacquisition ([deff899](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/deff89912905b83f4939f3e706538a05b61ccd6a)) by Dmitry Gruzd
+* **indexer:** skip uncreatable deferred symlinks during archive extraction ([e05a8df](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e05a8dfee1a95fbe6e556e9ad3b73c58dba4626d)) by Dmitry Gruzd
+* restrict markdown language tagging to markdown files ([65aab82](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/65aab82ca0d36e4dcaf035fccfab9f412ee89d05)) by Aryan Rajput
+
+### Other
+
+* add cargo-auditable to the toolchain ([f9565a0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f9565a07dd62b67db2d3b77aab1100421ceaa18c)) by Bohdan Parkhomchuk
+* add node to mise.toml for Duo flows ([321e59d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/321e59d1447587e8657cf0428240b07c885abcae)) by Dmitry Gruzd
+* add Software Factory layer config for triage ([985b4b7](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/985b4b74064be74deaecbd9985dc3fd9cf82718d)) by Dmitry Gruzd
+* adopt skill-sync for authoring-skills ([fedeaa8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/fedeaa83e56193b8ae145dbba18fba9b0823d8ed)) by Dmitry Gruzd
+* **adr:** add ADR 026 for an Orbit canary stage ([31d3899](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/31d3899aee8b35ca598fc1cacafda1be8dc94b65)) by Victor Eberechi
+* **cli:** assert async index returns while the child is still indexing ([ecf0288](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ecf0288e4c83b4c2d7d4c2d90ff8a74ae38669ca)) by Dmitry Gruzd
+* **docs-write:** pin skills with docs/MEMORY.md and lints.json support ([36d86da](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/36d86da500f508cb95026f66bf0c05aab69471d6)) by Gabriel Engel
+* **docs:** add gitlab docs vale rules to translated docs ([923c552](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/923c5528a3a8ee91205911df7288e83b8530303f)) by Jack Cole
+* document what Orbit sends in Service Ping and its controls ([4f0c07a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/4f0c07a98cb58e7f50a08b3ce0a621d02e5e2349)) by Nwanna Isong
+* embed the crate list in the server binary with cargo-auditable ([76bb5d4](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/76bb5d494c0b09a6d6f8bccc2a3bece44123753c)) by Bohdan Parkhomchuk
+* **indexing-engine-next:** remove observer bus, duplicate NATS sim, and extra layers ([93f3038](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/93f30388a8dd21664e0c674646aa1bad215f577b)) by Jean-Gabriel Doyon
+* replace remote graph with GitLab Orbit API in ADR 006 ([7538a51](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7538a51f8dbce12a8250bb5671a8e6e10c01ee89)) by Gabriel Engel
+* replace retired Orbit Remote and Orbit Local terms ([ea9f521](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ea9f52139deb6b43b33e7de3c902102eecc7d64a)) by Gabriel Engel
+* **self-managed:** name GitLab 19.6.3 as the Service Ping fix release ([e2e46c2](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e2e46c2ace3a76c74482f7fe7a40bcbda46e4811)) by Ankit Panchal
+* sign the local CLI with the common-ci-tasks code-signer component ([3e7d498](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3e7d498abd3e92b2bd73c93a953a46435506f26b)) by Stan Hu
+* sync documentation principles from gitlab-org/gitlab ([42afadf](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/42afadfd7847120f44be14d5e8b1c41ea4902fb7)) by Orbit automation bot
+
+## [1.13.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.12.0...v1.13.0) (2026-12-08)
+
+### Features
+
+* **code-graph:** index container images in .gitlab-ci.yml ([f0411f6](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f0411f6b4ae3f4588df5ddbe27731b12810900c2)) by Dmitry Gruzd
+* **code-graph:** index container images in GitLab CI files ([51c549e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/51c549efc3abe2d5304df25698226bc408e94c44)) by Dmitry Gruzd
+* **code-graph:** index Dockerfile EXPOSE, ENTRYPOINT and CMD ([5efd3e4](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5efd3e46975583a4e38b42130cbf44ef5c1a5796)) by Dmitry Gruzd
+* **code-graph:** index Dockerfile image tag and digest ([5cd6048](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5cd60486ebbe3948f3bf94e78bd091408d59b3d5)) by Dmitry Gruzd
+* **indexing-engine-next:** build the engine on a backend and from the engine_next block ([6abc10f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/6abc10f720b0483b967cf04fabc3cc33ad9c797c)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** move the runner spec to Quint and check simulated and real NATS runs ([374dc31](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/374dc316bd89b10c9873245a2ad281fec0225e5f)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** read and publish trigger events on NATS ([5a81919](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5a819194210213079c664240aa4fd18c106b5a11)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** run each reconciler on its period ([9303a45](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9303a45b180d8df79c07ea6e9dfb7b5edb24a762)) by Jean-Gabriel Doyon
+
+### Fixes
+
+* **code-graph-incremental:** type a JavaScript or TypeScript field assigned from a fallback ([85e016c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/85e016c31a001dfd16beb8d85f2c652e605a8233)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a PHP local assigned from ?? or ?: ([e177e0e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e177e0e13cc5501085409bd10ea096a390c2a7b5)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a PHP property assigned from ??, ?: or match ([1bdf079](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1bdf079bea3249200f24ca1afcc31b2ba2a962a8)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Python attribute assigned from or, and or a conditional ([3fbfecd](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3fbfecd56cbb6379d4671776cc5d283ac09203b9)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Python parameter annotated Optional[T] or T | None ([d37600c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/d37600c05633514fdc099222def290fa11fac586)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Rust local reassigned to a reference of a local ([7cdffa4](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7cdffa41d2ad0cf022dde6ac3d99d35fc26b7f07)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Swift local assigned from a ternary or parentheses ([df5728e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/df5728e75b6e36c13ad0dae1e421c88cc6ecb78a)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a TypeScript local from its type annotation ([070b985](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/070b9853c1e184ad76c38a83d38a4f53bab83e62)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a TypeScript nullable or optional parameter and a non-null local ([7af5c5d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7af5c5d0081495f76d782470bc6309b794a8e860)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type an annotated Python local ([fd20fe2](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/fd20fe20296ecebd8853190b8296f99151aebfdd)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type an attribute assigned from a typed parameter ([8086cfb](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8086cfb88153f1666b5c6cffbcb44006fdfff2d7)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type every local in a PHP chained assignment ([39e3498](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/39e3498f005df1e16d5ad5e3d7188d8f7a1c3be8)) by ANBUCHELVAN GANESAN CSE
+* **code-graph:** strip Java generic type arguments and traverse interface extends ([2a244e8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/2a244e83de370122466f9709a7e872885a766338)) by Dmitry Gruzd
+* **compiler:** count GQL grammar failures as parse rejections ([7ad86b9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7ad86b9c50c6b861a694b79a383785f4f8aacb1e)) by Michael Usachenko
+* **compiler:** drop DuckDB codegen no DuckDB pipeline emits ([f1c0e63](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f1c0e63bb0ea0ae1300828c1ee3aeb108ff71759)) by Michael Usachenko
+* **deps:** bump serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([d947654](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/d947654676b00b30353ce163edd1740fbc8d2ceb)) by Dmitry Gruzd
+* **indexer:** schedule namespace deletion from the last valid root path ([29217d5](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/29217d5d1ce978a899c14a872d34e7d9b216a246)) by Jean-Gabriel Doyon
+* **ontology:** keep one writer for REVIEWER and APPROVED edges ([068348b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/068348bf0073990475912430c8dcfdad1224579f)) by Bohdan Parkhomchuk
+
+### Other
+
+* add the documentation memory and point agents to it ([6001756](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/6001756ccb0adc21ca2368c0839f26731dfef6ed)) by Gabriel Engel
+* **compiler:** delete AST and formatter code that no query reaches ([2b89db9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/2b89db921cb0e16eff5fac21b7b0545589e30450)) by Michael Usachenko
+* **docs-write:** pin skills with the style rules from the first review ([af9919a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/af9919a1357f0b003bea9a69820c3cc92a110c2d)) by Gabriel Engel
+* **docs-write:** pin the gate fix and run on created and ready MRs ([9c4ac57](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9c4ac57fd7d411eef7706e7771a1eaa6f8d285b7)) by Gabriel Engel
+* **docs:** replace markdown-lint MD044 ([7e183fa](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7e183fa8acaed6ab462340f4ec1cca8a7a1daf1e)) by Jack Cole
+* **engineering:** say docs-write runs on created and ready MRs ([411ead0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/411ead01572f3d449925eed06c076f168520b117)) by Gabriel Engel
+* **formatters:** delete edge depth handling that no query reaches ([942c3da](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/942c3da457fe070897d2099e1c1300f084f1982a)) by Michael Usachenko
+* **gitlab-client:** centralise Orbit internal API endpoint paths ([76e2a7b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/76e2a7b07eeda55f2096f4b521524f4d4b5fcbe6)) by Aditya Parida
+* **indexing-engine-next:** clean up core runtime, config validation, and shutdown ([705b4ee](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/705b4eef798de2bd0abe3ab21e0f2fc12264c31b)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** codify architecture rules, lint checks, and review skill ([020cfc0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/020cfc041dae8c965a4d80ad64626d3fdabf15e0)) by Jean-Gabriel Doyon
+* **query-engine:** make Rust unit tests opt-in with a reason ([6f9ed8a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/6f9ed8a9016d95bea85ece94893c7610d262b228)) by Michael Usachenko
+* shorten the documentation memory's long sentences ([a260aec](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a260aecf49de1bf60fd7815ecaf5eda8a5f30666)) by Gabriel Engel
+* **testkit:** check format version and internal column leaks on every scenario ([b8fff2c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b8fff2c9e8d3ed53f1da68587f5cc53974af178e)) by Michael Usachenko
+* **testkit:** test every compiler pipeline through generic backend pipelines ([9b3ca3c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9b3ca3c9f2c7f3ad6de98bcfc903d423637bb4d7)) by Michael Usachenko
+* **tests:** move query-engine unit tests to YAML fixtures and scenarios ([7ff1f20](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7ff1f20f74c145a707003c2fddf479d083c62535)) by Michael Usachenko
+
+## [1.12.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.11.0...v1.12.0) (2026-12-03)
+
+### Features
+
+* **analytics:** replace analytics.enabled with a three-state consent ([1619c1e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1619c1e240e77f10699ea0e260758967147fd2d8)) by Jean-Gabriel Doyon
+* **cli:** add Orbit playbooks format, checker, and CLI runner ([2fc449d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/2fc449d0966ad9bfb19dfd91b4204cb83dd8d8a2)) by Aaron Algutifan
+* **code-graph:** add file-level AgentInstructions and Skill definitions ([8ed2bf0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8ed2bf06f0e668f8f896be64e30d201212c81090)) by Dmitry Gruzd
+* **indexer:** read the engine_next block of the pod config ([00baa51](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/00baa511ae5eb93417e6dc2a68d68513baffa52b)) by Jean-Gabriel Doyon
+
+### Fixes
+
+* **ci:** pick the MR diff base from the target branch SHA in shallow clones ([e3504bd](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e3504bdc407955d2d8a630edf379449847a54398)) by Dmitry Gruzd
+* **code-graph-incremental:** resolve a PHP call on a parenthesized new expression ([66ba36d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/66ba36dec9edf6aae68275adaefd7ba2c91fc2c2)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a PHP variable assigned with ??= ([358cf0a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/358cf0afdc62cdcc305c21c9593c9bf70ae6bbda)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Python local assigned from or / and ([a39aa15](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a39aa1503b8059871ec343b622a574e738d034ac)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Rust let from its type annotation ([ad294f8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ad294f8546cfe522431cbe13f66817b32ebeaccd)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Swift local assigned from ?? ([8db0cbe](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8db0cbec22fe6241f13fa5cdb4312f0dd5a763fa)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Swift local assigned from as! or as? ([c094bf8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/c094bf8e5266f522d2ac73a777f735539f6f71db)) by ANBUCHELVAN GANESAN CSE
+* **indexer:** back off SDLC loads when the graph store connection fails ([1fcf83f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1fcf83f7f9002521e880c7b916088a3cd51eef43)) by Jean-Gabriel Doyon
+* **indexer:** measure freshness when a source table is missing ([3d953f0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3d953f09e5e74ceec41fe09d4a09cbed64ee7b7b)) by Michael Angelo Rivera
+* **indexer:** treat ClickHouse query-slot rejection as backpressure ([a70c12b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a70c12b72a6bf9aa5dd6af1f390e752ad6c0f89e)) by Michael Angelo Rivera
+* **orbit-cli:** keep notes after an unclosed HTML comment or fence ([a6a2525](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a6a2525822acb7fb5c1ffb0a5715e8286dc8983c)) by Aanjaney Kumar Verma
+* **site:** publish the runbooks on gitlaborbit.dev again ([4e916c0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/4e916c01a41a509b233d3074d1d5eea934642f47)) by Michael Angelo Rivera
+
+### Performance
+
+* **compiler:** don't seed an FK hop from a loose range filter on the far node ([f317d15](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f317d15869618b163933ace8ff6e9f13f8b4a9f2)) by Jean-Gabriel Doyon
+
+### Other
+
+* **ci:** push gkg images with zstd layer compression ([49eae21](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/49eae21c5a1b13e9133c0d249b8302160c61cb37)) by Dmitry Gruzd
+* **cli:** list workspace sql, schema and reset in the command catalog ([af07850](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/af07850b4658871ca5a44cc173597c1a16bdc287)) by Rasheed Babatunde
+* **orbit:** add Admin Mode and empty result troubleshooting ([9787e97](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9787e975281ab87438a0fa712ef4f52ad5924e02)) by Eric Glasser
+* **orbit:** add common failures to Self-Managed troubleshooting ([41e82f9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/41e82f9a08e4922c2b1fc66e19af938ab6cac4a7)) by Eric Glasser
+* require e2e to pass before semantic-release ([146d3f2](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/146d3f20b51e2116ce66afcd45772aa9438f46ef)) by Michael Angelo Rivera
+* **testkit:** match plan-shape fixtures up to execution-equivalent forms ([c411ae9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/c411ae9fa69c734fe3a2a63fb709dfbca7c85a5b)) by Michael Usachenko
+
+## [1.11.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.10.1...v1.11.0) (2026-12-02)
+
+### Features
+
+* **indexing-engine-next:** check that a flow keeps the engine rules in the testkit ([24e352e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/24e352ed5bdb8136451869643d824f414de29147)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** fire planners from stream and done events ([ab1564c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ab1564cf47b831fdb4b6866216c058d20a6bb001)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** fire planners on timers that the pod config sets ([53a429f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/53a429fcb245ce512c166e9f2c68839b3c3ad355)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** free the lane slot of a run with ctx.detach() ([71460f8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/71460f821cc7dd94507c3ba684d39ce1b0f0c104)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** record task ends in the logs until the ledger has a store ([61c435a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/61c435ae5a05afc3fe8673dc121ad2136fd819fc)) by Jean-Gabriel Doyon
+
+### Fixes
+
+* **indexer:** keep page block sizes while reading wide columns by key ([e44f77a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e44f77a4d75292c0f3319b46473fb9c81bbbb6db)) by Michael Angelo Rivera
+* **indexer:** stop indexing deleted source rows as live ([9b18547](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9b1854741cb89dcd8f3e1506f8486450305100c9)) by Michael Angelo Rivera
+* **indexing-engine-next:** expire progress entries after the max task age ([3bc49f0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3bc49f01e07302f2c6877eb43e6b05a464fa085a)) by Jean-Gabriel Doyon
+
+### Other
+
+* **docs-write:** pin flows to skills MR 49 and add only Zach at handoff ([1317010](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1317010c8d19a8e820851a5d480c97fdd28dfd93)) by Gabriel Engel
+* **engineering:** update the docs-write page for the docs reviewer fix ([30e4f40](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/30e4f402b569e7947d803cda112beb20d19baad4)) by Gabriel Engel
+* **indexing-engine-next:** check that any run of failures ends in bounded attempts ([be9df51](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/be9df51d2f537f6fa9633fc7933c144b74e72ef0)) by Jean-Gabriel Doyon
+
+## [1.10.1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.10.0...v1.10.1) (2026-12-01)
+
+### Fixes
+
+* **orbit-cli:** match the rg-style grep line in the release smoke test ([60131bc](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/60131bc9373c523fa3359b0b99813c712c65d90b)) by Jean-Gabriel Doyon
+
+### Other
+
+* **indexing-engine-next:** run the runner and port fault tests on the testkit ([582bab8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/582bab84fdc1b023f8f33502eda3cb1e4131f3e4)) by Jean-Gabriel Doyon
+
+## [1.10.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.9.1...v1.10.0) (2026-12-01)
+
+### Features
+
+* **analytics:** add Service Ping metric definitions for graph stats ([4fb9312](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/4fb93120449fe95e0cd8591a9625c32ea9c08dc3)) by Ankit Panchal
+* **billing:** skip the quota gate for Orbit quota exempt namespaces ([a5ee272](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a5ee272afd7a8c663a0a05b99d2129b19a6c33f8)) by Dmitry Gruzd
+* **billing:** support JiHu endpoints and TKE OIDC ([96f14da](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/96f14da6319c2d744b99c3eabee7debccffddc27)) by qq he
+* **code-graph:** add signature property to Definition for Java overloads ([a5e4f10](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a5e4f1070dfa933c6021f6c675f51a2cbed5774a)) by Dmitry Gruzd
+* **duo:** run docs-write in full mode with docs-review, merge order, and drift checks ([6f8f4cb](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/6f8f4cb90107ab58ed3e28a91c0021b2aab98c67)) by Gabriel Engel
+* **gitlab-client:** classify the GitLab channel and stop following redirects ([49b21b0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/49b21b09bfdfae5072faab79e882220beef820ce)) by Dmitry Gruzd
+* **indexer:** add REQUESTED_CHANGES edge from system notes ([4746233](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/47462332c339a65161bd99caa22b1ad2eff98d53)) by Diane Russel
+* **indexing-engine-next:** apply the error table in the NATS runner ([1c42d17](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1c42d1708a287c14743eb0928f43c0eeb2857b16)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** fence each exclusive run from the lease clock ([f9d502e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f9d502e4fb77898b4e3b651cea27b2e4720e6f56)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** report each runner step as a public engine event ([06d3038](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/06d30384fc7f0bdfa20d45dd3167a0c87a2e4a54)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** report how long each task waited ([d62d685](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/d62d685868be0a94e3995f21dc5af2bdeb155655)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** run the engine on NATS ([f5fafdd](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f5fafdd5a4cabf4ac8e4afee0d279eaf8b067682)) by Jean-Gabriel Doyon
+* **indexing-engine:** run the lane loop on ports ([188e998](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/188e998eb231a6d27a4a212832e02cbb53078bfd)) by Jean-Gabriel Doyon
+* **lint:** add the comment ban check in report mode ([152154e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/152154eb719e56f5247202168735c39c261d1da5)) by Michael Angelo Rivera
+* **lint:** delete code comments and turn the comment ban on ([1752988](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/17529887ba5348e827841def2c848790f99695a6)) by Michael Angelo Rivera
+* **ontology:** index the pipeline name on the Pipeline node ([43ca853](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/43ca853c84e0908ad82a66caf88584fbf4ee3327)) by Jean-Gabriel Doyon
+* **orbit-cli:** name the callee types and callers in grep output ([80d04c2](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/80d04c2f93cd77345bc765769d13e3cb9ae84af2)) by Jean-Gabriel Doyon
+* **orbit-cli:** print grep matches as rg lines with their owner and test mark ([77b2f94](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/77b2f94cf5d45f33947e36ae7194d89f5419645b)) by Jean-Gabriel Doyon
+* **server:** allow turning off the gRPC maximum connection age ([51998f7](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/51998f7f36dfbcc78a9095d140506da433a1a4f1)) by Victor Eberechi
+
+### Fixes
+
+* **analytics:** log tracking failures once per minute instead of per event ([c43a370](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/c43a370fb5424f0b7897ce758c1d33315dc93dd5)) by Ankit Panchal
+* **analytics:** pin orbit_sdlc_indexing 3-0-1 so long edge names fit ([e1e2905](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e1e290532c4f048dfda9b0095bf2045d58227be6)) by Jean-Gabriel Doyon
+* **code-graph-incremental:** define TypeScript interface methods ([5909cfd](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5909cfdbb0a61d4465705ace4546d574aa2f96a1)) by Jean-Gabriel Doyon
+* **code-graph-incremental:** resolve C/C++ quoted includes through source roots ([da699d5](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/da699d58c80c45bd8cf05da8635e09fc44cf46d1)) by Dmitry Gruzd
+* **code-graph-incremental:** resolve Rust associated calls through crate paths ([8697d0f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8697d0f73ec46a264e4b66635b7a7bfb29e94583)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** resolve Rust calls through struct fields and re-exports ([e9fd4b6](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e9fd4b609d2228d7758f12613cca1b2d2a12a6d7)) by Jean-Gabriel Doyon
+* **code-graph-incremental:** resolve use crate:: in a Rust binary crate next to lib.rs ([b5a34aa](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b5a34aa40e27f9b288f714c147c2664c2d66c506)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Go local assigned from a type assertion ([31c7f7f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/31c7f7fc4f1ef2c36d60f9361b862b59e687d36b)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Go local assigned from new(T) or make(T) ([cee930e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/cee930e42e07c58a0c1d81a5488f892112871f62)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Kotlin nullable type like its non-null type ([79bca2e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/79bca2ef89be015fbb1dc9336f9bf4c6b53be927)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Rust let bound to a reference of a local ([c9070b1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/c9070b180fb37c1fdf7e89a7d1a37828d17f5acb)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type Ruby methods that return a local ([8c90385](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8c9038585a385aa7cff5e56e0e4b5758ea053474)) by ANBUCHELVAN GANESAN CSE
+* **code-graph:** link Go calls into other packages on the server engine ([07f04e7](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/07f04e78254a970860d5ba6b1e7d9c38f0b1b1e2)) by Dmitry Gruzd
+* **config:** default the indexer to a durable NATS consumer ([1a8f7d9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1a8f7d9cfe47d6737725d922df6d73cee67c54e8)) by ANBUCHELVAN GANESAN CSE
+* **deps:** bump cross-spawn to 7.1.2 for CVE-2026-137199 ([5db1664](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5db1664bb2126a001453fe19bd2134da0816bf15)) by Victor Eberechi
+* **deps:** bump kube to 4.2.1 for RUSTSEC-2026-0600 ([b8776c3](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b8776c3ca15bac630317d23a0312a38b6809b807)) by Dmitry Gruzd
+* **indexer:** extract SHA256 commit refs from system notes ([e5cb12d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e5cb12ddc52df8d341ca88309b6285dd5e9d654b)) by John Cai
+* **indexer:** read wide datalake columns only for the rows a page returns ([7f536af](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7f536af05ef44d6202670d0b27f99dc9c69b683d)) by Michael Angelo Rivera
+* **ontology:** link Maven packages with dotted group IDs to their vulnerabilities ([6bc956d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/6bc956d8a548d349199d54727635190d92812f4b)) by ANBUCHELVAN GANESAN CSE
+* **ontology:** name each template after its YAML so a change re-indexes only that entity ([75355bf](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/75355bf85e3a6740a7afb4f0ceff96f405d17491)) by Jean-Gabriel Doyon
+* **orbit-cli:** index single-file language families on musl ([e75e3ab](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e75e3abd5ea01968c64cb0ace86252641a427c43)) by Dmitry Gruzd
+* **server:** drain in-flight queries on shutdown ([7cf2f6c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7cf2f6cf207fef67f732b9b30c588bfbe870d52a)) by Victor Eberechi
+
+### Other
+
+* **adr:** add the REQUESTED_CHANGES edge to ADR 013 ([e59b15c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e59b15c6e39e6ab6546d494ed5ce6420e10a9e4d)) by Diane Russel
+* **analytics:** build orbit_common contexts from Default ([6af3f63](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/6af3f63bcdc085db58cbefb20bbfcf002288f2fe)) by Volodymyr Koreniev
+* **analytics:** drop query root namespace Service Ping metrics ([62303ce](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/62303cecd5684921254eca0903f0b9abcbd8d663)) by Ankit Panchal
+* **compiler:** move the last Rust query tests to YAML and delete compiler_legacy ([01d32e8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/01d32e8fa70d35a9671882f364f8f1c0fcca8c34)) by Michael Usachenko
+* **config:** document the consumer_name default and a stale ephemeral consumer ([fbbacf0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/fbbacf0fd77b203bbc9cf848e5b37dddc3ef8d4d)) by ANBUCHELVAN GANESAN CSE
+* **config:** stop publishing the generated config JSON Schema ([f17d476](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f17d476dad6c0a66f4a62025d7902b2fbbdb2b72)) by Luke Hollinda
+* **deps:** bump labkit crates to v0.12.0 ([24c2571](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/24c25717cbd4990303eea1ae833b7ee262c89e7a)) by Ankit Panchal
+* **deps:** inherit path dependencies from the workspace ([f2ab11f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f2ab11f459b80f15c47d88626ea84cbaec20e0ef)) by Dmitry Gruzd
+* **deps:** update rust crate globset to v0.4.21 ([6dca097](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/6dca097cd8ffe15bede0d5bfff688cd406489726)) by GitLab Dependency Bot
+* **duo:** name the docs-review service account in both docs flows ([0cfad0f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/0cfad0f6a5b4be426941e920881ecc39eaa8ac5c)) by Gabriel Engel
+* **duo:** pin docs flows SKILLS_REF to team/skills!46 ([da12eaf](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/da12eaf64fd54591330676a8d8dba2839a559d11)) by Gabriel Engel
+* **duo:** pin docs flows SKILLS_REF to team/skills!47 ([46c2f17](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/46c2f173dc5506e037300bccf167be63a452cfa0)) by Gabriel Engel
+* **duo:** pin docs flows SKILLS_REF to team/skills!48 ([b179ff2](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b179ff297d9242da0c89ba06521b9ac337a350b5)) by Gabriel Engel
+* **engineering:** explain the docs-review flow in the docs-write flow page ([5977237](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/59772371ab4f0b1f2db2eee5d21b927746d35288)) by Gabriel Engel
+* **indexing-engine-next:** drop fences and NATS generations ([2a877e9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/2a877e9a64df0a63875b5e28a364f57dabde6f46)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** keep the spec checks off the merge path ([5715852](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5715852293427eab67d247220ec07d7f302b3c0a)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** make the ports public and run the engine on any port set ([7b5d145](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/7b5d145eb38328c3792b77a3a1e5af1831d612c7)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** run the testkit on the real runner ([93568ae](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/93568ae23c5323637a446a4bc8c0ab240cd0476d)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** type the access of a worker ([5c15f4a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5c15f4a9e6d1e7f390dd9706f83d0cde63515483)) by Jean-Gabriel Doyon
+* **integration-tests-codegraph:** run fixture queries that no longer parsed ([be8e04d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/be8e04d265ac89a1f9d5a0249c27462776ca313c)) by Michael Usachenko
+* **lint:** keep the curated comments in the comment ledger ([cb03355](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/cb0335551243f1fed05cd3566e5443eb3d334b62)) by Michael Angelo Rivera
+* **orbit-cli:** build the full index file set from the git index ([61a568b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/61a568b5aacd3bb33210af275b380833df9a87d4)) by Dmitry Gruzd
+* restore '--panicOnWarning' option to Hugo test run for docs ([a580cb0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a580cb0922662a45c7fae4e4df31dec9a8b1124e)) by Evan Read
+* **self-managed:** add the Service Ping setup page for GitLab Orbit ([59776aa](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/59776aae3ba0defacf34a2228179520c55a51f94)) by Neha Yadav
+* shorten the docs flows README and describe the first live run ([99cfe26](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/99cfe262939c244086362a028ec0aaf33411c052)) by Gabriel Engel
+* sync documentation principles from gitlab-org/gitlab ([10139ae](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/10139ae1bf3e3ee2f332f22383a1e150da901c59)) by Orbit automation bot
+* sync documentation principles from gitlab-org/gitlab ([55e1116](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/55e1116e0dcb05d4e3b48269dae9648409b117f5)) by Orbit automation bot
+* sync documentation principles from gitlab-org/gitlab ([e9e8db6](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e9e8db6c24699369cafc531d81d9b56adb844eb8)) by Orbit automation bot
+
 ## [1.9.1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.9.0...v1.9.1) (2026-11-23)
 
 ### Fixes

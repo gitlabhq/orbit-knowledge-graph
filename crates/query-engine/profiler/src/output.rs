@@ -13,8 +13,6 @@ pub struct ProfilerOutput {
     pub pagination: Option<PaginationInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance_health: Option<serde_json::Value>,
-    /// Formatted query response as served to agents (`--emit-response`):
-    /// a TOON string or a raw graph object.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<serde_json::Value>,
 }
@@ -39,12 +37,6 @@ pub struct CompilationInfo {
     pub hydration_plan: String,
 }
 
-/// One actual ClickHouse query the run issued (the base query, then one per
-/// hydration pass). Metrics come from the response's `X-ClickHouse-Summary`
-/// header, which is accurate for rows/bytes/server-time. Peak memory and
-/// ProfileEvents are intentionally absent: they require cross-replica
-/// `system.query_log` (which the relay user cannot read), so fetch them
-/// out-of-band by `correlation_id`.
 #[derive(Serialize)]
 pub struct RanQuery {
     pub label: String,
@@ -73,7 +65,7 @@ fn ns_to_ms(ns: u64) -> f64 {
 }
 
 pub fn build_output(
-    query_json: &str,
+    query: &str,
     org_id: i64,
     traversal_paths: &[String],
     output: &PipelineOutput,
@@ -82,7 +74,7 @@ pub fn build_output(
     response: Option<serde_json::Value>,
 ) -> ProfilerOutput {
     let query: serde_json::Value =
-        serde_json::from_str(query_json).unwrap_or(serde_json::Value::String(query_json.into()));
+        serde_json::from_str(query).unwrap_or(serde_json::Value::String(query.into()));
 
     let hydration_plan = format!("{:?}", output.compiled.hydration);
 

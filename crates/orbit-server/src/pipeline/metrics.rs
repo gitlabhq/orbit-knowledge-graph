@@ -29,6 +29,8 @@ struct QueryPipelineMetrics {
 
 impl QueryPipelineMetrics {
     fn new() -> Self {
+        #[cfg(test)]
+        testkit::install_provider();
         let meter = orbit_observability::meter();
         Self {
             queries: spec::QUERIES.build_counter_u64(&meter),
@@ -59,9 +61,6 @@ pub(crate) fn count_compiler_rejection(error: &QueryError) {
     );
 }
 
-/// Closed-enum mapping for `gkg.query.pipeline.failed{failure_reason}`.
-/// Returns `None` for `Compile` because compile-time rejections are
-/// counted on `gkg.query.engine.compiler.rejected` instead.
 pub(crate) fn failure_reason(err: &PipelineError) -> Option<&'static str> {
     match err {
         PipelineError::Security(_) | PipelineError::NoEnabledNamespaces => Some("security"),
@@ -187,47 +186,77 @@ impl PipelineObserver for OTelPipelineObserver {
 
 #[cfg(test)]
 pub(crate) mod testkit {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
     use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 
+    static PROVIDER: LazyLock<(SdkMeterProvider, InMemoryMetricExporter)> = LazyLock::new(|| {
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_reader(PeriodicReader::builder(exporter.clone()).build())
+            .build();
+        opentelemetry::global::set_meter_provider(provider.clone());
+        (provider, exporter)
+    });
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn install_provider() {
+        LazyLock::force(&PROVIDER);
+    }
+
     pub(crate) struct Recorder {
-        provider: SdkMeterProvider,
-        exporter: InMemoryMetricExporter,
+        _guard: MutexGuard<'static, ()>,
+        before: HashMap<String, u64>,
     }
 
     impl Recorder {
         pub(crate) fn install() -> Self {
-            let exporter = InMemoryMetricExporter::default();
-            let provider = SdkMeterProvider::builder()
-                .with_reader(PeriodicReader::builder(exporter.clone()).build())
-                .build();
-            opentelemetry::global::set_meter_provider(provider.clone());
-            Self { provider, exporter }
+            let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            install_provider();
+            LazyLock::force(&super::METRICS);
+            Self {
+                _guard: guard,
+                before: rejection_counts(),
+            }
         }
 
         pub(crate) fn compiler_rejections(&self) -> Vec<String> {
-            self.provider.force_flush().unwrap();
-            let metrics = self.exporter.get_finished_metrics().unwrap();
-            let latest = metrics
-                .iter()
-                .rev()
-                .flat_map(|resource| resource.scope_metrics())
-                .flat_map(|scope| scope.metrics())
-                .find(|metric| metric.name() == "gkg.query.engine.compiler.rejected");
-            let Some(AggregatedMetrics::U64(MetricData::Sum(sum))) = latest.map(|m| m.data())
-            else {
-                return Vec::new();
-            };
-            sum.data_points()
-                .flat_map(|point| {
-                    let reason = point
-                        .attributes()
-                        .find(|kv| kv.key.as_str() == "failure_reason")
-                        .map(|kv| kv.value.to_string())
-                        .unwrap_or_default();
-                    std::iter::repeat_n(reason, point.value() as usize)
+            let mut rejections: Vec<String> = rejection_counts()
+                .into_iter()
+                .flat_map(|(reason, count)| {
+                    let new = count - self.before.get(&reason).copied().unwrap_or(0);
+                    std::iter::repeat_n(reason, new as usize)
                 })
-                .collect()
+                .collect();
+            rejections.sort();
+            rejections
         }
+    }
+
+    fn rejection_counts() -> HashMap<String, u64> {
+        let (provider, exporter) = &*PROVIDER;
+        provider.force_flush().unwrap();
+        let metrics = exporter.get_finished_metrics().unwrap();
+        let latest = metrics
+            .iter()
+            .rev()
+            .flat_map(|resource| resource.scope_metrics())
+            .flat_map(|scope| scope.metrics())
+            .find(|metric| metric.name() == "gkg.query.engine.compiler.rejected");
+        let Some(AggregatedMetrics::U64(MetricData::Sum(sum))) = latest.map(|m| m.data()) else {
+            return HashMap::new();
+        };
+        sum.data_points()
+            .map(|point| {
+                let reason = point
+                    .attributes()
+                    .find(|kv| kv.key.as_str() == "failure_reason")
+                    .map(|kv| kv.value.to_string())
+                    .unwrap_or_default();
+                (reason, point.value())
+            })
+            .collect()
     }
 }

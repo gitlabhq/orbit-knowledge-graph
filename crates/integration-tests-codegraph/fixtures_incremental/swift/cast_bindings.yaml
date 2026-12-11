@@ -1,0 +1,139 @@
+name: "Swift: a local assigned from as! or as? takes the cast type"
+
+fixtures:
+  - path: Probe.swift
+    content: |
+      class Client {
+          func get() {}
+      }
+
+      class Other {
+          func get() {}
+      }
+
+      func make() -> Any? { return nil }
+      func other() -> Other { return Other() }
+
+      func forceCast() {
+          let c = make() as! Client
+          c.get()
+      }
+
+      func optCast() {
+          let c = make() as? Client
+          c?.get()
+      }
+
+      func varCast() {
+          var c = other() as! Client
+          c.get()
+      }
+
+      func reassigned() {
+          var c: Other? = nil
+          c = make() as? Client
+          c?.get()
+      }
+
+      class Holder {
+          let client = make() as! Client
+
+          func run() {
+              self.client.get()
+          }
+      }
+
+      func plain() {
+          let c = make()
+          c.get()
+      }
+
+      func castCalled() {
+          (make() as! Client).get()
+      }
+
+      func castChained() {
+          (make() as? Client)?.get()
+      }
+
+      func castReassigned() {
+          var c = make() as! Client
+          c = Other()
+          c.get()
+      }
+
+      class Outer {
+          func get() {}
+
+          class Inner {
+              func run() {}
+          }
+      }
+
+      func nestedCast() {
+          let c = make() as! Outer.Inner
+          c.get()
+      }
+
+      func nestedParameter(c: Outer.Inner) {
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from a cast is typed from the cast"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["forceCast", "optCast", "varCast", "reassigned", "run"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: forceCast, owner: Client } }
+      - { row: { caller: optCast, owner: Client } }
+      - { row: { caller: varCast, owner: Client } }
+      - { row: { caller: reassigned, owner: Client } }
+      - { row: { caller: run, owner: Client } }
+
+  - name: "the call inside the cast is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["forceCast", "varCast"] AND callee.name IN ["make", "other"]
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: forceCast, callee: make } }
+      - { row: { caller: varCast, callee: other } }
+
+  - name: "a call on a cast is typed from the cast"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["castCalled", "castChained"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: castCalled, owner: Client } }
+      - { row: { caller: castChained, owner: Client } }
+
+  - name: "Control: a var reassigned after a cast takes the new value's type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "castReassigned" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Other } }
+
+  - name: "Control: a nested type is not typed as its outer type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["nestedCast", "nestedParameter"] AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: a local assigned from an Any value is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "plain" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

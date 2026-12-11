@@ -1,0 +1,5 @@
+skills:
+  authoring-skills:
+    source_project: gitlab-org/ai/skills
+    source_path: skills/authoring-skills
+    source_ref: main

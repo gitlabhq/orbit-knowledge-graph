@@ -1,21 +1,63 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
-#
-# One entry per SCHEMA_VERSION bump, newest first (prepended by `mise schema:bump`).
-# Each entry declares how much of the graph a given version invalidates:
-#   scope: "*"    full rebuild (fail-safe; the default for anything unmapped)
-#   scope: sdlc   SDLC-sourced tables; optional `entities:` narrows to a subset
-#   scope: code   the code-graph tables (Definition, File, Directory, Branch,
-#                 ImportedSymbol) and their edge table
-#   scope: none   re-index NOTHING; the source text changed but the produced
-#                 output is byte-identical. Requires a `note:` certifying
-#                 output-neutrality. This deliberately bypasses the
-#                 under-declaration guard, so the note is mandatory and audited.
-#
-# Humans may WIDEN an entry (scope or entities), never narrow it below the
-# drift detected from the fingerprint snapshot — CI enforces this, except for a
-# note-gated `scope: none` entry, the certified output-neutral escape hatch. A
-# version with no entry is treated as "*", which also makes pruning old entries safe.
 migrations:
+- version: 139
+  scope: code
+  note: >-
+    Dockerfile FROM lines that name an earlier stage or use a variable no longer
+    record an image import; re-index code to drop the stale rows.
+- version: 138
+  scope: sdlc
+  entities:
+  - MergeRequest
+  note: "The MergeRequest pipeline stops writing REVIEWER and APPROVED edges. Their link-table pipelines are now the only writers, so a merge request update no longer replaces those edges with copies that lack user tags (#1559). MergeRequest writes the shared edge table, so the dispatcher widens this to a full rebuild, which restores the tags on stored edges."
+- version: 137
+  scope: code
+  note: "CI images from image:, services: and image variables in .gitlab-ci.yml become ImportedSymbol rows; re-index code to backfill them."
+- version: 136
+  scope: code
+  note: >-
+    Dockerfile FROM lines record the image tag and digest on ImportedSymbol;
+    re-index code to backfill them.
+- version: 135
+  scope: code
+  note: >-
+    Markdown files named AGENTS.md, CLAUDE.md or CLAUDE.local.md get a file-level
+    Definition(AgentInstructions), and SKILL.md files get a Definition(Skill) named by
+    front matter name or its directory. Both copy the file's front_matter_* values;
+    re-index code to backfill them.
+- version: 134
+  scope: none
+  note: >-
+    SDLC page queries end with LIMIT WITH TIES so a page holds every copy of its
+    last sort key; the rows each window indexes are unchanged.
+- version: 133
+  scope: none
+  note: >-
+    Wide SDLC extracts read their page keys first through a key subquery; the rows
+    each page returns are unchanged.
+- version: 132
+  scope: "*"
+  note: "REQUESTED_CHANGES is a new User to MergeRequest edge from requested_changes system notes (#1595). A new edge kind registers in schema.yaml, so this is a full rebuild."
+- version: 131
+  scope: code
+  note: >-
+    Definition drops the signature column that version 130 added. Code tables are
+    re-derived so existing rows lose it.
+- version: 130
+  scope: code
+  note: >-
+    Definition gains a signature column holding Java method and constructor
+    parameter types as written in source, so overloads that share a name can be told apart.
+    Other languages store ''. Code tables are re-derived so existing Java rows pick
+    the value up.
+- version: 129
+  scope: none
+  note: Ontology YAML comments removed; DDL and reindex output byte-identical.
+- version: 128
+  scope: sdlc
+  entities:
+  - HAS_VULNERABILITY
+  note: "HAS_VULNERABILITY matches Maven SBOM names, whose group IDs use dots, to registry names, which use slashes (#1479); edges for those packages must backfill."
 - version: 127
   scope: sdlc
   entities:

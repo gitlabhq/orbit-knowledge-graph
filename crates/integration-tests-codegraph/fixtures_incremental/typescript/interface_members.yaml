@@ -1,0 +1,33 @@
+name: "TypeScript: an interface defines its methods"
+
+fixtures:
+  - path: src/a.ts
+    content: |
+      interface Store {
+        get(): void;
+        put(): void;
+      }
+
+      function get() {}
+
+      function free() {
+        get();
+      }
+
+tests:
+  - name: "the interface has a DEFINES edge to each method"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(method:Definition)
+      RETURN owner.name AS owner, method.name AS method
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Store, method: get } }
+      - { row: { owner: Store, method: put } }
+
+  - name: "Control: a free call does not reach the interface method"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: free, target: get } }

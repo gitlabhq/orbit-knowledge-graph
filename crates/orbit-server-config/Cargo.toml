@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 chrono = { workspace = true }
 croner = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 strum = { workspace = true }
@@ -16,11 +15,11 @@ orbit-log-fields = { workspace = true }
 labkit-config = { workspace = true }
 prost = { workspace = true }
 prost-reflect = { workspace = true }
-settings = { path = "../query-engine/settings" }
+settings = { workspace = true }
 serde-saphyr = { workspace = true }
 
 [dev-dependencies]
-orbit-utils = { path = "../utils" }
+orbit-utils = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

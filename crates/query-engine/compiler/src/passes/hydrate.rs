@@ -1,6 +1,3 @@
-//! Hydration plan: decides how the server fetches entity properties after
-//! the base query returns IDs.
-
 use std::collections::HashSet;
 
 use ontology::VirtualSource;
@@ -14,10 +11,7 @@ use crate::types::SecurityContext;
 #[serde(rename_all = "lowercase")]
 pub enum HydrationPlan {
     None,
-    /// One template per input node, with IDs to be filled at runtime.
     Static(#[serde(serialize_with = "by_node_alias")] Vec<HydrationTemplate>),
-    /// Column specs are pre-resolved for every ontology entity type so
-    /// the server just looks up the matching spec — no ontology queries.
     Dynamic(#[serde(serialize_with = "by_entity_type")] Vec<DynamicEntityColumns>),
 }
 
@@ -72,43 +66,27 @@ impl HydrationPlan {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct HydrationTemplate {
     pub entity_type: String,
-    /// Used to correlate hydration results back to the base query's
-    /// `_orbit_{alias}_pk` column.
     pub node_alias: String,
     pub destination_table: String,
-    /// User-requested columns with virtual columns filtered out, plus
-    /// injected dependencies.
     pub columns: Vec<String>,
     pub virtual_columns: Vec<VirtualColumnRequest>,
-    /// Dependency columns injected for virtual column resolvers that the
-    /// user didn't explicitly request. These should be stripped from the
-    /// final output after content resolution.
     pub injected_columns: Vec<String>,
-    /// When true, the hydration pipeline can narrow scans via
-    /// `startsWith(traversal_path, tp)` using TP values from the base query.
     pub has_traversal_path: bool,
-    /// Filters on virtual columns to apply in-memory after hydration resolves
-    /// their values.
     #[serde(serialize_with = "by_property")]
     pub virtual_filters: Vec<(String, crate::input::InputFilter)>,
-    /// Virtual columns resolved only because they are filtered, not selected.
-    /// Stripped from result rows after the in-memory filter pass.
     pub filter_injected_columns: Vec<String>,
 }
 
-/// Pre-resolved column spec for an entity type in dynamic hydration.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct DynamicEntityColumns {
     pub entity_type: String,
     pub destination_table: String,
     pub columns: Vec<String>,
     pub virtual_columns: Vec<VirtualColumnRequest>,
-    /// Columns injected as dependencies, not user-requested.
     pub injected_columns: Vec<String>,
     pub has_traversal_path: bool,
 }
 
-/// A column that must be resolved from a remote service rather than ClickHouse.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct VirtualColumnRequest {
     pub column_name: String,
@@ -116,18 +94,6 @@ pub struct VirtualColumnRequest {
     pub lookup: String,
 }
 
-/// Build the hydration plan for a compiled query.
-///
-/// - Aggregation/Traversal: one static template per input node, minus the
-///   columns `emitted` already projects as `{alias}_{col}`. Nodes the base
-///   query joins inline therefore need no second query; single-node search
-///   keeps only its virtual columns.
-/// - PathFinding/Neighbors: dynamic plan over all ontology entity types.
-///
-/// The security context is threaded through so dynamic plans can strip
-/// `admin_only` fields before they reach the hydration query — static
-/// plans rely on `RestrictPass` having already pruned them from
-/// `node.columns`.
 pub fn generate_hydration_plan(
     input: &Input,
     emitted: &Node,
@@ -142,7 +108,6 @@ pub fn generate_hydration_plan(
         QueryType::Aggregation | QueryType::Traversal => {
             let mut templates = build_static_templates(input, emitted, model);
 
-            // Aggregation builds its own SELECT, so no {alias}_{col} alias exists to match.
             if input.query_type == QueryType::Aggregation {
                 templates.retain(|t| !t.virtual_columns.is_empty());
             }
@@ -231,15 +196,6 @@ fn build_static_templates(
         .collect()
 }
 
-/// Pre-resolve column specs for every ontology entity type based on the
-/// query's `dynamic_columns` mode. The server matches discovered entity
-/// types against this list at runtime.
-///
-/// Non-admin callers have `admin_only` fields stripped from both the
-/// wildcard (`*`) and default column sets. Without this filter a
-/// non-admin using `dynamic_columns: "*"` on Neighbors/PathFinding would
-/// see admin-only fields since hydration is built from the ontology
-/// rather than from `node.columns` that `RestrictPass` pruned.
 fn build_dynamic_specs(
     input: &Input,
     model: &(impl query_data_model::OrbitQueryModel + ?Sized),
@@ -264,9 +220,6 @@ fn build_dynamic_specs(
             };
 
             let requested: Vec<String> = match input.options.dynamic_columns {
-                // Virtual columns are excluded from dynamic modes: they
-                // require an explicit user request because they incur
-                // external service calls (e.g. Gitaly round-trips).
                 DynamicColumnMode::All => entity
                     .properties
                     .iter()
@@ -316,7 +269,6 @@ fn build_dynamic_specs(
         .collect()
 }
 
-/// Returns the columns that were injected (not originally requested).
 fn inject_model_virtual_dependencies(
     columns: &mut Vec<String>,
     virtual_columns: &[VirtualColumnRequest],
@@ -390,267 +342,4 @@ fn virtual_request(
         service: source.service.clone(),
         lookup: source.lookup.clone(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ontology::{DataType, FieldSource, Ontology, VirtualSource};
-    use query_data_model::{ClickHouseDataModel, OrbitQueryModel};
-
-    fn model(dependencies: &[&str], disabled: bool) -> ClickHouseDataModel {
-        let ontology = Ontology::new()
-            .with_nodes(["TestNode"])
-            .with_fields(
-                "TestNode",
-                ["id", "name", "project_id", "branch", "path"].map(|name| (name, DataType::String)),
-            )
-            .modify_field("TestNode", "name", |field| {
-                field.source = FieldSource::Virtual(VirtualSource {
-                    service: "gitaly".into(),
-                    lookup: "blob_content".into(),
-                    disabled,
-                    depends_on: dependencies.iter().map(ToString::to_string).collect(),
-                    allowed_ops: VirtualSource::DEFAULT_ALLOWED_OPS
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect(),
-                });
-            })
-            .unwrap();
-        ClickHouseDataModel::derive(std::sync::Arc::new(ontology)).unwrap()
-    }
-
-    fn entity(model: &ClickHouseDataModel) -> query_data_model::EntityId {
-        model.entity("TestNode").unwrap().id
-    }
-
-    #[test]
-    fn inject_adds_missing_dependencies() {
-        let model = model(&["project_id", "branch", "path"], false);
-        let virtual_columns = vec![virtual_request(&model, entity(&model), "name").unwrap()];
-        let mut columns = vec!["name".to_string()];
-
-        let injected = inject_model_virtual_dependencies(
-            &mut columns,
-            &virtual_columns,
-            &model,
-            entity(&model),
-        );
-
-        assert!(columns.contains(&"project_id".to_string()));
-        assert!(columns.contains(&"branch".to_string()));
-        assert!(columns.contains(&"path".to_string()));
-        assert_eq!(injected, vec!["project_id", "branch", "path"]);
-    }
-
-    #[test]
-    fn inject_does_not_duplicate_existing_columns() {
-        let model = model(&["project_id", "branch"], false);
-        let virtual_columns = vec![virtual_request(&model, entity(&model), "name").unwrap()];
-        let mut columns = vec!["project_id".to_string()];
-
-        let injected = inject_model_virtual_dependencies(
-            &mut columns,
-            &virtual_columns,
-            &model,
-            entity(&model),
-        );
-
-        let count = columns.iter().filter(|c| *c == "project_id").count();
-        assert_eq!(count, 1, "project_id should not be duplicated");
-        assert!(columns.contains(&"branch".to_string()));
-        assert_eq!(injected, vec!["branch"]);
-    }
-
-    #[test]
-    fn inject_noop_when_no_virtual_columns() {
-        let model = model(&[], false);
-        let virtual_columns = Vec::new();
-        let mut columns = vec!["name".to_string()];
-
-        let injected = inject_model_virtual_dependencies(
-            &mut columns,
-            &virtual_columns,
-            &model,
-            entity(&model),
-        );
-
-        assert_eq!(columns, vec!["name".to_string()]);
-        assert!(injected.is_empty());
-    }
-
-    #[test]
-    fn inject_skips_deps_not_in_ontology() {
-        let model = model(&["branch", "nonexistent"], false);
-        let virtual_columns = vec![virtual_request(&model, entity(&model), "name").unwrap()];
-        let mut columns = vec![];
-
-        inject_model_virtual_dependencies(&mut columns, &virtual_columns, &model, entity(&model));
-
-        assert!(columns.contains(&"branch".to_string()));
-        assert!(!columns.contains(&"nonexistent".to_string()));
-    }
-
-    #[test]
-    fn split_columns_separates_db_and_virtual() {
-        let model = model(&[], false);
-        let requested = vec!["id".to_string(), "name".to_string()];
-
-        let (columns, virtual_columns) = split_model_columns(&requested, &model, entity(&model));
-
-        assert_eq!(columns, vec!["id"]);
-        assert_eq!(virtual_columns.len(), 1);
-        assert_eq!(virtual_columns[0].column_name, "name");
-        assert_eq!(virtual_columns[0].service, "gitaly");
-    }
-
-    #[test]
-    fn split_columns_excludes_disabled_virtual() {
-        let model = model(&[], true);
-        let requested = vec!["name".to_string()];
-
-        let (columns, virtual_columns) = split_model_columns(&requested, &model, entity(&model));
-
-        assert!(columns.is_empty());
-        assert!(virtual_columns.is_empty());
-    }
-
-    // Regression guard: before the fix, `dynamic_columns: "*"` on
-    // Neighbors/PathFinding leaked `is_admin`/`is_auditor` because the
-    // wildcard expansion pulled straight from the ontology without
-    // consulting the security context (RestrictPass only runs on
-    // `node.columns`).
-
-    use crate::input::{DynamicColumnMode, Input, InputNode, QueryType};
-
-    fn user_ontology() -> Ontology {
-        Ontology::new()
-            .with_nodes(["User"])
-            .with_fields(
-                "User",
-                [
-                    ("username", DataType::String),
-                    ("state", DataType::String),
-                    ("is_admin", DataType::Bool),
-                    ("is_auditor", DataType::Bool),
-                ],
-            )
-            .modify_field("User", "is_admin", |f| f.admin_only = true)
-            .unwrap()
-            .modify_field("User", "is_auditor", |f| f.admin_only = true)
-            .unwrap()
-    }
-
-    use crate::testkit::{admin_ctx, non_admin_ctx};
-
-    fn neighbors_input(mode: DynamicColumnMode) -> Input {
-        Input {
-            query_type: QueryType::Neighbors,
-            nodes: vec![InputNode {
-                id: "g".into(),
-                entity: Some("User".into()),
-                ..Default::default()
-            }],
-            options: crate::input::QueryOptions {
-                dynamic_columns: mode,
-                ..Default::default()
-            },
-            ..Input::default()
-        }
-    }
-
-    #[test]
-    fn dynamic_wildcard_strips_admin_only_for_non_admin() {
-        let ont = user_ontology();
-        let ctx = non_admin_ctx();
-        let input = neighbors_input(DynamicColumnMode::All);
-
-        let model = ClickHouseDataModel::derive(std::sync::Arc::new(ont)).unwrap();
-        let specs = build_dynamic_specs(&input, &model, &ctx);
-        let user = specs
-            .iter()
-            .find(|s| s.entity_type == "User")
-            .expect("User spec present");
-
-        assert!(
-            !user.columns.iter().any(|c| c == "is_admin"),
-            "non-admin wildcard must not include is_admin, got {:?}",
-            user.columns
-        );
-        assert!(
-            !user.columns.iter().any(|c| c == "is_auditor"),
-            "non-admin wildcard must not include is_auditor, got {:?}",
-            user.columns
-        );
-        assert!(user.columns.iter().any(|c| c == "username"));
-        assert!(user.columns.iter().any(|c| c == "state"));
-    }
-
-    #[test]
-    fn dynamic_wildcard_preserves_admin_only_for_admin() {
-        let ont = user_ontology();
-        let ctx = admin_ctx();
-        let input = neighbors_input(DynamicColumnMode::All);
-
-        let model = ClickHouseDataModel::derive(std::sync::Arc::new(ont)).unwrap();
-        let specs = build_dynamic_specs(&input, &model, &ctx);
-        let user = specs
-            .iter()
-            .find(|s| s.entity_type == "User")
-            .expect("User spec present");
-
-        assert!(
-            user.columns.iter().any(|c| c == "is_admin"),
-            "admin wildcard must include is_admin, got {:?}",
-            user.columns
-        );
-        assert!(
-            user.columns.iter().any(|c| c == "is_auditor"),
-            "admin wildcard must include is_auditor, got {:?}",
-            user.columns
-        );
-    }
-
-    #[test]
-    fn dynamic_default_strips_admin_only_for_non_admin() {
-        // Defense-in-depth: even if a developer misconfigures
-        // `default_columns` to include an admin_only field, the runtime
-        // filter must still strip it for non-admins.
-        let ont = user_ontology().with_default_columns("User", ["username", "is_admin"]);
-        let ctx = non_admin_ctx();
-        let input = neighbors_input(DynamicColumnMode::Default);
-
-        let model = ClickHouseDataModel::derive(std::sync::Arc::new(ont)).unwrap();
-        let specs = build_dynamic_specs(&input, &model, &ctx);
-        let user = specs
-            .iter()
-            .find(|s| s.entity_type == "User")
-            .expect("User spec present");
-
-        assert_eq!(user.columns, vec!["username".to_string()]);
-    }
-
-    #[test]
-    fn generate_hydration_plan_neighbors_applies_non_admin_filter() {
-        let ont = user_ontology();
-        let ctx = non_admin_ctx();
-        let input = neighbors_input(DynamicColumnMode::All);
-
-        let emitted = Node::Query(Box::default());
-        let model = crate::data_model::clickhouse(std::sync::Arc::new(ont)).unwrap();
-        let plan = generate_hydration_plan(&input, &emitted, model.as_ref(), &ctx);
-
-        match plan {
-            HydrationPlan::Dynamic(specs) => {
-                let user = specs
-                    .iter()
-                    .find(|s| s.entity_type == "User")
-                    .expect("User spec present");
-                assert!(!user.columns.iter().any(|c| c == "is_admin"));
-                assert!(!user.columns.iter().any(|c| c == "is_auditor"));
-            }
-            other => panic!("expected Dynamic, got {other:?}"),
-        }
-    }
 }

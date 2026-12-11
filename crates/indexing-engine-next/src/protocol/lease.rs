@@ -1,7 +1,53 @@
 use std::time::{Duration, SystemTime};
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+use serde::{Deserialize, Serialize};
+
+pub use crate::api::Fence;
+
+use super::versioned::{Revision, Versioned};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lease {
+    Held(HeldLease),
+    Released { fence: Fence },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldLease {
+    pub holder: HolderId,
+    pub expires_at: SystemTime,
+    pub fence: Fence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HolderId(String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseRules {
+    pub ttl: Duration,
+    pub renew_every: Duration,
+    pub skew_margin: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    holder: HolderId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    holder: HolderId,
+    fence: Fence,
+    seen: Revision,
+    expires_at: SystemTime,
+    renew_at: SystemTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Renewal {
+    Extend(HeldLease),
+    Lost,
+}
 
 impl HolderId {
     pub fn new(id: impl Into<String>) -> Self {
@@ -13,66 +59,117 @@ impl HolderId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Revision(pub u64);
+impl Claim {
+    pub fn new(holder: HolderId) -> Self {
+        Self { holder }
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Generation(pub u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Fence {
-    pub generation: Generation,
-    pub revision: Revision,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lease {
-    pub holder: HolderId,
-    pub expires_at: SystemTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LeaseEntry {
-    pub lease: Option<Lease>,
-    pub revision: Revision,
-    pub generation: Option<Generation>,
-}
-
-impl LeaseEntry {
-    pub(super) fn is_held_by(
+    pub fn lease_if_free(
         &self,
-        holder: &HolderId,
-        generation: Generation,
-        revision: Revision,
-    ) -> bool {
-        self.generation == Some(generation)
-            && self.revision == revision
-            && self
-                .lease
-                .as_ref()
-                .is_some_and(|lease| lease.holder == *holder)
+        rules: &LeaseRules,
+        entry: &Versioned<Lease>,
+        local_now: SystemTime,
+    ) -> Option<HeldLease> {
+        let last_fence = match &entry.value {
+            None => Fence::default(),
+            Some(Lease::Released { fence }) => *fence,
+            Some(Lease::Held(held)) if local_now >= held.expires_at + rules.skew_margin => {
+                held.fence
+            }
+            Some(Lease::Held(_)) => return None,
+        };
+        let fence = last_fence.next_at(local_now);
+        Some(rules.lease_for(&self.holder, fence, local_now))
+    }
+
+    pub fn into_hold(
+        self,
+        rules: &LeaseRules,
+        lease: &HeldLease,
+        written: Revision,
+        local_now: SystemTime,
+    ) -> Hold {
+        Hold {
+            holder: self.holder,
+            fence: lease.fence,
+            seen: written,
+            expires_at: lease.expires_at,
+            renew_at: local_now + rules.renew_every,
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LeaseRules {
-    pub ttl: Duration,
-    pub renew_every: Duration,
-    pub skew_margin: Duration,
+impl Hold {
+    pub fn is_renew_due(&self, local_now: SystemTime) -> bool {
+        local_now >= self.renew_at
+    }
+
+    pub fn build_renewal(
+        &self,
+        rules: &LeaseRules,
+        entry: &Versioned<Lease>,
+        local_now: SystemTime,
+    ) -> Renewal {
+        if self.still_holds(entry) {
+            Renewal::Extend(rules.lease_for(&self.holder, self.fence, local_now))
+        } else {
+            Renewal::Lost
+        }
+    }
+
+    pub fn record_renewal(
+        &mut self,
+        rules: &LeaseRules,
+        lease: &HeldLease,
+        written: Revision,
+        local_now: SystemTime,
+    ) {
+        self.seen = written;
+        self.expires_at = lease.expires_at;
+        self.renew_at = local_now + rules.renew_every;
+    }
+
+    pub fn build_release(&self) -> Lease {
+        Lease::Released { fence: self.fence }
+    }
+
+    pub fn still_holds(&self, entry: &Versioned<Lease>) -> bool {
+        entry.is_held_by(&self.holder, self.fence, self.seen)
+    }
+
+    pub fn fence(&self) -> Fence {
+        self.fence
+    }
+
+    pub fn seen_revision(&self) -> Revision {
+        self.seen
+    }
+
+    pub fn expires_at(&self) -> SystemTime {
+        self.expires_at
+    }
+
+    pub fn renew_at(&self) -> SystemTime {
+        self.renew_at
+    }
 }
 
 impl LeaseRules {
-    pub(super) fn lease_for(&self, holder: &HolderId, local_now: SystemTime) -> Lease {
-        Lease {
+    fn lease_for(&self, holder: &HolderId, fence: Fence, local_now: SystemTime) -> HeldLease {
+        HeldLease {
             holder: holder.clone(),
             expires_at: local_now + self.ttl,
+            fence,
         }
     }
+}
 
-    pub(super) fn is_free(&self, entry: &LeaseEntry, local_now: SystemTime) -> bool {
-        match &entry.lease {
-            None => true,
-            Some(lease) => local_now >= lease.expires_at + self.skew_margin,
-        }
+impl Versioned<Lease> {
+    fn is_held_by(&self, holder: &HolderId, fence: Fence, revision: Revision) -> bool {
+        self.revision == revision
+            && matches!(
+                &self.value,
+                Some(Lease::Held(held)) if held.holder == *holder && held.fence == fence
+            )
     }
 }

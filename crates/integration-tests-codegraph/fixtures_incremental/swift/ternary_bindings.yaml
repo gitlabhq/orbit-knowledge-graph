@@ -1,0 +1,118 @@
+name: "Swift: a local assigned from a ternary or parentheses takes the value's type"
+
+fixtures:
+  - path: Probe.swift
+    content: |
+      class Client {
+          func get() {}
+      }
+
+      class Other {
+          func get() {}
+      }
+
+      func check() -> Bool { return true }
+
+      func bothArms(flag: Bool) {
+          let c = flag ? Client() : Other()
+          c.get()
+      }
+
+      func oneArm(flag: Bool, x: Any) {
+          let c = flag ? x : Client()
+          c.get()
+      }
+
+      func condition() {
+          let c = check() ? Client() : Client()
+          c.get()
+      }
+
+      func reassigned(flag: Bool) {
+          var c: Any = 1
+          c = flag ? Client() : Client()
+          c.get()
+      }
+
+      func paren() {
+          let c = (Client())
+          c.get()
+      }
+
+      func tuple() {
+          let c = (Client(), Other())
+          c.get()
+      }
+
+      func names(flag: Bool, a: Client, b: Other) {
+          let c = flag ? a : b
+          c.get()
+      }
+
+      func castArm(flag: Bool, x: Any?) {
+          let c = flag ? x as! Client : Other()
+          c.get()
+      }
+
+      func calledDirectly(flag: Bool, a: Client, b: Other) {
+          (flag ? a : b).get()
+      }
+
+      func untypedNames(flag: Bool, x: Any, y: Any) {
+          let c = flag ? x : y
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from a ternary or parentheses is typed from its value"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["bothArms", "oneArm", "condition", "reassigned", "paren"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: bothArms, owner: Client } }
+      - { row: { caller: bothArms, owner: Other } }
+      - { row: { caller: oneArm, owner: Client } }
+      - { row: { caller: condition, owner: Client } }
+      - { row: { caller: reassigned, owner: Client } }
+      - { row: { caller: paren, owner: Client } }
+
+  - name: "the call in the condition is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "condition" AND callee.name = "check"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+
+  - name: "a local assigned from a ternary of two names or of a cast is typed from both arms"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["names", "castArm"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: names, owner: Client } }
+      - { row: { caller: names, owner: Other } }
+      - { row: { caller: castArm, owner: Client } }
+      - { row: { caller: castArm, owner: Other } }
+
+  - name: "a call on a parenthesized ternary is typed from both arms"
+    known_gap: "The member chain resolver does not look into a branch in the object of a call."
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "calledDirectly" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Client } }
+      - { row: { owner: Other } }
+
+  - name: "Control: a local assigned from a two-element tuple or from untyped names is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["tuple", "untypedNames"] AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

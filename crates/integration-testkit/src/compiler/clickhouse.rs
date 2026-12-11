@@ -6,6 +6,18 @@ use serde_json::Value;
 
 use super::{IndexAssertion, Scenario, hydration_input, read_fixtures};
 use crate::context::TestContext;
+use crate::scenario::Backend;
+
+fn indexes(scenario: &Scenario) -> Vec<&IndexAssertion> {
+    scenario
+        .physical
+        .get(&Backend::ClickHouse)
+        .into_iter()
+        .flat_map(|phases| phases.values())
+        .filter_map(|fields| fields.output.as_ref())
+        .flat_map(|output| &output.indexes)
+        .collect()
+}
 
 pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
     let model = crate::derive_clickhouse_data_model(&crate::load_ontology());
@@ -63,17 +75,6 @@ pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
     );
 }
 
-fn indexes(scenario: &Scenario) -> Vec<&IndexAssertion> {
-    scenario
-        .physical
-        .get("clickhouse")
-        .into_iter()
-        .flat_map(|phases| phases.values())
-        .filter_map(|fields| fields.output.as_ref())
-        .flat_map(|output| &output.indexes)
-        .collect()
-}
-
 fn compile(
     scenario: &Scenario,
     model: &std::sync::Arc<query_data_model::ClickHouseDataModel>,
@@ -83,14 +84,14 @@ fn compile(
     let security = crate::query_scenario::build_security(&scenario.security);
     match &scenario.hydration {
         Some(setup) => {
-            let (input, options) = hydration_input(setup, language, raw, model)?;
+            let (input, options) = hydration_input(setup, raw, model)?;
             compiler::compile_input_model(input, options, model, &security)
         }
         None => {
             let frontend = language
                 .parse::<Frontend>()
                 .map_err(|error| compiler::QueryError::PipelineInvariant(error.to_string()))?;
-            compiler::compile_model(raw, frontend, model, &security)
+            compiler::compile_model(raw, frontend, model, Some(&security))
         }
     }
 }
@@ -101,12 +102,7 @@ pub(super) struct CteReads {
 }
 
 pub(super) fn check_cte_reads(ast: &compiler::Node, main_sql: &str) -> Result<CteReads, String> {
-    let compiler::Node::Query(query) = ast else {
-        return Ok(CteReads {
-            failures: vec![],
-            reads_other: false,
-        });
-    };
+    let compiler::Node::Query(query) = ast;
     let statements = cte_statements(ast).map_err(|error| error.to_string())?;
     let bodies = query
         .ctes
@@ -142,7 +138,7 @@ pub(super) fn check_cte_reads(ast: &compiler::Node, main_sql: &str) -> Result<Ct
     })
 }
 
-fn query_cte_reads(query: &compiler::Query, reads: &mut Vec<(String, Option<String>)>) {
+pub(super) fn query_cte_reads(query: &compiler::Query, reads: &mut Vec<(String, Option<String>)>) {
     use compiler::ast::visit;
     visit::visit_queries(query, &mut |query| {
         visit::visit_relations(&query.from, &mut |table| {
@@ -242,7 +238,6 @@ async fn other_skip_indexes(ctx: &TestContext, table: &str, index: &str) -> Stri
         .join(",")
 }
 
-/// Older twins in their own unmerged part give each skip index a granule to prune; FINAL still returns the real rows.
 async fn seed_decoys(ctx: &TestContext, table: &str) {
     let table = format!("{}{table}", *crate::TABLE_PREFIX);
     let columns = ctx

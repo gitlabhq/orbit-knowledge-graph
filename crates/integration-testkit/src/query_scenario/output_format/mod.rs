@@ -20,6 +20,7 @@ pub struct OutputExpect {
     #[serde(default)]
     pub contains: Vec<String>,
     pub ends_with: Option<String>,
+    pub equals: Option<String>,
     #[serde(default)]
     pub absent: Vec<String>,
     pub value: Option<Value>,
@@ -28,6 +29,7 @@ pub struct OutputExpect {
 trait Encoding {
     type Formatter: ResultFormatter;
     const FORMATTER: Self::Formatter;
+    fn version() -> String;
     fn decode(text: &str, output: &PipelineOutput) -> Value;
     fn check(_value: &Value, _graph: &Value, _label: &str) {}
 }
@@ -55,10 +57,7 @@ fn assert_encoded<E: Encoding>(
 ) {
     let (formatted, version, name) = E::FORMATTER.format_stamped(output);
     assert_eq!(name.as_ref(), format, "{label}: {format} format name");
-    assert!(
-        !version.is_empty(),
-        "{label}: {format} output has no format version"
-    );
+    assert_eq!(version, E::version(), "{label}: {format} format version");
     let Value::String(text) = formatted else {
         panic!("{label}: {format} output must be a string, got {formatted}");
     };
@@ -69,6 +68,9 @@ fn assert_encoded<E: Encoding>(
             text.contains(fragment),
             "{label}: {format} output lacks {fragment:?}:\n{text}"
         );
+    }
+    if let Some(whole) = &expect.equals {
+        assert_eq!(&text, whole, "{label}: {format} output");
     }
     if let Some(suffix) = &expect.ends_with {
         assert!(
@@ -83,7 +85,12 @@ fn assert_encoded<E: Encoding>(
         );
     }
     if let Some(expected) = &expect.value
-        && let Some(mismatch) = crate::scenario::subset_mismatch(format, expected, &value)
+        && let Some(mismatch) = crate::scenario::subset_mismatch(
+            crate::scenario::ArrayOrder::Position,
+            format,
+            expected,
+            &value,
+        )
     {
         panic!("{label}: {mismatch}\n{value}");
     }

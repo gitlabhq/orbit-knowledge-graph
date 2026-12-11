@@ -15,7 +15,7 @@ use orbit_migrations::catalog::OntologyCatalog;
 use orbit_migrations::schema::GraphSchema;
 use orbit_migrations::version::{read_active_version, table_prefix, version_tables_complete};
 use orbit_server_config::AppConfig;
-use query_engine::compiler::{validate_normalize, validate_normalize_gql};
+use query_engine::compiler::{Frontend, validate_normalize};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
@@ -212,8 +212,6 @@ struct SnapshotLoader {
 }
 
 impl SnapshotLoader {
-    /// The key is a cache of `gkg_schema_version`; before the first dispatcher
-    /// that writes it runs, ClickHouse is the only place the answer exists.
     async fn active_version(&self) -> anyhow::Result<Option<u32>> {
         match self.catalog.active_version().await? {
             Some(version) => Ok(Some(version)),
@@ -241,18 +239,18 @@ impl SnapshotLoader {
 }
 
 fn fits_ontology(query: &NamedQuery, ontology: &Arc<Ontology>) -> Result<(), String> {
-    let render = |language| {
-        query
-            .render_example_language(language)
-            .map_err(|error| error.to_string())
-    };
-    let json = render(Language::Json)?;
-    let gql = render(Language::Gql)?;
-    validate_normalize(&json, ontology)
-        .map(drop)
-        .and_then(|()| validate_normalize_gql(&gql, ontology).map(drop))
-        .inspect_err(count_compiler_rejection)
-        .map_err(|error| error.to_string())
+    for language in Language::ALL {
+        let frontend = match language {
+            Language::Gql => Frontend::Gql,
+        };
+        let rendered = query
+            .render_example(language)
+            .map_err(|error| error.to_string())?;
+        validate_normalize(&rendered, frontend, ontology)
+            .inspect_err(count_compiler_rejection)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn register_state_gauge(active: &Arc<ActiveSchema>) {

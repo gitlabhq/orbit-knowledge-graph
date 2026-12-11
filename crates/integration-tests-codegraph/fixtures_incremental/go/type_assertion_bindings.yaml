@@ -1,0 +1,249 @@
+name: "Go: a local assigned from a type assertion takes the asserted type"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module assertions
+
+      go 1.22
+
+  - path: lib/lib.go
+    content: |
+      package lib
+
+      type Conn struct{}
+
+      func (c *Conn) Send() {}
+
+  - path: main.go
+    content: |
+      package main
+
+      import "assertions/lib"
+
+      type Client struct{}
+
+      func (c *Client) Get() {}
+
+      func pool() interface{} { return nil }
+
+      func assertPointer(x interface{}) {
+      	c := x.(*Client)
+      	c.Get()
+      }
+
+      func assertValue(x interface{}) {
+      	c := x.(Client)
+      	c.Get()
+      }
+
+      func assertOk(x interface{}) {
+      	c, ok := x.(*Client)
+      	if ok {
+      		c.Get()
+      	}
+      }
+
+      func assertVar(x interface{}) {
+      	var c = x.(*Client)
+      	c.Get()
+      }
+
+      func assertCall() {
+      	c := pool().(*Client)
+      	c.Get()
+      }
+
+      func noAssert(x interface{}) {
+      	c := x
+      	c.Get()
+      }
+
+      type Other struct{}
+
+      func (o *Other) Get() {}
+
+      func other() *Other { return nil }
+
+      func Sliced(x interface{}) ([]*Other, *Client) { return nil, x.(*Client) }
+
+      func parallel(x interface{}) {
+      	o, c := other(), x.(*Client)
+      	_ = c
+      	o.Get()
+      }
+
+      func sliced(x interface{}) {
+      	s, _ := Sliced(x)
+      	s.Get()
+      }
+
+      func typeSwitch(x interface{}) {
+      	switch v := x.(type) {
+      	case *Client:
+      		v.Get()
+      	case *Other:
+      		v.Get()
+      	}
+      }
+
+      func typeSwitchTwoTypes(x interface{}) {
+      	switch v := x.(type) {
+      	case *Client, *Other:
+      		v.Get()
+      	}
+      }
+
+      func typeSwitchCall() {
+      	switch v := pool().(type) {
+      	case *Client:
+      		v.Get()
+      	}
+      }
+
+      func nestedTypeSwitch(x, y interface{}) {
+      	switch v := x.(type) {
+      	case *Client:
+      		switch y.(type) {
+      		case *Other:
+      			v.Get()
+      		}
+      	}
+      }
+
+      func typeSwitchShadow(x interface{}) {
+      	v := other()
+      	switch v := x.(type) {
+      	case *Client:
+      		v.Get()
+      	}
+      	v.Get()
+      }
+
+      func qualifiedAssert(x interface{}) {
+      	c := x.(*lib.Conn)
+      	c.Send()
+      }
+
+      func qualifiedAssertValue(x interface{}) {
+      	c := x.(lib.Conn)
+      	c.Send()
+      }
+
+      func qualifiedAssertChained(x interface{}) {
+      	x.(*lib.Conn).Send()
+      }
+
+tests:
+  - name: "a local assigned from a type assertion is typed from the asserted type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["assertPointer", "assertValue", "assertOk", "assertVar", "assertCall"] AND callee.name = "Get"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: assertPointer } }
+      - { row: { caller: assertValue } }
+      - { row: { caller: assertOk } }
+      - { row: { caller: assertVar } }
+      - { row: { caller: assertCall } }
+
+  - name: "the asserted expression's own calls still link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "assertCall" AND callee.name = "pool"
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }
+
+  - name: "Control: a local assigned from an interface value is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "noAssert" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: a later type assertion in a parallel assignment does not type the first local"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "parallel" AND callee.name = "Get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Other } }
+
+  - name: "Control: a later type assertion in a return does not type a first result that is not a plain type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "sliced" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a type switch variable takes the type of each case"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "typeSwitch" AND callee.name = "Get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Client } }
+      - { row: { owner: Other } }
+
+  - name: "Control: a type switch variable in a case with two types is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "typeSwitchTwoTypes" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: an inner type switch with no variable keeps the outer case type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "nestedTypeSwitch" AND callee.name = "Get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Client } }
+
+  - name: "the type switch value's own calls still link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "typeSwitchCall"
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { callee: pool } }
+      - { row: { callee: Get } }
+
+  - name: "Control: a type switch variable is not visible after the switch"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "typeSwitchShadow" AND callee.name = "Get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Client } }
+      - { row: { owner: Other } }
+
+  - name: "a local assigned from a type assertion to a type from another package is typed from it"
+    known_gap: "Go has no qualified type (pkg.T) support: a __member type chain rooted at a package import does not resolve"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name STARTS WITH "qualifiedAssert" AND callee.name = "Send"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: qualifiedAssert, owner: Conn } }
+      - { row: { caller: qualifiedAssertValue, owner: Conn } }
+      - { row: { caller: qualifiedAssertChained, owner: Conn } }
+
+  - name: "Control: a type assertion is not a call to the asserted type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name STARTS WITH "qualifiedAssert" AND callee.name = "Conn"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }

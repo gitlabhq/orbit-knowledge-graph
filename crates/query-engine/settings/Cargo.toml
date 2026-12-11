@@ -5,12 +5,11 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-orbit-utils = { path = "../../utils" }
+orbit-utils = { workspace = true }
 
 [lints]
 workspace = true

@@ -42,6 +42,7 @@ struct BillingMetadata<'a> {
     source_type: &'a str,
     coding_agent: Option<&'a str>,
     is_gitlab_team_member: Option<bool>,
+    orbit_quota_exempt: Option<bool>,
     orbit_version: &'static str,
 }
 
@@ -65,6 +66,7 @@ impl BillingObserver {
     }
 
     fn build_metadata(&self) -> serde_json::Value {
+        let is_saas = self.inputs.realm.as_deref().and_then(normalize_realm) == Some(REALM_SAAS);
         let metadata = BillingMetadata {
             metrics: &self.metrics,
             query_type: self.query_type,
@@ -72,6 +74,7 @@ impl BillingObserver {
             source_type: &self.inputs.source_type,
             coding_agent: self.inputs.coding_agent.as_deref(),
             is_gitlab_team_member: self.inputs.is_gitlab_team_member,
+            orbit_quota_exempt: self.inputs.orbit_quota_exempt.filter(|_| is_saas),
             orbit_version: orbit_utils::version::get(),
         };
         serde_json::to_value(&metadata).unwrap_or_else(|e| {
@@ -122,8 +125,6 @@ impl BillingObserver {
             record_dropped(REASON_ROOT_NAMESPACE_MISSING);
             return None;
         }
-        // Rails mints `license_checksum` only for online cloud licenses, so its
-        // absence on SM means an offline or legacy license.
         if realm == REALM_SM && !self.inputs.has_license_checksum {
             orbit_log_fields::debug!(
                 safe(GL_USER_ID) = self.inputs.user_id,
@@ -166,6 +167,14 @@ impl BillingObserver {
         }
         if let Some(ns_id) = self.inputs.root_namespace_id {
             builder = builder.root_namespace_id(ns_id);
+        }
+        if realm == REALM_SAAS {
+            if let Some(ref entity_type) = self.inputs.billing_entity_type {
+                builder = builder.billing_entity_type(entity_type.as_str());
+            }
+            if let Some(entity_id) = self.inputs.billing_entity_id {
+                builder = builder.billing_entity_id(entity_id);
+            }
         }
         if let Some(ref dt) = self.inputs.deployment_type {
             builder = builder.deployment_type(dt.as_str());
@@ -301,9 +310,12 @@ mod tests {
             global_user_id: Some("guser-456".into()),
             host_name: Some("gitlab.com".into()),
             root_namespace_id: Some(9970),
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(42),
             deployment_type: Some(".com".into()),
             realm: Some("SaaS".into()),
             is_gitlab_team_member: Some(true),
+            orbit_quota_exempt: Some(true),
             coding_agent: Some("claude-code".into()),
             has_license_checksum: false,
         }
@@ -330,6 +342,7 @@ mod tests {
         assert_eq!(metadata["source_type"], "mcp");
         assert_eq!(metadata["coding_agent"], "claude-code");
         assert_eq!(metadata["is_gitlab_team_member"], true);
+        assert_eq!(metadata["orbit_quota_exempt"], true);
         assert_eq!(metadata["orbit_version"], orbit_utils::version::get());
     }
 
@@ -338,6 +351,7 @@ mod tests {
         let inputs = BillingInputs {
             coding_agent: None,
             is_gitlab_team_member: None,
+            orbit_quota_exempt: None,
             ..test_inputs()
         };
         let obs = BillingObserver::new(None, inputs);
@@ -346,6 +360,23 @@ mod tests {
 
         assert!(metadata["coding_agent"].is_null());
         assert!(metadata["is_gitlab_team_member"].is_null());
+        assert!(metadata["orbit_quota_exempt"].is_null());
+    }
+
+    #[test]
+    fn metadata_orbit_quota_exempt_null_off_saas() {
+        for realm in ["SM", "self-managed", "Dedicated"] {
+            let inputs = BillingInputs {
+                realm: Some(realm.into()),
+                orbit_quota_exempt: Some(true),
+                ..test_inputs()
+            };
+            let obs = BillingObserver::new(None, inputs);
+
+            let metadata = obs.build_metadata();
+
+            assert!(metadata["orbit_quota_exempt"].is_null(), "realm {realm}");
+        }
     }
 
     #[test]
@@ -356,6 +387,7 @@ mod tests {
             "source_type",
             "coding_agent",
             "is_gitlab_team_member",
+            "orbit_quota_exempt",
             "orbit_version",
         ];
         let metrics = serde_json::to_value(ExecMetrics::default()).unwrap();
@@ -507,6 +539,8 @@ mod tests {
             instance_version: None,
             global_user_id: None,
             host_name: None,
+            billing_entity_type: None,
+            billing_entity_id: None,
             deployment_type: None,
             ..test_inputs()
         };
@@ -515,6 +549,48 @@ mod tests {
         obs.finish(1, 0);
 
         assert_eq!(tracker.count(), 1);
+    }
+
+    #[test]
+    fn billing_observer_drops_saas_event_with_invalid_billing_entity_pair() {
+        for (entity_type, entity_id) in [
+            (Some("top_level_group".into()), None),
+            (None, Some(42)),
+            (Some(String::new()), Some(42)),
+            (Some("organization".into()), Some(42)),
+            (Some("top_level_group".into()), Some(0)),
+        ] {
+            let tracker = Arc::new(InMemoryBillingTracker::default());
+            let inputs = BillingInputs {
+                billing_entity_type: entity_type.clone(),
+                billing_entity_id: entity_id,
+                ..test_inputs()
+            };
+            let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);
+            obs.set_query_type("traversal");
+            obs.finish(1, 0);
+
+            assert_eq!(tracker.count(), 0, "pair ({entity_type:?}, {entity_id:?})");
+        }
+    }
+
+    #[test]
+    fn billing_observer_ignores_billing_entity_pair_off_saas() {
+        for realm in ["SM", "self-managed"] {
+            let tracker = Arc::new(InMemoryBillingTracker::default());
+            let inputs = BillingInputs {
+                realm: Some(realm.into()),
+                has_license_checksum: true,
+                billing_entity_type: Some("top_level_group".into()),
+                billing_entity_id: None,
+                ..test_inputs()
+            };
+            let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);
+            obs.set_query_type("traversal");
+            obs.finish(1, 0);
+
+            assert_eq!(tracker.count(), 1, "realm {realm}");
+        }
     }
 
     #[test]

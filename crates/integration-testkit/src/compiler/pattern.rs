@@ -152,18 +152,9 @@ pub fn parse(text: &str) -> Result<Expression, String> {
                 return Err("(_) is a subtree hole; it cannot have text or children".into());
             }
             let result = Expression::node(label, head.join("\n"), children);
-            for text in std::iter::once(&result.head).chain(&result.items) {
-                terms::variables(text)?;
-                let tokens = terms::parse(text)?;
-                if tokens.iter().enumerate().any(|(index, token)| {
-                    matches!(token, terms::Term::Atom(value) if value == "...")
-                        && (index + 1 != tokens.len()
-                            || (!result.items.is_empty() && text != "..."))
-                }) {
-                    return Err(
-                        "use '...' as a whole list item or at the end of an operator head".into(),
-                    );
-                }
+            terms::scan(&result.head, true)?;
+            for item in &result.items {
+                terms::scan(item, false)?;
             }
             if result.items.iter().filter(|item| *item == "...").count() > 1 {
                 return Err("only one item-list '...' is allowed".into());
@@ -217,65 +208,91 @@ fn split_items(text: &str) -> Vec<String> {
 }
 
 pub fn matches(pattern: &Expression, actual: &Expression, captures: &Captures) -> Option<Captures> {
+    matches_then(pattern, actual, captures, &mut Some)
+}
+
+fn matches_then(
+    pattern: &Expression,
+    actual: &Expression,
+    captures: &Captures,
+    next: terms::Next,
+) -> Option<Captures> {
     if pattern.label == Operator::Hole
         && pattern.head.is_empty()
         && pattern.items.is_empty()
         && pattern.children.is_empty()
     {
-        return Some(captures.clone());
+        return next(captures.clone());
     }
     if pattern.label != Operator::Hole && pattern.label != actual.label {
         return None;
     }
-    let mut captures = captures.clone();
-    if !pattern.head.is_empty() && pattern.head != "_" {
-        captures = match pattern.head.strip_suffix("...") {
-            Some(prefix) => terms::match_prefix(prefix.trim_end(), &actual.head, &captures)?,
-            None => terms::match_text(&pattern.head, &actual.head, &captures)?,
-        };
+    let mut rest = |captures: Captures| {
+        terms::match_items(&pattern.items, &actual.items, &captures, &mut |captures| {
+            children(&pattern.children, &actual.children, &captures, next)
+        })
+    };
+    if pattern.head.is_empty() || pattern.head == "_" {
+        return rest(captures.clone());
     }
-    fn items(
-        patterns: &[&String],
-        nodes: &[String],
-        captures: &Captures,
-        open: bool,
-    ) -> Option<Captures> {
-        match patterns.split_first() {
-            None => (open || nodes.is_empty()).then(|| captures.clone()),
-            Some((first, rest)) => nodes.iter().enumerate().find_map(|(index, node)| {
-                let captures = terms::match_text(first, node, captures)?;
-                let mut remaining = nodes.to_vec();
-                remaining.remove(index);
-                items(rest, &remaining, &captures, open)
-            }),
+    terms::match_text(&pattern.head, &actual.head, captures, &mut rest)
+}
+
+fn children(
+    patterns: &[Expression],
+    nodes: &[Expression],
+    captures: &Captures,
+    next: terms::Next,
+) -> Option<Captures> {
+    match patterns.split_first() {
+        None if nodes.is_empty() => next(captures.clone()),
+        None => None,
+        Some((first, rest)) if first.label == Operator::Sequence => {
+            (0..=nodes.len()).find_map(|offset| children(rest, &nodes[offset..], captures, next))
+        }
+        Some((first, rest)) => {
+            let (node, remaining) = nodes.split_first()?;
+            matches_then(first, node, captures, &mut |captures| {
+                children(rest, remaining, &captures, next)
+            })
         }
     }
-    captures = items(
-        &pattern
-            .items
+}
+
+pub fn equivalent(expected: &Expression, actual: &Expression) -> bool {
+    let none = Captures::new();
+    expected.label == actual.label
+        && terms::match_text(&expected.head, &actual.head, &none, &mut Some).is_some()
+        && same_items(expected, actual)
+        && expected.children.len() == actual.children.len()
+        && expected
+            .children
             .iter()
-            .filter(|item| *item != "...")
-            .collect::<Vec<_>>(),
-        &actual.items,
-        &captures,
-        pattern.items.iter().any(|item| item == "..."),
-    )?;
-    fn children(
-        patterns: &[Expression],
-        nodes: &[Expression],
-        captures: &Captures,
-    ) -> Option<Captures> {
-        match patterns.split_first() {
-            None => nodes.is_empty().then(|| captures.clone()),
-            Some((first, rest)) if first.label == Operator::Sequence => {
-                (0..=nodes.len()).find_map(|offset| children(rest, &nodes[offset..], captures))
-            }
-            Some((first, rest)) => nodes.split_first().and_then(|(node, remaining)| {
-                children(rest, remaining, &matches(first, node, captures)?)
-            }),
-        }
+            .zip(&actual.children)
+            .all(|(expected, actual)| equivalent(expected, actual))
+}
+
+fn same_items(expected: &Expression, actual: &Expression) -> bool {
+    let none = Captures::new();
+    if expected.label == Operator::Filter {
+        return terms::match_items(&expected.items, &actual.items, &none, &mut Some).is_some();
     }
-    children(&pattern.children, &actual.children, &captures)
+    let split = |node: &Expression| -> (Vec<String>, Vec<String>) {
+        node.items
+            .iter()
+            .cloned()
+            .partition(|item| item.starts_with("group ") && !item.contains(" AS "))
+    };
+    let ((expected_groups, expected_outputs), (actual_groups, actual_outputs)) =
+        (split(expected), split(actual));
+    terms::match_items(&expected_groups, &actual_groups, &none, &mut Some).is_some()
+        && expected_outputs.len() == actual_outputs.len()
+        && expected_outputs
+            .iter()
+            .zip(&actual_outputs)
+            .all(|(expected, actual)| {
+                terms::match_text(expected, actual, &none, &mut Some).is_some()
+            })
 }
 
 pub fn find(actual: &Expression, pattern: &Expression, captures: &Captures) -> Vec<Captures> {
@@ -291,9 +308,9 @@ pub fn find(actual: &Expression, pattern: &Expression, captures: &Captures) -> V
 }
 
 pub fn variables(pattern: &Expression) -> Result<Vec<String>, String> {
-    let mut names = terms::variables(&pattern.head)?;
+    let mut names = terms::scan(&pattern.head, true)?.names;
     for item in &pattern.items {
-        names.extend(terms::variables(item)?);
+        names.extend(terms::scan(item, false)?.names);
     }
     for child in &pattern.children {
         names.extend(variables(child)?);
@@ -309,18 +326,10 @@ pub fn childless(pattern: &Expression) -> Option<Operator> {
 }
 
 pub fn has_holes(pattern: &Expression) -> bool {
-    fn holes(terms: &[terms::Term]) -> bool {
-        terms.iter().any(|term| match term {
-            terms::Term::Atom(value) => {
-                matches!(value.as_str(), "?" | "_" | "...") || value.starts_with('$')
-            }
-            terms::Term::Group(_, children) => holes(children),
-        })
-    }
     matches!(pattern.label, Operator::Hole | Operator::Sequence)
         || std::iter::once(&pattern.head)
             .chain(&pattern.items)
-            .any(|text| holes(&terms::parse(text).unwrap()))
+            .any(|text| terms::scan(text, true).is_ok_and(|scan| scan.holes))
         || pattern.children.iter().any(has_holes)
 }
 

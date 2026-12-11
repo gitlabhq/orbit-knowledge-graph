@@ -1,6 +1,3 @@
-# Languages that resolve against each other index together: one run over
-# the family, each file parsed and rewritten by its own language, one graph.
-# Members share a qualified-name separator.
 families:
   c_family:
     members: [c, cpp]
@@ -148,6 +145,17 @@ languages:
     fqn_separator: "::"
     package_markers: [package.json]
     index_names: [index]
+
+  yaml:
+    extensions: []
+    file_names:
+      exact: [.gitlab-ci.yml, .gitlab-ci.yaml]
+      prefixes: [".gitlab-ci-", ".gitlab-ci."]
+      suffixes: [".gitlab-ci.yml", ".gitlab-ci.yaml"]
+      ignored_extensions: [
+        bak, orig, md, txt, json, toml, lock, diff, patch, in, j2, jinja, jinja2, erb, tpl, tmpl, template, example, sample, dist,
+      ]
+    grammar: tree-sitter-yaml
 
   zig:
     extensions: [zig]

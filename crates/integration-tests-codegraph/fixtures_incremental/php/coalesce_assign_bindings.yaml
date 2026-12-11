@@ -1,0 +1,146 @@
+name: "PHP: ??= types the variable from its new value"
+
+fixtures:
+  - path: src/Probe.php
+    content: |
+      <?php
+      namespace App;
+
+      class Client
+      {
+          public function get() {}
+      }
+
+      class Other
+      {
+          public function get() {}
+      }
+
+      function makeOther(): Other
+      {
+          return new Other();
+      }
+
+      function fromNull()
+      {
+          $c = null;
+          $c ??= new Client();
+          $c->get();
+      }
+
+      function keepsPrior()
+      {
+          $c = makeOther();
+          $c ??= new Client();
+          $c->get();
+      }
+
+      class Service
+      {
+          private $client;
+
+          public function client()
+          {
+              $this->client ??= new Client();
+          }
+
+          public function run()
+          {
+              $this->client->get();
+          }
+      }
+
+      class Ledger
+      {
+          private $log;
+
+          public function add()
+          {
+              $this->log .= new Client();
+          }
+
+          public function replay()
+          {
+              $this->log->get();
+          }
+      }
+
+      function concatAssign()
+      {
+          $c = '';
+          $c .= new Client();
+          $c->get();
+      }
+
+      class Lazy
+      {
+          private $fromParam;
+          private $fromBranch;
+          private static $shared;
+          private static $late;
+          private static $label;
+
+          public function __construct(Other $other, $flag)
+          {
+              $this->fromParam ??= $other;
+              $this->fromBranch ??= $flag ? new Client() : null;
+              self::$shared ??= new Client();
+              static::$late ??= new Client();
+              self::$label ??= 'none';
+          }
+
+          public function useParam() { $this->fromParam->get(); }
+          public function useBranch() { $this->fromBranch->get(); }
+          public function useShared() { self::$shared->get(); }
+          public function useLate() { static::$late->get(); }
+          public function useLabel() { self::$label->get(); }
+      }
+
+tests:
+  - name: "a variable assigned with ??= is typed from both values"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromNull", "keepsPrior", "run"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: fromNull, owner: Client } }
+      - { row: { caller: keepsPrior, owner: Other } }
+      - { row: { caller: keepsPrior, owner: Client } }
+      - { row: { caller: run, owner: Client } }
+
+  - name: "Control: .= does not type the variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["concatAssign", "replay"] AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a property assigned with ??= from a parameter or a branch is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["useParam", "useBranch"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: useParam, owner: Other } }
+      - { row: { caller: useBranch, owner: Client } }
+
+  - name: "a static property assigned with ??= through self or static is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["useShared", "useLate"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: useShared, owner: Client } }
+      - { row: { caller: useLate, owner: Client } }
+
+  - name: "Control: a static property assigned a string with ??= is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "useLabel" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

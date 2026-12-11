@@ -1,11 +1,11 @@
-use std::process::Command;
+use crate::repository::git::git_command;
 
 pub fn get_current_branch(repo_path: &str) -> Result<String, std::io::Error> {
     if let Some(branch_name) = get_current_branch_name(repo_path)? {
         return Ok(branch_name);
     }
 
-    let rev_parse_output = Command::new("git")
+    let rev_parse_output = git_command()?
         .args(["rev-parse", "--short", "HEAD"])
         .current_dir(repo_path)
         .output()?;
@@ -28,7 +28,7 @@ pub fn get_current_branch(repo_path: &str) -> Result<String, std::io::Error> {
 }
 
 pub fn get_current_branch_name(repo_path: &str) -> Result<Option<String>, std::io::Error> {
-    let output = Command::new("git")
+    let output = git_command()?
         .args(["symbolic-ref", "--short", "-q", "HEAD"])
         .current_dir(repo_path)
         .output()?;
@@ -57,7 +57,6 @@ mod tests {
     }
 
     fn create_initial_commit(repo: &mut LocalGitRepository) -> std::io::Result<()> {
-        // Create a test file
         repo.fs.create_file("test.txt", Some("initial content"));
         repo.add_all().commit("Initial commit");
         Ok(())
@@ -78,7 +77,6 @@ mod tests {
         let result = get_current_branch(repo.path.to_str().unwrap());
         assert!(result.is_ok());
         let branch = result.unwrap();
-        // Git now defaults to 'main' in newer versions, but some systems still use 'master'
         assert!(branch == "main" || branch == "master");
     }
 
@@ -87,7 +85,6 @@ mod tests {
         let mut repo = init_test_repo();
         create_initial_commit(&mut repo).unwrap();
 
-        // Create and switch to a custom branch
         Command::new("git")
             .args(["checkout", "-b", "feature/test-branch"])
             .current_dir(repo.path.as_path())
@@ -104,7 +101,6 @@ mod tests {
         let mut repo = init_test_repo();
         create_initial_commit(&mut repo).unwrap();
 
-        // Get the commit hash
         let commit_output = Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(repo.path.as_path())
@@ -114,7 +110,6 @@ mod tests {
             .trim()
             .to_string();
 
-        // Checkout the commit directly (detached HEAD)
         Command::new("git")
             .args(["checkout", &commit_hash])
             .current_dir(repo.path.as_path())
@@ -130,11 +125,8 @@ mod tests {
     #[test]
     fn test_get_current_branch_new_repo_no_commits() {
         let repo = init_test_repo();
-        // Don't create any commits
 
         let result = get_current_branch(repo.path.to_str().unwrap());
-        // Modern git creates an initial branch even without commits
-        // So this should succeed and return the default branch name
         assert!(result.is_ok());
         let branch = result.unwrap();
         assert!(branch == "main" || branch == "master");
@@ -145,7 +137,6 @@ mod tests {
         let mut repo = init_test_repo();
         create_initial_commit(&mut repo).unwrap();
 
-        // Create a branch with special characters (but valid for git)
         let branch_name = "feature/fix-123_test-branch";
         Command::new("git")
             .args(["checkout", "-b", branch_name])

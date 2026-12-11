@@ -1,15 +1,13 @@
+mod model;
 mod tlc;
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
-use indexing_engine_next::protocol::{
-    Claim, Generation, Hold, HolderId, Lease, LeaseRules, Publish, Renewal, TaskId, decide_submit,
-};
-use indexing_engine_next::testkit::simulator::{
-    DatabaseWrite, FaultBudget, MessageState, SimulatedBroker, SimulatedClock, SimulatedDatabase,
-    SimulatedKeyValue,
-};
+use indexing_engine_next::TaskId;
+use indexing_engine_next::backend::Versioned;
+use indexing_engine_next::lease::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
+use model::{FaultBudget, MessageState, SimulatedBroker, SimulatedKeyValue, TickClock};
 use uuid::Uuid;
 
 pub use tlc::{StateGraph, StateId, read_spec_graph};
@@ -18,7 +16,8 @@ const UNIT: Duration = Duration::from_secs(20);
 const OFFSETS: [u64; 2] = [0, 1];
 const TTL: u32 = 3;
 const SKEW_MARGIN: u32 = 1;
-const ACKNOWLEDGE_WAIT: u64 = 2;
+const ACK_WAIT: u64 = 2;
+const GIVE_BACK_DELAY: u64 = 1;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
@@ -87,17 +86,16 @@ pub enum Action {
     Publish,
     PlannerCrash,
     NatsWipe,
-    RecoverNats,
     Redeliver(usize),
     DuplicateCopy(usize),
     LoseMessage(usize),
     Deliver(usize, usize),
     AcquireLease(usize),
+    GiveBack(usize),
     StartTask(usize),
     Renew(usize),
     RenewFails(usize),
-    BeginWrite(usize),
-    CommitWrite(usize),
+    Work(usize),
     Finish(usize),
     Stall(usize),
     Resume(usize),
@@ -160,39 +158,33 @@ fn skew_combinations(holders: usize) -> Vec<Vec<u64>> {
 #[derive(Clone)]
 enum Step {
     Idle,
-    Leasing(Claim),
-    Leased(Hold),
+    Leasing(Claim, TaskId),
+    Leased(Hold, TaskId),
     Running(Hold),
-    Writing(Hold),
     Done(Hold),
 }
 
 impl Step {
     fn hold(&self) -> Option<&Hold> {
         match self {
-            Step::Leased(hold) | Step::Running(hold) | Step::Writing(hold) | Step::Done(hold) => {
-                Some(hold)
-            }
-            Step::Idle | Step::Leasing(_) => None,
+            Step::Leased(hold, _) | Step::Running(hold) | Step::Done(hold) => Some(hold),
+            Step::Idle | Step::Leasing(_, _) => None,
         }
     }
 
     fn hold_mut(&mut self) -> Option<&mut Hold> {
         match self {
-            Step::Leased(hold) | Step::Running(hold) | Step::Writing(hold) | Step::Done(hold) => {
-                Some(hold)
-            }
-            Step::Idle | Step::Leasing(_) => None,
+            Step::Leased(hold, _) | Step::Running(hold) | Step::Done(hold) => Some(hold),
+            Step::Idle | Step::Leasing(_, _) => None,
         }
     }
 
     fn name(&self) -> &'static str {
         match self {
             Step::Idle => "idle",
-            Step::Leasing(_) => "leasing",
-            Step::Leased(_) => "leased",
+            Step::Leasing(_, _) => "leasing",
+            Step::Leased(_, _) => "leased",
             Step::Running(_) => "running",
-            Step::Writing(_) => "writing",
             Step::Done(_) => "done",
         }
     }
@@ -200,10 +192,7 @@ impl Step {
 
 #[derive(Clone, Copy, Default)]
 struct LastHold {
-    token_generation: u64,
-    token: u64,
     seen: u64,
-    expiry: u64,
     renew_at: u64,
 }
 
@@ -221,20 +210,17 @@ struct Holder {
 struct Cluster {
     bounds: Bounds,
     rules: LeaseRules,
-    clock: SimulatedClock,
+    clock: TickClock,
     holders: Vec<Holder>,
     lease: SimulatedKeyValue<Lease>,
-    marker: SimulatedKeyValue<TaskId>,
-    generation: SimulatedKeyValue<Generation>,
+    pending: SimulatedKeyValue<TaskId>,
     broker: SimulatedBroker,
-    database: SimulatedDatabase,
     faults: FaultBudget,
     next_id: u64,
     publishing: Option<TaskId>,
     covers: Vec<TaskId>,
     started: BTreeSet<TaskId>,
     lost_in_wipe: BTreeSet<TaskId>,
-    rejected_current: bool,
 }
 
 impl Cluster {
@@ -251,14 +237,6 @@ impl Cluster {
                 last_hold: LastHold::default(),
             })
             .collect();
-        let database = SimulatedDatabase::default();
-        let mut generation = SimulatedKeyValue::default();
-        let written = generation.put(generation.revision(), Some(database.generation()));
-        assert!(
-            written.is_ok(),
-            "a fresh key-value entry takes its first write"
-        );
-
         Self {
             bounds,
             rules: LeaseRules {
@@ -266,25 +244,22 @@ impl Cluster {
                 renew_every: UNIT,
                 skew_margin: UNIT * SKEW_MARGIN,
             },
-            clock: SimulatedClock::new(UNIT),
+            clock: TickClock::new(UNIT),
             holders,
             lease: SimulatedKeyValue::default(),
-            marker: SimulatedKeyValue::default(),
-            generation,
-            broker: SimulatedBroker::new(ACKNOWLEDGE_WAIT),
-            database,
+            pending: SimulatedKeyValue::default(),
+            broker: SimulatedBroker::new(ACK_WAIT),
             faults: bounds.faults,
             next_id: 1,
             publishing: None,
             covers: Vec::new(),
             started: BTreeSet::new(),
             lost_in_wipe: BTreeSet::new(),
-            rejected_current: false,
         }
     }
 
-    fn lease_entry(&self) -> indexing_engine_next::protocol::LeaseEntry {
-        self.lease.entry(self.generation.get().copied())
+    fn lease_entry(&self) -> Versioned<Lease> {
+        self.lease.entry()
     }
 
     fn local_now(&self, h: usize) -> SystemTime {
@@ -320,9 +295,6 @@ impl Cluster {
         if self.faults.wipes > 0 {
             actions.push(Action::NatsWipe);
         }
-        if self.generation.get().is_none() {
-            actions.push(Action::RecoverNats);
-        }
         actions.extend(
             self.broker
                 .expired_messages(self.clock.ticks())
@@ -355,17 +327,18 @@ impl Cluster {
                 Step::Idle => {
                     actions.extend(self.broker.ready_messages().map(|c| Action::Deliver(h, c)))
                 }
-                Step::Leasing(claim) => {
-                    if claim
-                        .acquire_lease(&self.rules, &self.lease_entry(), self.local_now(h))
-                        .is_some()
-                    {
-                        actions.push(Action::AcquireLease(h));
-                    }
+                Step::Leasing(claim, _) => {
+                    let free = claim
+                        .lease_if_free(&self.rules, &self.lease_entry(), self.local_now(h))
+                        .is_some();
+                    actions.push(if free {
+                        Action::AcquireLease(h)
+                    } else {
+                        Action::GiveBack(h)
+                    });
                 }
-                Step::Leased(_) => actions.push(Action::StartTask(h)),
-                Step::Running(_) => actions.push(Action::BeginWrite(h)),
-                Step::Writing(_) => actions.push(Action::CommitWrite(h)),
+                Step::Leased(_, _) => actions.push(Action::StartTask(h)),
+                Step::Running(_) => actions.push(Action::Work(h)),
                 Step::Done(_) => actions.push(Action::Finish(h)),
             }
         }
@@ -396,7 +369,6 @@ impl Cluster {
                 self.publishing = None;
             }
             Action::NatsWipe => self.wipe_nats(),
-            Action::RecoverNats => self.recover_nats(),
             Action::Redeliver(c) => self.broker.redeliver(c),
             Action::DuplicateCopy(c) => {
                 self.faults.duplicates -= 1;
@@ -408,14 +380,14 @@ impl Cluster {
             }
             Action::Deliver(h, c) => self.deliver(h, c),
             Action::AcquireLease(h) => self.acquire_lease(h),
+            Action::GiveBack(h) => self.give_back(h),
             Action::StartTask(h) => self.start_task(h),
             Action::Renew(h) => self.renew(h),
             Action::RenewFails(h) => {
                 self.faults.crashes -= 1;
                 self.drop_run(h);
             }
-            Action::BeginWrite(h) => self.advance(h),
-            Action::CommitWrite(h) => self.commit_write(h),
+            Action::Work(h) => self.work(h),
             Action::Finish(h) => self.finish(h),
             Action::Stall(h) => {
                 self.faults.stalls -= 1;
@@ -432,14 +404,15 @@ impl Cluster {
     }
 
     fn submit(&mut self) {
-        match decide_submit(self.marker.get().copied(), task_id(self.next_id)) {
-            Publish::New(task) => {
-                let created = self.marker.put(self.marker.revision(), Some(task));
+        match self.pending.get().copied() {
+            Some(pending) => self.publishing = Some(pending),
+            None => {
+                let task = task_id(self.next_id);
+                let created = self.pending.put(self.pending.revision(), Some(task));
                 assert!(created.is_ok(), "a submit is atomic in the spec");
                 self.next_id += 1;
                 self.publishing = Some(task);
             }
-            Publish::Pending(task) => self.publishing = Some(task),
         }
     }
 
@@ -454,39 +427,48 @@ impl Cluster {
     fn deliver(&mut self, h: usize, c: usize) {
         let task = self.broker.deliver(c, h, self.clock.ticks());
         let holder = &mut self.holders[h];
-        holder.step = Step::Leasing(Claim::deliver(holder.id.clone(), task));
+        holder.step = Step::Leasing(Claim::new(holder.id.clone()), task);
         holder.held = Some(c);
     }
 
     fn acquire_lease(&mut self, h: usize) {
         let local_now = self.local_now(h);
-        let Step::Leasing(claim) = std::mem::replace(&mut self.holders[h].step, Step::Idle) else {
+        let Step::Leasing(claim, task) = std::mem::replace(&mut self.holders[h].step, Step::Idle)
+        else {
             return;
         };
         let entry = self.lease_entry();
-        let Some(lease) = claim.acquire_lease(&self.rules, &entry, local_now) else {
+        let Some(lease) = claim.lease_if_free(&self.rules, &entry, local_now) else {
             return;
         };
-        let Some(generation) = entry.generation else {
+        let Ok(written) = self
+            .lease
+            .put(entry.revision, Some(Lease::Held(lease.clone())))
+        else {
             return;
         };
-        let Ok(written) = self.lease.put(entry.revision, Some(lease.clone())) else {
-            return;
-        };
-        self.holders[h].step =
-            Step::Leased(claim.hold(&self.rules, &lease, written, generation, local_now));
+        self.holders[h].step = Step::Leased(
+            claim.into_hold(&self.rules, &lease, written, local_now),
+            task,
+        );
+    }
+
+    fn give_back(&mut self, h: usize) {
+        if let Some(c) = self.holders[h].held {
+            self.broker.nack(c, self.clock.ticks() + GIVE_BACK_DELAY);
+        }
+        self.drop_run(h);
     }
 
     fn start_task(&mut self, h: usize) {
-        let Step::Leased(hold) = std::mem::replace(&mut self.holders[h].step, Step::Idle) else {
+        let Step::Leased(hold, task) = std::mem::replace(&mut self.holders[h].step, Step::Idle)
+        else {
             return;
         };
-        self.started.insert(hold.task());
-        let marker = self.marker.get().copied();
-        if hold.start_clears_marker(marker) {
-            let cleared = self.marker.put(self.marker.revision(), None);
+        self.started.insert(task);
+        if self.pending.get().copied() == Some(task) {
+            let cleared = self.pending.put(self.pending.revision(), None);
             assert!(cleared.is_ok(), "a start is atomic in the spec");
-        } else if marker.is_some() {
         }
         self.holders[h].step = Step::Running(hold);
     }
@@ -496,20 +478,21 @@ impl Cluster {
         let entry = self.lease_entry();
         let Some(renewal) = self
             .holds(h)
-            .map(|hold| hold.renew(&self.rules, &entry, local_now))
+            .map(|hold| hold.build_renewal(&self.rules, &entry, local_now))
         else {
             return;
         };
         match renewal {
             Renewal::Extend(lease) => {
-                let Ok(written) = self.lease.put(entry.revision, Some(lease.clone())) else {
+                let held = Some(Lease::Held(lease.clone()));
+                let Ok(written) = self.lease.put(entry.revision, held) else {
                     return;
                 };
                 if let Some(hold) = self.holders[h].step.hold_mut() {
-                    hold.renewed(&self.rules, &lease, written, local_now);
+                    hold.record_renewal(&self.rules, &lease, written, local_now);
                 }
                 if let Some(c) = self.holders[h].held {
-                    self.broker.acknowledge_progress(c, h, self.clock.ticks());
+                    self.broker.ack_progress(c, h, self.clock.ticks());
                 }
             }
             Renewal::Lost => {
@@ -518,41 +501,25 @@ impl Cluster {
         }
     }
 
-    fn advance(&mut self, h: usize) {
+    fn work(&mut self, h: usize) {
         let step = std::mem::replace(&mut self.holders[h].step, Step::Idle);
         self.holders[h].step = match step {
-            Step::Running(hold) => Step::Writing(hold),
-            Step::Writing(hold) => Step::Done(hold),
+            Step::Running(hold) => Step::Done(hold),
             other => other,
         };
     }
 
-    fn commit_write(&mut self, h: usize) {
-        let Some(fence) = self.holds(h).map(Hold::fence) else {
-            return;
-        };
-        match self.database.write(fence) {
-            DatabaseWrite::Kept => self.advance(h),
-            DatabaseWrite::Rejected => {
-                let entry = self.lease_entry();
-                let holds_current = self
-                    .holds(h)
-                    .is_some_and(|hold| hold.release(&entry).is_some());
-                self.rejected_current |= holds_current;
-                self.drop_run(h);
-            }
-        }
-    }
-
     fn finish(&mut self, h: usize) {
         if let Some(c) = self.holders[h].held {
-            self.broker.acknowledge(c);
+            self.broker.ack(c);
         }
+        let entry = self.lease_entry();
         let release = self
             .holds(h)
-            .and_then(|hold| hold.release(&self.lease_entry()));
-        if let Some(expected) = release
-            && self.lease.put(expected, None).is_ok()
+            .filter(|hold| hold.still_holds(&entry))
+            .map(|hold| (hold.seen_revision(), hold.build_release()));
+        if let Some((expected, released)) = release
+            && self.lease.put(expected, Some(released)).is_ok()
         {}
         self.drop_run(h);
     }
@@ -560,20 +527,13 @@ impl Cluster {
     fn wipe_nats(&mut self) {
         self.faults.wipes -= 1;
         self.lease.wipe();
-        self.marker.wipe();
-        self.generation.wipe();
+        self.pending.wipe();
         self.broker.wipe();
         let unfinished: Vec<TaskId> = (1..self.next_id)
             .map(task_id)
             .filter(|task| !self.broker.is_done(*task))
             .collect();
         self.lost_in_wipe.extend(unfinished);
-    }
-
-    fn recover_nats(&mut self) {
-        let next = self.database.start_next_generation();
-        let written = self.generation.put(self.generation.revision(), Some(next));
-        assert!(written.is_ok(), "a recovery is atomic in the spec");
     }
 
     fn drop_run(&mut self, h: usize) {
@@ -585,10 +545,7 @@ impl Cluster {
         for holder in &mut self.holders {
             if let Some(hold) = holder.step.hold() {
                 holder.last_hold = LastHold {
-                    token_generation: hold.fence().generation.0,
-                    token: hold.fence().revision.0,
                     seen: hold.seen_revision().0,
-                    expiry: self.clock.ticks_at(hold.expires_at()),
                     renew_at: self.clock.ticks_at(hold.renew_at()),
                 };
             }
@@ -596,19 +553,15 @@ impl Cluster {
     }
 
     fn check_invariants(&self) -> Result<(), String> {
-        if self.rejected_current {
-            return Err("NoRejectedCurrentHolder: the database refused the write of the current lease holder".into());
-        }
-
-        let marker = self.marker.get().copied();
-        let pending: Vec<TaskId> = self
+        let pending_task = self.pending.get().copied();
+        let waiting: Vec<TaskId> = self
             .broker
             .live_tasks()
             .filter(|task| !self.started.contains(task) && !self.lost_in_wipe.contains(task))
             .collect();
-        if pending.iter().any(|task| Some(*task) != marker) {
+        if waiting.iter().any(|task| Some(*task) != pending_task) {
             return Err(format!(
-                "AtMostOnePending: pending {pending:?}, marker {marker:?}"
+                "AtMostOnePending: waiting {waiting:?}, pending {pending_task:?}"
             ));
         }
 

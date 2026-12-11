@@ -1,0 +1,75 @@
+name: "PHP: a call on a parenthesized new expression resolves to the created class"
+
+fixtures:
+  - path: src/Probe.php
+    content: |
+      <?php
+      namespace App;
+
+      class Client
+      {
+          public function get() {}
+          public function self(): Client { return $this; }
+          public static function make(): Client { return new Client(); }
+      }
+
+      class Other
+      {
+          public function get() {}
+      }
+
+      function direct() { (new Client())->get(); }
+      function nullsafe() { (new Client())?->get(); }
+      function chained() { (new Client())->self()->get(); }
+      function assigned() { $c = (new Client()); $c->get(); }
+      function withArgs() { (new Client(1, 2))->get(); }
+      function plain($x) { ($x)->get(); }
+      function qualified() { (new \App\Client())->get(); }
+      function qualifiedNullsafe() { (new \App\Client())?->get(); }
+      function qualifiedStatic() { \App\Client::make()->get(); }
+      function cloned(Client $x) { (clone $x)->get(); }
+      function clonedAssigned(Client $x) { $y = clone $x; $y->get(); }
+      function clonedUntyped($x) { (clone $x)->get(); }
+
+tests:
+  - name: "a call on a parenthesized new resolves to the created class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["direct", "nullsafe", "chained", "assigned", "withArgs"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: direct, owner: Client } }
+      - { row: { caller: nullsafe, owner: Client } }
+      - { row: { caller: chained, owner: Client } }
+      - { row: { caller: assigned, owner: Client } }
+      - { row: { caller: withArgs, owner: Client } }
+
+  - name: "Control: a call on a parenthesized untyped value is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "plain" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a call on a qualified new, a qualified static call, or a clone resolves to the class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["qualified", "qualifiedNullsafe", "qualifiedStatic", "cloned", "clonedAssigned"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: qualified, owner: Client } }
+      - { row: { caller: qualifiedNullsafe, owner: Client } }
+      - { row: { caller: qualifiedStatic, owner: Client } }
+      - { row: { caller: cloned, owner: Client } }
+      - { row: { caller: clonedAssigned, owner: Client } }
+
+  - name: "Control: a call on a clone of an untyped value is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "clonedUntyped" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

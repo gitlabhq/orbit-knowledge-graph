@@ -1,5 +1,3 @@
-//! Turns a pipeline's declarative `Extract` into the templated ClickHouse query the runtime consumes.
-
 mod generated;
 mod lookup;
 mod sql;
@@ -23,10 +21,8 @@ pub(super) const BATCH_SIZE_MARKER: &str = "{{batch_size}}";
 pub(in crate::modules::sdlc) struct ExtractSpec {
     pub template: ExtractTemplate,
     pub watermark: String,
-    pub deleted: String,
 }
 
-/// Validated template — the only way a `Plan` gets its `extract_template`.
 #[derive(Debug, Clone)]
 pub(in crate::modules::sdlc) struct ExtractTemplate(String);
 
@@ -73,16 +69,6 @@ impl ExtractTemplate {
                 "template variables must be exactly {{{{filters}}}} and {{{{batch_size}}}}, found {undeclared:?}"
             )));
         }
-        for (marker, name) in [
-            (FILTERS_MARKER, "filters"),
-            (BATCH_SIZE_MARKER, "batch_size"),
-        ] {
-            if sql.matches(marker).count() != 1 {
-                return Err(PlanError::MalformedTemplate(format!(
-                    "template must contain exactly one {{{{{name}}}}} marker"
-                )));
-            }
-        }
         for alias in [VERSION_COLUMN, DELETED_COLUMN] {
             if !sql.contains(&format!(" AS {alias}")) {
                 return Err(PlanError::MalformedTemplate(format!(
@@ -95,6 +81,10 @@ impl ExtractTemplate {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn reads_keys_first(&self) -> bool {
+        self.0.matches(BATCH_SIZE_MARKER).count() > 1
     }
 }
 
@@ -171,7 +161,6 @@ impl ClickHouseExtractDeclaration {
         Ok(ExtractSpec {
             template: ExtractTemplate::new(sql)?,
             watermark: self.watermark.clone(),
-            deleted: self.deleted.clone(),
         })
     }
 }

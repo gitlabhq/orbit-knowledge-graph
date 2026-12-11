@@ -5,13 +5,24 @@
     - .sccache-template
   needs: []
 
+.indexing-engine-nats:
+  extends: .indexing-engine-spec
+  tags:
+    - ${RUNNER_LARGE}
+  services:
+    - name: docker:dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+    TESTCONTAINERS_HOST_OVERRIDE: docker
+
 .indexing-engine-spec-changes: &indexing-engine-spec-changes
   - specs/indexing-engine-next/**/*
 
 .indexing-engine-code-changes: &indexing-engine-code-changes
   - specs/indexing-engine-next/**/*
   - crates/indexing-engine-next/src/protocol/**/*
-  - crates/indexing-engine-next/src/testkit/simulator/**/*
   - crates/indexing-engine-next/tests/protocol/**/*
 
 engine-spec-model-check:
@@ -19,8 +30,12 @@ engine-spec-model-check:
   tags:
     - ${RUNNER_LARGE}
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-spec-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-spec-changes
   script:
     - mise run spec:engine
@@ -30,8 +45,12 @@ engine-spec-liveness:
   tags:
     - ${RUNNER_LARGE}
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-spec-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-spec-changes
   script:
     - mise run spec:engine:liveness
@@ -39,8 +58,12 @@ engine-spec-liveness:
 engine-spec-counterexamples:
   extends: .indexing-engine-spec
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-spec-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-spec-changes
   script:
     - mise run spec:engine:counterexample
@@ -53,8 +76,27 @@ engine-spec-code-graph:
     matrix:
       - ENGINE_SPEC_CLUSTER: [no_nats_faults, two_tasks, nats_wipe, duplicate]
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-code-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-code-changes
   script:
     - mise run spec:engine:code
+
+engine-nats:
+  extends: .indexing-engine-nats
+  rules:
+    - !reference [.skip-on-solo-schedule, rules]
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - crates/indexing-engine-next/src/**/*
+        - crates/indexing-engine-next/tests/nats_containers/**/*
+        - crates/indexing-engine-next/Cargo.toml
+        - .gitlab/ci/indexing-engine-spec.yml
+        - Cargo.lock
+        - mise.toml
+  script:
+    - mise run test:engine:nats

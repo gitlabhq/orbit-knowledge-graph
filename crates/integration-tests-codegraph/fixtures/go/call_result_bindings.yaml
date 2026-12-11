@@ -1,0 +1,177 @@
+name: "Go: variables assigned from call results carry the callee's return type"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module example.com/m
+
+      go 1.22
+
+  - path: internal/cmdutils/cmdutils.go
+    content: |
+      package cmdutils
+
+      type UserAssignments struct{}
+
+      func (u *UserAssignments) UsersFromReplaces() {}
+
+      func ParseAssignees(names []string) *UserAssignments {
+      	return &UserAssignments{}
+      }
+
+  - path: internal/client/client.go
+    content: |
+      package client
+
+      func Get() {}
+
+  - path: internal/update/builder.go
+    content: |
+      package update
+
+      type Builder struct{}
+
+      func NewBuilder() *Builder {
+      	return &Builder{}
+      }
+
+      func (b *Builder) SetName() {}
+
+  - path: internal/update/other.go
+    content: |
+      package update
+
+      type Other struct{}
+
+      func (o *Other) SetName() {}
+
+      func (o *Other) OnlyOther() {}
+
+      func UsersFromReplaces() {}
+
+      func Close() {}
+
+      func Build() {}
+
+  - path: internal/update/update.go
+    content: |
+      package update
+
+      import (
+      	"example.com/m/internal/client"
+      	"example.com/m/internal/cmdutils"
+      	"github.com/other/ext"
+      )
+
+      func assigned() {
+      	ua := cmdutils.ParseAssignees(nil)
+      	ua.UsersFromReplaces()
+      }
+
+      func declared() {
+      	var ua = cmdutils.ParseAssignees(nil)
+      	ua.UsersFromReplaces()
+      }
+
+      func reassigned() {
+      	var ua *cmdutils.UserAssignments
+      	ua = cmdutils.ParseAssignees(nil)
+      	ua.UsersFromReplaces()
+      }
+
+      func samePackage() {
+      	b := NewBuilder()
+      	b.SetName()
+      }
+
+      func chained() {
+      	NewBuilder().SetName()
+      }
+
+      func missingMethod() {
+      	b := NewBuilder()
+      	b.OnlyOther()
+      }
+
+      func threeStep() {
+        b := NewBuilder()
+        b.Missing().Build()
+      }
+
+      func shadowed() {
+        n, client := pair()
+        _ = n
+        client.Get()
+      }
+
+      func external() {
+      	e := ext.New()
+      	e.Close()
+      }
+
+      func pair() (int, *Other) {
+        return 0, &Other{}
+      }
+
+tests:
+  - name: "a variable assigned from a cross-package call links its method call"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'UsersFromReplaces'
+      RETURN caller.name AS caller, callee.file_path AS file
+      ORDER BY caller
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: assigned, file: internal/cmdutils/cmdutils.go } }
+      - { row: { caller: declared, file: internal/cmdutils/cmdutils.go } }
+      - { row: { caller: reassigned, file: internal/cmdutils/cmdutils.go } }
+
+  - name: "a variable assigned from a same-package call links to that type's method"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'samePackage' AND callee.name = 'SetName'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: internal/update/builder.go } }
+
+  - name: "a method called on a bare call result links to that type's method"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'chained' AND callee.name = 'SetName'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: internal/update/builder.go } }
+
+  - name: "a typed call result with no such method gets no edge"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'missingMethod' AND callee.name = 'OnlyOther'
+      RETURN callee.name AS callee
+    assert:
+      - { empty: true }
+
+  - name: "a typed call result whose chain dies mid-way gets no edge"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'threeStep' AND callee.name = 'Build'
+      RETURN callee.file_path AS file
+    assert:
+      - { empty: true }
+
+  - name: "a multi-name declaration shadows an imported package"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'shadowed' AND callee.file_path = 'internal/client/client.go'
+      RETURN callee.name AS callee
+    assert:
+      - { empty: true }
+
+  - name: "a call result from an unresolved import does not link to a same-package name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'external' AND callee.name = 'Close'
+      RETURN callee.file_path AS file
+    assert:
+      - { empty: true }

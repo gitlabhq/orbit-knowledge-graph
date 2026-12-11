@@ -4,9 +4,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use indexing_engine_next::protocol::TaskId;
-use indexing_engine_next::testkit::simulator::MessageState;
+use indexing_engine_next::TaskId;
+use indexing_engine_next::lease::Lease;
 
+use super::model::MessageState;
 use super::{Cluster, Holder};
 
 pub type StateId = u128;
@@ -31,10 +32,80 @@ pub fn state_id(canonical: &str) -> StateId {
 pub fn canonical(lines: impl IntoIterator<Item = String>) -> String {
     let mut lines: Vec<String> = lines
         .into_iter()
-        .map(|line| line.chars().filter(|c| !c.is_whitespace()).collect())
+        .map(|line| {
+            let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            sort_record_fields(&compact)
+        })
         .collect();
     lines.sort();
     lines.join("\n")
+}
+
+fn sort_record_fields(value: &str) -> String {
+    let mut sorted = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(open) = rest.find('[') {
+        sorted.push_str(&rest[..open]);
+        let close = open + find_closing_bracket(&rest[open..]);
+        let mut fields: Vec<String> = split_top_level(&rest[open + 1..close])
+            .into_iter()
+            .map(sort_record_fields)
+            .collect();
+        fields.sort();
+        sorted.push('[');
+        sorted.push_str(&fields.join(","));
+        sorted.push(']');
+        rest = &rest[close + 1..];
+    }
+    sorted.push_str(rest);
+    sorted
+}
+
+fn find_closing_bracket(value: &str) -> usize {
+    let mut depth = 0usize;
+    for (index, character) in value.char_indices() {
+        match character {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return index;
+                }
+            }
+            _ => {}
+        }
+    }
+    value.len() - 1
+}
+
+fn split_top_level(content: &str) -> Vec<&str> {
+    let bytes = content.as_bytes();
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match (bytes[index], bytes.get(index + 1)) {
+            (b'<', Some(b'<')) | (b'>', Some(b'>')) => {
+                depth = if bytes[index] == b'<' {
+                    depth + 1
+                } else {
+                    depth - 1
+                };
+                index += 1;
+            }
+            (b'[' | b'(' | b'{', _) => depth += 1,
+            (b']' | b')' | b'}', _) => depth -= 1,
+            (b',', _) if depth == 0 => {
+                parts.push(&content[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    parts.push(&content[start..]);
+    parts
 }
 
 pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
@@ -53,11 +124,11 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
     };
 
     let (holder, expires_at) = match cluster.lease.get() {
-        Some(lease) => (
-            lease.holder.as_str().to_string(),
-            cluster.clock.ticks_at(lease.expires_at),
+        Some(Lease::Held(held)) => (
+            held.holder.as_str().to_string(),
+            cluster.clock.ticks_at(held.expires_at),
         ),
-        None => ("NoPod".to_string(), 0),
+        Some(Lease::Released { .. }) | None => ("NoPod".to_string(), 0),
     };
     let copies: Vec<String> = cluster
         .broker
@@ -67,7 +138,7 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
             let state = match message.state {
                 MessageState::Ready => "ready",
                 MessageState::Inflight => "inflight",
-                MessageState::Acknowledged => "acked",
+                MessageState::Acked => "acked",
                 MessageState::Lost => "lost",
             };
             format!(
@@ -88,7 +159,6 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
         .map(|task| spec_id(*task).to_string())
         .collect();
     cover.resize(cluster.bounds.max_events, "0".to_string());
-    let fence = cluster.database.highest_fence();
 
     let values = BTreeMap::from([
         ("now", cluster.clock.ticks().to_string()),
@@ -101,8 +171,13 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
             ),
         ),
         (
-            "marker",
-            cluster.marker.get().copied().map_or(0, spec_id).to_string(),
+            "pending",
+            cluster
+                .pending
+                .get()
+                .copied()
+                .map_or(0, spec_id)
+                .to_string(),
         ),
         ("nextId", cluster.next_id.to_string()),
         ("copies", format!("<<{}>>", copies.join(", "))),
@@ -119,21 +194,8 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
             per_holder(&|holder| holder.held.map_or(0, |c| c + 1).to_string()),
         ),
         (
-            "token",
-            per_holder(&|holder| {
-                format!(
-                    "<<{}, {}>>",
-                    holder.last_hold.token_generation, holder.last_hold.token
-                )
-            }),
-        ),
-        (
             "seenRev",
             per_holder(&|holder| holder.last_hold.seen.to_string()),
-        ),
-        (
-            "expiry",
-            per_holder(&|holder| holder.last_hold.expiry.to_string()),
         ),
         (
             "renewAt",
@@ -145,24 +207,6 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
         ),
         ("stallsLeft", cluster.faults.stalls.to_string()),
         ("crashesLeft", cluster.faults.crashes.to_string()),
-        (
-            "storeFence",
-            format!("<<{}, {}>>", fence.generation.0, fence.revision.0),
-        ),
-        ("staleWrite", "FALSE".to_string()),
-        (
-            "rejectedCurrent",
-            tla_bool(cluster.rejected_current).to_string(),
-        ),
-        ("generation", cluster.database.generation().0.to_string()),
-        (
-            "natsGeneration",
-            cluster
-                .generation
-                .get()
-                .map_or(0, |generation| generation.0)
-                .to_string(),
-        ),
         ("wipesLeft", cluster.faults.wipes.to_string()),
         ("duplicatesLeft", cluster.faults.duplicates.to_string()),
         ("lossesLeft", cluster.faults.losses.to_string()),

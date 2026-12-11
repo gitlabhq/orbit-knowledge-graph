@@ -1,5 +1,7 @@
 use std::ops::ControlFlow;
 
+use itertools::Itertools;
+
 use super::{Cursor, Edge, EdgeKind, Node, Storage};
 use crate::canonical::Canonical as C;
 use crate::resolver::CLASS_LIKE;
@@ -161,8 +163,24 @@ impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
                 .or_else(|| rhs.value_child(C::Member))
         })
     }
-    /// The call an unlabelled right-hand side evaluates to is its tail, as
-    /// for locals: a lifted `begin ... end` body yields its last call.
+    pub fn annotation(self) -> Option<Self> {
+        let name = self
+            .child_sym(C::DefName)
+            .filter(|_| self.has(C::FieldDef))?;
+        self.next_sibling()
+            .filter(|n| n.is(C::Binding) && n.sym_opt() == Some(name))
+    }
+    pub fn stored_param(self) -> Option<Self> {
+        let name = self.bare_rhs()?.sym_opt()?;
+        let def = self.ancestors().find(|up| up.is(C::Def))?;
+        let param = def
+            .descendants()
+            .filter(|n| n.is(C::Binding) && !n.has(C::Ivar) && n.sym() == name)
+            .exactly_one()
+            .ok()?;
+        let of_def = param.parent().is_some_and(|up| up.index() == def.index());
+        (of_def && param.has(C::SsaTyped)).then_some(param)
+    }
     pub fn rhs_call(self) -> Option<Self> {
         let tail = self.tail_expr();
         if tail.index() == self.index() {

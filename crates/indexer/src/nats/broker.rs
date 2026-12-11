@@ -1,10 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Flat 100ms hot-poll for the unbounded fetch supervisor loop.
 const FETCH_RETRY: crate::retry::LocalRetry = crate::retry::LocalRetry {
-    backoff: crate::retry::Backoff::Fixed(&[Duration::from_millis(100)]),
-    max_attempts: u32::MAX, // unused by drive_forever; the loop is unbounded by design
+    backoff: crate::retry::Backoff::Exponential {
+        base: Duration::from_millis(100),
+        cap: Duration::from_secs(10),
+    },
+    max_attempts: u32::MAX,
 };
 const DEAD_LETTER_MAX_AGE: Duration = Duration::ZERO;
 
@@ -25,11 +27,10 @@ use crate::dead_letter::{
 };
 use crate::metrics::EngineMetrics;
 use crate::nats::versioning::NATS_VERSIONER;
-use crate::retry::{Loop, drive_forever};
 use crate::types::{Envelope, MessageId, Subscription};
 
 use async_nats::jetstream::ErrorCode;
-use async_nats::jetstream::context::{PublishError, PublishErrorKind};
+use async_nats::jetstream::context::{ConsumerInfoErrorKind, PublishError, PublishErrorKind};
 
 use super::message::{NatsAcker, NatsMessage, NatsSubscription};
 use nats_client::NatsError;
@@ -37,6 +38,13 @@ use orbit_server_config::NatsConfiguration;
 
 fn map_subscribe_error<E: std::fmt::Display>(error: E) -> NatsError {
     NatsError::Subscribe(error.to_string())
+}
+
+async fn consumer_is_gone(consumer: &PullConsumer) -> bool {
+    matches!(
+        consumer.get_info().await,
+        Err(e) if e.kind() == ConsumerInfoErrorKind::NotFound
+    )
 }
 
 pub struct NatsBroker {
@@ -299,9 +307,13 @@ impl NatsBroker {
         let (stream_name, subject) = NATS_VERSIONER.resolve_stream_and_subject(subscription);
 
         let stream = self.inner.get_stream(&stream_name).await?;
-        let consumer = self
-            .get_or_create_consumer(&stream, &subject, subscription.max_ack_pending)
-            .await?;
+        let consumer = acquire_consumer(
+            &stream,
+            &self.config,
+            &subject,
+            subscription.max_ack_pending,
+        )
+        .await?;
 
         let batch_size = self.config.batch_size();
         let fetch_expires = self.config.fetch_expires();
@@ -317,20 +329,50 @@ impl NatsBroker {
 
         let cancel_token = self.cancellation_token.clone();
 
+        let config = self.config.clone();
+        let max_ack_pending = subscription.max_ack_pending;
+
         let handle = tokio::spawn(async move {
-            // Forward each fetch error downstream, back off, and run until cancel/consumer-close.
-            drive_forever(&FETCH_RETRY, |_failures| {
-                let consumer = &consumer;
-                let sender = &sender;
-                let metrics = &metrics;
-                let cancel_token = &cancel_token;
-                async move {
-                    if cancel_token.is_cancelled() {
-                        return Loop::Stop;
-                    }
+            let mut consumer = Some(consumer);
+            let mut failures = 0u32;
+
+            let retry_loop = async {
+                loop {
+                    let active = match consumer.as_ref() {
+                        Some(c) => c,
+                        None => {
+                            let start = std::time::Instant::now();
+                            match acquire_consumer(&stream, &config, &subject, max_ack_pending)
+                                .await
+                            {
+                                Ok(new_consumer) => {
+                                    info!(
+                                        safe(NATS_SUBSCRIPTION) = subscription_name.as_str(),
+                                        "reacquired NATS consumer"
+                                    );
+                                    consumer.insert(new_consumer)
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        safe(NATS_SUBSCRIPTION) = subscription_name.as_str(),
+                                        safe(ERROR_TYPE) = "reacquire_consumer",
+                                        expanded(ERROR_MESSAGE) = %e,
+                                        "failed to reacquire NATS consumer"
+                                    );
+                                    metrics.record_nats_fetch_duration(
+                                        start.elapsed().as_secs_f64(),
+                                        "error",
+                                    );
+                                    tokio::time::sleep(FETCH_RETRY.backoff_for(failures)).await;
+                                    failures = failures.saturating_add(1);
+                                    continue;
+                                }
+                            }
+                        }
+                    };
 
                     let fetch_start = std::time::Instant::now();
-                    let batch = match consumer
+                    let batch = match active
                         .batch()
                         .max_messages(batch_size)
                         .expires(fetch_expires)
@@ -340,6 +382,7 @@ impl NatsBroker {
                         Ok(batch) => batch,
                         Err(e) => {
                             warn!(
+                                safe(NATS_SUBSCRIPTION) = subscription_name.as_str(),
                                 safe(ERROR_TYPE) = "fetch_batch",
                                 expanded(ERROR_MESSAGE) = %e,
                                 "fetch batch error"
@@ -348,36 +391,74 @@ impl NatsBroker {
                                 fetch_start.elapsed().as_secs_f64(),
                                 "error",
                             );
-                            let _ = sender.send(Err(map_subscribe_error(e))).await;
-                            return Loop::Backoff;
+                            if consumer_is_gone(active).await {
+                                consumer = None;
+                            }
+                            tokio::time::sleep(FETCH_RETRY.backoff_for(failures)).await;
+                            failures = failures.saturating_add(1);
+                            continue;
                         }
                     };
-                    metrics
-                        .record_nats_fetch_duration(fetch_start.elapsed().as_secs_f64(), "success");
+                    let request_duration = fetch_start.elapsed().as_secs_f64();
 
                     tokio::pin!(batch);
-
                     let mut batch_count: usize = 0;
+                    let mut stream_failed = false;
+
                     while let Some(result) = batch.next().await {
-                        if cancel_token.is_cancelled() {
-                            break;
-                        }
-
-                        batch_count += 1;
-                        let converted = match result {
-                            Ok(msg) => Self::convert_message(msg),
-                            Err(e) => Err(map_subscribe_error(e)),
-                        };
-
-                        if sender.send(converted).await.is_err() {
-                            return Loop::Stop;
+                        match result {
+                            Ok(msg) => {
+                                batch_count += 1;
+                                match Self::convert_message(msg) {
+                                    Ok(converted) => {
+                                        if sender.send(Ok(converted)).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        warn!(
+                                            safe(NATS_SUBSCRIPTION) = subscription_name.as_str(),
+                                            safe(ERROR_TYPE) = "convert_message",
+                                            expanded(ERROR_MESSAGE) = %e,
+                                            "failed to convert NATS message"
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                warn!(
+                                    safe(NATS_SUBSCRIPTION) = subscription_name.as_str(),
+                                    safe(ERROR_TYPE) = "fetch_stream",
+                                    expanded(ERROR_MESSAGE) = %e,
+                                    "fetch stream error"
+                                );
+                                metrics.record_nats_fetch_duration(request_duration, "error");
+                                if consumer_is_gone(active).await {
+                                    consumer = None;
+                                }
+                                stream_failed = true;
+                                break;
+                            }
                         }
                     }
-                    debug!(safe(COUNT) = batch_count, "fetched messages in batch");
-                    Loop::Continue
+
+                    if stream_failed {
+                        tokio::time::sleep(FETCH_RETRY.backoff_for(failures)).await;
+                        failures = failures.saturating_add(1);
+                    } else {
+                        metrics.record_nats_fetch_duration(request_duration, "success");
+                        debug!(safe(COUNT) = batch_count, "fetched messages in batch");
+                        failures = 0;
+                    }
                 }
-            })
-            .await;
+            };
+
+            tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {}
+                _ = sender.closed() => {}
+                _ = retry_loop => {}
+            }
         });
 
         {
@@ -413,7 +494,6 @@ impl NatsBroker {
             ack_wait: self.config.ack_wait(),
             max_deliver: -1,
             durable_name: Some(durable_name.clone()),
-            // ConsumerConfig::max_ack_pending uses 0 to mean "NATS server default" (currently 1000).
             max_ack_pending: max_ack_pending_to_i64(subscription.max_ack_pending),
             ..Default::default()
         };
@@ -449,41 +529,40 @@ impl NatsBroker {
 
         Ok(messages)
     }
+}
 
-    async fn get_or_create_consumer(
-        &self,
-        stream: &async_nats::jetstream::stream::Stream,
-        subject: &str,
-        max_ack_pending: Option<u32>,
-    ) -> Result<PullConsumer, NatsError> {
-        let max_deliver = self.config.max_deliver.map(|n| n as i64).unwrap_or(-1);
+async fn acquire_consumer(
+    stream: &async_nats::jetstream::stream::Stream,
+    config: &NatsConfiguration,
+    subject: &str,
+    max_ack_pending: Option<u32>,
+) -> Result<PullConsumer, NatsError> {
+    let max_deliver = config.max_deliver.map(|n| n as i64).unwrap_or(-1);
 
-        let durable_name = self
-            .config
-            .consumer_name
-            .as_ref()
-            .map(|base| format!("{base}-{}", escape_subject_for_durable(subject)));
+    let durable_name = config
+        .consumer_name
+        .as_ref()
+        .map(|base| format!("{base}-{}", escape_subject_for_durable(subject)));
 
-        let consumer_config = ConsumerConfig {
-            filter_subject: subject.to_string(),
-            ack_wait: self.config.ack_wait(),
-            max_deliver,
-            durable_name: durable_name.clone(),
-            max_ack_pending: max_ack_pending_to_i64(max_ack_pending),
-            inactive_threshold: self.config.consumer_inactive_threshold(),
-            ..Default::default()
-        };
+    let consumer_config = ConsumerConfig {
+        filter_subject: subject.to_string(),
+        ack_wait: config.ack_wait(),
+        max_deliver,
+        durable_name: durable_name.clone(),
+        max_ack_pending: max_ack_pending_to_i64(max_ack_pending),
+        inactive_threshold: config.consumer_inactive_threshold(),
+        ..Default::default()
+    };
 
-        match &durable_name {
-            Some(name) => stream
-                .get_or_create_consumer(name, consumer_config)
-                .await
-                .map_err(map_subscribe_error),
-            None => stream
-                .create_consumer(consumer_config)
-                .await
-                .map_err(map_subscribe_error),
-        }
+    match &durable_name {
+        Some(name) => stream
+            .get_or_create_consumer(name, consumer_config)
+            .await
+            .map_err(map_subscribe_error),
+        None => stream
+            .create_consumer(consumer_config)
+            .await
+            .map_err(map_subscribe_error),
     }
 }
 

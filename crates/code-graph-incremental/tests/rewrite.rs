@@ -213,3 +213,114 @@ fn a_repeat_stage_runs_until_no_node_is_replaced() {
     assert_eq!(groups_after_grouping(false), 1);
     assert_eq!(groups_after_grouping(true), 3);
 }
+
+fn gitlab_ci_services(count: usize, limits: Limits) -> (Vec<Canonical>, Vec<Killed>, Env) {
+    let repo = tempfile::tempdir().unwrap();
+    let mut content = String::from("job:\n  services:\n");
+    for index in 0..count {
+        content.push_str(&format!("    - svc{index}:1\n"));
+    }
+    std::fs::write(repo.path().join(".gitlab-ci.yml"), content).unwrap();
+    let env = Env::with_limits(SupportLang::Yaml, limits).unwrap();
+    let (items, skipped) = rewrite_repo(&env, repo.path());
+    (items, skipped, env)
+}
+
+#[test]
+fn a_large_gitlab_ci_file_keeps_every_image_in_linear_time() {
+    const JOBS: usize = 700;
+    let job = |index: usize| {
+        format!(
+            "job{index}:\n  stage: build\n  image: img{index}:1\n  services:\n    - svc{index}:1\n  variables:\n    DB_IMAGE: db{index}:1\n    LEVEL: 3\n  script:\n{}",
+            "    - echo line\n".repeat(30)
+        )
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let content: String = (0..JOBS).map(job).collect();
+    std::fs::write(repo.path().join(".gitlab-ci.yml"), content).unwrap();
+    let env = Env::with_limits(
+        SupportLang::Yaml,
+        Limits {
+            file_rewrite_ms: 5_000,
+            ..Limits::UNLIMITED
+        },
+    )
+    .unwrap();
+
+    let (items, skipped) = rewrite_repo(&env, repo.path());
+
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let Canonical(tree, _) = &items[0];
+    assert_eq!(nodes(tree, C::Import).count(), 3 * JOBS);
+}
+
+#[test]
+fn a_gitlab_ci_file_over_the_rewrite_budget_is_skipped_and_reported() {
+    let (items, skipped, _) = gitlab_ci_services(200, Limits::UNLIMITED);
+    assert_eq!(items.len(), 1);
+    assert!(skipped.is_empty());
+
+    let (items, skipped, _) = gitlab_ci_services(
+        200,
+        Limits {
+            file_rewrite_ms: 0,
+            ..Limits::UNLIMITED
+        },
+    );
+
+    assert!(items.is_empty());
+    assert_eq!(
+        (skipped[0].label.as_ref(), skipped[0].path.as_str()),
+        ("rewrite", ".gitlab-ci.yml")
+    );
+}
+
+#[test]
+fn a_repeat_stage_that_never_settles_is_stopped() {
+    let env = python_env(Limits::UNLIMITED);
+    let run = code_graph_incremental::Sentinel::new("test", "main.py", u64::MAX);
+    let (mut tree, _) = code_graph_incremental::treesitter::parse_with_sentinel(
+        "x = 1\n",
+        SupportLang::Python,
+        &env.lang,
+        "main.py",
+        &run,
+        usize::MAX,
+    )
+    .unwrap();
+    let yaml = "
+stages:
+  - repeat: true
+    rules:
+      - match: '(module $$$BODY)'
+        replace: '(module @$ROOT $$$BODY)'
+";
+    let stages = code_graph_incremental::rules::load_rules(yaml, &env.lang).unwrap();
+
+    let killed =
+        code_graph_incremental::pattern::apply_stage(&mut tree, &env.lang, &stages[0], &[])
+            .expect_err("a stage that always replaces must hit the pass cap");
+
+    assert_eq!(killed.label, "repeat passes");
+    assert_eq!(killed.path, tree.label);
+}
+
+#[test]
+fn a_repeat_display_stage_is_rejected_at_load_time() {
+    let lang = code_graph_incremental::intern::Lang::new();
+    let yaml = "
+stages: []
+display:
+  - name: once
+    repeat: true
+    rules:
+      - match: '(__def)'
+        tag: { entity: Definition }
+";
+
+    let err = code_graph_incremental::rules::load_lang(yaml, &lang)
+        .err()
+        .expect("display stages run once");
+
+    assert!(err.to_string().contains("display stage"), "{err}");
+}

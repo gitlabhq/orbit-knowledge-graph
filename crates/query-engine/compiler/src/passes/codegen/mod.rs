@@ -1,6 +1,3 @@
-//! Each backend lives in its own submodule and exposes a single `codegen()`
-//! entry point with the same signature.
-
 pub mod clickhouse;
 pub mod ddl;
 pub mod duckdb;
@@ -41,9 +38,6 @@ pub struct ParameterizedQuery {
     pub sql: String,
     pub params: HashMap<String, ParamValue>,
     pub result_context: ResultContext,
-    /// Resolved query settings. Baked into the SQL SETTINGS clause by codegen
-    /// and also applied as HTTP-level ClickHouse settings by the execution
-    /// stage (defense-in-depth).
     pub query_config: QueryConfig,
     pub dialect: SqlDialect,
 }
@@ -59,8 +53,6 @@ pub struct CompiledQueryContext {
 }
 
 impl ParameterizedQuery {
-    /// **Not for execution** — inlines params into SQL; use parameterized
-    /// queries to prevent injection.
     pub fn render(&self) -> String {
         match self.dialect {
             SqlDialect::ClickHouse => {
@@ -102,9 +94,10 @@ impl std::fmt::Display for ParameterizedQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Cte, Expr, Node, Query, SelectExpr, TableRef};
+    use crate::ast::{Expr, Node, Query, SelectExpr, TableRef};
 
     #[test]
+    // unit-test: GQL and the JSON schema reject sum/avg/min/max without an argument before codegen, so the emitters' fail-closed error for an argument-less aggregate is reachable only from a hand-built AST
     fn aggregate_codegen_rejects_missing_arguments_except_row_count() {
         use crate::input::AggFunction;
 
@@ -149,150 +142,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn token_search_uses_clickhouse_modes_and_rejects_duckdb() {
-        use crate::ast::TextMatch;
-        for (mode, function) in [
-            (TextMatch::TokenMatch, "hasToken"),
-            (TextMatch::AllTokens, "hasAllTokens"),
-            (TextMatch::AnyTokens, "hasAnyTokens"),
-        ] {
-            let ast = Node::Query(Box::new(Query {
-                select: vec![SelectExpr::col("n", "id")],
-                from: TableRef::scan("nodes", "n"),
-                where_clause: Some(Expr::TextSearch {
-                    mode,
-                    value: Box::new(Expr::col("n", "text")),
-                    query: Box::new(Expr::string("graph query")),
-                }),
-                ..Default::default()
-            }));
-            let remote = codegen(&ast, ResultContext::new(), QueryConfig::default()).unwrap();
-            assert!(
-                remote
-                    .render()
-                    .contains(&format!("{function}(n.text, 'graph query')"))
-            );
-            let error = duckdb::codegen(&ast, ResultContext::new()).unwrap_err();
-            assert!(error.to_string().contains("token search is not supported"));
-        }
-    }
-
-    #[test]
-    fn semantic_aggregates_render_arguments_distinctness_and_conditions() {
-        use crate::input::AggFunction;
-
-        for (function, plain, conditional, local) in [
-            (AggFunction::Count, "COUNT", "countIf", "COUNT"),
-            (AggFunction::Sum, "SUM", "sumIf", "SUM"),
-            (AggFunction::Avg, "AVG", "avgIf", "AVG"),
-            (AggFunction::Min, "MIN", "minIf", "MIN"),
-            (AggFunction::Max, "MAX", "maxIf", "MAX"),
-            (
-                AggFunction::Collect,
-                "groupArray",
-                "groupArrayIf",
-                "array_agg",
-            ),
-        ] {
-            for filtered in [false, true] {
-                for distinct in [false, true] {
-                    let ast = Node::Query(Box::new(Query {
-                        select: vec![SelectExpr::new(
-                            Expr::Aggregate {
-                                function,
-                                argument: Some(Box::new(Expr::col("n", "value"))),
-                                distinct,
-                                condition: filtered.then(|| Box::new(Expr::col("n", "keep"))),
-                            },
-                            "result",
-                        )],
-                        from: TableRef::scan("nodes", "n"),
-                        ..Default::default()
-                    }));
-                    let remote =
-                        codegen(&ast, ResultContext::new(), QueryConfig::default()).unwrap();
-                    let local_query = duckdb::codegen(&ast, ResultContext::new()).unwrap();
-                    let name = if distinct {
-                        format!(
-                            "{}Distinct{}",
-                            conditional.strip_suffix("If").unwrap(),
-                            if filtered { "If" } else { "" }
-                        )
-                    } else if filtered {
-                        conditional.into()
-                    } else {
-                        plain.into()
-                    };
-                    assert!(
-                        remote.sql.starts_with(&format!(
-                            "SELECT {name}(n.value{}) AS result",
-                            if filtered { ", n.keep" } else { "" }
-                        )),
-                        "{}",
-                        remote.sql
-                    );
-                    let aggregate = format!(
-                        "SELECT {local}({}n.value){} AS result FROM nodes AS n",
-                        if distinct { "DISTINCT " } else { "" },
-                        if filtered {
-                            " FILTER (WHERE n.keep)"
-                        } else {
-                            ""
-                        }
-                    );
-                    if function == AggFunction::Collect {
-                        assert!(
-                            local_query.sql.contains("coalesce(array_agg("),
-                            "{}",
-                            local_query.sql
-                        );
-                        assert!(local_query.sql.contains("n.value IS NOT NULL"));
-                        assert_eq!(local_query.sql.contains("n.keep"), filtered);
-                        assert_eq!(local_query.sql.contains("DISTINCT"), distinct);
-                    } else {
-                        assert_eq!(local_query.sql, aggregate);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn nested_cte_definitions_survive_both_renderers() {
-        for recursive in [false, true] {
-            let seed = Query {
-                select: vec![SelectExpr::new(Expr::int(7), "id")],
-                from: TableRef::scan("system.one", "one"),
-                ..Default::default()
-            };
-            let body = Query {
-                ctes: vec![Cte::new("seed", seed)],
-                select: vec![SelectExpr::col("s", "id")],
-                from: TableRef::scan("seed", "s"),
-                limit: Some(1),
-                ..Default::default()
-            };
-            let mut outer = Cte::new("result", body);
-            outer.recursive = recursive;
-            let ast = Node::Query(Box::new(Query {
-                ctes: vec![outer],
-                select: vec![SelectExpr::col("r", "id")],
-                from: TableRef::scan("result", "r"),
-                ..Default::default()
-            }));
-            let remote = codegen(&ast, ResultContext::new(), QueryConfig::default()).unwrap();
-            let local = duckdb::codegen(&ast, ResultContext::new()).unwrap();
-            for sql in [&remote.sql, &local.sql] {
-                assert!(sql.contains("result AS (WITH seed AS (SELECT"), "{sql}");
-                assert_eq!(sql.starts_with("WITH RECURSIVE"), recursive, "{sql}");
-                assert!(sql.contains("FROM seed AS s"), "{sql}");
-            }
-            assert!(remote.sql.contains("LIMIT 1"));
-            assert_eq!(local.sql.contains("LIMIT 1"), !recursive);
         }
     }
 }

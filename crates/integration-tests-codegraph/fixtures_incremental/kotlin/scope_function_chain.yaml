@@ -1,0 +1,40 @@
+name: "Kotlin: a long chain of scope functions stays inside the rewrite budget"
+
+limits: default
+
+fixtures:
+  - path: com/example/Chain.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      fun mixed(x: Client) {
+          val c = x.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }.let { it }.also { }
+          c.get()
+      }
+
+      fun same() {
+          val c = Client().apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }.apply { }.also { }
+          c.get()
+      }
+
+tests:
+  - name: "the file is indexed"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ["mixed", "same"]
+      RETURN d.name AS name
+    assert:
+      - { row_count: 2 }
+
+  - name: "a chain of apply and also keeps the receiver's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "same" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: com.example.Client.get } }

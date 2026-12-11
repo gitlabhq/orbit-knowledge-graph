@@ -1,0 +1,16 @@
+name: Relationship-filtered measures render conditional aggregates on both dialects
+
+query:
+  gql: |
+    MATCH (a:Definition)-[:CALLS]->(b:Definition) WHERE a.id IN [12000, 12001] RETURN a.name, sum(b.start_line) AS total, avg(b.start_line) AS mean, min(b.start_line) AS low, max(b.start_line) AS high, count(DISTINCT b.name) AS names ORDER BY a.name
+
+physical:
+  clickhouse:
+    sql:
+      contains: ["sumIf(", "avgIf(", "minIf(", "maxIf(", "countDistinctIf("]
+  duckdb:
+    duckdb_codegen:
+      output:
+        sql:
+          contains: ["SUM(", "AVG(", "MIN(", "MAX(", "COUNT(DISTINCT ", "FILTER (WHERE "]
+          not_contains: ["sumIf(", "countDistinctIf("]

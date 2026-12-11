@@ -1,21 +1,6 @@
-//! DuckDB SQL code generation.
-//!
-//! Emits parameterized SQL using DuckDB's positional `$N` bind syntax and
-//! DuckDB-native functions (`starts_with`, `list_contains`, `list_value`, etc.).
-//!
-//! Key differences from the ClickHouse backend:
-//! - Parameters use positional `$1`, `$2`, ... instead of `{name:Type}`.
-//! - Array IN clauses expand element-by-element (no native array bind).
-//! - Functions are remapped to DuckDB equivalents.
-//! - SET statements are skipped (ClickHouse-specific knobs).
-//! - `if(cond, then, else)` is rewritten to `CASE WHEN ... THEN ... ELSE ... END`.
-//! - Recursive CTE bodies have LIMIT/OFFSET stripped (DuckDB restriction).
-
 use settings::QueryConfig;
 
-use crate::ast::{
-    Cte, Expr, Function, Insert, JoinType, Node, Op, Query, SqlType, TableRef, TextMatch,
-};
+use crate::ast::{Cte, Expr, Function, Node, Op, Query, SqlType, TableRef, TextMatch};
 use crate::error::{QueryError, Result};
 use crate::passes::result_contract::ResultContext;
 use serde_json::Value;
@@ -53,10 +38,8 @@ pub(super) fn render_literal(parameter: &ParamValue) -> String {
 
 pub fn codegen(ast: &Node, result_context: ResultContext) -> Result<ParameterizedQuery> {
     let mut ctx = Context::new();
-    let sql = match ast {
-        Node::Query(q) => ctx.emit_query(q)?,
-        Node::Insert(ins) => ctx.emit_insert(ins),
-    };
+    let Node::Query(q) = ast;
+    let sql = ctx.emit_query(q)?;
     if let Some(error) = ctx.error {
         return Err(QueryError::Codegen(error));
     }
@@ -84,60 +67,31 @@ impl Context {
         }
     }
 
-    fn emit_insert(&mut self, ins: &Insert) -> String {
-        let cols = ins.columns().join(", ");
-        let rows: Vec<String> = ins
-            .values()
-            .iter()
-            .map(|row| {
-                let exprs: Vec<String> = row.iter().map(|e| self.emit_expr(e)).collect();
-                format!("({})", exprs.join(", "))
-            })
-            .collect();
-        format!(
-            "INSERT INTO {} ({}) VALUES {}",
-            ins.table(),
-            cols,
-            rows.join(", ")
-        )
-    }
-
     fn emit_query(&mut self, q: &Query) -> Result<String> {
-        self.emit_query_with_limit(q, true)
-    }
-
-    fn emit_query_with_limit(&mut self, q: &Query, include_limit: bool) -> Result<String> {
         let mut parts = Vec::new();
 
         if !q.ctes.is_empty() {
             parts.push(self.emit_ctes(&q.ctes)?);
         }
 
-        parts.push(self.emit_query_body_inner(q, include_limit)?);
+        parts.push(self.emit_query_body(q)?);
 
         Ok(parts.join(" "))
     }
 
     fn emit_ctes(&mut self, ctes: &[Cte]) -> Result<String> {
-        let has_recursive = ctes.iter().any(|c| c.recursive);
-        let keyword = if has_recursive {
-            "WITH RECURSIVE"
-        } else {
-            "WITH"
-        };
-
         let cte_parts: Vec<String> = ctes
             .iter()
             .map(|cte| {
-                let inner = self.emit_query_with_limit(&cte.query, !cte.recursive)?;
+                let inner = self.emit_query(&cte.query)?;
                 Ok(format!("{} AS ({})", cte.name, inner))
             })
             .collect::<Result<Vec<_>>>()?;
 
-        Ok(format!("{} {}", keyword, cte_parts.join(", ")))
+        Ok(format!("WITH {}", cte_parts.join(", ")))
     }
 
-    fn emit_query_body_inner(&mut self, q: &Query, include_limit: bool) -> Result<String> {
+    fn emit_query_body(&mut self, q: &Query) -> Result<String> {
         let mut parts = Vec::new();
 
         let select_items: Vec<_> = q
@@ -174,21 +128,11 @@ impl Context {
             parts.push(format!("GROUP BY {}", groups.join(", ")));
         }
 
-        if let Some(h) = &q.having {
-            parts.push(format!("HAVING {}", self.emit_expr(h)));
-        }
-
         for union_q in &q.union_all {
             let arm = self.emit_query(union_q)?;
-            parts.push(if union_q.ctes.is_empty() {
-                format!("UNION ALL {arm}")
-            } else {
-                format!("UNION ALL ({arm})")
-            });
+            parts.push(format!("UNION ALL {arm}"));
         }
 
-        // Filter out _version ORDER BY (ClickHouse dedup artifact — DuckDB
-        // has no _version column and no LIMIT 1 BY).
         let orders: Vec<_> = q
             .order_by
             .iter()
@@ -202,11 +146,11 @@ impl Context {
             parts.push(format!("ORDER BY {}", orders.join(", ")));
         }
 
-        if include_limit && let Some(limit) = q.limit {
+        if let Some(limit) = q.limit {
             parts.push(format!("LIMIT {limit}"));
         }
 
-        if include_limit && let Some(offset) = q.offset {
+        if let Some(offset) = q.offset {
             parts.push(format!("OFFSET {offset}"));
         }
 
@@ -279,7 +223,10 @@ impl Context {
                     crate::input::AggFunction::Avg => "AVG",
                     crate::input::AggFunction::Min => "MIN",
                     crate::input::AggFunction::Max => "MAX",
-                    crate::input::AggFunction::Collect => "array_agg",
+                    crate::input::AggFunction::Collect => {
+                        self.error = Some("collect is not supported by the DuckDB backend".into());
+                        return String::new();
+                    }
                 };
                 let argument = argument
                     .as_ref()
@@ -290,14 +237,6 @@ impl Context {
                     if *distinct { "DISTINCT " } else { "" }
                 );
                 let condition = condition.as_ref().map(|value| self.emit_expr(value));
-                if *function == crate::input::AggFunction::Collect {
-                    let nonnull = format!("{argument} IS NOT NULL");
-                    let condition = condition.map_or_else(
-                        || nonnull.clone(),
-                        |condition| format!("({condition}) AND {nonnull}"),
-                    );
-                    return format!("coalesce({expression} FILTER (WHERE {condition}), [])");
-                }
                 if let Some(condition) = condition {
                     expression.push_str(&format!(" FILTER (WHERE {condition})"));
                 }
@@ -364,74 +303,43 @@ impl Context {
                     .join(", ")
             );
         }
-        if name == Function::If && args.len() == 3 {
-            let cond = self.emit_expr(&args[0]);
-            let then = self.emit_expr(&args[1]);
-            let else_ = self.emit_expr(&args[2]);
-            return format!("CASE WHEN {cond} THEN {then} ELSE {else_} END");
+        if name == Function::ToString {
+            return format!("CAST({} AS VARCHAR)", self.emit_expr(&args[0]));
         }
-
-        if name == Function::ToString && args.len() == 1 {
-            let inner = self.emit_expr(&args[0]);
-            return format!("CAST({inner} AS VARCHAR)");
-        }
-
-        if name == Function::ToJson && args.len() == 1 {
-            return format!("to_json({})", self.emit_expr(&args[0]));
-        }
-
-        if matches!(
-            name,
-            Function::ArrayFilter | Function::ArrayMap | Function::ArrayExists
-        ) && args.len() == 2
-        {
+        if name == Function::ArrayFilter {
             let predicate = self.emit_expr(&args[0]);
             let array = self.emit_expr(&args[1]);
-            return match name {
-                Function::ArrayFilter => format!("list_filter({array}, {predicate})"),
-                Function::ArrayMap => format!("list_transform({array}, {predicate})"),
-                _ => format!("(len(list_filter({array}, {predicate})) > 0)"),
-            };
-        }
-        if name == Function::ByteLength && args.len() == 1 {
-            return format!("octet_length(encode({}))", self.emit_expr(&args[0]));
-        }
-        if name == Function::CountSubstrings && args.len() == 2 {
-            return format!(
-                "(len(string_split({}, {})) - 1)",
-                self.emit_expr(&args[0]),
-                self.emit_expr(&args[1])
-            );
+            return format!("list_filter({array}, {predicate})");
         }
 
         let duckdb_name = match name {
             Function::StartsWith => "starts_with",
             Function::EndsWith => "ends_with",
             Function::Lower => "lower",
-            Function::Substring => "substring",
-            Function::ArrayContains => "list_contains",
-            Function::ArrayContainsAny => "list_has_any",
-            Function::ArrayContainsAll => "list_has_all",
             Function::Array => "list_value",
             Function::ArrayConcat => "list_concat",
             Function::ArrayReverse => "list_reverse",
-            Function::ArrayResize => "list_resize",
-            Function::Object => "json_object",
-            Function::Tuple => unreachable!("tuple rendered above"),
             Function::Unnest => "unnest",
             Function::TupleElement => "struct_extract_at",
-            Function::Coalesce => "coalesce",
-            Function::NullIf => "nullif",
-            Function::Concat => "concat",
-            Function::ArgMax | Function::ArgMaxOrNull => "arg_max",
+            Function::Tuple | Function::ToString | Function::ArrayFilter => {
+                unreachable!("{name} rendered above")
+            }
             Function::If
-            | Function::ToString
             | Function::ToJson
-            | Function::ArrayFilter
+            | Function::Object
+            | Function::Coalesce
+            | Function::NullIf
+            | Function::ByteLength
+            | Function::Substring
+            | Function::Concat
+            | Function::ArrayContains
+            | Function::ArrayContainsAny
             | Function::ArrayMap
             | Function::ArrayExists
-            | Function::ByteLength
-            | Function::CountSubstrings => unreachable!("function arity checked before rendering"),
+            | Function::ArgMaxOrNull => {
+                self.error = Some(format!("{name} is not supported by the DuckDB backend"));
+                return String::new();
+            }
         };
 
         let args: Vec<_> = args.iter().map(|a| self.emit_expr(a)).collect();
@@ -441,7 +349,6 @@ impl Context {
     fn emit_param(&mut self, data_type: SqlType, v: &Value) -> String {
         match v {
             Value::Null => "NULL".into(),
-            // DuckDB: no native array bind — always expand element-by-element.
             Value::Array(arr) => {
                 let placeholders: Vec<_> = arr
                     .iter()
@@ -449,7 +356,6 @@ impl Context {
                         self.param_counter += 1;
                         let name = format!("p{}", self.param_counter);
                         let placeholder = format!("${}", self.param_counter);
-                        // TODO: This will be abstracted away with LLQM to generic scalar types
                         let scalar_type = match data_type {
                             SqlType::Array(inner) => SqlType::from(inner),
                             _ => data_type,
@@ -513,14 +419,10 @@ impl Context {
             } => {
                 let left_sql = self.emit_table_ref(left)?;
                 let right_sql = self.emit_table_ref(right)?;
-                if *join_type == JoinType::Cross {
-                    Ok(format!("{left_sql} CROSS JOIN {right_sql}"))
-                } else {
-                    let on_expr = self.emit_expr(on);
-                    Ok(format!(
-                        "{left_sql} {join_type} JOIN {right_sql} ON {on_expr}"
-                    ))
-                }
+                let on_expr = self.emit_expr(on);
+                Ok(format!(
+                    "{left_sql} {join_type} JOIN {right_sql} ON {on_expr}"
+                ))
             }
             TableRef::Union { queries, alias } => {
                 let union_parts: Vec<String> = queries
@@ -537,7 +439,6 @@ impl Context {
     }
 }
 
-/// True if the expression is a reference to `_version` or `_deleted`.
 fn is_dedup_column(expr: &Expr) -> bool {
     matches!(expr, Expr::Column { column, .. } if column == "_version" || column == "_deleted")
 }
@@ -549,15 +450,11 @@ fn is_deleted_predicate(expr: &Expr) -> bool {
     )
 }
 
-/// Strip `_deleted = false` predicates from a WHERE clause.
-/// Returns None if the entire clause was just a deleted check.
 fn strip_deleted_predicates(expr: &Expr) -> Option<Expr> {
     match expr {
-        // _deleted = false → remove
         Expr::BinaryOp {
             op: Op::Eq, left, ..
         } if is_dedup_column(left) => None,
-        // (A AND B) → strip deleted from both sides
         Expr::BinaryOp {
             op: Op::And,
             left,
@@ -573,216 +470,5 @@ fn strip_deleted_predicates(expr: &Expr) -> Option<Expr> {
             }
         }
         other => Some(other.clone()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ast::{Cte, JoinType, SelectExpr};
-
-    fn empty_ctx() -> ResultContext {
-        ResultContext::new()
-    }
-
-    #[test]
-    fn positional_param_placeholders() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("n", "id"), "id")],
-            from: TableRef::scan("nodes", "n"),
-            where_clause: Some(Expr::eq(Expr::col("n", "label"), Expr::lit("User"))),
-            limit: Some(10),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("$1"),
-            "expected $1 placeholder: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("{p"),
-            "should not contain CH-style params: {}",
-            result.sql
-        );
-    }
-
-    #[test]
-    fn function_remapping() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("n", "id"), "id")],
-            from: TableRef::scan("nodes", "n"),
-            where_clause: Some(Expr::func(
-                Function::StartsWith,
-                vec![Expr::col("n", "path"), Expr::lit("src/")],
-            )),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("starts_with("),
-            "expected starts_with: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("startsWith("),
-            "should not contain CH function: {}",
-            result.sql
-        );
-    }
-
-    #[test]
-    fn array_in_expanded() {
-        let type_filter = Expr::col_in(
-            "e",
-            "kind",
-            SqlType::String,
-            vec![Value::from("A"), Value::from("B"), Value::from("C")],
-        )
-        .unwrap();
-
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("e", "id"), "id")],
-            from: TableRef::scan("edges", "e"),
-            where_clause: Some(type_filter),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("IN ($1, $2, $3)"),
-            "expected expanded positional params: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("Array("),
-            "should not contain Array() type: {}",
-            result.sql
-        );
-    }
-
-    #[test]
-    fn if_to_case_when() {
-        let q = Query {
-            select: vec![SelectExpr::new(
-                Expr::func(
-                    Function::If,
-                    vec![
-                        Expr::binary(Op::Gt, Expr::col("n", "age"), Expr::lit(18)),
-                        Expr::lit("adult"),
-                        Expr::lit("minor"),
-                    ],
-                ),
-                "category",
-            )],
-            from: TableRef::scan("nodes", "n"),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("CASE WHEN"),
-            "expected CASE WHEN: {}",
-            result.sql
-        );
-        assert!(result.sql.contains("THEN"), "expected THEN: {}", result.sql);
-        assert!(result.sql.contains("ELSE"), "expected ELSE: {}", result.sql);
-        assert!(result.sql.contains("END"), "expected END: {}", result.sql);
-        assert!(
-            !result.sql.contains("if("),
-            "should not contain if(): {}",
-            result.sql
-        );
-    }
-
-    #[test]
-    fn recursive_cte_strips_limit() {
-        let q = Query {
-            ctes: vec![Cte {
-                name: "path_cte".into(),
-                query: Box::new(Query {
-                    select: vec![SelectExpr::new(Expr::col("p", "id"), "node_id")],
-                    from: TableRef::scan("gl_project", "p"),
-                    union_all: vec![Query {
-                        select: vec![SelectExpr::new(Expr::col("c", "node_id"), "node_id")],
-                        from: TableRef::cte("path_cte", "c"),
-                        ..Default::default()
-                    }],
-                    limit: Some(1000),
-                    ..Default::default()
-                }),
-                recursive: true,
-                materialized: false,
-            }],
-            select: vec![SelectExpr::new(Expr::col("r", "node_id"), "id")],
-            from: TableRef::cte("path_cte", "r"),
-            limit: Some(10),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        // The outer LIMIT 10 should be present
-        assert!(result.sql.contains("LIMIT 10"), "{}", result.sql);
-        // The CTE body should NOT have LIMIT 1000
-        let cte_body_end = result.sql.find(") SELECT").unwrap();
-        let cte_body = &result.sql[..cte_body_end];
-        assert!(
-            !cte_body.contains("LIMIT 1000"),
-            "recursive CTE body should not have LIMIT: {}",
-            cte_body
-        );
-    }
-
-    #[test]
-    fn cross_join_emits_cross_join() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("a", "id"), "id")],
-            from: TableRef::join(
-                JoinType::Cross,
-                TableRef::scan("t1", "a"),
-                TableRef::scan("t2", "b"),
-                Expr::lit(true),
-            ),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("CROSS JOIN"),
-            "expected CROSS JOIN: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("ON 1"),
-            "DuckDB should not use ON 1 hack: {}",
-            result.sql
-        );
-    }
-
-    #[test]
-    fn render_inlines_positional_params() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("n", "id"), "id")],
-            from: TableRef::scan("nodes", "n"),
-            where_clause: Some(Expr::eq(Expr::col("n", "name"), Expr::lit("alice"))),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(result.sql.contains("$1"), "{}", result.sql);
-
-        let rendered = result.render();
-        assert!(
-            rendered.contains("'alice'"),
-            "expected inlined value: {}",
-            rendered
-        );
-        assert!(
-            !rendered.contains('$'),
-            "should not contain $N after render: {}",
-            rendered
-        );
     }
 }

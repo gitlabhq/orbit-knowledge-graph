@@ -2,8 +2,8 @@
 
 Run `mise test:compiler`. The runner discovers YAML files recursively under
 `fixtures/`. Each fixture runs the production compiler pipeline for each
-frontend and backend, and checks the state that named phases leave behind. Most
-fixtures run through both JSON and GQL.
+frontend and backend, and checks the state that named phases leave behind. Fixtures
+run through the GQL frontend.
 
 Assertions live under `physical.<backend>.<phase>.<state field>`:
 
@@ -69,10 +69,13 @@ the defaults.
 
 `hydration_plan` and `result_ctx` are compared as JSON. The runner serializes
 the state and matches it with the fixture value. A map matches on the keys it
-lists, a list matches by length and position, and other values compare
-exactly. An empty map is rejected, because it matches anything. To assert the exact
-keys of a map, wrap it as `{$exact: {...}}`. The map then fails on any key it
-does not list, and `{$exact: {}}` asserts an empty map. A failure names
+lists, and other values compare exactly. A list matches in any order: each
+listed item must match a different actual item, and the lengths must be equal.
+A list that ends with `...` allows other items. Query output values in server
+scenarios match lists by position instead, because their order is part of the
+result. There a trailing `...` allows more items after the listed prefix. An empty map is rejected, because it matches anything. To assert
+the exact keys of a map, wrap it as `{$exact: {...}}`. The map then fails on
+any key it does not list, and `{$exact: {}}` asserts an empty map. A failure names
 the JSON path that differs. Collections of keyed records serialize as maps:
 static templates by `node_alias`, dynamic entries by `entity_type`, and
 `virtual_filters` by property. A plan serializes as `none`, `{static: {...}}`,
@@ -141,13 +144,14 @@ schema_version_prefix: v1_
 | `local_dates` | The local `Definition` has a `created_at` timestamp |
 | `local_nulls` | The local `Definition` has a nullable `rank` |
 
-Both `query.json` and `query.gql` are required. If a frontend cannot express the
-tested plan, declare its reason under `missing_frontends`. The runner rejects
-missing, blank, unknown, or redundant exception entries.
+Each fixture needs a query for every frontend, which today is only `query.gql`.
+If a frontend cannot express the tested plan, declare its reason under
+`missing_frontends`. The runner rejects missing, blank, unknown, or redundant
+exception entries.
 
 ```yaml
 missing_frontends:
-  json: The JSON frontend does not expose property-to-property comparisons.
+  gql: GQL does not support property filters on variable-length relationships.
 ```
 
 When every language of a case compiles on a backend, the runner compares each
@@ -168,7 +172,7 @@ A file can hold several fixtures in a `cases` list. Every other top-level key
 is a default for each case, and each case needs its own `name`.
 
 A case with `generate` expands before it runs. `kind: named_queries` makes one
-case per embedded named query. Each case renders the query in JSON and GQL with
+case per embedded named query. Each case renders the query in GQL with
 its example parameters, keeps every other key of the case, and appends the
 query name to the case name. `kind: repeat` replaces `placeholder` in every
 string of the case with `repeat` repeated `count` times and then `suffix`, the
@@ -192,7 +196,7 @@ physical:
   clickhouse:
     rejected:
       phase: gql_parse
-      reason: schema
+      reason: parse
       contains: ["expected end of query, ORDER BY, SKIP, LIMIT, or DEBUG"]
       not_contains: [EOI, function]
 ```
@@ -211,7 +215,7 @@ mirrors the scenario tree: `scenarios/search/filter_starts_with.yaml` checks the
 query in `server/data_correctness/scenarios/search/filter_starts_with.yaml`.
 Production route cases stay in `edge_scans/production_variant_routes.yaml`.
 
-CTE assertions refer to top-level named query definitions, not execution order.
+CTE assertions refer to top-level named query definitions.
 Use one of these forms in a pattern block:
 
 ```yaml
@@ -221,11 +225,13 @@ ctes:
 
 ```yaml
 ctes:
-  exact_order: [_candidate_p, _candidate_mr]
+  defined: [_candidate_p, _candidate_mr]
 ```
 
-The exact order must list every top-level CTE and can use bound captures.
-Omitting `ctes` leaves definitions unchecked. Empty blocks, empty orders,
+The `defined` list names every top-level CTE in any order, or ends with `...`
+to allow others. It can use bound captures. Every `node` check fails when a CTE
+reads a CTE defined after it.
+Omitting `ctes` leaves definitions unchecked. Empty blocks, empty lists,
 `absent: false`, and combining both forms are rejected.
 
 ## Schema calls
@@ -233,9 +239,11 @@ Omitting `ctes` leaves definitions unchecked. Empty blocks, empty orders,
 `schema/` holds the checks for `CALL db.schema()`, which `gql::prepare` answers
 with a schema response instead of compiling a query. Each case names the
 `call`, the introspection `scope` (`all` or `local`), and one of `expect` or
-`rejected`. `expect` takes `query` for a statement that prepares as a query,
-`overview` for the compact overview of the scope, or `{node: Name}` for one
-domain with that node, its properties, and no edges. `rejected` takes
+`rejected`. `expect` is matched against the JSON of the prepared statement like a state
+field: `query` for a statement that prepares as a query, or `{schema: {...}}`
+for the schema response, with `domains` and `edges` as in the response. An
+empty map is rejected, and `edges: []` asserts that the response has no edges.
+`rejected` takes
 `contains`, and every rejection must be safe to show a client.
 
 ```yaml
@@ -264,8 +272,6 @@ domain with that node, its properties, and no edges. `rejected` takes
 
 ## Coverage boundaries
 
-- JSON incoming variable hops have a dedicated fixture. GQL normalizes the
-  equivalent pattern into outgoing edges, so it exercises a different plan.
 - The testkit's `hydration_planning_selects_paths_before_sql_rendering` test
   checks 256/257 dynamic paths, 257 static paths, and budget-driven mode changes.
   The YAML fixture independently covers the large dynamic mode.

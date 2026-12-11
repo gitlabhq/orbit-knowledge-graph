@@ -64,9 +64,12 @@ mod tests {
             global_user_id: None,
             host_name: None,
             root_namespace_id: None,
+            billing_entity_type: None,
+            billing_entity_id: None,
             deployment_type: None,
             realm: None,
             is_gitlab_team_member: None,
+            orbit_quota_exempt: None,
             user_type: None,
             token_type: None,
             license_checksum: None,
@@ -77,8 +80,8 @@ mod tests {
         let mut extensions = TypeMap::default();
         extensions.insert(claims);
         QueryPipelineContext {
-            frontend: query_engine::compiler::Frontend::JsonDsl,
-            query_json: String::new(),
+            frontend: query_engine::compiler::Frontend::Gql,
+            query: String::new(),
             compiled: None,
             ontology: Arc::new(Ontology::load_embedded().unwrap()),
             security_context: None,
@@ -122,8 +125,8 @@ mod tests {
     #[tokio::test]
     async fn missing_claims_returns_security_error() {
         let mut ctx = QueryPipelineContext {
-            frontend: query_engine::compiler::Frontend::JsonDsl,
-            query_json: String::new(),
+            frontend: query_engine::compiler::Frontend::Gql,
+            query: String::new(),
             compiled: None,
             ontology: Arc::new(Ontology::load_embedded().unwrap()),
             security_context: None,

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gitlab_client::CloudConnectorTokenCache;
@@ -9,6 +10,7 @@ use uuid::Uuid;
 
 use crate::cc_token_source::CloudConnectorTokenSource;
 use crate::constants::APP_ID;
+use crate::file_token_source::FileTokenSource;
 use crate::metrics::{
     METRICS, REASON_ABANDONED_AT_SHUTDOWN, REASON_AUTH, REASON_INVALID_EVENT,
     REASON_NON_RETRIABLE_STATUS, REASON_RETRIES_EXHAUSTED, REASON_RETRY_QUEUE_FULL,
@@ -16,8 +18,6 @@ use crate::metrics::{
 };
 
 pub trait BillingTracker: Send + Sync {
-    /// Returns the Snowplow event ID assigned to the enqueued event, so callers
-    /// can correlate it with delivery-outcome callbacks / logs.
     fn track(&self, event: BillingEvent) -> Result<Uuid, labkit_events::Error>;
 }
 
@@ -88,8 +88,28 @@ impl SnowplowBillingTracker {
         config: &BillingConfig,
         cc_token_cache: Option<Arc<CloudConnectorTokenCache>>,
     ) -> Result<Arc<dyn TokenSource>, labkit_events::Error> {
+        Self::token_source_with_file(
+            config,
+            cc_token_cache,
+            std::env::var_os("TKE_WEB_IDENTITY_TOKEN_FILE").map(PathBuf::from),
+        )
+    }
+
+    fn token_source_with_file(
+        config: &BillingConfig,
+        cc_token_cache: Option<Arc<CloudConnectorTokenCache>>,
+        token_file: Option<PathBuf>,
+    ) -> Result<Arc<dyn TokenSource>, labkit_events::Error> {
         match config.auth_mode {
             BillingAuthMode::Oidc => {
+                if let Some(path) = token_file {
+                    if path.to_string_lossy().trim().is_empty() {
+                        return Err(labkit_events::Error::Emitter(
+                            "TKE_WEB_IDENTITY_TOKEN_FILE must not be empty when set".into(),
+                        ));
+                    }
+                    return Ok(Arc::new(FileTokenSource::new(path)));
+                }
                 let oidc_config = labkit_events::oidc::ConfigBuilder::new()
                     .skip_if_unsupported_cloud(true)
                     .build();
@@ -210,8 +230,93 @@ mod tests {
     #[test]
     fn oidc_mode_builds_source_without_a_cache() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let source = SnowplowBillingTracker::token_source(&config(BillingAuthMode::Oidc), None);
+        let source = SnowplowBillingTracker::token_source_with_file(
+            &config(BillingAuthMode::Oidc),
+            None,
+            None,
+        );
         assert!(source.is_ok());
+    }
+
+    #[test]
+    fn oidc_rejects_an_empty_web_identity_token_file_path() {
+        for path in ["", "  "] {
+            let error = SnowplowBillingTracker::token_source_with_file(
+                &config(BillingAuthMode::Oidc),
+                None,
+                Some(path.into()),
+            )
+            .err()
+            .unwrap();
+            assert!(error.to_string().contains("TKE_WEB_IDENTITY_TOKEN_FILE"));
+        }
+    }
+
+    #[tokio::test]
+    async fn oidc_reads_and_refreshes_the_web_identity_token_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let source = SnowplowBillingTracker::token_source_with_file(
+            &config(BillingAuthMode::Oidc),
+            None,
+            Some(path.clone()),
+        )
+        .unwrap();
+
+        for token in ["first-token", "rotated-token"] {
+            let replacement = dir.path().join("replacement");
+            std::fs::write(&replacement, format!("{token}\n")).unwrap();
+            std::fs::rename(replacement, &path).unwrap();
+            let mut headers = reqwest::header::HeaderMap::new();
+            source
+                .enhance_header(&mut headers, "collector.example")
+                .await
+                .unwrap();
+            assert_eq!(
+                headers[reqwest::header::AUTHORIZATION],
+                format!("Bearer {token}")
+            );
+            assert!(headers[reqwest::header::AUTHORIZATION].is_sensitive());
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_web_identity_token_file_does_not_fall_back_to_cloud_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = SnowplowBillingTracker::token_source_with_file(
+            &config(BillingAuthMode::Oidc),
+            None,
+            Some(dir.path().join("missing")),
+        )
+        .unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        let error = source
+            .enhance_header(&mut headers, "collector.example")
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to read billing token file")
+        );
+        assert!(!headers.contains_key(reqwest::header::AUTHORIZATION));
+    }
+
+    #[tokio::test]
+    async fn cloud_connector_ignores_the_web_identity_token_file() {
+        let cache = Arc::new(CloudConnectorTokenCache::new(Arc::new(StubFetcher)));
+        let source = SnowplowBillingTracker::token_source_with_file(
+            &config(BillingAuthMode::CloudConnector),
+            Some(cache),
+            Some("/missing-web-identity-token".into()),
+        )
+        .unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        source
+            .enhance_header(&mut headers, "collector.example")
+            .await
+            .unwrap();
+        assert_eq!(headers[reqwest::header::AUTHORIZATION], "Bearer t");
     }
 
     #[test]
@@ -311,5 +416,109 @@ mod tests {
         assert!(outcome.is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(requests.load(Ordering::Relaxed), 1);
+    }
+
+    async fn capturing_collector() -> (String, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        let app = Router::new().route(
+            labkit_events::AUTH_COLLECTOR_PATH,
+            post(move |body: Bytes| {
+                let sink = sink.clone();
+                async move {
+                    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    sink.lock().unwrap().push(payload);
+                    StatusCode::OK
+                }
+            }),
+        );
+        (serve(app).await, captured)
+    }
+
+    fn saas_billing_inputs() -> crate::inputs::BillingInputs {
+        crate::inputs::BillingInputs {
+            realm: Some("SaaS".into()),
+            user_id: 123,
+            source_type: "mcp".into(),
+            organization_id: Some(7),
+            instance_id: Some("inst-1".into()),
+            unique_instance_id: Some("uid-1".into()),
+            instance_version: Some("19.7.0".into()),
+            global_user_id: Some("guser-1".into()),
+            host_name: Some("gitlab.com".into()),
+            root_namespace_id: Some(9970),
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(42),
+            deployment_type: Some(".com".into()),
+            is_gitlab_team_member: Some(false),
+            orbit_quota_exempt: Some(false),
+            coding_agent: None,
+            has_license_checksum: false,
+        }
+    }
+
+    fn billing_context(batch: &serde_json::Value) -> serde_json::Value {
+        let co_str = batch["data"][0]["co"].as_str().unwrap();
+        let co: serde_json::Value = serde_json::from_str(co_str).unwrap();
+        co["data"][0].clone()
+    }
+
+    #[tokio::test]
+    async fn billing_observer_emits_billing_entity_pair_in_wire_payload() {
+        let (url, captured) = capturing_collector().await;
+        let tracker = Arc::new(tracker_for(url));
+
+        let mut obs =
+            crate::observer::BillingObserver::new(Some(tracker.clone()), saas_billing_inputs());
+        pipeline::PipelineObserver::set_query_type(&mut obs, "traversal");
+        pipeline::PipelineObserver::finish(&obs, 1, 0);
+        tracker.shutdown().await;
+
+        let batches = captured.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        let ctx = billing_context(&batches[0]);
+        assert_eq!(
+            ctx["schema"],
+            "iglu:com.gitlab/billable_usage/jsonschema/1-0-4"
+        );
+        assert_eq!(ctx["data"]["root_namespace_id"], 9970);
+        assert_eq!(ctx["data"]["billing_entity_type"], "top_level_group");
+        assert_eq!(ctx["data"]["billing_entity_id"], 42);
+    }
+
+    #[tokio::test]
+    async fn billing_observer_omits_billing_entity_pair_off_saas_and_when_absent_on_saas() {
+        let (url, captured) = capturing_collector().await;
+        let tracker = Arc::new(tracker_for(url));
+
+        let sm_with_valid_pair = crate::inputs::BillingInputs {
+            realm: Some("SM".into()),
+            organization_id: None,
+            host_name: Some("sm.example.com".into()),
+            root_namespace_id: None,
+            deployment_type: Some("self-managed".into()),
+            has_license_checksum: true,
+            ..saas_billing_inputs()
+        };
+        let saas_without_pair = crate::inputs::BillingInputs {
+            billing_entity_type: None,
+            billing_entity_id: None,
+            ..saas_billing_inputs()
+        };
+
+        for inputs in [sm_with_valid_pair, saas_without_pair] {
+            let mut obs = crate::observer::BillingObserver::new(Some(tracker.clone()), inputs);
+            pipeline::PipelineObserver::set_query_type(&mut obs, "traversal");
+            pipeline::PipelineObserver::finish(&obs, 1, 0);
+        }
+        tracker.shutdown().await;
+
+        let batches = captured.lock().unwrap();
+        assert_eq!(batches.len(), 2);
+        for batch in batches.iter() {
+            let data = &billing_context(batch)["data"];
+            assert!(data.get("billing_entity_type").is_none());
+            assert!(data.get("billing_entity_id").is_none());
+        }
     }
 }

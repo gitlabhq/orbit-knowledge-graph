@@ -1,15 +1,6 @@
-//! Compact storage for collected refs between the parse barrier and Phase 2.
-//!
-//! Every file's `Vec<CollectedRef>` stays live from the parse barrier until
-//! Phase 2 consumes it, coexisting with the fully-built graph — on large
-//! repos that plateau is hundreds of MB of small allocations (SmolStrs,
-//! per-chain Vecs). `RefPack` flattens one file's refs into three dense
-//! index buffers backed by a shared [`StringPool`] arena; Phase 2 decodes
-//! one ref at a time into reusable scratch buffers.
-
 use crate::v2::dsl::engine::CollectedRef;
 use crate::v2::types::ExpressionStep;
-use crate::v2::types::ssa::ParseValue;
+use crate::v2::types::ssa::{CallResult, ParseValue};
 use orbit_utils::strings::{StrId, StringPool};
 use smol_str::SmolStr;
 
@@ -39,7 +30,6 @@ enum StepTag {
 #[derive(Debug)]
 struct PackedStep {
     tag: StepTag,
-    /// `None` for `This`/`Super`, which carry no identifier.
     name: Option<StrId>,
 }
 
@@ -48,6 +38,7 @@ enum ValueTag {
     LocalDef,
     ImportRef,
     Type,
+    CallResult,
     Opaque,
 }
 
@@ -55,8 +46,15 @@ enum ValueTag {
 struct PackedValue {
     tag: ValueTag,
     num: u32,
-    /// `Some` only for `Type`.
     name: Option<StrId>,
+}
+
+#[derive(Debug)]
+struct PackedCallResult {
+    chain_start: u32,
+    chain_len: u32,
+    values_start: u32,
+    values_len: u32,
 }
 
 #[derive(Default)]
@@ -65,6 +63,7 @@ pub struct RefPack {
     refs: Vec<PackedRef>,
     steps: Vec<PackedStep>,
     values: Vec<PackedValue>,
+    call_results: Vec<PackedCallResult>,
 }
 
 pub struct DecodedRef<'a> {
@@ -80,6 +79,7 @@ impl RefPack {
             refs: Vec::with_capacity(refs.len()),
             steps: Vec::new(),
             values: Vec::new(),
+            call_results: Vec::new(),
         };
 
         for r in refs {
@@ -87,64 +87,23 @@ impl RefPack {
 
             let (chain_start, chain_len) = match &r.chain {
                 None => (NO_CHAIN, 0),
-                Some(chain) => {
-                    let start = pack.steps.len() as u32;
-                    for step in chain {
-                        let (tag, ident) = match step {
-                            ExpressionStep::Ident(s) => (StepTag::Ident, Some(s)),
-                            ExpressionStep::Field(s) => (StepTag::Field, Some(s)),
-                            ExpressionStep::Call(s) => (StepTag::Call, Some(s)),
-                            ExpressionStep::New(s) => (StepTag::New, Some(s)),
-                            ExpressionStep::This => (StepTag::This, None),
-                            ExpressionStep::Super => (StepTag::Super, None),
-                        };
-                        let name = ident.map(|s| pack.strings.alloc(s.as_str()));
-                        pack.steps.push(PackedStep { tag, name });
-                    }
-                    (start, chain.len() as u32)
-                }
+                Some(chain) => pack.push_chain(chain),
             };
-
-            let values_start = pack.values.len() as u32;
-            for v in &r.reaching {
-                let packed = match v {
-                    ParseValue::LocalDef(i) => PackedValue {
-                        tag: ValueTag::LocalDef,
-                        num: *i,
-                        name: None,
-                    },
-                    ParseValue::ImportRef(i) => PackedValue {
-                        tag: ValueTag::ImportRef,
-                        num: *i,
-                        name: None,
-                    },
-                    ParseValue::Type(s) => PackedValue {
-                        tag: ValueTag::Type,
-                        num: 0,
-                        name: Some(pack.strings.alloc(s.as_str())),
-                    },
-                    ParseValue::Opaque => PackedValue {
-                        tag: ValueTag::Opaque,
-                        num: 0,
-                        name: None,
-                    },
-                };
-                pack.values.push(packed);
-            }
-
+            let (values_start, values_len) = pack.push_values(&r.reaching);
             pack.refs.push(PackedRef {
                 name,
                 enclosing_def: r.enclosing_def.unwrap_or(NO_ENCLOSING),
                 chain_start,
                 chain_len,
                 values_start,
-                values_len: r.reaching.len() as u32,
+                values_len,
             });
         }
 
         pack.strings.shrink_to_arena();
         pack.steps.shrink_to_fit();
         pack.values.shrink_to_fit();
+        pack.call_results.shrink_to_fit();
         pack
     }
 
@@ -156,7 +115,6 @@ impl RefPack {
         self.refs.is_empty()
     }
 
-    /// Decode ref `idx` into `chain_buf` and `values_buf`, both cleared first.
     pub fn decode(
         &self,
         idx: usize,
@@ -168,29 +126,10 @@ impl RefPack {
         chain_buf.clear();
         let has_chain = r.chain_start != NO_CHAIN;
         if has_chain {
-            let start = r.chain_start as usize;
-            for step in &self.steps[start..start + r.chain_len as usize] {
-                chain_buf.push(match step.tag {
-                    StepTag::Ident => ExpressionStep::Ident(self.sym(step.name)),
-                    StepTag::Field => ExpressionStep::Field(self.sym(step.name)),
-                    StepTag::Call => ExpressionStep::Call(self.sym(step.name)),
-                    StepTag::New => ExpressionStep::New(self.sym(step.name)),
-                    StepTag::This => ExpressionStep::This,
-                    StepTag::Super => ExpressionStep::Super,
-                });
-            }
+            self.decode_chain(r.chain_start, r.chain_len, chain_buf);
         }
-
         values_buf.clear();
-        let start = r.values_start as usize;
-        for v in &self.values[start..start + r.values_len as usize] {
-            values_buf.push(match v.tag {
-                ValueTag::LocalDef => ParseValue::LocalDef(v.num),
-                ValueTag::ImportRef => ParseValue::ImportRef(v.num),
-                ValueTag::Type => ParseValue::Type(self.sym(v.name)),
-                ValueTag::Opaque => ParseValue::Opaque,
-            });
-        }
+        self.decode_values(r.values_start, r.values_len, values_buf);
 
         DecodedRef {
             name: self.strings.get(r.name),
@@ -199,7 +138,6 @@ impl RefPack {
         }
     }
 
-    /// Set ref `idx`'s reaching values to a single `Type(fqn)`; out-of-range `idx` does nothing.
     pub fn set_reaching_type(&mut self, idx: usize, fqn: &str) {
         if idx >= self.refs.len() {
             return;
@@ -215,7 +153,110 @@ impl RefPack {
         self.refs[idx].values_len = 1;
     }
 
-    /// Return the interned name, or an empty string when `name` is `None`.
+    fn push_chain(&mut self, chain: &[ExpressionStep]) -> (u32, u32) {
+        let start = self.steps.len() as u32;
+        for step in chain {
+            let (tag, ident) = match step {
+                ExpressionStep::Ident(s) => (StepTag::Ident, Some(s)),
+                ExpressionStep::Field(s) => (StepTag::Field, Some(s)),
+                ExpressionStep::Call(s) => (StepTag::Call, Some(s)),
+                ExpressionStep::New(s) => (StepTag::New, Some(s)),
+                ExpressionStep::This => (StepTag::This, None),
+                ExpressionStep::Super => (StepTag::Super, None),
+            };
+            let name = ident.map(|s| self.strings.alloc(s.as_str()));
+            self.steps.push(PackedStep { tag, name });
+        }
+        (start, chain.len() as u32)
+    }
+
+    fn push_values(&mut self, values: &[ParseValue]) -> (u32, u32) {
+        let mut nested = Vec::new();
+        for value in values {
+            if let ParseValue::CallResult(call) = value {
+                let (chain_start, chain_len) = self.push_chain(&call.chain);
+                let (values_start, values_len) = self.push_values(&call.base);
+                self.call_results.push(PackedCallResult {
+                    chain_start,
+                    chain_len,
+                    values_start,
+                    values_len,
+                });
+                nested.push((self.call_results.len() - 1) as u32);
+            }
+        }
+        let mut nested = nested.into_iter();
+        let start = self.values.len() as u32;
+        for v in values {
+            let packed = match v {
+                ParseValue::LocalDef(i) => PackedValue {
+                    tag: ValueTag::LocalDef,
+                    num: *i,
+                    name: None,
+                },
+                ParseValue::ImportRef(i) => PackedValue {
+                    tag: ValueTag::ImportRef,
+                    num: *i,
+                    name: None,
+                },
+                ParseValue::Type(s) => PackedValue {
+                    tag: ValueTag::Type,
+                    num: 0,
+                    name: Some(self.strings.alloc(s.as_str())),
+                },
+                ParseValue::CallResult(_) => PackedValue {
+                    tag: ValueTag::CallResult,
+                    num: nested.next().unwrap_or(u32::MAX),
+                    name: None,
+                },
+                ParseValue::Opaque => PackedValue {
+                    tag: ValueTag::Opaque,
+                    num: 0,
+                    name: None,
+                },
+            };
+            self.values.push(packed);
+        }
+        (start, values.len() as u32)
+    }
+
+    fn decode_chain(&self, start: u32, len: u32, out: &mut Vec<ExpressionStep>) {
+        let start = start as usize;
+        for step in &self.steps[start..start + len as usize] {
+            out.push(match step.tag {
+                StepTag::Ident => ExpressionStep::Ident(self.sym(step.name)),
+                StepTag::Field => ExpressionStep::Field(self.sym(step.name)),
+                StepTag::Call => ExpressionStep::Call(self.sym(step.name)),
+                StepTag::New => ExpressionStep::New(self.sym(step.name)),
+                StepTag::This => ExpressionStep::This,
+                StepTag::Super => ExpressionStep::Super,
+            });
+        }
+    }
+
+    fn decode_values(&self, start: u32, len: u32, out: &mut Vec<ParseValue>) {
+        let start = start as usize;
+        for v in &self.values[start..start + len as usize] {
+            out.push(match v.tag {
+                ValueTag::LocalDef => ParseValue::LocalDef(v.num),
+                ValueTag::ImportRef => ParseValue::ImportRef(v.num),
+                ValueTag::Type => ParseValue::Type(self.sym(v.name)),
+                ValueTag::CallResult => {
+                    let Some(call) = self.call_results.get(v.num as usize) else {
+                        out.push(ParseValue::Opaque);
+                        continue;
+                    };
+                    let mut chain = Vec::new();
+                    self.decode_chain(call.chain_start, call.chain_len, &mut chain);
+                    let mut base = Vec::new();
+                    self.decode_values(call.values_start, call.values_len, &mut base);
+                    ParseValue::CallResult(Box::new(CallResult { chain, base }))
+                }
+                ValueTag::Opaque => ParseValue::Opaque,
+            });
+        }
+    }
+
     fn sym(&self, name: Option<StrId>) -> SmolStr {
         name.map_or_else(SmolStr::default, |id| SmolStr::from(self.strings.get(id)))
     }
@@ -273,6 +314,13 @@ mod tests {
                     ParseValue::ImportRef(3),
                     ParseValue::Type(SmolStr::from("com.example.Foo")),
                     ParseValue::Opaque,
+                    ParseValue::CallResult(Box::new(CallResult {
+                        chain: vec![
+                            ExpressionStep::Ident(SmolStr::from("cmdutils")),
+                            ExpressionStep::Call(SmolStr::from("ParseAssignees")),
+                        ],
+                        base: vec![ParseValue::ImportRef(3)],
+                    })),
                 ],
                 enclosing_def: Some(42),
             },

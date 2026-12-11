@@ -1,7 +1,3 @@
-//! Tar.gz extraction as a [`FileStreamHooks`] source: untar, safety-check each
-//! path, hand the entry to the hooks, and write the bytes of the files they
-//! load ([`Decision::Parse`] or [`Decision::Load`]). No filtering of its own.
-
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,9 +9,12 @@ use crate::fs_walk::{
     Decision, FileInventory, FileInventoryEntry, FileStreamHooks, StreamError, step,
 };
 
-/// Extract a gzipped tar from `reader` into `target_dir`, running every regular
-/// file through `hooks`. Loaded files are written to disk; every non-dropped
-/// file (and symlink) is returned in the inventory.
+struct DeferredSymlink {
+    dest: PathBuf,
+    target: PathBuf,
+    meta: FileInventoryEntry,
+}
+
 pub fn extract_tar_gz<R: Read, H: FileStreamHooks>(
     reader: R,
     target_dir: &Path,
@@ -26,19 +25,15 @@ pub fn extract_tar_gz<R: Read, H: FileStreamHooks>(
     let mut archive = tar::Archive::new(GzDecoder::new(reader));
     let target_canonical = target_dir.canonicalize()?;
 
-    // The first entry sets the Gitaly archive root (`<slug>-<ref>/`); all others
-    // must share it.
     let mut archive_root: Option<OsString> = None;
 
     // Symlinks are deferred until all regular files and directories exist, so no
     // symlink is on disk during the main loop to redirect a create_dir_all or
     // dest.exists() outside the target.
-    let mut deferred_symlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut deferred_symlinks: Vec<DeferredSymlink> = Vec::new();
     let mut inventory = Vec::new();
     let mut content = Vec::new();
 
-    // False + a truncation-shaped error on the first `next()` means the body
-    // ended before any tar header could be read (empty/truncated repo).
     let mut any_entry_seen = false;
     let entries = archive
         .entries()
@@ -62,8 +57,6 @@ pub fn extract_tar_gz<R: Read, H: FileStreamHooks>(
         };
 
         let entry_type = entry.header().entry_type();
-        // PAX metadata entries are not real files; XGlobalHeader would otherwise
-        // be mistaken for the archive root.
         if entry_type == tar::EntryType::XGlobalHeader || entry_type == tar::EntryType::XHeader {
             continue;
         }
@@ -111,13 +104,12 @@ pub fn extract_tar_gz<R: Read, H: FileStreamHooks>(
             meta.decision = decision;
             meta.label = label;
             if meta.decision != Decision::Drop {
-                let link_target = entry
+                let target = entry
                     .link_name()
                     .map_err(std::io::Error::other)?
                     .map(|cow| cow.into_owned())
                     .unwrap_or_default();
-                deferred_symlinks.push((dest, link_target));
-                inventory.push(meta);
+                deferred_symlinks.push(DeferredSymlink { dest, target, meta });
             }
             continue;
         }
@@ -137,12 +129,7 @@ pub fn extract_tar_gz<R: Read, H: FileStreamHooks>(
             match meta.decision {
                 Decision::Drop => continue,
                 Decision::ListOnly => inventory.push(meta),
-                // Both loaded states materialize the bytes; only the parse axis
-                // differs, which the pipeline acts on, not the extractor.
                 Decision::Parse | Decision::Load => {
-                    // A containment escape (PermissionDenied from resolve_dest_within)
-                    // is fatal; any other error — a path the filesystem rejects such
-                    // as an over-long file or directory component — skips the entry.
                     let written = crate::fs::resolve_dest_within(&target_canonical, &dest)
                         .and_then(std::fs::File::create)
                         .and_then(|mut file| file.write_all(&content));
@@ -185,11 +172,33 @@ pub fn extract_tar_gz<R: Read, H: FileStreamHooks>(
         }
     }
 
-    for (link_path, target) in deferred_symlinks {
-        crate::fs::safe_create_dir_all(&link_path, &target_canonical)
-            .map_err(std::io::Error::other)?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link_path)?;
+    for DeferredSymlink { dest, target, meta } in deferred_symlinks {
+        let created =
+            crate::fs::safe_create_dir_all(&dest, &target_canonical).and_then(|dest_canonical| {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(&target, &dest_canonical)
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (&target, dest_canonical);
+                    Ok(())
+                }
+            });
+        match created {
+            Ok(()) => inventory.push(meta),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(StreamError::Io(e));
+            }
+            Err(e) => {
+                warn!(
+                    expanded(FILE_PATH) = %meta.path,
+                    safe(ERROR_TYPE) = "archive_entry_symlink",
+                    expanded(ERROR_MESSAGE) = %e,
+                    "skipping archive symlink that could not be created"
+                );
+            }
+        }
     }
 
     let removed_symlinks =
@@ -205,8 +214,6 @@ pub fn extract_tar_gz<R: Read, H: FileStreamHooks>(
     Ok(FileInventory::new(inventory))
 }
 
-/// Strip the Gitaly archive root (`<slug>-<ref>/`). The first entry records the
-/// root; later entries must share it. Returns an empty path for the root entry.
 fn strip_archive_root(
     path: &Path,
     detected_root: &mut Option<OsString>,
@@ -240,8 +247,6 @@ mod tests {
     struct ParseAll;
     impl FileStreamHooks for ParseAll {}
 
-    /// Drops files by extension (header) and by a NUL in content; mirrors the
-    /// shape of the production `CodeFilter` without depending on code-graph.
     struct TestFilter;
     impl FileStreamHooks for TestFilter {
         fn on_header(&mut self, f: &FileInventoryEntry) -> Option<(Decision, FileLabel)> {
@@ -260,6 +265,7 @@ mod tests {
     enum Entry<'a> {
         File(&'a str, &'a [u8]),
         Symlink(&'a str, &'a str),
+        Dir(&'a str),
     }
 
     fn build_archive(entries: &[Entry]) -> Vec<u8> {
@@ -278,8 +284,22 @@ mod tests {
                     h.set_entry_type(tar::EntryType::Symlink);
                     h.set_size(0);
                     h.set_mode(0o777);
+                    if target.is_empty() {
+                        h.set_path(path).unwrap();
+                        h.set_cksum();
+                        tb.append(&h, std::io::empty()).unwrap();
+                    } else {
+                        h.set_cksum();
+                        tb.append_link(&mut h, *path, *target).unwrap();
+                    }
+                }
+                Entry::Dir(path) => {
+                    let mut h = tar::Header::new_gnu();
+                    h.set_entry_type(tar::EntryType::Directory);
+                    h.set_size(0);
+                    h.set_mode(0o755);
                     h.set_cksum();
-                    tb.append_link(&mut h, *path, *target).unwrap();
+                    tb.append_data(&mut h, path, std::io::empty()).unwrap();
                 }
             }
         }
@@ -453,6 +473,153 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_with_empty_target_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = build_archive(&[
+            Entry::File("project-main/src/main.rs", b"fn main() {}"),
+            Entry::Symlink("project-main/empty_link", ""),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["src/main.rs"]);
+        assert!(dir.path().join("src/main.rs").exists());
+        assert!(dir.path().join("empty_link").symlink_metadata().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_with_target_too_long_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let long_target = "a".repeat(4096);
+        let data = build_archive(&[
+            Entry::File("project-main/src/main.rs", b"fn main() {}"),
+            Entry::Symlink("project-main/long_target_link", &long_target),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["src/main.rs"]);
+        assert!(dir.path().join("src/main.rs").exists());
+        assert!(
+            dir.path()
+                .join("long_target_link")
+                .symlink_metadata()
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_whose_name_is_too_long_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let long_name = "z".repeat(300);
+        let data = build_archive(&[
+            Entry::File("project-main/src/main.rs", b"fn main() {}"),
+            Entry::Symlink(&format!("project-main/{long_name}"), "src/main.rs"),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["src/main.rs"]);
+        assert!(dir.path().join("src/main.rs").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_whose_directory_name_is_too_long_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let long_dir = "z".repeat(300);
+        let data = build_archive(&[
+            Entry::File("project-main/src/main.rs", b"fn main() {}"),
+            Entry::Symlink(&format!("project-main/{long_dir}/link"), "../src/main.rs"),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["src/main.rs"]);
+        assert!(dir.path().join("src/main.rs").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_whose_full_path_is_too_long_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep_dir = std::iter::repeat_n("d".repeat(200), 22)
+            .collect::<Vec<_>>()
+            .join("/");
+        let data = build_archive(&[
+            Entry::File("project-main/src/main.rs", b"fn main() {}"),
+            Entry::Symlink(&format!("project-main/{deep_dir}/link"), "src/main.rs"),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["src/main.rs"]);
+        assert!(dir.path().join("src/main.rs").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_duplicate_symlink_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = build_archive(&[
+            Entry::File("project-main/src/main.rs", b"fn main() {}"),
+            Entry::Symlink("project-main/dup_link", "src/main.rs"),
+            Entry::Symlink("project-main/dup_link", "src/other.rs"),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["dup_link", "src/main.rs"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("dup_link")).unwrap(),
+            "fn main() {}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_colliding_with_directory_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = build_archive(&[
+            Entry::Dir("project-main/sub"),
+            Entry::File("project-main/sub/main.rs", b"fn main() {}"),
+            Entry::Symlink("project-main/sub", "other"),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["sub/main.rs"]);
+        assert!(dir.path().join("sub/main.rs").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_colliding_with_file_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = build_archive(&[
+            Entry::File("project-main/src/main.rs", b"fn main() {}"),
+            Entry::Symlink("project-main/src/main.rs", "other"),
+        ]);
+        let inv = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap();
+        assert_eq!(paths(&inv), vec!["src/main.rs"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("src/main.rs")).unwrap(),
+            "fn main() {}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_deferred_symlink_traversal_through_escaping_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let data = build_archive(&[
+            Entry::Symlink("project-main/escape", outside.path().to_str().unwrap()),
+            Entry::Symlink("project-main/escape/sub/link", "target"),
+        ]);
+        let err = extract_tar_gz(&data[..], dir.path(), &mut ParseAll).unwrap_err();
+        match err {
+            StreamError::Io(io_err) => {
+                assert_eq!(io_err.kind(), std::io::ErrorKind::PermissionDenied);
+            }
+            other => panic!("expected PermissionDenied Io error, got: {other:?}"),
+        }
+        assert!(
+            !outside.path().join("sub").exists(),
+            "must not create directories outside root via deferred symlink"
+        );
+    }
+
     #[test]
     fn empty_and_truncated_bodies_are_classified_empty() {
         let dir = tempfile::tempdir().unwrap();
@@ -517,8 +684,6 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("big.txt")).unwrap(), body);
     }
 
-    /// Skips files above a byte limit, so the test can observe which size the
-    /// guard was handed.
     struct MaxSize(u64);
     impl FileStreamHooks for MaxSize {
         fn on_header(&mut self, f: &FileInventoryEntry) -> Option<(Decision, FileLabel)> {
@@ -526,9 +691,6 @@ mod tests {
         }
     }
 
-    /// An entry can carry its real size in a PAX record with the base header
-    /// size left at zero. The guard has to be given the real size, otherwise
-    /// the file is read into memory before anything can reject it.
     #[test]
     fn oversize_entry_is_filtered_when_the_size_comes_from_a_pax_record() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,4 +1,5 @@
 pub use crate::{
-    EngineBuilder, EventBatch, Fired, Key, Lane, Outcome, PlanContext, PlanError, Planner,
-    ReconcileContext, ReconcileError, Reconciler, TaskContext, TaskError, Tenant, Trigger, Worker,
+    Access, EventBatch, Exclusive, Fired, Key, Lane, Module, Outcome, PlanContext, PlanError,
+    Planner, ReconcileContext, ReconcileError, Reconciler, Shared, TaskContext, TaskError, Tenant,
+    Trigger, Worker,
 };

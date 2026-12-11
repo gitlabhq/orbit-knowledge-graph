@@ -1,0 +1,104 @@
+name: "Kotlin: a local assigned from ?: takes the types of both operands"
+
+fixtures:
+  - path: com/example/App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      class Other {
+          fun get() {}
+      }
+
+      fun find(): Client? = null
+
+      fun make(): Any? = null
+
+      fun bothOperands() {
+          val c = find() ?: Other()
+          c.get()
+      }
+
+      fun names(x: Client?, y: Other) {
+          val c = x ?: y
+          c.get()
+      }
+
+      fun castOperand(x: Any?) {
+          val c = x as? Client ?: Other()
+          c.get()
+      }
+
+      fun returns() {
+          val c = find() ?: return
+          c.get()
+      }
+
+      fun throws() {
+          val c = find() ?: throw IllegalStateException()
+          c.get()
+      }
+
+      fun reassigned(x: Client?) {
+          var c: Any = 1
+          c = x ?: Other()
+          c.get()
+      }
+
+      fun untyped(x: Any?, y: Any) {
+          val c = x ?: y
+          c.get()
+      }
+
+      fun untypedCalls() {
+          val c = make() ?: make()
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from ?: is typed from both operands"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["bothOperands", "names", "castOperand", "reassigned"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 8 }
+      - { row: { caller: bothOperands, owner: Client } }
+      - { row: { caller: bothOperands, owner: Other } }
+      - { row: { caller: names, owner: Client } }
+      - { row: { caller: names, owner: Other } }
+      - { row: { caller: castOperand, owner: Client } }
+      - { row: { caller: castOperand, owner: Other } }
+      - { row: { caller: reassigned, owner: Client } }
+      - { row: { caller: reassigned, owner: Other } }
+
+  - name: "a return or throw on the right of ?: keeps the left operand's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["returns", "throws"] AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: returns, target: com.example.Client.get } }
+      - { row: { caller: throws, target: com.example.Client.get } }
+
+  - name: "the calls in both operands still link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "bothOperands" AND callee.name IN ["find", "Other"]
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { callee: find } }
+      - { row: { callee: Other } }
+
+  - name: "Control: a local assigned from ?: of untyped operands is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["untyped", "untypedCalls"] AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

@@ -1,0 +1,92 @@
+security: { access_level: 30 }
+
+cases:
+  - name: A range on the far FK endpoint yields to a selective holder
+    query:
+      gql: |
+        MATCH (s:SecurityScan)-[:RAN_BY]->(j:Job)
+        WHERE s.scan_type = 'sast' AND s.latest = true AND s.status = 'succeeded'
+          AND s.created_at >= '2026-11-12T00:00:00Z' AND j.duration >= 0
+        RETURN avg(j.duration) AS avg_secs, count(j) AS n LIMIT 1
+    physical:
+      clickhouse:
+        planned:
+          expect:
+            - (Project _orbit_id_source.build_id AS id (Bind _orbit_id_source (_)))
+            - (Filter j.id IN ?.id, ... (Scan Table(gl_job) AS j))
+          reject:
+            - (Project j.traversal_path AS traversal_path, j.id AS id (_))
+            - (Deduplicate Final (Scan Table(gl_job) AS j))
+            - (Filter s.build_id IN ?.id, ... (Scan Table(gl_security_scan) AS s))
+
+  - name: An equality on the far FK endpoint still seeds the holder
+    query:
+      gql: |
+        MATCH (s:SecurityScan)-[:RAN_BY]->(j:Job)
+        WHERE s.created_at >= '2026-11-12T00:00:00Z' AND j.name = 'semgrep-sast'
+        RETURN count(s) AS n
+    physical:
+      clickhouse:
+        planned:
+          expect:
+            - (Filter s.build_id IN ?.id, ... (_))
+          reject:
+            - (Filter j.id IN ?.id, ... (Scan Table(gl_job) AS j))
+
+  - name: A range that cuts durations keeps the latest-row candidates
+    query:
+      gql: |
+        MATCH (s:SecurityScan)-[:RAN_BY]->(j:Job)
+        WHERE s.scan_type = 'sast' AND s.latest = true AND s.status = 'succeeded'
+          AND s.created_at >= '2026-11-12T00:00:00Z' AND j.duration >= 1000
+        RETURN avg(j.duration) AS avg_secs, count(j) AS n LIMIT 1
+    physical:
+      clickhouse:
+        planned:
+          expect:
+            - (Filter j.duration >= 1000, ... (_))
+            - (Project j.traversal_path AS traversal_path, j.id AS id (_))
+
+  - name: A range up to the largest int reads Job like an unfiltered node
+    query:
+      gql: |
+        MATCH (s:SecurityScan)-[:RAN_BY]->(j:Job)
+        WHERE s.scan_type = 'sast' AND s.latest = true AND s.status = 'succeeded'
+          AND s.created_at >= '2026-11-12T00:00:00Z' AND j.duration <= 9223372036854775807
+        RETURN avg(j.duration) AS avg_secs, count(j) AS n LIMIT 1
+    physical:
+      clickhouse:
+        planned:
+          expect:
+            - (Filter j.duration <= 9223372036854775807, ... (_))
+          reject:
+            - (Project j.traversal_path AS traversal_path, j.id AS id (_))
+
+  - name: A strict range above zero on a duration reads Job like an unfiltered node
+    query:
+      gql: |
+        MATCH (s:SecurityScan)-[:RAN_BY]->(j:Job)
+        WHERE s.scan_type = 'sast' AND s.latest = true AND s.status = 'succeeded'
+          AND s.created_at >= '2026-11-12T00:00:00Z' AND j.duration > 0
+        RETURN avg(j.duration) AS avg_secs, count(j) AS n LIMIT 1
+    physical:
+      clickhouse:
+        planned:
+          expect:
+            - (Filter j.duration > 0, ... (_))
+          reject:
+            - (Project j.traversal_path AS traversal_path, j.id AS id (_))
+
+  - name: A lower bound of zero or less on a hashed id reads like an unfiltered node
+    query:
+      gql: |
+        MATCH (d:MergeRequestDiff)-[:HAS_FILE]->(f:MergeRequestDiffFile)
+        WHERE f.id >= -1000
+        RETURN count(f) AS n
+    physical:
+      clickhouse:
+        planned:
+          expect:
+            - (Filter f.id >= -1000 (Deduplicate Final (Scan Table(gl_merge_request_diff_file) AS f)))
+          reject:
+            - (Deduplicate LimitBy f.traversal_path, f.id (_))

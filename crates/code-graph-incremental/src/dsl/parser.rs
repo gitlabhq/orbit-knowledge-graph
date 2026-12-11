@@ -10,8 +10,6 @@ struct PatParser;
 type PNode<'i> = pest_consume::Node<'i, Rule, ()>;
 type R<T> = Result<T, LoadError>;
 
-/// The next child the grammar promises; a missing one is a grammar bug and
-/// still reported rather than unwound.
 fn next<'i>(it: &mut impl Iterator<Item = PNode<'i>>, what: &str) -> R<PNode<'i>> {
     it.next()
         .ok_or_else(|| LoadError(format!("pattern grammar: missing {what}")))
@@ -54,6 +52,14 @@ fn visit_element(c: &mut Ctx<'_>, node: PNode<'_>, field: u16) -> R<Pat> {
         Rule::Negation => {
             let inner = next(&mut node.into_children(), "negated element")?;
             Ok(Pat::Not(Box::new(visit_element(c, inner, field)?)))
+        }
+        Rule::Enclosing => {
+            let inner = next(&mut node.into_children(), "enclosing element")?;
+            Ok(Pat::Enclosing(Box::new(visit_element(c, inner, 0)?)))
+        }
+        Rule::Preceding => {
+            let inner = next(&mut node.into_children(), "preceding element")?;
+            Ok(Pat::Preceding(Box::new(visit_element(c, inner, 0)?)))
         }
         Rule::Descendant => {
             let inner = next(&mut node.into_children(), "descendant element")?;

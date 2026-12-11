@@ -46,14 +46,12 @@ impl TypeMap {
 }
 
 pub struct QueryPipelineContext {
-    pub query_json: String,
+    pub query: String,
     pub frontend: compiler::Frontend,
     pub compiled: Option<Arc<CompiledQueryContext>>,
     pub ontology: Arc<Ontology>,
     pub security_context: Option<SecurityContext>,
-    /// Server-specific infrastructure (ClickHouse client, etc.)
     pub server_extensions: TypeMap,
-    /// Inter-stage data flowing between pipeline stages.
     pub phases: TypeMap,
 }
 

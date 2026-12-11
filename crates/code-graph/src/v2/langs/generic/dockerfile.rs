@@ -20,8 +20,10 @@ use crate::v2::types::{
 
 const MAX_STAGES_PER_FILE: usize = 1_000;
 const MAX_VARIABLES_PER_FILE: usize = 10_000;
+const MAX_RUNTIME_DEFINITIONS_PER_FILE: usize = 10_000;
 const MAX_REFERENCES_PER_FILE: usize = 20_000;
 const MAX_NAME_BYTES: usize = 512;
+const MAX_INSTRUCTION_NAME_CHARS: usize = 512;
 
 type AstNode<'r> = Node<'r, StrDoc<SupportLang>>;
 
@@ -42,8 +44,6 @@ impl DslLanguage for DockerfileDsl {
     }
 }
 
-/// References are bound to their target in the parser, so resolution only has to follow
-/// the reaching definitions and imports.
 pub struct DockerfileRules;
 
 impl HasRules for DockerfileRules {
@@ -95,6 +95,7 @@ struct DockerfileParser<'a> {
     stage_variables: HashMap<String, u32>,
     stage_count: usize,
     variable_count: usize,
+    runtime_definition_count: usize,
     stage: Option<Stage>,
 }
 
@@ -123,6 +124,7 @@ impl<'a> DockerfileParser<'a> {
             stage_variables: HashMap::new(),
             stage_count: 0,
             variable_count: 0,
+            runtime_definition_count: 0,
             stage: None,
         }
     }
@@ -132,6 +134,13 @@ impl<'a> DockerfileParser<'a> {
             "from_instruction" => return self.visit_from(index, instruction),
             "arg_instruction" => self.visit_variables(instruction, "arg_pair"),
             "env_instruction" => self.visit_variables(instruction, "env_pair"),
+            "expose_instruction" => self.visit_runtime_instruction("Port", None, instruction),
+            "entrypoint_instruction" => {
+                self.visit_runtime_instruction("Entrypoint", Some("ENTRYPOINT"), instruction)
+            }
+            "cmd_instruction" => {
+                self.visit_runtime_instruction("Command", Some("CMD"), instruction)
+            }
             _ => {
                 let enclosing = self.stage.as_ref().map(|s| s.definition as u32);
                 self.add_copy_from_refs(instruction, enclosing);
@@ -158,25 +167,44 @@ impl<'a> DockerfileParser<'a> {
             .field("name")
             .map(|n| truncate_name(&n.text()))
             .unwrap_or_default();
+        let tag = spec
+            .field("tag")
+            .map(|n| truncate_name(strip_one(&n.text(), ':')));
+        let digest = spec
+            .field("digest")
+            .map(|n| truncate_name(strip_one(&n.text(), '@')));
         let name = match instruction.field("as") {
             Some(alias) => truncate_name(&alias.text()),
-            // The index counts comments and parser directives, as in the incremental engine.
             None => format!("stage:{image}#{index}"),
         };
         let range = canonical_range(&node_to_range(instruction));
         let fqn = Fqn::from_segments(&[self.stem, &name], ".");
-        self.imports.push(CanonicalImport {
-            import_type: "AliasedImport",
-            binding_kind: ImportBindingKind::Named,
-            mode: ImportMode::Declarative,
-            path: image.clone(),
-            name: Some(image.clone()),
-            alias: Some(format!("image:{image}")),
-            scope_fqn: Some(fqn.clone()),
-            range: canonical_range(&node_to_range(&spec)),
-            is_type_only: false,
-            wildcard: false,
-        });
+        let base_stage =
+            if image != name && spec.field("tag").is_none() && spec.field("digest").is_none() {
+                self.stage_definitions.get(&image).copied()
+            } else {
+                None
+            };
+        let names_image = base_stage.is_none()
+            && spec
+                .field("name")
+                .is_some_and(|n| n.dfs().all(|n| n.kind() != "variable"));
+        if names_image {
+            self.imports.push(CanonicalImport {
+                import_type: "AliasedImport",
+                binding_kind: ImportBindingKind::Named,
+                mode: ImportMode::Declarative,
+                path: image.clone(),
+                name: Some(image.clone()),
+                alias: Some(format!("image:{image}")),
+                tag,
+                digest,
+                scope_fqn: Some(fqn.clone()),
+                range: canonical_range(&node_to_range(&spec)),
+                is_type_only: false,
+                wildcard: false,
+            });
+        }
         let stage_definition = self.definitions.len() as u32;
         self.stage = Some(Stage {
             name: name.clone(),
@@ -196,19 +224,62 @@ impl<'a> DockerfileParser<'a> {
         self.stage_count += 1;
 
         let enclosing = Some(stage_definition);
-        self.push_ref(
-            format!("image:{image}"),
-            RefTarget::Import(self.imports.len() as u32 - 1),
-            enclosing,
-        );
-        if image != name
-            && let Some(&base_stage) = self.stage_definitions.get(&image)
-        {
+        if names_image {
+            self.push_ref(
+                format!("image:{image}"),
+                RefTarget::Import(self.imports.len() as u32 - 1),
+                enclosing,
+            );
+        }
+        if let Some(base_stage) = base_stage {
             self.push_ref(image, RefTarget::Definition(base_stage), enclosing);
         }
         self.add_variable_refs(instruction, enclosing, None);
         self.stage_definitions.insert(name, stage_definition);
         ControlFlow::Continue(())
+    }
+
+    fn visit_runtime_instruction(
+        &mut self,
+        definition_type: &'static str,
+        fqn_segment: Option<&str>,
+        instruction: &AstNode<'_>,
+    ) {
+        let enclosing = self.stage.as_ref().map(|s| s.definition as u32);
+        self.add_variable_refs(instruction, enclosing, None);
+        let Some(stage) = &self.stage else {
+            return;
+        };
+        for part in instruction.children().filter(|n| {
+            matches!(
+                n.kind().as_ref(),
+                "expose_port" | "json_string_array" | "shell_command"
+            )
+        }) {
+            if self.runtime_definition_count >= MAX_RUNTIME_DEFINITIONS_PER_FILE {
+                return;
+            }
+            let name: String = part
+                .text()
+                .chars()
+                .take(MAX_INSTRUCTION_NAME_CHARS)
+                .collect();
+            let segment = fqn_segment.unwrap_or(&name);
+            let range = match fqn_segment {
+                Some(_) => node_to_range(instruction),
+                None => node_to_range(&part),
+            };
+            self.definitions.push(CanonicalDefinition {
+                definition_type,
+                kind: DefKind::Other,
+                fqn: Fqn::from_segments(&[self.stem, &stage.name, segment], "."),
+                name,
+                range: canonical_range(&range),
+                is_top_level: false,
+                metadata: None,
+            });
+            self.runtime_definition_count += 1;
+        }
     }
 
     fn visit_variables(&mut self, instruction: &AstNode<'_>, pair_kind: &str) {
@@ -342,6 +413,10 @@ impl<'a> DockerfileParser<'a> {
             ..Default::default()
         }
     }
+}
+
+fn strip_one(text: &str, prefix: char) -> &str {
+    text.strip_prefix(prefix).unwrap_or(text)
 }
 
 fn truncate_name(name: &str) -> String {
@@ -502,6 +577,19 @@ mod tests {
     }
 
     #[test]
+    fn runtime_instructions_survive_a_full_variable_budget() {
+        let pairs: String = (0..MAX_VARIABLES_PER_FILE)
+            .map(|i| format!(" V{i}=1"))
+            .collect();
+        let result = parse(&format!(
+            "FROM img AS s\nENV{pairs}\nEXPOSE 8080\nENTRYPOINT [\"a\"]\nCMD [\"b\"]\n"
+        ));
+        assert_eq!(names(&result, "Port"), ["Dockerfile.s.8080"]);
+        assert_eq!(names(&result, "Entrypoint"), ["Dockerfile.s.ENTRYPOINT"]);
+        assert_eq!(names(&result, "Command"), ["Dockerfile.s.CMD"]);
+    }
+
+    #[test]
     fn long_names_are_truncated_on_a_char_boundary() {
         let long = "é".repeat(MAX_NAME_BYTES);
         let truncated = truncate_name(&long);
@@ -558,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn stages_call_their_base_image_and_the_stages_they_build_on() {
+    fn stages_call_their_base_image_or_the_earlier_stage_they_build_on() {
         let result = parse(
             "FROM golang AS builder\nFROM alpine AS runtime\nCOPY --from=builder /a /b\nCOPY --from=nginx:latest /c /d\nFROM runtime AS debug\nFROM runtime\n",
         );
@@ -567,13 +655,7 @@ mod tests {
             [
                 edge("Dockerfile.builder", "image:golang", "import:golang"),
                 edge("Dockerfile.runtime", "image:alpine", "import:alpine"),
-                edge("Dockerfile.debug", "image:runtime", "import:runtime"),
                 edge("Dockerfile.debug", "runtime", "Dockerfile.runtime"),
-                edge(
-                    "Dockerfile.stage:runtime#5",
-                    "image:runtime",
-                    "import:runtime"
-                ),
                 edge(
                     "Dockerfile.stage:runtime#5",
                     "runtime",

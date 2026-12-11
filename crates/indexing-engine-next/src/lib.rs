@@ -1,25 +1,55 @@
-#![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
+#![deny(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::unreachable,
+    clippy::unwrap_used
+)]
 
-mod builder;
-mod config;
-mod disposition;
-mod lane;
-mod ledger;
-mod payload;
-mod planner;
+mod api;
+mod engine;
+pub mod nats;
+mod ports;
 pub mod prelude;
-pub mod protocol;
-mod reconciler;
+mod protocol;
+#[cfg(any(test, feature = "testkit"))]
+#[expect(clippy::panic, reason = "testkit fails tests by panicking")]
 pub mod testkit;
-mod trigger;
-mod worker;
 
-pub use builder::{BuildError, Engine, EngineBuilder};
-pub use config::{ClusterPoolConfig, EngineConfig, LaneConfig, PoolConfig};
-pub use lane::Lane;
-pub use ledger::JobSummary;
-pub use payload::{Key, Payload, Tenant};
-pub use planner::{PlanContext, PlanError, Planner, Submit};
-pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};
-pub use trigger::{DoneTrigger, EventBatch, Fired, Trigger};
-pub use worker::{Outcome, Permit, PoolRequest, TaskContext, TaskError, Worker};
+pub use api::config::{
+    ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_LANE_AGE, MAX_TASK_AGE,
+    NonZeroDuration, PoolConfig, TimerConfig, read_duration,
+};
+pub use api::lane::{InvalidLane, InvalidLaneId, Lane, LaneId};
+pub use api::payload::{Key, Payload, Tenant};
+pub use api::planner::{PlanContext, PlanError, Planner, Submit};
+pub use api::reconciler::{JobSummary, ReconcileContext, ReconcileError, Reconciler};
+pub use api::trigger::{DoneTrigger, EventBatch, Fired, Trigger};
+pub use api::worker::{
+    Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
+};
+pub use api::{JobId, TaskId};
+pub use engine::{BuildError, Engine, EngineBuilder, Module, SubmitTask};
+
+pub mod backend {
+    pub use crate::ports::{
+        Backend, Clock, DeadLetter, DeadLetterQueue, DeleteOutcome, Delivery, EventConsumer,
+        EventDelivery, EventStream, InFlight, KeyValueStore, PoolPermitKey, Revision, StartPolicy,
+        StoreKey, StreamEvent, SystemClock, TaskMessage, TaskProgress, TaskQueue, TimerKey,
+        TypedStore, Versioned, WorkerKey, WriteOutcome,
+    };
+}
+
+pub mod lease {
+    pub use crate::protocol::lease::{
+        Claim, Fence, HeldLease, Hold, HolderId, Lease, LeaseRules, Renewal,
+    };
+}
+
+pub mod ledger {
+    pub use crate::ports::ledger::{
+        JobSummary, Ledger, LedgerEntry, LogLedger, TaskEnd, TaskResult,
+    };
+}

@@ -389,8 +389,8 @@ mod tests {
         let ontology = Arc::new(Ontology::load_embedded().unwrap());
         let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let compiled = compile(
-            r#"{"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["username"]}]}"#,
-            Frontend::JsonDsl,
+            "MATCH (u:User {id: 1}) RETURN u.username",
+            Frontend::Gql,
             &ontology,
             &security,
         )
@@ -404,8 +404,8 @@ mod tests {
         server_extensions
             .insert(query_engine::compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap());
         let ctx = QueryPipelineContext {
-            query_json: String::new(),
-            frontend: Frontend::JsonDsl,
+            query: String::new(),
+            frontend: Frontend::Gql,
             compiled: Some(Arc::new(compiled)),
             ontology,
             security_context: Some(security),

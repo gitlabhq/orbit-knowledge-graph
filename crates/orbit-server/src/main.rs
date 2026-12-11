@@ -24,7 +24,7 @@ use orbit_server::grpc::GrpcServer;
 use orbit_server::health_check as health_check_mode;
 use orbit_server::probes;
 use orbit_server::shutdown;
-use orbit_server_config::AppConfig;
+use orbit_server_config::{AnalyticsConsent, AppConfig};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
@@ -37,8 +37,6 @@ async fn main() -> anyhow::Result<()> {
     }
     let config = AppConfig::load(args.config.as_deref())?;
 
-    // Force-parse schema/format versions at boot so malformed version files
-    // fail fast instead of per-request.
     let _ = orbit_server::tools::ToolService::build_query_dsl_version();
     std::sync::LazyLock::force(&query_engine::formatters::RAW_OUTPUT_FORMAT_VERSION);
 
@@ -225,7 +223,8 @@ async fn run_webserver(
         config.grpc.clone(),
         Arc::new(config.analytics.clone()),
     )
-    .with_resolver_registry(Arc::new(resolver_registry));
+    .with_resolver_registry(Arc::new(resolver_registry))
+    .with_shutdown(shutdown);
 
     orbit_billing::register_metrics();
     orbit_billing::register_quota_metrics();
@@ -268,14 +267,14 @@ async fn run_webserver(
 
     let mut analytics_tracker = None;
     let collector_url_missing = config.analytics.collector_url.trim().is_empty();
-    if config.analytics.enabled == Some(true) && collector_url_missing {
+    if config.analytics.consent == AnalyticsConsent::Always && collector_url_missing {
         if config.analytics.local_collector().is_none() {
             return Err(anyhow::anyhow!(
-                "analytics.enabled=true but analytics.collector_url is empty"
+                "analytics.consent=always but analytics.collector_url is empty"
             ));
         }
         warn!(
-            "analytics.enabled=true but analytics.collector_url is empty; analytics go to analytics.local_collector_url only"
+            "analytics.consent=always but analytics.collector_url is empty; analytics go to analytics.local_collector_url only"
         );
     }
     if config.analytics.may_send_events() && !collector_url_missing {
@@ -317,10 +316,7 @@ async fn run_webserver(
     );
     serving.store(true, Ordering::Relaxed);
 
-    let result = tokio::select! {
-        res = grpc_server.run(grpc_listener) => res.map_err(Into::into),
-        _ = shutdown.cancelled() => Ok(()),
-    };
+    let result = grpc_server.run(grpc_listener).await.map_err(Into::into);
 
     tokio::join!(
         async {

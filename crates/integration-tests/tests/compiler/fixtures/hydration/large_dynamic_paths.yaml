@@ -1,8 +1,6 @@
 name: Large dynamic hydration path sets use one array predicate
 
 query:
-  json: |
-    {"query_type":"traversal","nodes":[{"id":"f","entity":"File","node_ids":[1],"columns":["path"]}]}
   gql: |
     MATCH (f:File {id: 1}) RETURN f.path
 
@@ -10,7 +8,7 @@ hydration:
   dynamic: true
   paths:
     f:
-      [
+      &paths [
         "1/0/",
         "1/1/",
         "1/2/",
@@ -280,3 +278,5 @@ physical:
       reject: ["(Filter f.traversal_path PREFIX UNION ?, ... (_))"]
     emitted:
       expect: ["(Filter ArrayExists(_orbit_path -> StartsWith(f.traversal_path, _orbit_path), ?), f.id = 1 (_))"]
+    params: [{ value: *paths, data_type: "Array(String)" }]
+    param_count: 6

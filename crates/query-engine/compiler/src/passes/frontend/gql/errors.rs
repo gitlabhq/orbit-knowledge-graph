@@ -15,7 +15,7 @@ pub(super) fn parse_failure(error: Error<Rule>) -> QueryError {
     let (line, column) = match error.line_col {
         LineColLocation::Pos(position) | LineColLocation::Span(position, _) => position,
     };
-    QueryError::Validation(format!(
+    QueryError::Parse(format!(
         "Orbit query syntax at line {line}, column {column}: {}\nExpected one MATCH ... RETURN statement, CALL db.schema(), or CALL db.schema('NodeName'); predicates support AND, NOT, and parentheses, and each comparison starts with a property such as n.name; patterns require named nodes and bounded paths.",
         expected_message(&error.variant)
     ))

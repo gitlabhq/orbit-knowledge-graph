@@ -5,7 +5,6 @@ use query_engine::compiler::input::QueryType;
 use settings::QuerySettings;
 use strum::VariantNames;
 
-/// Checks a config the way startup does before it starts anything.
 pub fn run(overlay: Option<&Path>) -> anyhow::Result<()> {
     let config = AppConfig::check(overlay)?;
     query_keys(&config.query)?;

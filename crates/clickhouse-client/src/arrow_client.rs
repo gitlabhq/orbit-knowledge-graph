@@ -201,7 +201,6 @@ impl ArrowClickHouseClient {
         self.quorum_writes
     }
 
-    /// The connection points at a self-managed cluster with more than one replica.
     pub fn is_replicated(&self) -> bool {
         self.replicated
     }
@@ -214,8 +213,6 @@ impl ArrowClickHouseClient {
         }
     }
 
-    /// Use this for `INSERT` queries so they inherit async-insert and
-    /// other write-specific settings. Use `query()` for read operations.
     pub fn insert_query(&self, sql: &str) -> ArrowQuery {
         self.query(sql).with_settings(
             self.insert_settings
@@ -224,7 +221,6 @@ impl ArrowClickHouseClient {
         )
     }
 
-    /// Sorted so the emitted `SETTINGS` clause is deterministic.
     fn insert_settings_clause(&self, overrides: &[(&str, &str)]) -> String {
         let mut merged: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
         for (k, v) in &self.insert_settings {
@@ -394,8 +390,6 @@ impl ArrowClickHouseClient {
         &self.client
     }
 
-    /// Bind a named parameter to a query.
-    ///
     pub fn bind_param(
         query: ArrowQuery,
         key: &str,
@@ -465,12 +459,6 @@ fn parameter_text(text: &str, temporal: bool) -> &str {
     }
 }
 
-/// Log a warning when array binding silently drops elements that don't
-/// match the expected scalar type (e.g. a string in an Int64 array).
-///
-/// In practice this should never fire: the query engine's `check_filter_types`
-/// validates values against the ontology column type, and the lowerer builds
-/// homogeneous arrays. This is purely defensive for `bind_param`'s public API.
 fn warn_on_dropped_elements(key: &str, scalar: &str, input: usize, bound: usize) {
     if bound != input {
         warn!(
@@ -537,7 +525,6 @@ impl ArrowQuery {
             .fold(self, |query, (name, value)| query.with_setting(name, value))
     }
 
-    /// For statements that are not idempotent, such as `ATTACH PARTITION ... FROM`.
     pub fn without_quorum_retry(mut self) -> Self {
         self.retry_quorum_conflicts = false;
         self
@@ -1043,7 +1030,6 @@ mod tests {
     fn server_overload_counts_toward_the_circuit() {
         for message in [
             "Code: 252. DB::Exception: Too many parts (3000 with average size of 1.00 MiB) in table 'gl_edge'. Merges are processing significantly slower than inserts. (TOO_MANY_PARTS) (version 26.6.8.7 (official build))",
-            "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES) (version 26.6.8.7 (official build))",
             "Code: 241. DB::Exception: Memory limit exceeded: would use 28.01 GiB (attempt to allocate chunk of 4.00 MiB), current RSS: 27.90 GiB, maximum: 28.00 GiB. (MEMORY_LIMIT_EXCEEDED) (version 26.6.8.7 (official build))",
         ] {
             assert!(bad_response(message).is_transient(), "{message}");
@@ -1055,6 +1041,7 @@ mod tests {
         for message in [
             "Code: 241. DB::Exception: Query memory limit exceeded: would use 9.31 GiB (attempt to allocate chunk of 4.00 MiB), maximum: 9.31 GiB. (MEMORY_LIMIT_EXCEEDED) (version 26.6.8.7 (official build))",
             "Code: 241. DB::Exception: User memory limit exceeded: would use 9.31 GiB (attempt to allocate chunk of 4.00 MiB), maximum: 9.31 GiB. (MEMORY_LIMIT_EXCEEDED) (version 26.6.8.7 (official build))",
+            "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES) (version 26.6.8.7 (official build))",
             "Code: 159. DB::Exception: Timeout exceeded: elapsed 30.0 seconds, maximum: 30. (TIMEOUT_EXCEEDED) (version 26.6.8.7 (official build))",
             "Code: 62. DB::Exception: Syntax error: failed at position 1. (SYNTAX_ERROR) (version 26.6.8.7 (official build))",
         ] {

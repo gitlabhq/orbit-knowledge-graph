@@ -90,8 +90,10 @@ GitLab reaches the webserver over gRPC.
 | [ClickHouse](clickhouse.md) | Versions, databases, high availability, memory, log retention, and users |
 | [Set up data replication](data-replication.md) | PostgreSQL logical replication and Siphon |
 | [Set up GitLab Orbit](orbit-setup.md) | The GitLab connection, the Secrets, the chart, indexing, verification, and upgrades |
+| [Set up Service Ping](service-ping.md) | The Data Insights Platform and the Service Ping exporter, which report GitLab Orbit usage |
 | [Networking](networking.md) | TLS, certificates, and the connections that GitLab Orbit uses |
 | [Monitor GitLab Orbit](observability.md) | Prometheus metrics, Grafana dashboards, and alerts |
+| [Usage data and Service Ping](service-ping-data.md) | What GitLab Orbit sends to GitLab, what stays in your cluster, and how to control it |
 | [Troubleshooting](troubleshooting.md) | Common errors and recovery after the loss of the graph database |
 
 ## Cryptographic module

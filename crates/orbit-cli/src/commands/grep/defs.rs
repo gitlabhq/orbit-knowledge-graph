@@ -1,11 +1,14 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use anyhow::Result;
 use duckdb_client::search::NodeHydrator;
 use duckdb_client::{DuckDbClient, i64_column, sql_lit, string_column};
 
+use super::rank::{is_code, is_test, names};
 use super::scan::Hit;
 use super::term::Term;
+use super::{Options, Output};
 use crate::workspace::GitInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,16 +18,105 @@ pub(super) struct Def {
     pub(super) end: usize,
     pub(super) id: i64,
     pub(super) kind: String,
+    pub(super) owner: Option<String>,
 }
 
 type ImportsByLine = HashMap<(String, usize), Vec<(String, String)>>;
 
 const DEF_FILES_PER_QUERY: usize = 500;
+const LOOKUP_MAX_DEFINITIONS: usize = 3;
+const LOOKUP_LINES: usize = 80;
+
+const TEST_MODULES: &[&str] = &["test", "tests"];
+
+const OWNER_KINDS: &[&str] = &["class", "enum", "impl", "interface", "struct", "trait"];
+
+static TEST_ATTRIBUTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r#"^\s*#\[(?:cfg\((?:any\()?(?:test\b|feature\s*=\s*"test)|(?:\w+::)?test\b)"#,
+    )
+    .expect("valid test attribute regex")
+});
+
+struct Row {
+    name: String,
+    kind: String,
+    id: i64,
+    start: usize,
+    end: usize,
+}
+
+impl Row {
+    fn encloses(&self, other: &Row) -> bool {
+        self.id != other.id && self.start <= other.start && other.end <= self.end
+    }
+
+    fn is_test_scope(&self, source: &[&str]) -> bool {
+        let test_module =
+            self.kind.eq_ignore_ascii_case("module") && TEST_MODULES.contains(&self.name.as_str());
+
+        let mut attributes = source
+            .get(..self.start.saturating_sub(1))
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .take_while(|line| {
+                let line = line.trim_start();
+                line.starts_with("#[") || line.starts_with("///")
+            });
+        test_module || attributes.any(|line| TEST_ATTRIBUTE.is_match(line))
+    }
+}
 
 struct Candidate {
     def: Def,
     kind: String,
-    id: i64,
+    in_tests: bool,
+}
+
+impl Candidate {
+    fn contains(&self, line: usize) -> bool {
+        self.def.start <= line && line <= self.def.end
+    }
+}
+
+fn candidates(repo: &std::path::Path, file: &str, rows: &[Row]) -> Vec<Candidate> {
+    let content = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+    let source: Vec<&str> = content.lines().collect();
+
+    let tests: Vec<&Row> = rows
+        .iter()
+        .filter(|row| row.is_test_scope(&source))
+        .collect();
+    let owners: Vec<&Row> = rows
+        .iter()
+        .filter(|row| {
+            OWNER_KINDS
+                .iter()
+                .any(|kind| row.kind.eq_ignore_ascii_case(kind))
+        })
+        .collect();
+
+    rows.iter()
+        .map(|row| Candidate {
+            def: Def {
+                name: row.name.clone(),
+                start: row.start,
+                end: row.end,
+                id: row.id,
+                kind: row.kind.clone(),
+                owner: owners
+                    .iter()
+                    .filter(|owner| owner.encloses(row))
+                    .min_by_key(|owner| owner.end - owner.start)
+                    .map(|owner| owner.name.clone()),
+            },
+            kind: row.kind.to_lowercase(),
+            in_tests: tests
+                .iter()
+                .any(|test| test.id == row.id || test.encloses(row)),
+        })
+        .collect()
 }
 
 pub(super) fn attach_definitions(
@@ -42,7 +134,8 @@ pub(super) fn attach_definitions(
         .filter(|file| !edited.contains(*file))
         .collect();
     files.dedup();
-    let mut by_file: HashMap<String, Vec<Candidate>> = HashMap::new();
+
+    let mut rows: HashMap<String, Vec<Row>> = HashMap::new();
     for chunk in files.chunks(DEF_FILES_PER_QUERY) {
         let batches = client.query_arrow_json(
             &format!(
@@ -68,6 +161,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
             ),
             &[git.project_id.into(), git.commit_sha.clone().into()],
         )?;
+
         let (paths, names, kinds_col) = (
             string_column(&batches, "file_path"),
             string_column(&batches, "name"),
@@ -78,43 +172,47 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
             i64_column(&batches, "def_start"),
             i64_column(&batches, "def_end"),
         );
+
         for i in 0..paths.len() {
-            by_file
-                .entry(paths[i].clone())
-                .or_default()
-                .push(Candidate {
-                    def: Def {
-                        name: names[i].clone(),
-                        start: starts[i] as usize,
-                        end: ends[i] as usize,
-                        id: ids[i],
-                        kind: kinds_col[i].clone(),
-                    },
-                    kind: kinds_col[i].to_lowercase(),
-                    id: ids[i],
-                });
+            rows.entry(paths[i].clone()).or_default().push(Row {
+                name: names[i].clone(),
+                kind: kinds_col[i].clone(),
+                id: ids[i],
+                start: starts[i] as usize,
+                end: ends[i] as usize,
+            });
         }
     }
+
+    let by_file: HashMap<String, Vec<Candidate>> = rows
+        .iter()
+        .map(|(file, rows)| (file.clone(), candidates(&git.repo_path, file, rows)))
+        .collect();
     let imports = imports_by_line(client, git, &files)?;
     let wanted: Vec<String> = kinds.iter().map(|k| k.to_lowercase()).collect();
+
     hits.retain_mut(|hit| {
         let best = by_file.get(&hit.file).and_then(|defs| {
             defs.iter()
-                .filter(|c| c.def.start <= hit.line && hit.line <= c.def.end)
+                .filter(|c| c.contains(hit.line))
                 .min_by_key(|c| {
                     let named = c.def.start == hit.line
                         && alternatives.iter().any(|a| a.names(&c.def.name));
                     (
                         !named,
-                        c.def.end <= c.def.start,
+                        c.def.end < c.def.start,
                         c.def.end - c.def.start,
-                        c.id,
+                        OWNER_KINDS.contains(&c.kind.as_str()),
+                        c.def.id,
                     )
                 })
         });
+
         let keep =
             hit.context || wanted.is_empty() || best.is_some_and(|c| wanted.contains(&c.kind));
+        hit.in_tests = is_test(&hit.file) || best.is_some_and(|c| c.in_tests);
         hit.def = best.map(|c| c.def.clone());
+
         if hit.def.is_none()
             && let Some(symbols) = imports.get(&(hit.file.clone(), hit.line))
         {
@@ -130,6 +228,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
         }
         keep
     });
+
     let matched: std::collections::HashSet<String> = hits
         .iter()
         .filter(|hit| !hit.context)
@@ -151,7 +250,6 @@ fn imports_by_line(client: &DuckDbClient, git: &GitInfo, files: &[&str]) -> Resu
             &format!(
                 "SELECT i.file_path AS file_path, CAST(i.start_line AS BIGINT) AS line,
        COALESCE(NULLIF(i.identifier_alias, ''), NULLIF(i.identifier_name, ''), i.import_path, '') AS name,
-       COALESCE(i.import_path, '') AS path,
        COALESCE(any_value(d.file_path), '') AS target_file,
        CAST(COALESCE(any_value(d.start_line), 0) AS BIGINT) AS target_line
 FROM gl_imported_symbol i
@@ -164,22 +262,20 @@ ORDER BY 1, 2, min(i.start_byte)"
             ),
             &[git.project_id.into(), git.commit_sha.clone().into()],
         )?;
-        let (paths, lines, names, imported, targets, target_lines) = (
+        let (paths, lines, names, targets, target_lines) = (
             string_column(&batches, "file_path"),
             i64_column(&batches, "line"),
             string_column(&batches, "name"),
-            string_column(&batches, "path"),
             string_column(&batches, "target_file"),
             i64_column(&batches, "target_line"),
         );
+
         for i in 0..paths.len() {
-            let mut label = match names[i] == imported[i] {
-                true => names[i].clone(),
-                false => format!("{} ({})", names[i], imported[i]),
-            };
-            if !targets[i].is_empty() {
-                label.push_str(&format!(" → {}:{}", targets[i], target_lines[i]));
+            if targets[i].is_empty() {
+                continue;
             }
+
+            let label = format!("{}:{}", targets[i], target_lines[i]);
             let entry = by_line
                 .entry((paths[i].clone(), lines[i] as usize))
                 .or_default();
@@ -189,4 +285,70 @@ ORDER BY 1, 2, min(i.start_byte)"
         }
     }
     Ok(by_line)
+}
+
+pub(super) fn lookup(
+    repo: &Path,
+    hits: &[Hit],
+    alternatives: &[Term],
+    options: &Options,
+) -> Option<String> {
+    if options.invert
+        || options.output != Output::Lines
+        || options.before > 0
+        || options.after > 0
+        || options.function_context
+    {
+        return None;
+    }
+
+    alternatives.iter().find_map(|term| {
+        if term.is_regex() {
+            return None;
+        }
+
+        let only = std::slice::from_ref(term);
+        let mut seen = HashSet::new();
+        let named: Vec<&Hit> = hits
+            .iter()
+            .filter(|h| !h.context && names(h, only))
+            .filter(|h| h.def.as_ref().is_some_and(|d| seen.insert(d.id)))
+            .collect();
+        if named.len() > LOOKUP_MAX_DEFINITIONS {
+            return None;
+        }
+
+        let hit = named
+            .iter()
+            .min_by_key(|h| (!is_code(&h.file), is_test(&h.file)))?;
+        let def = hit.def.as_ref()?;
+
+        let content = std::fs::read_to_string(repo.join(&hit.file)).ok()?;
+        let lines: Vec<&str> = content.lines().collect();
+        let end = def.end.min(lines.len()).min(def.start + LOOKUP_LINES - 1);
+        let others = match named.len() {
+            1 => String::new(),
+            n => format!(" (1 of {n}; the others are in the rows below)"),
+        };
+
+        let mut out = format!(
+            "{} {} — {}:{}-{}{others}",
+            def.kind, def.name, hit.file, def.start, def.end
+        );
+        out.push('\n');
+        for number in def.start..=end {
+            out.push_str(&format!("  {number}|{}\n", lines.get(number - 1)?));
+        }
+
+        if def.end > end {
+            out.push_str(&format!(
+                "  rest: {} context {}:{}-{}\n",
+                crate::commands::setup::spec::launcher(),
+                hit.file,
+                end + 1,
+                def.end
+            ));
+        }
+        Some(out)
+    })
 }

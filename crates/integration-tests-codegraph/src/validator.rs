@@ -20,8 +20,6 @@ pub struct Failure {
     pub message: String,
 }
 
-/// With `probe_skipped`, the queries of skipped tests still run, without
-/// their assertions.
 pub fn run_suite(
     suite: &TestSuite,
     client: &DuckDbClient,
@@ -31,6 +29,14 @@ pub fn run_suite(
     let mut failures = undeclared_edges(client, ontology);
     for test in &suite.tests {
         if test.skip {
+            failures.push(fail(
+                &test.name,
+                Severity::Error,
+                "replace `skip: true` with `known_gap: <reason>`".to_string(),
+            ));
+            continue;
+        }
+        if test.known_gap.is_some() {
             eprintln!("  [SKIP] \"{}\"", test.name);
             if probe_skipped {
                 failures.extend(probe_test(test, client, ontology));
@@ -107,8 +113,6 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
     failures
 }
 
-/// A skipped test's queries without its assertions, so a query that no
-/// longer runs or needs a LIMIT fails the suite while it stays skipped.
 fn probe_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) -> Vec<Failure> {
     test.all_queries()
         .iter()
@@ -146,10 +150,6 @@ fn execute_cypher(
     Ok((apply_aliases(batch, &compiled.input, &aliases), has_more))
 }
 
-/// Rewrite a fixture Cypher query for the Orbit GQL compiler:
-/// - Strip `AS alias` from RETURN property items and collect the mapping
-/// - Rewrite `ORDER BY alias` to `ORDER BY node.prop`
-/// - Escape backslashes inside single-quoted string literals
 fn rewrite_query(cypher: &str) -> (String, Vec<(String, String, String)>) {
     let alias_re = regex::Regex::new(r"(?i)\b(\w+)\.(\w+)\s+AS\s+(\w+)").unwrap();
     let mut aliases = Vec::new();
@@ -195,10 +195,6 @@ fn rewrite_query(cypher: &str) -> (String, Vec<(String, String, String)>) {
     (result, aliases)
 }
 
-/// Rename result columns using the alias map from `rewrite_query`.
-/// Columns with an explicit alias get renamed (e.g. `caller_fqn` → `caller`).
-/// Columns without an alias keep the `{node}_{prop}` name to avoid collisions
-/// when multiple nodes project the same property.
 fn apply_aliases(
     batch: RecordBatch,
     _input: &compiler::Input,
@@ -648,10 +644,9 @@ fn fail(test: &str, severity: Severity, message: String) -> Failure {
     }
 }
 
-/// Parses a suite; `None` when every test is skipped and there is nothing to run.
 pub fn load_suite(yaml: &str) -> Option<TestSuite> {
     let suite: TestSuite = orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite");
-    if suite.tests.iter().all(|t| t.skip) && suite.steps.is_empty() {
+    if suite.tests.iter().all(|t| t.known_gap.is_some()) && suite.steps.is_empty() {
         eprintln!(
             "[PASS] Suite: {} ({} tests, all skipped)",
             suite.name,
@@ -686,7 +681,6 @@ pub fn write_suite_files(suite: &TestSuite, root: &std::path::Path) -> Vec<(Stri
         .collect()
 }
 
-/// Writes inline fixtures under `root`; returns each path with its size.
 pub fn write_fixtures(fixtures: &[FixtureFile], root: &std::path::Path) -> Vec<(String, u64)> {
     fixtures
         .iter()
@@ -696,14 +690,17 @@ pub fn write_fixtures(fixtures: &[FixtureFile], root: &std::path::Path) -> Vec<(
                 std::fs::create_dir_all(parent)
                     .unwrap_or_else(|e| panic!("Failed to create dir {}: {e}", parent.display()));
             }
-            std::fs::write(&path, &fixture.content)
-                .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display()));
+            match &fixture.symlink {
+                Some(target) => std::os::unix::fs::symlink(target, &path)
+                    .unwrap_or_else(|e| panic!("Failed to link {}: {e}", path.display())),
+                None => std::fs::write(&path, &fixture.content)
+                    .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display())),
+            }
             (fixture.path.clone(), fixture.content.len() as u64)
         })
         .collect()
 }
 
-/// Prints the outcome; panics when any failure is an error.
 pub fn report(suite: &TestSuite, failures: &[Failure]) {
     if failures.is_empty() {
         eprintln!("[PASS] Suite: {} ({} tests)", suite.name, suite.tests.len());

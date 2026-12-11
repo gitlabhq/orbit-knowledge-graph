@@ -5,7 +5,7 @@ mod syntax;
 
 use std::sync::Arc;
 
-use crate::config::{self, CompilerCtx};
+use crate::config::CompilerCtx;
 use crate::{CompiledQueryContext, Input, Ontology, QueryError, Result, SecurityContext};
 use errors::{invalid, parse_failure, syntax_error};
 use ontology::introspection::{IntrospectionScope, SchemaResponse, build_compact_schema_response};
@@ -99,7 +99,7 @@ pub fn parse_query(raw: &str) -> Result<ParsedQuery> {
     }
 }
 
-pub fn compile_query(
+fn compile_query(
     query: ParsedQuery,
     ontology: &Ontology,
     security_context: &SecurityContext,
@@ -107,17 +107,11 @@ pub fn compile_query(
     let ontology = Arc::new(ontology.clone());
     let data_model = crate::data_model::clickhouse(Arc::clone(&ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    compile_query_model(query, &data_model, security_context)
-}
-
-pub fn compile_query_model(
-    query: ParsedQuery,
-    data_model: &Arc<query_data_model::ClickHouseDataModel>,
-    security_context: &SecurityContext,
-) -> Result<CompiledQueryContext> {
-    let mut ctx = config::ClickhouseGqlCtx::new(security_context.clone(), Arc::clone(data_model));
-    query.load(&mut ctx);
-    crate::finish(&mut ctx, config::run_clickhouse_gql)
+    <query_data_model::ClickHouseDataModel as crate::CompileTarget>::compile(
+        crate::CompileSource::Parsed(Box::new(query)),
+        &data_model,
+        Some(security_context),
+    )
 }
 
 fn resolve_schema(

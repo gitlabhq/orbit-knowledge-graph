@@ -23,14 +23,8 @@ use crate::retry::GlobalRetry;
 use crate::topic::CodeIndexingTaskRequest;
 use crate::types::{Envelope, Subscription};
 
-/// Sentinel branch value written to the checkpoint when the project is
-/// resolved as deleted from Rails (404) and we cannot determine its default
-/// branch. The dispatcher's `fetch_checkpointed_project_ids` filter keys on
-/// `(traversal_path, project_id)` and ignores branch, so any non-empty value
-/// satisfies the schema and dedupes future dispatch cycles.
 const DELETED_PROJECT_BRANCH_SENTINEL: &str = "HEAD";
 
-/// A timed-out job is likely transiently slow: retry once, then dead-letter (engine reads this policy).
 const JOB_TIMEOUT_RETRY: GlobalRetry = GlobalRetry {
     max_attempts: 2,
     dead_letter: true,
@@ -42,7 +36,6 @@ pub fn project_lock_key(project_id: i64, branch: &str) -> String {
     format!("project.{project_id}.{encoded_branch}")
 }
 
-/// Heartbeat lives in this future (not a spawned task), so it can't leak; it ticks whenever `work` is pending, through the blocking parse and the wait for the rows to land.
 async fn run_with_heartbeat<T>(
     work: impl std::future::Future<Output = T>,
     progress: &ProgressNotifier,
@@ -172,11 +165,6 @@ impl Handler for CodeIndexingTaskHandler {
 }
 
 impl CodeIndexingTaskHandler {
-    /// Returns `Ok(Some((branch, project_info)))` when the branch is known,
-    /// `Ok(None)` when the project is gone from Rails (terminal: the dispatcher
-    /// has a stale view; acking avoids DLQ churn), and `Err` for transient
-    /// failures. `project_info` is `Some` when the lookup ran, so the caller
-    /// reuses it instead of asking again.
     async fn resolve_branch(
         &self,
         request: &CodeIndexingTaskRequest,
@@ -210,10 +198,6 @@ impl CodeIndexingTaskHandler {
 
         let Some((branch, project_info)) = self.resolve_branch(request).await? else {
             warn!("project not found resolving default branch; acknowledging as deleted");
-            // Mirror the empty-repository path: write a checkpoint so the
-            // dispatcher's `fetch_checkpointed_project_ids` filter excludes
-            // this project on subsequent backfill cycles instead of
-            // republishing the same task forever.
             let sentinel_branch = request
                 .branch
                 .as_deref()
@@ -243,7 +227,7 @@ impl CodeIndexingTaskHandler {
             .checkpoint_store
             .load(&request.traversal_path, request.project_id, &branch)
             .await
-            .map_err(|e| HandlerError::Processing(format!("failed to load checkpoint: {e}")))?
+            .map_err(|e| HandlerError::from(e).prefix_message_with("failed to load checkpoint"))?
             .unwrap_or_else(|| {
                 CodeCheckpoint::new(request.traversal_path.clone(), request.project_id, &branch)
             });
@@ -386,7 +370,7 @@ impl CodeIndexingTaskHandler {
         self.checkpoint_store
             .save(&checkpoint)
             .await
-            .map_err(|e| HandlerError::Processing(format!("failed to save start: {e}")))?;
+            .map_err(|e| HandlerError::from(e).prefix_message_with("failed to save start"))?;
 
         let repository_storage = match request
             .repository_storage
@@ -465,7 +449,6 @@ impl CodeIndexingTaskHandler {
         }
         let redelivered = match &result {
             Err(HandlerError::Backpressure(_)) => true,
-            // Redeliveries share one dispatch; counting each would exhaust MAX_CODE_ATTEMPTS.
             Err(HandlerError::Processing(_)) if overloaded => attempt > 1,
             Err(HandlerError::Processing(_)) => context.redelivered_on_failure,
             _ => false,
@@ -969,40 +952,6 @@ mod tests {
         assert!(checkpoint.last_commit.is_none());
     }
 
-    #[tokio::test]
-    async fn empty_repository_with_commit_sha_nacks_and_counts_an_attempt() {
-        use crate::modules::code::repository::RepositoryServiceError;
-        use gitlab_client::GitlabClientError;
-
-        let ctx = TestContext::new();
-        ctx.mock_repo.set_download_error(
-            123,
-            RepositoryServiceError::GitlabApi(GitlabClientError::NotFound(123)),
-        );
-
-        let envelope = TestContext::make_request(42, 123, "main");
-        let result = ctx
-            .handler
-            .handle(ctx.handler_context().with_redelivery(false), envelope)
-            .await;
-
-        assert!(
-            result.is_err(),
-            "push-dispatched task must retry on empty archive, got {result:?}"
-        );
-        let checkpoint = ctx
-            .mock_checkpoints
-            .load(&TraversalPath::new_unchecked("1/123/"), 123, "main")
-            .await
-            .unwrap()
-            .expect("the attempt is saved");
-        assert!(
-            checkpoint.indexed_at.is_none(),
-            "no index on the raced attempt"
-        );
-        assert_eq!(checkpoint.attempts, 1);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_busy_lane_waits_while_the_heartbeat_renews_the_lock() {
         let ctx = TestContext::new();
@@ -1183,6 +1132,99 @@ mod tests {
             .unwrap()
             .expect("checkpoint should be set for missing repository");
         assert_eq!(checkpoint.last_task_id, 7);
+    }
+
+    #[tokio::test]
+    async fn archive_not_found_with_commit_sha_checkpoints_empty_on_last_delivery() {
+        use crate::modules::code::repository::RepositoryServiceError;
+        use gitlab_client::GitlabClientError;
+
+        let ctx = TestContext::new();
+        ctx.mock_repo.set_download_error(
+            123,
+            RepositoryServiceError::GitlabApi(GitlabClientError::NotFound(123)),
+        );
+
+        let envelope = TestContext::make_request_with_sha(7, 123, "main", Some("abc123"));
+        let earlier = ctx
+            .handler
+            .handle(ctx.handler_context().with_redelivery(true), envelope)
+            .await;
+        assert!(
+            matches!(earlier, Err(HandlerError::Processing(_))),
+            "earlier deliveries keep the visibility-lag retry window open, got {earlier:?}"
+        );
+        let checkpoint = ctx
+            .mock_checkpoints
+            .load(&TraversalPath::new_unchecked("1/123/"), 123, "main")
+            .await
+            .unwrap()
+            .expect("start-of-attempt checkpoint is saved");
+        assert!(checkpoint.indexed_at.is_none());
+        assert_eq!(checkpoint.last_task_id, 0);
+        assert_eq!(checkpoint.attempts, 0);
+
+        tokio::task::yield_now().await;
+        ctx.mock_repo.set_download_error(
+            123,
+            RepositoryServiceError::GitlabApi(GitlabClientError::NotFound(123)),
+        );
+
+        let mut last_envelope = TestContext::make_request_with_sha(7, 123, "main", Some("abc123"));
+        last_envelope.attempt = 5;
+        let last = ctx
+            .handler
+            .handle(ctx.handler_context().with_redelivery(false), last_envelope)
+            .await;
+        assert!(
+            last.is_ok(),
+            "last delivery must checkpoint empty instead of dead-lettering, got {last:?}"
+        );
+        let checkpoint = ctx
+            .mock_checkpoints
+            .load(&TraversalPath::new_unchecked("1/123/"), 123, "main")
+            .await
+            .unwrap()
+            .expect("empty checkpoint must be saved");
+        assert_eq!(checkpoint.last_task_id, 7);
+        assert_eq!(checkpoint.attempts, 0);
+        assert!(checkpoint.indexed_at.is_some());
+        assert!(checkpoint.last_commit.is_none());
+    }
+
+    #[tokio::test]
+    async fn server_error_with_commit_sha_on_last_delivery_still_fails() {
+        use crate::modules::code::repository::RepositoryServiceError;
+        use gitlab_client::GitlabClientError;
+
+        let ctx = TestContext::new();
+        ctx.mock_repo.set_download_error(
+            123,
+            RepositoryServiceError::GitlabApi(GitlabClientError::ServerError {
+                project_id: 123,
+                status: 500,
+            }),
+        );
+
+        let mut envelope = TestContext::make_request_with_sha(7, 123, "main", Some("abc123"));
+        envelope.attempt = 5;
+        let result = ctx
+            .handler
+            .handle(ctx.handler_context().with_redelivery(false), envelope)
+            .await;
+
+        assert!(
+            matches!(result, Err(HandlerError::Processing(_))),
+            "a 500 on the last delivery must still fail, got {result:?}"
+        );
+        let checkpoint = ctx
+            .mock_checkpoints
+            .load(&TraversalPath::new_unchecked("1/123/"), 123, "main")
+            .await
+            .unwrap()
+            .expect("start-of-attempt checkpoint is saved");
+        assert!(checkpoint.indexed_at.is_none());
+        assert_eq!(checkpoint.attempts, 1);
     }
 
     #[tokio::test]

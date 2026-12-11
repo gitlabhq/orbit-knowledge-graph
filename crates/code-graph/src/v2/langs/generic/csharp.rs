@@ -4,7 +4,7 @@ use crate::v2::dsl::types::{self, *};
 use crate::v2::types::{BindingKind, CanonicalImport, DefKind, ImportBindingKind, ImportMode};
 use treesitter_visit::Axis::*;
 use treesitter_visit::Match::*;
-use treesitter_visit::extract::{Extract, field, text};
+use treesitter_visit::extract::{Extract, child_of_kind, field, text};
 use treesitter_visit::predicate::*;
 use treesitter_visit::tree_sitter::StrDoc;
 use treesitter_visit::{Node, SupportLang};
@@ -48,6 +48,7 @@ impl DslLanguage for CSharpDsl {
         LanguageHooks {
             return_kinds: &["return_statement"],
             adopt_sibling_refs: &["attribute_list"],
+            on_scope: Some(csharp_on_scope),
             on_import: Some(csharp_extract_alias_using),
             ..LanguageHooks::default()
         }
@@ -79,15 +80,38 @@ impl DslLanguage for CSharpDsl {
                 .def_kind(DefKind::Property)
                 .no_scope()
                 .metadata(metadata().type_annotation(field("type"))),
+            scope("field_declaration", "Constant")
+                .def_kind(DefKind::Property)
+                .no_scope()
+                .when(has_child_text("const"))
+                .name_from(
+                    child_of_kind("variable_declaration")
+                        .child_of_kind("variable_declarator")
+                        .field("name"),
+                )
+                .metadata(
+                    metadata().type_annotation(child_of_kind("variable_declaration").field("type")),
+                ),
             scope("field_declaration", "Field")
                 .def_kind(DefKind::Property)
                 .no_scope()
-                .name_from(field("declaration").field("name"))
-                .metadata(metadata().type_annotation(field("declaration").field("type"))),
+                .when(!has_child_text("const"))
+                .name_from(
+                    child_of_kind("variable_declaration")
+                        .child_of_kind("variable_declarator")
+                        .field("name"),
+                )
+                .metadata(
+                    metadata().type_annotation(child_of_kind("variable_declaration").field("type")),
+                ),
             scope("event_field_declaration", "Event")
                 .def_kind(DefKind::Property)
                 .no_scope()
-                .name_from(field("declaration").field("name")),
+                .name_from(
+                    child_of_kind("variable_declaration")
+                        .child_of_kind("variable_declarator")
+                        .field("name"),
+                ),
             scope("enum_member_declaration", "EnumMember")
                 .def_kind(DefKind::EnumEntry)
                 .no_scope(),
@@ -107,6 +131,15 @@ impl DslLanguage for CSharpDsl {
             reference("invocation_expression")
                 .name_from(field("function"))
                 .when(!has_descendant("member_access_expression")),
+            reference("member_access_expression")
+                .name_from(field("name"))
+                .receiver_via(field("expression"))
+                .when(
+                    (!parent_is("invocation_expression"))
+                        .and(!parent_is("member_access_expression"))
+                        .and(!(parent_is("assignment_expression").and(!has_named_prev_sibling())))
+                        .and(!field_kind("expression", &["this"])),
+                ),
             reference("object_creation_expression").name_from(field("type")),
             reference("type_identifier")
                 .name_from(text())
@@ -124,8 +157,6 @@ impl DslLanguage for CSharpDsl {
             } else if text.contains('=') {
                 "AliasedImport"
             } else {
-                // Regular using directives are namespace-level wildcards:
-                // `using MyApp.Models;` makes all types in MyApp.Models available.
                 "WildcardImport"
             }
         }
@@ -138,8 +169,6 @@ impl DslLanguage for CSharpDsl {
                 ))
                 .alias_from(field("name"))
                 .classify(csharp_import_classify)
-                // C# using directives import all types from a namespace.
-                // `using MyApp.Models;` ≈ Java's `import MyApp.Models.*;`
                 .always_wildcard(),
         ]
     }
@@ -147,8 +176,8 @@ impl DslLanguage for CSharpDsl {
     fn chain_config() -> Option<ChainConfig> {
         Some(ChainConfig {
             ident_kinds: &["identifier"],
-            this_kinds: &[],  // 'this' is anonymous in C# tree-sitter
-            super_kinds: &[], // 'base' is anonymous
+            this_kinds: &[],
+            super_kinds: &[],
             field_access: vec![FieldAccessEntry {
                 kind: "member_access_expression",
                 object: field("expression"),
@@ -160,9 +189,6 @@ impl DslLanguage for CSharpDsl {
     }
 
     fn package_node() -> Option<(&'static str, Extract)> {
-        // C# namespaces are scopes, not package declarations. The FQN
-        // is built from scope nesting (namespace → class → method).
-        // No separate package_node needed.
         None
     }
 
@@ -181,17 +207,11 @@ impl DslLanguage for CSharpDsl {
                 skip,
             )
         };
-        use treesitter_visit::extract::child_of_kind;
         vec![
-            // variable_declaration covers both local vars and fields.
             csharp_type(
                 binding("variable_declaration", BindingKind::Assignment)
                     .name_from_extract(child_of_kind("variable_declarator").field("name"))
-                    .value_from_extract(
-                        // The initializer is the last named child of variable_declarator
-                        // (after identifier and anonymous "=").
-                        child_of_kind("variable_declarator").nth(Child, Named, -1),
-                    )
+                    .value_from_extract(child_of_kind("variable_declarator").nth(Child, Named, -1))
                     .instance_attrs(&["this."]),
             ),
             csharp_type(
@@ -249,6 +269,56 @@ impl DslLanguage for CSharpDsl {
     }
 }
 
+fn csharp_on_scope(
+    node: &N<'_>,
+    defs: &mut Vec<crate::v2::types::CanonicalDefinition>,
+    scope_stack: &[std::sync::Arc<str>],
+    sep: &'static str,
+) -> bool {
+    let nk = node.kind();
+    if !matches!(nk.as_ref(), "field_declaration" | "event_field_declaration") {
+        return false;
+    }
+    let Some(var_decl) = node
+        .children()
+        .find(|c| c.kind().as_ref() == "variable_declaration")
+    else {
+        return false;
+    };
+    let definition_type = defs.last().map_or("Field", |d| d.definition_type);
+    let type_annotation = (nk.as_ref() == "field_declaration")
+        .then(|| var_decl.field("type").map(|t| t.text().to_string()))
+        .flatten();
+    for declarator in var_decl
+        .children()
+        .filter(|c| c.kind().as_ref() == "variable_declarator")
+        .skip(1)
+    {
+        let Some(name_node) = declarator.field("name") else {
+            continue;
+        };
+        let name = name_node.text().to_string();
+        let fqn = crate::v2::types::Fqn::from_scope(scope_stack, &name, sep);
+        defs.push(crate::v2::types::CanonicalDefinition {
+            definition_type,
+            kind: DefKind::Property,
+            name,
+            fqn,
+            range: crate::v2::dsl::utils::canonical_range(&crate::utils::node_to_range(
+                &declarator,
+            )),
+            is_top_level: scope_stack.is_empty(),
+            metadata: type_annotation.as_ref().map(|ta| {
+                Box::new(crate::v2::types::DefinitionMetadata {
+                    type_annotation: Some(ta.clone()),
+                    ..Default::default()
+                })
+            }),
+        });
+    }
+    false
+}
+
 fn csharp_extract_alias_using(node: &N<'_>, imports: &mut Vec<CanonicalImport>) -> bool {
     if node.kind().as_ref() != "using_directive" {
         return false;
@@ -288,6 +358,7 @@ fn csharp_extract_alias_using(node: &N<'_>, imports: &mut Vec<CanonicalImport>) 
         range: crate::v2::types::Range::empty(),
         is_type_only: false,
         wildcard: false,
+        ..Default::default()
     });
 
     true
@@ -433,7 +504,6 @@ mod tests {
     #[test]
     fn static_import_extracted() {
         let result = parse("using static System.Math;\n\npublic class Test {}\n").unwrap();
-        // using static may parse differently — verify we get at least the basic form
         assert!(!result.imports.is_empty(), "should extract static import");
     }
 
@@ -441,9 +511,72 @@ mod tests {
     fn property_and_field() {
         let result = parse(
             "public class Foo {\n    public int Count { get; set; }\n    private string _name;\n}\n",
-        ).unwrap();
+        )
+        .unwrap();
         let names: Vec<&str> = result.definitions.iter().map(|d| d.name.as_str()).collect();
         assert!(names.contains(&"Count"), "should have property");
+        assert!(names.contains(&"_name"), "should have field");
+    }
+
+    #[test]
+    fn const_and_field_definitions() {
+        let result = parse(
+            "namespace App {\n    public class Config {\n        public const string ApiVersion = \"v2\";\n        private const int MaxRetries = 3;\n        public static readonly string Prefix = \"app\";\n        public event System.Action Changed;\n    }\n}\n",
+        )
+        .unwrap();
+        let find = |name: &str| {
+            result
+                .definitions
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap_or_else(|| panic!("missing definition {name}"))
+        };
+        let api = find("ApiVersion");
+        assert_eq!(api.definition_type, "Constant");
+        assert_eq!(api.kind, DefKind::Property);
+        assert_eq!(api.fqn.to_string(), "App.Config.ApiVersion");
+
+        let retries = find("MaxRetries");
+        assert_eq!(retries.definition_type, "Constant");
+        assert_eq!(retries.fqn.to_string(), "App.Config.MaxRetries");
+
+        let prefix = find("Prefix");
+        assert_eq!(prefix.definition_type, "Field");
+        assert_eq!(prefix.fqn.to_string(), "App.Config.Prefix");
+
+        let changed = find("Changed");
+        assert_eq!(changed.definition_type, "Event");
+        assert_eq!(changed.fqn.to_string(), "App.Config.Changed");
+    }
+
+    #[test]
+    fn multi_declarator_fields_and_constants() {
+        let result = parse(
+            "namespace App {\n    public class Multi {\n        public const int A = 1, B = 2, C = 3;\n        public int X, Y;\n        public event System.Action Started, Stopped;\n    }\n}\n",
+        )
+        .unwrap();
+        let find = |name: &str| {
+            result
+                .definitions
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap_or_else(|| panic!("missing definition {name}"))
+        };
+        for name in ["A", "B", "C"] {
+            let def = find(name);
+            assert_eq!(def.definition_type, "Constant");
+            assert_eq!(def.fqn.to_string(), format!("App.Multi.{name}"));
+        }
+        for name in ["X", "Y"] {
+            let def = find(name);
+            assert_eq!(def.definition_type, "Field");
+            assert_eq!(def.fqn.to_string(), format!("App.Multi.{name}"));
+        }
+        for name in ["Started", "Stopped"] {
+            let def = find(name);
+            assert_eq!(def.definition_type, "Event");
+            assert_eq!(def.fqn.to_string(), format!("App.Multi.{name}"));
+        }
     }
 
     #[test]

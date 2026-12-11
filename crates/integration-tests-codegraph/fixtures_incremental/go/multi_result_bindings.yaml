@@ -1,0 +1,215 @@
+name: "Go: a local assigned from a function with several results takes the first result's type"
+
+fixtures:
+  - path: a.go
+    content: |
+      package a
+
+      type Client struct{}
+
+      func (c *Client) Get() {}
+
+      type Other struct{}
+
+      func (o *Other) Get() {}
+
+      type Factory struct{}
+
+      func Open() (*Client, error) { return nil, nil }
+
+      func Single() (*Client) { return nil }
+
+      func Generic[T any](v T) (*Client, error) { return nil, nil }
+
+      func Sliced() ([]*Other, *Client) { return nil, nil }
+
+      func Mapped() (map[string]*Other, error) { return nil, nil }
+
+      func (f *Factory) New() (*Client, error) { return nil, nil }
+
+      func (*Factory) Build() (*Client, error) { return nil, nil }
+
+      type Maker interface {
+      	Make() (*Client, error)
+      }
+
+      func short() {
+      	c, err := Open()
+      	if err != nil {
+      		return
+      	}
+      	c.Get()
+      }
+
+      func single() {
+      	c := Single()
+      	c.Get()
+      }
+
+      func generic() {
+      	c, _ := Generic(1)
+      	c.Get()
+      }
+
+      func assigned() {
+      	var c *Client
+      	var err error
+      	c, err = Open()
+      	_ = err
+      	c.Get()
+      }
+
+      func method(f *Factory) {
+      	c, _ := f.New()
+      	c.Get()
+      }
+
+      func unnamedReceiver(f *Factory) {
+      	c, _ := f.Build()
+      	c.Get()
+      }
+
+      func iface(m Maker) {
+      	c, _ := m.Make()
+      	c.Get()
+      }
+
+      func sliced() {
+      	s, c := Sliced()
+      	_ = s
+      	c.Get()
+      }
+
+      func mapped() {
+      	m, _ := Mapped()
+      	m.Get()
+      }
+
+      type Holder struct {
+      	other *Other
+      }
+
+      func Pair() (*Other, *Client) { return nil, nil }
+
+      func SlicedLiteral() ([]*Other, *Client) { return nil, &Client{} }
+
+      func Named() (c *Client, err error) { return nil, nil }
+
+      func NamedSliced() (xs []*Other, c *Client) { return nil, nil }
+
+      func (f *Factory) NamedNew() (c *Client, err error) { return nil, nil }
+
+      type NamedMaker interface {
+      	NamedMake() (c *Client, err error)
+      }
+
+      func fieldFirst(h *Holder) {
+      	var c *Client
+      	h.other, c = Pair()
+      	c.Get()
+      }
+
+      func blankFirst() {
+      	_, c := Pair()
+      	c.Get()
+      }
+
+      func slicedLiteral() {
+      	s, _ := SlicedLiteral()
+      	s.Get()
+      }
+
+      func named() {
+      	c, _ := Named()
+      	c.Get()
+      }
+
+      func namedMethod(f *Factory) {
+      	c, _ := f.NamedNew()
+      	c.Get()
+      }
+
+      func namedIface(m NamedMaker) {
+      	c, _ := m.NamedMake()
+      	c.Get()
+      }
+
+      func namedSliced() {
+      	s, _ := NamedSliced()
+      	s.Get()
+      }
+
+tests:
+  - name: "a local assigned from the first result is typed from it"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["short", "single", "generic", "assigned", "method", "unnamedReceiver", "iface"] AND callee.name = "Get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 7 }
+      - { row: { caller: short, owner: Client } }
+      - { row: { caller: single, owner: Client } }
+      - { row: { caller: generic, owner: Client } }
+      - { row: { caller: assigned, owner: Client } }
+      - { row: { caller: method, owner: Client } }
+      - { row: { caller: unnamedReceiver, owner: Client } }
+      - { row: { caller: iface, owner: Client } }
+
+  - name: "the generic function is still extracted"
+    query: |
+      MATCH (d:Definition) WHERE d.name = "Generic" RETURN d.definition_type AS kind
+    assert:
+      - { row_count: 1 }
+      - { row: { kind: Function } }
+
+  - name: "Control: a first result that is not a plain type is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["sliced", "mapped"] AND callee.name = "Get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }
+
+  - name: "Control: a later return value does not type a first result that is not a plain type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "slicedLiteral" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: a variable after a field target keeps its declared type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "fieldFirst" AND callee.name = "Get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Client } }
+
+  - name: "Control: a variable that takes the second result is not typed from the first"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "blankFirst" AND owner.name = "Other"
+      RETURN callee.name AS callee
+    assert:
+      - { empty: true }
+
+  - name: "a local assigned from a function with named results is typed from the first result"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["named", "namedMethod", "namedIface"] AND callee.name = "Get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: named, owner: Client } }
+      - { row: { caller: namedMethod, owner: Client } }
+      - { row: { caller: namedIface, owner: Client } }
+
+  - name: "Control: a later named result does not type the first one"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "namedSliced" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

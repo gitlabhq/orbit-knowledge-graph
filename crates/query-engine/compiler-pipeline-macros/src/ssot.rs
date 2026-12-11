@@ -1,8 +1,4 @@
-//! `define_compiler_ctx!` proc macro implementation.
-//!
-//! State fields are private. Access goes through trait methods that assert
-//! the current phase has the required grant. Phase functions take
-//! `&mut impl CompilerCtx`, so they work with any pipeline's ctx.
+use std::collections::BTreeMap;
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
@@ -29,6 +25,7 @@ struct PipelineDecl {
     env: Vec<Ident>,
     state: Vec<Ident>,
     run: Vec<Ident>,
+    frontend: Option<Ident>,
 }
 
 struct CompilerCtxInput {
@@ -111,10 +108,12 @@ impl Parse for PipelineDecl {
         let mut model = None;
         let mut state = Vec::new();
         let mut run = Vec::new();
+        let mut frontend = None;
         while !content.is_empty() {
             let key: Ident = content.parse()?;
             content.parse::<Token![:]>()?;
             match key.to_string().as_str() {
+                "frontend" => frontend = Some(content.parse::<Ident>()?),
                 "model" => model = Some(content.parse::<Type>()?),
                 "env" => env = parse_ident_list(&content)?,
                 "state" => state = parse_ident_list(&content)?,
@@ -133,6 +132,7 @@ impl Parse for PipelineDecl {
             env,
             state,
             run,
+            frontend,
         })
     }
 }
@@ -255,10 +255,16 @@ pub fn generate(input: TokenStream) -> TokenStream {
         }
     });
 
+    let mut targets: BTreeMap<String, Vec<&PipelineDecl>> = BTreeMap::new();
     for pipeline in &ctx.pipelines {
         let ctx_name = format_ident!("{}Ctx", to_pascal(&pipeline.name.to_string()));
-        let run_fn = format_ident!("run_{}", pipeline.name);
         let model_ty = &pipeline.model;
+        if pipeline.frontend.is_some() {
+            targets
+                .entry(quote!(#model_ty).to_string())
+                .or_default()
+                .push(pipeline);
+        }
 
         let env_fields: Vec<_> = pipeline
             .env
@@ -358,8 +364,6 @@ pub fn generate(input: TokenStream) -> TokenStream {
             let mut_arms: Vec<_> = mut_phases.iter().map(|p| quote! { #p }).collect();
             let mut_allowed = mut_phases.join(", ");
 
-            // Generate guard expressions. When no phases grant access,
-            // always deny during pipeline execution (avoids empty matches!()).
             let read_guard = if read_arms.is_empty() {
                 quote! {
                     panic!(
@@ -427,7 +431,6 @@ pub fn generate(input: TokenStream) -> TokenStream {
             }
         }
 
-        let run_observed_fn = format_ident!("run_{}_observed", pipeline.name);
         let phase_calls: Vec<_> = pipeline
             .run
             .iter()
@@ -437,7 +440,7 @@ pub fn generate(input: TokenStream) -> TokenStream {
                     ctx.set_current_phase(#phase_str);
                     #phase_name(ctx)?;
                     ctx.set_current_phase("");
-                    observe(#phase_str, ctx);
+                    observe(#phase_str, &*ctx);
                 }
             })
             .collect();
@@ -468,9 +471,6 @@ pub fn generate(input: TokenStream) -> TokenStream {
             }
 
             impl #ctx_name {
-                pub const PHASES: &'static [(&'static str, &'static [&'static str])] =
-                    &[#(#phase_table),*];
-
                 pub fn new(#(#ctor_params,)* #model_param) -> Self {
                     Self {
                         data_model,
@@ -485,16 +485,73 @@ pub fn generate(input: TokenStream) -> TokenStream {
                 #(#trait_impls)*
             }
 
-            pub fn #run_fn(ctx: &mut #ctx_name) -> crate::error::Result<()> {
-                #run_observed_fn(ctx, |_, _| {})
-            }
+            impl Pipeline for #ctx_name {
+                const PHASES: PhaseTable = &[#(#phase_table),*];
 
-            pub fn #run_observed_fn(
-                ctx: &mut #ctx_name,
-                mut observe: impl FnMut(&'static str, &#ctx_name),
-            ) -> crate::error::Result<()> {
-                #(#phase_calls)*
-                Ok(())
+                fn run_phases(
+                    &mut self,
+                    observe: &mut dyn FnMut(&'static str, &Self),
+                ) -> crate::error::Result<()> {
+                    let ctx = self;
+                    #(#phase_calls)*
+                    Ok(())
+                }
+            }
+        });
+    }
+
+    for pipelines in targets.values() {
+        let model = &pipelines[0].model;
+        let arms = pipelines.iter().map(|pipeline| {
+            let ctx_name = format_ident!("{}Ctx", to_pascal(&pipeline.name.to_string()));
+            let frontend = &pipeline.frontend;
+            let secured = pipeline.env.iter().any(|name| name == "security_ctx");
+            (frontend, ctx_name, secured)
+        });
+        let phase_arms = arms.clone().map(|(frontend, ctx_name, _)| {
+            quote! { crate::Frontend::#frontend => <#ctx_name as Pipeline>::PHASES, }
+        });
+        let compile_arms = arms.map(|(frontend, ctx_name, secured)| {
+            let constructor = if secured {
+                quote! {
+                    #ctx_name::new(
+                        security
+                            .ok_or_else(|| crate::error::QueryError::Security(
+                                "security context is required".into(),
+                            ))?
+                            .clone(),
+                        std::sync::Arc::clone(model),
+                    )
+                }
+            } else {
+                quote! { #ctx_name::new(std::sync::Arc::clone(model)) }
+            };
+            quote! {
+                crate::Frontend::#frontend => {
+                    let mut ctx = #constructor;
+                    source.load(&mut ctx);
+                    crate::finish(&mut ctx, observer)
+                }
+            }
+        });
+        out.extend(quote! {
+            impl crate::CompileTarget for #model {
+                fn phases(fe: crate::Frontend) -> PhaseTable {
+                    match fe {
+                        #(#phase_arms)*
+                    }
+                }
+
+                fn compile_observed(
+                    source: crate::CompileSource,
+                    model: &std::sync::Arc<Self>,
+                    security: Option<&crate::types::SecurityContext>,
+                    observer: &mut impl PhaseObserver,
+                ) -> crate::error::Result<crate::passes::codegen::CompiledQueryContext> {
+                    match source.frontend() {
+                        #(#compile_arms)*
+                    }
+                }
             }
         });
     }

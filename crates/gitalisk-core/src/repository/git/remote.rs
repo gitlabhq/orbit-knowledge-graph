@@ -1,11 +1,10 @@
+use crate::repository::git::git_command;
 use std::path::Path;
-use std::process::Command;
 
-/// `git remote get-url` exits with 2 when the remote does not exist.
 const NO_SUCH_REMOTE: i32 = 2;
 
 pub fn remote_url(repo_path: &Path, name: &str) -> Result<Option<String>, std::io::Error> {
-    let output = Command::new("git")
+    let output = git_command()?
         .args(["remote", "get-url", "--", name])
         .current_dir(repo_path)
         .output()?;

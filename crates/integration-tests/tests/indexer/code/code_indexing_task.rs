@@ -4,7 +4,7 @@ use std::sync::Arc;
 use arrow::array::{Array, BooleanArray, Int64Array, StringArray};
 use chrono::{TimeZone, Utc};
 use clickhouse_client::{ClickHouseConfigurationExt, FromArrowColumn};
-use indexer::handler::Handler;
+use indexer::handler::{Handler, HandlerError};
 use indexer::locking::LockService;
 use indexer::modules::code::{
     ClickHouseStaleDataCleaner, CodeCheckpointStore, StaleDataCleaner, config::CodeTableNames,
@@ -289,7 +289,6 @@ async fn indexes_repository() {
     assert_code_indexed(&clickhouse, project_id).await;
     assert_branch_indexed(&clickhouse, project_id, "main", traversal_path).await;
 
-    // Nested files should not have direct Branch --CONTAINS--> File edges
     assert_edge_count_for_traversal_path(
         &clickhouse,
         "CONTAINS",
@@ -508,8 +507,6 @@ async fn indexes_calls_and_extends_edges() {
     )
     .await;
 
-    // Both edges land in gl_code_edge per ontology routing
-    // (the schema version prefix is added at runtime).
     let ontology = integration_testkit::load_ontology();
     let calls_table = ontology.edge_table_for_relationship("CALLS").unwrap();
     let extends_table = ontology.edge_table_for_relationship("EXTENDS").unwrap();
@@ -534,26 +531,14 @@ async fn indexes_calls_and_extends_edges() {
         "expected at least one EXTENDS edge for Dog extends Animal, got {extends}"
     );
 
-    // Now run a real query through the compiler against the indexed data:
-    // CALLS traversal Definition -> Definition. The compiler resolves the
-    // CALLS edge through the embedded ontology (proves schema.yaml
-    // registration works) and the SQL must hit gl_code_edge.
-    let json = format!(
-        r#"{{
-        "query_type": "traversal",
-        "nodes": [
-            {{"id": "caller", "entity": "Definition", "filters": {{"project_id": {project_id}}}, "columns": ["name", "fqn"]}},
-            {{"id": "callee", "entity": "Definition", "columns": ["name", "fqn"]}}
-        ],
-        "relationships": [{{"type": "CALLS", "from": "caller", "to": "callee"}}],
-        "limit": 25
-    }}"#
+    let query = format!(
+        "MATCH (caller:Definition {{project_id: {project_id}}})-[:CALLS]->(callee:Definition) \
+         RETURN caller{{.name, .fqn}}, callee{{.name, .fqn}} LIMIT 25"
     );
-    let json = json.as_str();
     let security_ctx = compiler::SecurityContext::new(1, vec!["1/".into()])
         .expect("security context")
         .with_role(true, None);
-    let compiled = compiler::compile(json, compiler::Frontend::JsonDsl, &ontology, &security_ctx)
+    let compiled = compiler::compile(&query, compiler::Frontend::Gql, &ontology, &security_ctx)
         .expect("CALLS query compiles");
     let sql = compiled.base.render();
     assert!(
@@ -1060,8 +1045,8 @@ async fn does_not_checkpoint_or_stale_delete_when_writer_fails() {
         .await
         .expect_err("a task whose rows never land must fail so NATS redelivers it");
     assert!(
-        matches!(error, indexer::handler::HandlerError::Processing(_)),
-        "unexpected error: {error}"
+        matches!(error, HandlerError::Backpressure(_)),
+        "an unreachable graph store must not spend an attempt, got: {error}"
     );
 
     assert_file_is_active(&clickhouse, project_id, "src/Main.java").await;
@@ -1269,6 +1254,89 @@ async fn a_job_keeps_at_most_write_max_concurrent_inserts_in_flight() {
         "the parse must pause until one of the two in-flight inserts lands"
     );
     assert_file_is_active(&clickhouse, project_id, "src/Main.java").await;
+}
+
+enum ThrottledPart {
+    CheckpointStore,
+    Inserts,
+}
+
+#[tokio::test]
+async fn a_throttled_checkpoint_store_redelivers_the_task_without_spending_an_attempt() {
+    a_throttled_task_redelivers_without_spending_an_attempt(ThrottledPart::CheckpointStore, 66)
+        .await;
+}
+
+#[tokio::test]
+async fn throttled_inserts_redeliver_the_task_and_keep_the_circuit_closed() {
+    a_throttled_task_redelivers_without_spending_an_attempt(ThrottledPart::Inserts, 67).await;
+}
+
+async fn a_throttled_task_redelivers_without_spending_an_attempt(
+    part: ThrottledPart,
+    project_id: i64,
+) {
+    let traversal_path = format!("1/{project_id}/");
+    let clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project_id,
+        "main",
+        &[("src/main.py", "def main():\n    pass\n")],
+    );
+    let throttled = ThrottledUser::create(&clickhouse).await;
+    let (deps, handler) = match part {
+        ThrottledPart::CheckpointStore => {
+            let deps = CodeIndexingDeps::new(&mock, &throttled.clickhouse());
+            let handler = deps.code_indexing_task_handler();
+            (deps, handler)
+        }
+        ThrottledPart::Inserts => {
+            let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+            let handler =
+                deps.code_indexing_task_handler_with_writer(writer_for(throttled.config.clone()));
+            (deps, handler)
+        }
+    };
+
+    throttled.occupy_the_query_slot().await;
+    let result = handler
+        .handle(
+            handler_context(),
+            code_indexing_task_envelope(project_id, "commit1", 1, &traversal_path),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(HandlerError::Backpressure(_))),
+        "a throttled task must redeliver as backpressure, got {result:?}"
+    );
+
+    throttled.lift_the_limit().await;
+    let attempts = deps
+        .checkpoint_store
+        .load(
+            &TraversalPath::new_unchecked(&traversal_path),
+            project_id,
+            "main",
+        )
+        .await
+        .expect("checkpoint load")
+        .map_or(0, |checkpoint| checkpoint.attempts);
+    assert_eq!(attempts, 0, "a throttled task must not spend an attempt");
+    index_code(
+        &handler,
+        &clickhouse,
+        project_id,
+        "commit1",
+        1,
+        &traversal_path,
+    )
+    .await;
+    assert_file_is_active(&clickhouse, project_id, "src/main.py").await;
 }
 
 #[tokio::test]
@@ -1865,6 +1933,62 @@ async fn an_empty_archive_on_the_last_delivery_is_checkpointed_empty() {
 }
 
 #[tokio::test]
+async fn archive_not_found_on_the_last_delivery_is_checkpointed_empty() {
+    let project_id: i64 = 71;
+    let traversal_path = "1/71/";
+
+    let clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project_id,
+        "main",
+        &[("src/Main.java", "public class Main {}")],
+    );
+    mock.set_archive_status(project_id, Some(axum::http::StatusCode::NOT_FOUND));
+    let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+    let handler = deps.code_indexing_task_handler();
+
+    let envelope = code_indexing_task_envelope(project_id, "abc123", 11, traversal_path);
+    handler
+        .handle(handler_context_redelivered(true), envelope)
+        .await
+        .expect_err("earlier deliveries keep the redelivery window open");
+
+    let mut envelope = code_indexing_task_envelope(project_id, "abc123", 11, traversal_path);
+    envelope.attempt = 5;
+    handler
+        .handle(handler_context_redelivered(false), envelope)
+        .await
+        .expect(
+            "the last delivery checkpoints the project as indexed-empty instead of dead-lettering",
+        );
+    assert_eq!(
+        latest_checkpoint_task_id(&clickhouse, traversal_path, project_id, "main").await,
+        Some(11)
+    );
+    assert_eq!(attempts(&clickhouse, traversal_path, project_id).await, [0]);
+
+    mock.set_archive_status(project_id, None);
+    let envelope = code_indexing_task_envelope(project_id, "def456", 12, traversal_path);
+    handler
+        .handle(handler_context(), envelope)
+        .await
+        .expect("the next task indexes the project");
+
+    assert_eq!(
+        latest_checkpoint_task_id(&clickhouse, traversal_path, project_id, "main").await,
+        Some(12)
+    );
+    assert_eq!(attempts(&clickhouse, traversal_path, project_id).await, [0]);
+    assert_file_is_active(&clickhouse, project_id, "src/Main.java").await;
+}
+
+#[tokio::test]
 async fn a_transiently_empty_archive_is_retried_before_the_download_gives_up() {
     let project_id: i64 = 65;
     let traversal_path = "1/65/";
@@ -1913,12 +2037,6 @@ async fn attempts(
     i64::extract_column(&result, 0).expect("attempts")
 }
 
-/// Verifies that stale edge cleanup is scoped to the specific project+branch
-/// and does not delete edges belonging to other projects in the same namespace.
-///
-/// This is the regression test for the fix in `stale_data_cleaner.rs` that
-/// replaced the namespace-wide `source_kind IN (...)` filter with a
-/// `source_id IN (subquery)` that pins to `project_id` and `branch`.
 #[tokio::test]
 async fn stale_edge_cleanup_does_not_affect_other_projects_in_namespace() {
     let project_a: i64 = 20;
@@ -2793,7 +2911,6 @@ async fn timed_out_job_writes_no_data(incremental: bool) {
     );
     let handler = deps.code_indexing_task_handler();
 
-    // First timeout: transient, so NATS redelivers for one retry.
     let mut first = code_indexing_task_envelope(project_id, "abc123", 1, "99/99/");
     first.attempt = 1;
     let result = handler.handle(handler_context(), first).await;
@@ -2802,7 +2919,6 @@ async fn timed_out_job_writes_no_data(incremental: bool) {
         "first timeout must retry (transient), not dead-letter; got {result:?}"
     );
 
-    // Second timeout: structurally stuck, so it dead-letters.
     let mut second = code_indexing_task_envelope(project_id, "abc123", 1, "99/99/");
     second.attempt = 2;
     let result = handler.handle(handler_context(), second).await;
@@ -2882,7 +2998,6 @@ async fn disk_is_clean_after_a_timed_out_job(incremental: bool) {
     let mock = MockGitlabServer::start().await;
     mock.add_project_with_slow_archive(project_id, "main");
 
-    // 1s budget vs a 3s fetch: the job is dropped mid-run, so cleanup runs via the TempDir drop.
     let deps = CodeIndexingDeps::new_with_pipeline_config(
         &mock,
         &clickhouse,
