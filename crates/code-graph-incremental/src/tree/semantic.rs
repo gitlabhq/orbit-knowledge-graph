@@ -163,6 +163,13 @@ impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
                 .or_else(|| rhs.value_child(C::Member))
         })
     }
+    pub fn annotation(self) -> Option<Self> {
+        let name = self
+            .child_sym(C::DefName)
+            .filter(|_| self.has(C::FieldDef))?;
+        self.next_sibling()
+            .filter(|n| n.is(C::Binding) && n.sym_opt() == Some(name))
+    }
     pub fn stored_param(self) -> Option<Self> {
         let name = self.bare_rhs()?.sym_opt()?;
         let def = self.ancestors().find(|up| up.is(C::Def))?;
