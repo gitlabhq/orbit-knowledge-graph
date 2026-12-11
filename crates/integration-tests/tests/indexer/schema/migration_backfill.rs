@@ -532,6 +532,38 @@ async fn migration_completion_checker_waits_only_for_allowlisted_namespaces() {
 }
 
 #[tokio::test]
+async fn migration_completion_checker_waits_when_no_allowlisted_namespace_is_enabled() {
+    let context = TestContext::new().await;
+
+    common::create_namespace(&context.clickhouse, 100, None, 20, "1/100/").await;
+    context.given_enabled_namespaces([100]).await;
+
+    let graph = context.clickhouse.create_client();
+    context
+        .given_migration(*SCHEMA_VERSION + 1, *SCHEMA_VERSION)
+        .await;
+    context.complete_required_pipelines(&[100]).await;
+    context
+        .catalog
+        .publish(&embedded_archive(*SCHEMA_VERSION))
+        .await
+        .unwrap();
+
+    context
+        .completion_checker_with_allowlist(vec![999])
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_all_versions(&graph).await.unwrap(),
+        vec![
+            version_entry(*SCHEMA_VERSION + 1, "active"),
+            version_entry(*SCHEMA_VERSION, "migrating"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn migration_completion_checker_promotes_when_a_required_plan_has_no_source_table() {
     let context = TestContext::new().await;
 

@@ -270,6 +270,13 @@ impl MigrationCompletionChecker {
             .fetch_enabled_top_level_namespaces()
             .await
             .map_err(|e| format!("fetch enabled namespaces: {e}"))?;
+        if !self.root_namespace_allowlist.is_empty() && enabled_namespaces.ids.is_empty() {
+            warn!(
+                safe(MIGRATING_SCHEMA_VERSION) = version,
+                "no allowlisted root namespace is enabled, so the migration waits"
+            );
+            return Ok(false);
+        }
         let enabled_count = enabled_namespaces.ids.len() as u64;
 
         let code_table = format!("{prefix}{CODE_INDEXING_CHECKPOINT_TABLE}");
