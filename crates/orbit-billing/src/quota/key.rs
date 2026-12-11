@@ -21,6 +21,7 @@ pub(crate) struct CacheKey {
     pub unique_instance_id: String,
     pub event_type: String,
     pub feature_qualified_name: String,
+    pub subject_type: String,
 }
 
 // `license_checksum` stays out of `CacheKey`: key fields are logged, and one
@@ -80,6 +81,7 @@ impl CdotRequest {
                 unique_instance_id: inputs.unique_instance_id.clone().unwrap_or_default(),
                 event_type: constants::EVENT_TYPE.to_string(),
                 feature_qualified_name: constants::feature_qualified_name(&inputs.source_type),
+                subject_type: inputs.subject_type.clone().unwrap_or_default(),
             },
             global_user_id: inputs.global_user_id.clone().unwrap_or_default(),
             instance_version: inputs.instance_version.clone().unwrap_or_default(),
@@ -107,6 +109,9 @@ impl CdotRequest {
         if let Some((entity_type, entity_id)) = &self.key.billing_entity {
             params.push(("billing_entity_type", entity_type));
             params.push(("billing_entity_id", entity_id.as_str()));
+        }
+        if !self.key.subject_type.is_empty() {
+            params.push(("subject_type", self.key.subject_type.as_str()));
         }
         params
     }
@@ -136,6 +141,7 @@ mod tests {
             license_checksum: None,
             is_gitlab_team_member: false,
             orbit_quota_exempt: false,
+            subject_type: None,
         }
     }
 
@@ -266,6 +272,32 @@ mod tests {
         assert!(req.key.billing_entity.is_none());
         assert!(params.iter().all(|(k, _)| *k != "billing_entity_type"));
         assert!(params.iter().all(|(k, _)| *k != "billing_entity_id"));
+    }
+
+    // Sent verbatim, like Duo Agent Platform's `x-gitlab-subject-type`: CustomersDot maps any
+    // value other than `human` to the non_human consumer, which takes no active seat.
+    #[test]
+    fn subject_type_is_sent_verbatim_and_keys_the_cache() {
+        let mut inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+        let human = CdotRequest::from_inputs(&inputs, "").unwrap();
+        inputs.subject_type = Some("service_account".into());
+        let service_account = CdotRequest::from_inputs(&inputs, "").unwrap();
+        let params = service_account.as_query_params();
+        let subject_type = params
+            .iter()
+            .find(|(k, _)| *k == "subject_type")
+            .map(|(_, v)| *v);
+
+        assert_eq!(subject_type, Some("service_account"));
+        assert_ne!(human.key, service_account.key);
+    }
+
+    #[test]
+    fn subject_type_is_omitted_when_absent() {
+        let inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+        let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+
+        assert!(req.as_query_params().iter().all(|(k, _)| *k != "subject_type"));
     }
 
     #[test]

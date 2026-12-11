@@ -49,6 +49,7 @@ impl From<&Claims> for QuotaCheckInputs {
             license_checksum: c.license_checksum.clone(),
             is_gitlab_team_member: c.is_gitlab_team_member.unwrap_or(false),
             orbit_quota_exempt: c.orbit_quota_exempt.unwrap_or(false),
+            subject_type: c.user_type.clone(),
         }
     }
 }
@@ -131,5 +132,29 @@ mod tests {
         assert_eq!(QuotaCheckInputs::from(&absent).billing_entity_id, None);
         assert_eq!(billing_inputs(&absent, None).billing_entity_type, None);
         assert_eq!(billing_inputs(&absent, None).billing_entity_id, None);
+    }
+
+    #[test]
+    fn user_type_claim_reaches_quota_inputs_as_subject_type() {
+        let mut json = json!({
+            "sub": "u",
+            "iss": "gitlab",
+            "aud": "gitlab-knowledge-graph",
+            "iat": 0,
+            "exp": 0,
+            "user_id": 1,
+            "username": "u",
+            "source_type": "mcp",
+            "user_type": "service_account",
+        });
+        let claims: Claims = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            QuotaCheckInputs::from(&claims).subject_type.as_deref(),
+            Some("service_account")
+        );
+
+        json.as_object_mut().unwrap().remove("user_type");
+        let absent: Claims = serde_json::from_value(json).unwrap();
+        assert_eq!(QuotaCheckInputs::from(&absent).subject_type, None);
     }
 }

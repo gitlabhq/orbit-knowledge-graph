@@ -199,6 +199,7 @@ mod tests {
                 unique_instance_id: String::new(),
                 event_type: "orbit_workflow_completion".into(),
                 feature_qualified_name: "orbit_mcp".into(),
+                subject_type: String::new(),
             },
             global_user_id: String::new(),
             instance_version: String::new(),

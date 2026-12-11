@@ -373,6 +373,7 @@ mod tests {
             license_checksum: None,
             is_gitlab_team_member: false,
             orbit_quota_exempt: false,
+            subject_type: None,
         }
     }
 
