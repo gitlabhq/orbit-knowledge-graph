@@ -281,7 +281,7 @@ stages:
       - match: '(__def (__enum))'
         tag: { value: "true", declares_type: "true", scoped: "true" }
       - match: '(__def (__interface))'
-        tag: { value: "true", declares_type: "true" }
+        tag: { value: "true", declares_type: "true", scoped: "true" }
       - match: '(__def (__field_def))'
         tag: { value: "true" }
       - match: '(__def (__constant))'
