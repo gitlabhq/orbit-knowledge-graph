@@ -106,6 +106,20 @@ include:
         when: never
       - when: always
   - component: $CI_SERVER_FQDN/gitlab-com/gl-infra/common-ci-tasks/code-signer@v5.55.0
+  - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/sync@1.2.0
+    inputs:
+      stage: review
+      manifest: .gitlab/synced-skills.yml
+      merge_mode: manual
+      token_var: AUTOMATION_BOT_TOKEN
+      bot_name: "Orbit automation bot"
+      bot_email: "orbit-automation-bot@noreply.${CI_SERVER_HOST}"
+      mr_labels: "group::context-systems,Category:Orbit,type::maintenance"
+      mr_reviewers: "gitlab-org/orbit/maintainers"
+  - component: $CI_SERVER_FQDN/gitlab-org/ai/components/skill-sync/guard@1.2.0
+    inputs:
+      stage: lint
+      manifest: .gitlab/synced-skills.yml
   - project: 'gitlab-org/orbit/experiments/ai-review-bot'
     file: '/template.yml'
   - component: ${CI_SERVER_FQDN}/gitlab-org/orbit/experiments/ai-review-bot/ai-review-bot@main
@@ -1735,3 +1749,17 @@ e2e-gitlab-stable:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
       when: manual
       allow_failure: true
+
+guard-synced-skills:
+  tags:
+    - saas-linux-small-amd64
+  needs: []
+  interruptible: true
+
+sync-skills:
+  extends: .automation-bot
+  needs: []
+  rules:
+    - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "sync-skills"
