@@ -76,6 +76,8 @@ pub(super) struct SettingsYaml {
     #[serde(default)]
     pub auxiliary_dictionaries: Vec<AuxiliaryDictionaryYaml>,
     #[serde(default)]
+    pub query_dictionaries: Vec<QueryDictionaryYaml>,
+    #[serde(default)]
     pub gc_preserve_patterns: Vec<String>,
 }
 
@@ -246,10 +248,19 @@ pub(super) struct AuxiliaryColumnYaml {
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct AuxiliaryDictionaryYaml {
     pub name: String,
+    pub source_table: String,
+    pub key: String,
     #[serde(default)]
-    pub source_table: Option<String>,
-    #[serde(default)]
-    pub query_file: Option<String>,
+    pub key_type: Option<DataType>,
+    pub attributes: Vec<AuxiliaryColumnYaml>,
+    pub layout: DictionaryLayoutYaml,
+    pub lifetime: DictionaryLifetimeYaml,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct QueryDictionaryYaml {
+    pub name: String,
+    pub query_file: String,
     #[serde(default)]
     pub invalidate_query_file: Option<String>,
     pub key: String,
@@ -258,7 +269,7 @@ pub(super) struct AuxiliaryDictionaryYaml {
     pub attributes: Vec<AuxiliaryColumnYaml>,
     pub layout: DictionaryLayoutYaml,
     pub lifetime: DictionaryLifetimeYaml,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub create_on_migration: bool,
 }
 

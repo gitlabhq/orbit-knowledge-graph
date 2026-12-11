@@ -140,7 +140,7 @@ pub async fn create_unversioned_definitions(
     Ok(())
 }
 
-pub async fn create_unversioned_definition(
+pub(crate) async fn create_unversioned_definition(
     graph: &ArrowClickHouseClient,
     ontology: &ontology::Ontology,
     name: &str,
@@ -157,6 +157,36 @@ pub async fn create_unversioned_definition(
     run_ddl(graph, &definition.name, &definition.create_statement).await
 }
 
+pub(crate) fn render_dictionary_sql(
+    ontology: &ontology::Ontology,
+    credentials: &DictionaryCredentials,
+    version: u32,
+    compatibility: Option<&str>,
+    dictionary_name: &str,
+    replace: bool,
+) -> Result<String, MigrationError> {
+    let prefix = table_prefix(version);
+    let schema = GraphSchema::from_ontology(ontology)?;
+    let dictionary = schema
+        .dictionaries
+        .iter()
+        .find(|dictionary| {
+            ontology::strip_schema_version_prefix(&dictionary.name) == dictionary_name
+        })
+        .ok_or_else(|| MigrationError::Ddl {
+            entity_name: dictionary_name.to_string(),
+            reason: format!("dictionary '{dictionary_name}' not found in ontology"),
+        })?;
+    Ok(dictionary.render_create_sql(
+        ontology,
+        credentials,
+        version,
+        &prefix,
+        compatibility,
+        replace,
+    )?)
+}
+
 pub async fn replace_dictionary(
     graph: &ArrowClickHouseClient,
     ontology: &ontology::Ontology,
@@ -164,25 +194,13 @@ pub async fn replace_dictionary(
     version: u32,
     dictionary_name: &str,
 ) -> Result<(), MigrationError> {
-    let prefix = table_prefix(version);
-    let schema = GraphSchema::from_ontology(ontology)?;
-    let dictionary = schema
-        .dictionaries
-        .iter()
-        .find(|dictionary| {
-            schema::translate::strip_version_prefix(&dictionary.name) == dictionary_name
-        })
-        .ok_or_else(|| MigrationError::Ddl {
-            entity_name: dictionary_name.to_string(),
-            reason: format!("dictionary '{dictionary_name}' not found in ontology"),
-        })?;
-    let prefixed_name = format!("{prefix}{dictionary_name}");
-    let ddl = dictionary.render_create_sql(
+    let prefixed_name = format!("{}{dictionary_name}", table_prefix(version));
+    let ddl = render_dictionary_sql(
         ontology,
         credentials,
         version,
-        &prefix,
         session_compatibility(graph),
+        dictionary_name,
         true,
     )?;
     orbit_log_fields::info!(safe(TABLE) = prefixed_name.as_str(), "replacing dictionary");
