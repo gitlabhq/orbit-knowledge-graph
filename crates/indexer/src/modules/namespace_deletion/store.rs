@@ -17,6 +17,9 @@ use std::sync::LazyLock;
 
 use super::lower::{self, DeletionStatement, ReconcileStatement};
 use crate::checkpoint::namespace_position_key;
+use crate::orchestrator::dispatch::enabled_namespaces::{
+    ROOT_NAMESPACE_ALLOWLIST_PARAM, allowlist_condition,
+};
 
 static IS_NAMESPACE_STILL_DELETED: LazyLock<String> = LazyLock::new(|| {
     let (version, del) = (
@@ -35,9 +38,11 @@ static ENABLED_NAMESPACE_ROOTS_QUERY: LazyLock<String> = LazyLock::new(|| {
         ontology::siphon_version_column(),
         ontology::siphon_deleted_column(),
     );
+    let allowlist = allowlist_condition("root_namespace_id");
     format!(
         "SELECT argMax(traversal_path, {version}) AS traversal_path \
          FROM siphon_knowledge_graph_enabled_namespaces \
+         WHERE {allowlist} \
          GROUP BY root_namespace_id, id \
          HAVING argMax({del}, {version}) = false AND traversal_path != ''"
     )
@@ -276,6 +281,7 @@ pub struct ClickHouseNamespaceDeletionStore {
     graph: Arc<ArrowClickHouseClient>,
     deletion_statements: Vec<DeletionStatement>,
     reconcile_statements: Vec<ReconcileStatement>,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl ClickHouseNamespaceDeletionStore {
@@ -283,12 +289,14 @@ impl ClickHouseNamespaceDeletionStore {
         datalake: Arc<ArrowClickHouseClient>,
         graph: Arc<ArrowClickHouseClient>,
         ontology: &ontology::Ontology,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             datalake,
             graph,
             deletion_statements: lower::build_deletion_statements(ontology),
             reconcile_statements: lower::build_reconcile_statements(ontology),
+            root_namespace_allowlist,
         }
     }
 
@@ -413,6 +421,10 @@ impl NamespaceDeletionStore for ClickHouseNamespaceDeletionStore {
         let batches = self
             .datalake
             .query(&ENABLED_NAMESPACE_ROOTS_QUERY)
+            .param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist,
+            )
             .fetch_arrow()
             .await
             .map_err(|e| NamespaceDeletionStoreError::Query(e.to_string()))?;

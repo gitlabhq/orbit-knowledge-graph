@@ -311,6 +311,7 @@ pub async fn run_dispatcher(
             deletion_datalake,
             Arc::clone(&deletion_graph),
             &ontology,
+            allowlist.clone(),
         ));
     let checkpoint_store = Arc::new(checkpoint::ClickHouseCheckpointStore::new(deletion_graph));
 

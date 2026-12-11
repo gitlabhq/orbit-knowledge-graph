@@ -204,7 +204,10 @@ async fn run_deletion_handler(context: &TestContext, ontology: &ontology::Ontolo
     let graph = Arc::new(context.config.build_client("graph"));
     let datalake = Arc::new(context.config.build_client("graph"));
     let store: Arc<dyn NamespaceDeletionStore> = Arc::new(ClickHouseNamespaceDeletionStore::new(
-        datalake, graph, ontology,
+        datalake,
+        graph,
+        ontology,
+        Vec::new(),
     ));
     let handler = NamespaceDeletionHandler::new(
         store,
@@ -537,6 +540,7 @@ async fn run_namespace_deletion_scheduler(context: &TestContext) {
         Arc::new(context.config.build_client("graph")),
         graph.clone(),
         &ontology,
+        Vec::new(),
     ));
     NamespaceDeletionScheduler::new(
         store,
@@ -646,7 +650,10 @@ async fn reconcile_root(context: &TestContext, ontology: &ontology::Ontology, ro
     let graph = Arc::new(context.config.build_client("graph"));
     let datalake = Arc::new(context.config.build_client("graph"));
     let store: Arc<dyn NamespaceDeletionStore> = Arc::new(ClickHouseNamespaceDeletionStore::new(
-        datalake, graph, ontology,
+        datalake,
+        graph,
+        ontology,
+        Vec::new(),
     ));
 
     let outcomes = store

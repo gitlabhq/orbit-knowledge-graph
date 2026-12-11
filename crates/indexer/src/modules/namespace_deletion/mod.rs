@@ -42,6 +42,7 @@ pub fn register_handlers(
         datalake_client,
         graph_client,
         ontology,
+        config.schedule.root_namespace_allowlist.clone(),
     ));
 
     let policy = namespace_deletion_topic_policy()

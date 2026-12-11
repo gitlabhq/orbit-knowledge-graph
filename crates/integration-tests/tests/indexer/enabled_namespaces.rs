@@ -10,6 +10,7 @@ use super::common::{SIPHON_SCHEMA_SQL, TestContext};
 
 const ENABLED: i64 = 100;
 const DISABLED: i64 = 200;
+const OUTSIDE_ALLOWLIST: i64 = 300;
 
 #[tokio::test]
 async fn migration_gate_skips_a_disabled_namespace_before_the_delete_merges() {
@@ -27,19 +28,51 @@ async fn migration_gate_skips_a_disabled_namespace_before_the_delete_merges() {
 async fn moved_entity_reconcile_skips_a_disabled_namespace_before_the_delete_merges() {
     let context = TestContext::new(&[SIPHON_SCHEMA_SQL]).await;
     disable_one_of_two_namespaces(&context).await;
-    let ontology = ontology::Ontology::load_embedded().unwrap();
-    let store = ClickHouseNamespaceDeletionStore::new(
-        Arc::new(context.create_client()),
-        Arc::new(context.create_client()),
-        &ontology,
-    );
-
-    let roots = store.enabled_namespace_roots().await.unwrap();
+    let roots = deletion_store(&context, Vec::new())
+        .enabled_namespace_roots()
+        .await
+        .unwrap();
 
     assert_eq!(
         roots,
         [TraversalPath::new_unchecked(format!("1/{ENABLED}/"))]
     );
+}
+
+#[tokio::test]
+async fn moved_entity_reconcile_reads_only_allowlisted_roots() {
+    let context = TestContext::new(&[SIPHON_SCHEMA_SQL]).await;
+    context
+        .execute(&format!(
+            "INSERT INTO siphon_knowledge_graph_enabled_namespaces \
+             (id, root_namespace_id, traversal_path) VALUES \
+             (1, {ENABLED}, '1/{ENABLED}/'), \
+             (3, {OUTSIDE_ALLOWLIST}, '1/{OUTSIDE_ALLOWLIST}/')"
+        ))
+        .await;
+
+    let roots = deletion_store(&context, vec![ENABLED])
+        .enabled_namespace_roots()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        roots,
+        [TraversalPath::new_unchecked(format!("1/{ENABLED}/"))]
+    );
+}
+
+fn deletion_store(
+    context: &TestContext,
+    root_namespace_allowlist: Vec<i64>,
+) -> ClickHouseNamespaceDeletionStore {
+    let ontology = ontology::Ontology::load_embedded().unwrap();
+    ClickHouseNamespaceDeletionStore::new(
+        Arc::new(context.create_client()),
+        Arc::new(context.create_client()),
+        &ontology,
+        root_namespace_allowlist,
+    )
 }
 
 async fn disable_one_of_two_namespaces(context: &TestContext) {
