@@ -168,7 +168,9 @@ impl Resolver {
         env: &Env,
         entrypoints: &[(String, String)],
     ) -> FileIndex {
-        let mut index = build_file_index(trees, &env.lang, env.lang_id, env.lang_id.index_names());
+        let index_names = env.lang_id.index_names();
+        let root_items = env.resolve.config.submodule_imports;
+        let mut index = build_file_index(trees, &env.lang, env.lang_id, index_names, root_items);
         index.insert_entrypoints(entrypoints);
         std::mem::replace(&mut self.file_index, index)
     }
@@ -210,12 +212,12 @@ impl Resolver {
             .map(|req| req.fi)
             .collect();
         invalidated.extend(dirty_fis);
+        let added_keys: Vec<&str> = new_keys(&self.file_index, previous_index).collect();
         let roots: FxHashSet<&str> = match env.resolve.config.submodule_imports {
             true => {
                 let index_names = env.lang_id.index_names();
                 let deleted_keys = new_keys(previous_index, &self.file_index);
-                let added_keys = new_keys(&self.file_index, previous_index);
-                let moved_index_files = added_keys.chain(deleted_keys);
+                let moved_index_files = added_keys.iter().copied().chain(deleted_keys);
                 let moved_roots =
                     moved_index_files.filter_map(|key| index_file_root(key, index_names));
                 let parsed_main_roots =
@@ -244,8 +246,7 @@ impl Resolver {
                     .map(|req| req.fi),
             );
         }
-        let added_keys = new_keys(&self.file_index, previous_index).next().is_some();
-        let discover_all = added_keys || self.lookup != *lookup;
+        let discover_all = !added_keys.is_empty() || self.lookup != *lookup;
         let discovery_files: FxHashSet<u32> = (0..trees.len() as u32)
             .filter(|fi| !dirty_fis.contains(fi))
             .filter(|&fi| {
@@ -2281,6 +2282,7 @@ fn build_file_index(
     lang: &Lang,
     support_lang: SupportLang,
     index_names: &[String],
+    root_items: bool,
 ) -> FileIndex {
     let mut idx = FileIndex::default();
     let file_langs: Vec<SupportLang> = trees
@@ -2312,9 +2314,10 @@ fn build_file_index(
     }
     let sep = support_lang.fqn_separator();
     for (fi, (tree, stem)) in trees.iter().zip(&stems).enumerate() {
-        let index_file = index_names
-            .iter()
-            .any(|name| index_dir(stem, name).is_some());
+        let index_file = root_items
+            && index_names
+                .iter()
+                .any(|name| index_dir(stem, name).is_some());
         let root = tree.root();
         let pkg = root.child_sym(C::Package).map_or(String::new(), |s| {
             lang.syms.resolve(s).replace(sep, PATH_SEP) + PATH_SEP
