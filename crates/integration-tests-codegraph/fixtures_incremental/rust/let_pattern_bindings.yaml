@@ -1,0 +1,370 @@
+name: "Rust: names bound by ref, mut, borrowed and field patterns in if let, while let and let else"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "let_pattern_bindings"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub struct Client;
+
+      impl Client {
+          pub fn new() -> Client {
+              Client
+          }
+          pub fn get(&self) {}
+      }
+
+      pub struct Other;
+
+      impl Other {
+          pub fn new() -> Other {
+              Other
+          }
+          pub fn get(&self) {}
+          pub fn done(&self) {}
+      }
+
+      pub struct Holder {
+          pub maybe: Option<Client>,
+      }
+
+      impl Holder {
+          pub fn own_field(&self) {
+              if let Some(c) = &self.maybe {
+                  c.get();
+              }
+          }
+      }
+
+      fn find() -> Option<Client> {
+          None
+      }
+
+      fn load() -> Result<Client, Other> {
+          Ok(Client)
+      }
+
+      fn alarm() {}
+
+      pub fn ref_binding(o: Option<Client>) {
+          if let Some(ref c) = o {
+              c.get();
+          }
+      }
+
+      pub fn mut_binding(o: Option<Client>) {
+          if let Some(mut c) = o {
+              c.get();
+          }
+      }
+
+      pub fn ref_mut_binding(mut o: Option<Client>) {
+          if let Some(ref mut c) = o {
+              c.get();
+          }
+      }
+
+      pub fn borrowed(o: Option<Client>) {
+          if let Some(c) = &o {
+              c.get();
+          }
+      }
+
+      pub fn field(h: Holder) {
+          if let Some(c) = h.maybe {
+              c.get();
+          }
+      }
+
+      pub fn while_call() {
+          while let Some(c) = find() {
+              c.get();
+          }
+      }
+
+      pub fn while_local(o: Option<Client>) {
+          while let Some(c) = o {
+              c.get();
+          }
+      }
+
+      pub fn let_else() {
+          let Some(c) = find() else {
+              alarm();
+              return;
+          };
+          c.get();
+      }
+
+      pub fn let_else_ok() {
+          let Ok(c) = load() else {
+              return;
+          };
+          c.get();
+      }
+
+      pub fn tail_call() {
+          let x = if let Some(c) = find() { c } else { return; };
+          x.get();
+      }
+
+      fn ready() -> bool {
+          true
+      }
+
+      pub fn tail_outer() {
+          let c = Client::new();
+          let x = if ready() {
+              let d = Other::new();
+              c
+          } else {
+              return;
+          };
+          x.get();
+      }
+
+      pub fn tail_shadowed() {
+          let c = Other::new();
+          let x = if let Some(c) = find() { c } else { return; };
+          x.get();
+      }
+
+      pub fn err_scope() {
+          let e = Other::new();
+          if let Err(e) = load() {
+              alarm();
+          }
+          e.done();
+      }
+
+      pub fn while_scope() {
+          let c = Other::new();
+          while let Some(c) = find() {
+              c.get();
+          }
+          c.done();
+      }
+
+      pub fn match_local(o: Option<Client>) {
+          match o {
+              Some(c) => c.get(),
+              None => {}
+          }
+      }
+
+      pub fn match_borrowed(o: Option<Client>) {
+          match &o {
+              Some(c) => c.get(),
+              None => {}
+          }
+      }
+
+      pub fn match_call() {
+          match find() {
+              Some(c) => {
+                  c.get();
+              }
+              None => {}
+          }
+      }
+
+      pub fn match_result() {
+          match load() {
+              Ok(c) => c.get(),
+              Err(e) => alarm(),
+          }
+      }
+
+      pub fn match_field(h: Holder) {
+          match h.maybe {
+              Some(c) => c.get(),
+              None => {}
+          }
+      }
+
+      pub fn match_scope() {
+          let c = Other::new();
+          match find() {
+              Some(c) => c.get(),
+              None => {}
+          }
+          c.done();
+      }
+
+      pub fn match_nested(o: Option<Other>, p: Option<Client>) {
+          match o {
+              Some(x) => match (p, 1) {
+                  (Some(c), _) => c.get(),
+                  _ => x.done(),
+              },
+              None => {}
+          }
+      }
+
+      pub enum Msg {
+          Hello(Client),
+          Pair { left: Client },
+      }
+
+      pub struct Pack(pub Client);
+
+      fn packs() -> Option<Pack> {
+          None
+      }
+
+      pub fn match_ref(o: Option<Client>) {
+          let c = Other::new();
+          match o {
+              Some(ref c) => c.get(),
+              None => {}
+          }
+      }
+
+      pub fn match_enum_shadow(m: Msg) {
+          let c = Other::new();
+          match m {
+              Msg::Hello(c) => c.get(),
+              Msg::Pair { left: c } => c.get(),
+          }
+          c.done();
+      }
+
+      pub fn match_nested_shadow() {
+          let c = Other::new();
+          match packs() {
+              Some(Pack(c)) => c.get(),
+              None => {}
+          }
+          c.done();
+      }
+
+      pub fn let_else_err() {
+          let Err(e) = load() else {
+              alarm();
+              return;
+          };
+      }
+
+tests:
+  - name: "ref, mut and ref mut bindings in if let take the inner type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['ref_binding', 'mut_binding', 'ref_mut_binding'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: ref_binding, target: "Client::get" } }
+      - { row: { caller: mut_binding, target: "Client::get" } }
+      - { row: { caller: ref_mut_binding, target: "Client::get" } }
+
+  - name: "if let on a borrowed local or a field takes the inner type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['borrowed', 'field', 'own_field'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: borrowed, target: "Client::get" } }
+      - { row: { caller: field, target: "Client::get" } }
+      - { row: { caller: own_field, target: "Client::get" } }
+
+  - name: "while let Some binds the name inside the loop body"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['while_call', 'while_local', 'while_scope'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: while_call, target: "Client::get" } }
+      - { row: { caller: while_local, target: "Client::get" } }
+      - { row: { caller: while_scope, target: "Client::get" } }
+
+  - name: "let else binds the name after the statement and keeps the calls in the else block"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['let_else', 'let_else_ok', 'let_else_err'] AND callee.name IN ['get', 'alarm']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: let_else, target: "Client::get" } }
+      - { row: { caller: let_else, target: "alarm" } }
+      - { row: { caller: let_else_ok, target: "Client::get" } }
+      - { row: { caller: let_else_err, target: "alarm" } }
+
+  - name: "An if let block that ends with the bound name gives its type to the let"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'tail_call' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: "Client::get" } }
+
+  - name: "Control: a block that ends with an outer local gives the local's type to the let"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'tail_outer' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: "Client::get" } }
+
+  - name: "Control: an if let block that ends with the bound name does not take an outer local of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'tail_shadowed' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { not: true, row: { target: "Other::get" } }
+
+  - name: "Control: a name bound by if let Err or while let stays inside its block"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['err_scope', 'while_scope'] AND callee.name IN ['done', 'alarm']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: err_scope, target: "Other::done" } }
+      - { row: { caller: err_scope, target: "alarm" } }
+      - { row: { caller: while_scope, target: "Other::done" } }
+
+  - name: "A match arm Some or Ok binds the name from the matched value"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['match_local', 'match_borrowed', 'match_call', 'match_result', 'match_field'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: match_local, target: "Client::get" } }
+      - { row: { caller: match_borrowed, target: "Client::get" } }
+      - { row: { caller: match_call, target: "Client::get" } }
+      - { row: { caller: match_result, target: "Client::get" } }
+      - { row: { caller: match_field, target: "Client::get" } }
+
+  - name: "Control: a match arm name stays in its arm and an inner match does not take the outer value"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['match_scope', 'match_nested'] AND callee.name IN ['get', 'done']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: match_scope, target: "Client::get" } }
+      - { row: { caller: match_scope, target: "Other::done" } }
+      - { row: { caller: match_nested, target: "Other::done" } }
+
+  - name: "Control: a name bound by any match arm pattern does not take an outer local of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['match_ref', 'match_enum_shadow', 'match_nested_shadow'] AND callee.name IN ['get', 'done']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: match_ref, target: "Client::get" } }
+      - { row: { caller: match_enum_shadow, target: "Client::get" } }
+      - { row: { caller: match_enum_shadow, target: "Other::done" } }
+      - { row: { caller: match_nested_shadow, target: "Other::done" } }

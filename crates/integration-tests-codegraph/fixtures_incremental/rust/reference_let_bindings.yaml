@@ -76,6 +76,39 @@ fixtures:
           d.get();
       }
 
+      pub struct Holder {
+          pub client: Client,
+          pub other: Other,
+      }
+
+      impl Holder {
+          pub fn own_field(&self) {
+              let d = &self.client;
+              d.get();
+          }
+      }
+
+      pub fn field(h: Holder) {
+          let d = &h.client;
+          d.get();
+      }
+
+      pub fn field_mut(mut h: Holder) {
+          let d = &mut h.client;
+          d.get();
+      }
+
+      pub fn field_reassigned(h: Holder) {
+          let mut d = &h.other;
+          d = &h.client;
+          d.get();
+      }
+
+      pub fn other_field(h: Holder) {
+          let d = &h.other;
+          d.get();
+      }
+
 tests:
   - name: "A reference to a local is typed from that local"
     query: |
@@ -107,3 +140,24 @@ tests:
       - { row_count: 2 }
       - { row: { caller: reassigned, target: Client::get } }
       - { row: { caller: reassigned_mut, target: Client::get } }
+
+  - name: "A reference to a field is typed from the field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['own_field', 'field', 'field_mut', 'field_reassigned'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: own_field, target: Client::get } }
+      - { row: { caller: field, target: Client::get } }
+      - { row: { caller: field_mut, target: Client::get } }
+      - { row: { caller: field_reassigned, target: Client::get } }
+
+  - name: "Control: a reference to another field takes that field's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'other_field' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Other::get } }

@@ -12,10 +12,13 @@ fixtures:
     content: |
       pub mod admin;
       pub mod app;
+      pub mod grouped;
       pub mod net;
       pub mod outer;
       pub mod sibling;
       pub mod tree;
+
+      pub use crate::{outer::inner::inner_fn};
 
       pub fn helper() {}
 
@@ -80,6 +83,36 @@ fixtures:
           outer_fn();
       }
 
+  - path: src/grouped.rs
+    content: |
+      use crate::{admin::helper as admin_helper, helper as root_helper, outer::inner, tree::leaf as fallen};
+      use crate::{net::connect};
+      use crate::inner_fn;
+
+      pub fn via_group_item() {
+          admin_helper();
+      }
+
+      pub fn via_group_root_item() {
+          root_helper();
+      }
+
+      pub fn via_group_module() {
+          inner::inner_fn();
+      }
+
+      pub fn via_group_aliased_module() {
+          fallen::fall();
+      }
+
+      pub fn via_group_path() {
+          connect();
+      }
+
+      pub fn via_group_reexport() {
+          inner_fn();
+      }
+
   - path: src/sibling.rs
     content: |
       use super::net;
@@ -127,3 +160,17 @@ tests:
     assert:
       - { row_count: 1 }
       - { row: { tgt: "src/outer.rs" } }
+
+  - name: "use crate::{a::b} groups and pub use groups resolve the nested path, with or without an alias"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'src/grouped.rs'
+      RETURN caller.name AS caller, callee.file_path AS tgt
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: via_group_item, tgt: "src/admin.rs" } }
+      - { row: { caller: via_group_root_item, tgt: "src/lib.rs" } }
+      - { row: { caller: via_group_module, tgt: "src/outer/inner.rs" } }
+      - { row: { caller: via_group_aliased_module, tgt: "src/tree/leaf.rs" } }
+      - { row: { caller: via_group_path, tgt: "src/net.rs" } }
+      - { row: { caller: via_group_reexport, tgt: "src/outer/inner.rs" } }
