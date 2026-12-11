@@ -169,7 +169,6 @@ impl Runner {
 
         self.engine.telemetry.record_task_started(
             message,
-            now,
             message.waited_until(now),
             run.progress.attempts_used + 1,
         );
@@ -253,11 +252,10 @@ impl Runner {
                 .abandon_run(message, "ledger_write_failed", error)
                 .await;
         }
-        let now = self.engine.backend.clock.now().await;
         self.close_task(delivery, hold, &run.stored).await;
         self.engine
             .telemetry
-            .record_task_finished(message, now, changed, duration, rows);
+            .record_task_finished(message, changed, duration, rows);
     }
 
     async fn fail_task(
@@ -314,7 +312,7 @@ impl Runner {
 
         self.engine
             .telemetry
-            .record_task_failed(message, now, &failure, &next, duration);
+            .record_task_failed(message, &failure, &next, duration);
     }
 
     async fn redeliver(

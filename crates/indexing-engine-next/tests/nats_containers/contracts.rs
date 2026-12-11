@@ -1026,3 +1026,55 @@ async fn the_nats_pool_permit_store_isolates_named_empty_and_unknown_keys() {
         assert_eq!(entry.value, None);
     }
 }
+
+#[tokio::test]
+async fn the_nats_task_queue_recovers_after_its_durable_consumer_is_deleted() {
+    let harness = NatsHarness::start().await;
+    let first = task_message(70);
+    let lane = lane_of(&first);
+    harness
+        .backend
+        .queue
+        .publish(first.clone())
+        .await
+        .expect("the queue takes the first task");
+    let initial = pull_within(&harness.backend, &lane, Duration::from_secs(2)).await;
+    assert_eq!(task_ids(&initial), [first.task]);
+    initial[0]
+        .in_flight
+        .ack()
+        .await
+        .expect("the queue takes the ack");
+
+    let jetstream = async_nats::jetstream::new(harness.client.clone());
+    let stream = jetstream
+        .get_stream("ORBIT_ENGINE_TASKS")
+        .await
+        .expect("the task stream exists");
+    stream
+        .delete_consumer("engine-contract-worker-default")
+        .await
+        .expect("NATS deletes the durable task consumer");
+
+    let second = task_message(71);
+    harness
+        .backend
+        .queue
+        .publish(second.clone())
+        .await
+        .expect("the queue takes the second task");
+
+    let stale = harness.backend.queue.pull(&lane, 1).await;
+    assert!(
+        stale.is_err(),
+        "the first pull against a deleted cached consumer reports the error and evicts it"
+    );
+
+    let recovered = pull_within(&harness.backend, &lane, Duration::from_secs(2)).await;
+    assert_eq!(task_ids(&recovered), [second.task]);
+    recovered[0]
+        .in_flight
+        .ack()
+        .await
+        .expect("the queue takes the recovered ack");
+}

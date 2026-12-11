@@ -27,6 +27,7 @@ const LEASE_RULES: LeaseRules = LeaseRules {
 
 pub struct MemoryBackend {
     backend: Backend,
+    started_at: Instant,
     state: Arc<MemoryKeyValueStore>,
     expiring: Arc<MemoryKeyValueStore>,
     ledger: Arc<MemoryLedger>,
@@ -91,10 +92,9 @@ impl Default for MemoryBackend {
         let queue = Arc::new(QueueState::default());
         let ledger = Arc::new(MemoryLedger::default());
         let events = MemoryEventStream::default();
+        let started_at = Instant::now();
         let backend = Backend {
-            clock: Arc::new(MemoryClock {
-                started_at: Instant::now(),
-            }),
+            clock: Arc::new(MemoryClock { started_at }),
             queue: Arc::new(MemoryQueue {
                 state: Arc::clone(&queue),
             }),
@@ -105,6 +105,7 @@ impl Default for MemoryBackend {
         };
         Self {
             backend,
+            started_at,
             state,
             expiring,
             ledger,
@@ -117,6 +118,11 @@ impl Default for MemoryBackend {
 impl MemoryBackend {
     pub fn backend(&self) -> Backend {
         self.backend.clone()
+    }
+
+    pub(crate) fn elapsed_clock(&self) -> Arc<dyn Fn() -> Duration + Send + Sync> {
+        let started_at = self.started_at;
+        Arc::new(move || started_at.elapsed())
     }
 
     pub fn ledger(&self) -> Arc<MemoryLedger> {

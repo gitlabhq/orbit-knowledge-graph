@@ -181,7 +181,7 @@ async fn serve_lane(
                 .engine
                 .telemetry
                 .record_task_delivered(&delivery.message);
-            let slot = observe_lane_slot(slot, &lane, &runner.engine.telemetry);
+            let slot = record_lane_slot(slot, &lane, &runner.engine.telemetry);
             let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
             runs.spawn(run);
         }
@@ -200,7 +200,7 @@ async fn serve_lane(
     }
 }
 
-fn observe_lane_slot(slot: OwnedSemaphorePermit, lane: &LaneId, telemetry: &Telemetry) -> Permit {
+fn record_lane_slot(slot: OwnedSemaphorePermit, lane: &LaneId, telemetry: &Telemetry) -> Permit {
     telemetry.record_slot_delta(lane, 1);
     let lane = lane.clone();
     let telemetry = telemetry.clone();

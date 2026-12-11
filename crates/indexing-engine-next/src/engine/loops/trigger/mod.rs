@@ -142,13 +142,11 @@ async fn serve_event_source(
             Ok(Some(batch)) => plan_and_settle(engine, source, batch).await,
             Ok(None) => break,
             Err(error) => {
-                let now = engine.backend.clock.now().await;
                 let failure = Failure::new("pull_failed", error);
                 engine.telemetry.record_trigger_error(
                     source.planner_name,
                     source.kind,
                     "pull_failed",
-                    now,
                     &failure,
                 );
                 tokio::select! {
@@ -268,13 +266,11 @@ async fn serve_timer(engine: &Engine, source: &TimerSource, mut stop: watch::Rec
         match tick {
             Tick::Claimed => fire_timer(engine, source).await,
             Tick::ClaimFailed(error) => {
-                let now = engine.backend.clock.now().await;
                 let failure = Failure::new("timer_claim_failed", error);
                 engine.telemetry.record_trigger_error(
                     source.planner_name,
                     TriggerKind::Timer,
                     "claim_failed",
-                    now,
                     &failure,
                 );
             }
@@ -284,7 +280,7 @@ async fn serve_timer(engine: &Engine, source: &TimerSource, mut stop: watch::Rec
 
 async fn fire_timer(engine: &Engine, source: &TimerSource) {
     let _ = engine
-        .fire_and_observe_planner(
+        .fire_and_record_planner(
             source.planner_name,
             source.planner.as_ref(),
             Fired::Timer(source.timer),
@@ -322,7 +318,7 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
     let settled = match planned {
         Ok(tasks) => {
             engine
-                .observe_planned(
+                .record_planned(
                     source.planner_name,
                     source.kind,
                     started,
@@ -335,13 +331,11 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<Event
         Err(error) => settle_failed_plan(engine, source, &pending, error).await,
     };
     if let Err(error) = settled {
-        let now = engine.backend.clock.now().await;
         let failure = Failure::new("settle_failed", error);
         engine.telemetry.record_trigger_error(
             source.planner_name,
             source.kind,
             "settle_failed",
-            now,
             &failure,
         );
     }
@@ -360,12 +354,10 @@ async fn settle_failed_plan(
     let shortest_retry = decisions.iter().copied().flatten().min();
     let dropped = decisions.iter().filter(|delay| delay.is_none()).count();
     let failure = Failure::new("plan_failed", error);
-    let now = engine.backend.clock.now().await;
 
     engine.telemetry.record_trigger_plan_failed(
         source.planner_name,
         source.kind,
-        now,
         &failure,
         shortest_retry,
     );
@@ -373,7 +365,6 @@ async fn settle_failed_plan(
         engine.telemetry.record_trigger_dropped(
             source.planner_name,
             source.kind,
-            now,
             dropped,
             &failure,
         );
@@ -444,13 +435,11 @@ async fn renew_in_flight<'a>(
 ) {
     let results = join_all(items.map(InFlight::ack_progress)).await;
     if let Err(error) = first_error(results) {
-        let now = engine.backend.clock.now().await;
         let failure = Failure::new("ack_progress_failed", error);
         engine.telemetry.record_trigger_error(
             source.planner_name,
             source.kind,
             "settle_failed",
-            now,
             &failure,
         );
     }
@@ -468,13 +457,11 @@ async fn release_batch(engine: &Engine, source: &EventSource, deliveries: &[Even
     )
     .await;
     if let Err(error) = first_error(results) {
-        let now = engine.backend.clock.now().await;
         let failure = Failure::new("settle_failed", error);
         engine.telemetry.record_trigger_error(
             source.planner_name,
             source.kind,
             "settle_failed",
-            now,
             &failure,
         );
     }

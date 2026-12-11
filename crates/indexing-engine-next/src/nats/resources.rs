@@ -22,8 +22,6 @@ const STATE_STREAM: &str = "KV_orbit_engine_state";
 const PROGRESS_BUCKET: &str = "orbit_engine_progress";
 const PROGRESS_STREAM: &str = "KV_orbit_engine_progress";
 
-const WATCHED_STREAMS: [&str; 4] = [TASK_STREAM, EVENT_STREAM, STATE_STREAM, PROGRESS_STREAM];
-
 pub(super) struct OpenResources {
     pub(super) stream: Stream,
     pub(super) bucket: kv::Store,
@@ -32,7 +30,12 @@ pub(super) struct OpenResources {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct OpenedStreams([i128; WATCHED_STREAMS.len()]);
+pub(super) struct OpenedStreams {
+    task: i128,
+    events: i128,
+    state: i128,
+    progress: i128,
+}
 
 pub(super) async fn open_resources(
     jetstream: &jetstream::Context,
@@ -77,16 +80,16 @@ pub(super) async fn open_resources(
             ..Default::default()
         })
         .await?;
-    let opened = OpenedStreams([
-        stream.cached_info().created.unix_timestamp_nanos(),
-        events.created.unix_timestamp_nanos(),
-        bucket.stream.cached_info().created.unix_timestamp_nanos(),
-        progress_bucket
+    let opened = OpenedStreams {
+        task: stream.cached_info().created.unix_timestamp_nanos(),
+        events: events.created.unix_timestamp_nanos(),
+        state: bucket.stream.cached_info().created.unix_timestamp_nanos(),
+        progress: progress_bucket
             .stream
             .cached_info()
             .created
             .unix_timestamp_nanos(),
-    ]);
+    };
     Ok(OpenResources {
         stream,
         bucket,
@@ -129,14 +132,34 @@ pub(super) async fn wait_until_streams_change(
 async fn read_opened_streams(
     jetstream: &jetstream::Context,
 ) -> anyhow::Result<Option<OpenedStreams>> {
-    let mut created_at = [0i128; WATCHED_STREAMS.len()];
-    for (slot, name) in created_at.iter_mut().zip(WATCHED_STREAMS) {
-        let Some(stream) = find_stream(jetstream, name).await? else {
-            return Ok(None);
-        };
-        *slot = stream.cached_info().created.unix_timestamp_nanos();
-    }
-    Ok(Some(OpenedStreams(created_at)))
+    let Some(task) = read_stream_created(jetstream, TASK_STREAM).await? else {
+        return Ok(None);
+    };
+    let Some(events) = read_stream_created(jetstream, EVENT_STREAM).await? else {
+        return Ok(None);
+    };
+    let Some(state) = read_stream_created(jetstream, STATE_STREAM).await? else {
+        return Ok(None);
+    };
+    let Some(progress) = read_stream_created(jetstream, PROGRESS_STREAM).await? else {
+        return Ok(None);
+    };
+    Ok(Some(OpenedStreams {
+        task,
+        events,
+        state,
+        progress,
+    }))
+}
+
+async fn read_stream_created(
+    jetstream: &jetstream::Context,
+    name: &str,
+) -> anyhow::Result<Option<i128>> {
+    let Some(stream) = find_stream(jetstream, name).await? else {
+        return Ok(None);
+    };
+    Ok(Some(stream.cached_info().created.unix_timestamp_nanos()))
 }
 
 async fn find_stream(jetstream: &jetstream::Context, name: &str) -> anyhow::Result<Option<Stream>> {
@@ -150,5 +173,31 @@ async fn find_stream(jetstream: &jetstream::Context, name: &str) -> anyhow::Resu
             }
             _ => Err(error.into()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opened_streams_detects_a_change_on_any_stream() {
+        let base = OpenedStreams {
+            task: 10,
+            events: 20,
+            state: 30,
+            progress: 40,
+        };
+
+        assert_ne!(base, OpenedStreams { task: 11, ..base });
+        assert_ne!(base, OpenedStreams { events: 21, ..base });
+        assert_ne!(base, OpenedStreams { state: 31, ..base });
+        assert_ne!(
+            base,
+            OpenedStreams {
+                progress: 41,
+                ..base
+            }
+        );
     }
 }

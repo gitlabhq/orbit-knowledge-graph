@@ -67,7 +67,7 @@ impl Testkit {
     }
 
     pub fn start_on(builder: EngineBuilder, memory: MemoryBackend, backend: Backend) -> Self {
-        let timeline = Arc::new(Timeline::default());
+        let timeline = Arc::new(Timeline::new(memory.elapsed_clock()));
         let ledger: Arc<dyn Ledger> = memory.ledger();
         let unconfigured = LaneConfig::new(NonZeroU32::MIN, UNCONFIGURED_LANE_TIMEOUT);
         let built = builder

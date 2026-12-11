@@ -47,7 +47,7 @@ impl Engine {
         }
     }
 
-    pub(crate) async fn fire_and_observe_planner(
+    pub(crate) async fn fire_and_record_planner(
         &self,
         planner_name: &'static str,
         planner: &dyn ErasedPlanner,
@@ -58,23 +58,15 @@ impl Engine {
         let started = self.backend.clock.now().await;
         match self.fire_planner(planner_name, planner, fired, kind).await {
             Ok(report) => {
-                let now = self.backend.clock.now().await;
-                self.telemetry.record_trigger_planned(
-                    planner_name,
-                    kind,
-                    elapsed_since(started, now),
-                    report.tasks,
-                    0,
-                );
+                self.record_planned(planner_name, kind, started, report.tasks, 0)
+                    .await;
                 Ok(report)
             }
             Err(error) => {
-                let now = self.backend.clock.now().await;
                 let failure = Failure::new("plan_failed", &error);
                 self.telemetry.record_trigger_plan_failed(
                     planner_name,
                     kind,
-                    now,
                     &failure,
                     retry_after,
                 );
@@ -119,7 +111,7 @@ impl Engine {
         .await
     }
 
-    pub(crate) async fn observe_planned(
+    pub(crate) async fn record_planned(
         &self,
         planner: &'static str,
         kind: TriggerKind,
@@ -155,7 +147,7 @@ impl Engine {
             .record(LedgerEntry::submitted(&to_publish))
             .await?;
         self.telemetry
-            .record_task_submitted(&to_publish, now, already_pending);
+            .record_task_submitted(&to_publish, already_pending);
 
         let task = to_publish.task;
         let job = to_publish.job;

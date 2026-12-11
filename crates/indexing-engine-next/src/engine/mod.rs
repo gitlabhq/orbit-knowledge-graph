@@ -30,7 +30,7 @@ pub(crate) use loops::list_event_sources;
 pub(crate) use registry::{ErasedPlanner, ErasedWorker, ReconcilerEntry, Registry};
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use telemetry::Timeline;
-pub(crate) use telemetry::{Telemetry, TriggerKind};
+pub(crate) use telemetry::{ReconcileFailure, Telemetry, TriggerKind};
 
 use registry::{PlannerEntry, WorkerEntry};
 

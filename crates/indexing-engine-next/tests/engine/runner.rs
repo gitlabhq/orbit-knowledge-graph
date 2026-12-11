@@ -1,12 +1,13 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use indexing_engine_next::backend::{Clock, WorkerKey};
+use indexing_engine_next::backend::{Clock, Delivery, InFlight, WorkerKey};
 use indexing_engine_next::lease::{Fence, Lease};
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryBackend;
+use indexing_engine_next::testkit::{InterceptQueue, Testkit};
 use indexing_engine_next::{Engine, EngineConfig, Lane, LaneConfig, LaneId, Worker};
 use orbit_observability::indexer::engine_next as metric;
 use parking_lot::Mutex;
@@ -295,5 +296,89 @@ async fn a_key_value_store_moves_bytes_without_copying() {
         read_bytes.as_ptr() as usize,
         addr,
         "read returns the same Bytes buffer without copying"
+    );
+}
+
+struct CountingInFlight {
+    inner: Box<dyn InFlight>,
+    progress_acks: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl InFlight for CountingInFlight {
+    async fn ack(&self) -> anyhow::Result<()> {
+        self.inner.ack().await
+    }
+
+    async fn ack_progress(&self) -> anyhow::Result<()> {
+        self.progress_acks.fetch_add(1, Ordering::SeqCst);
+        self.inner.ack_progress().await
+    }
+
+    async fn nack(&self, delay: Duration) -> anyhow::Result<()> {
+        self.inner.nack(delay).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_exclusive_run_sends_progress_acks_on_each_lease_renewal() {
+    let memory = MemoryBackend::default();
+    let base = memory.backend();
+    let renew_every = base.lease_rules.renew_every;
+    let progress_acks = Arc::new(AtomicUsize::new(0));
+    let queue = InterceptQueue::new(Arc::clone(&base.queue)).on_pull({
+        let progress_acks = Arc::clone(&progress_acks);
+        move |lane, max, inner| {
+            let progress_acks = Arc::clone(&progress_acks);
+            async move {
+                let deliveries = inner.pull(&lane, max).await?;
+                Ok(deliveries
+                    .into_iter()
+                    .map(|delivery| Delivery {
+                        in_flight: Box::new(CountingInFlight {
+                            inner: delivery.in_flight,
+                            progress_acks: Arc::clone(&progress_acks),
+                        }),
+                        ..delivery
+                    })
+                    .collect())
+            }
+        }
+    });
+    let backend = base.with_queue(Arc::new(queue));
+    let lane = LaneId::new(ExclusiveWorker::NAME, Lane::DEFAULT);
+    let config = EngineConfig::default().with_lane(lane, LaneConfig::new(nonzero(1), HOUR));
+    let run_time = renew_every * 3 + 5 * SECOND;
+    let metrics = MetricHarness::new();
+    let engine = Engine::builder()
+        .config(config)
+        .meter(&metrics.meter)
+        .module(|module| {
+            module.worker(ExclusiveWorker::default().runs(1, [Run::Sleep(run_time)]));
+        })
+        .build(backend)
+        .expect("the engine builds");
+
+    engine
+        .submit::<ExclusiveWorker>(tenant(), 1)
+        .await
+        .expect("the task submits");
+    let serving = RunningEngine::start(engine);
+
+    let finished = wait_until(200, SECOND, || {
+        metrics.flush();
+        metrics.counter(
+            metric::TASKS_FINISHED.otel_name,
+            &[("worker", ExclusiveWorker::NAME), ("outcome", "done")],
+        ) == 1
+    })
+    .await;
+    serving.stop().await.expect("the engine stops");
+
+    assert!(finished, "the long exclusive task finishes");
+    assert_eq!(
+        progress_acks.load(Ordering::SeqCst),
+        3,
+        "each lease renewal must send a progress ack on the delivery"
     );
 }
