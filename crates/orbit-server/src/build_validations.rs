@@ -38,7 +38,7 @@ fn named_queries_render_and_compile() {
         )],
     )
     .expect("static security context must be valid");
-    let settings = Arc::new(orbit_server_config::AppConfig::embedded_defaults().query);
+    let settings = crate::test_query_settings();
     let queries = named_queries::NamedQueries::load_from_dir(&directory)
         .unwrap_or_else(|error| panic!("named queries failed to load: {error}"));
 

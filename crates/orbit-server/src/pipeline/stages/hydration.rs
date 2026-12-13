@@ -393,7 +393,7 @@ mod tests {
         let recorder = Recorder::install();
         let ontology = Arc::new(Ontology::load_embedded().unwrap());
         let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
-        let settings = Arc::new(orbit_server_config::AppConfig::embedded_defaults().query);
+        let settings = crate::test_query_settings();
         let compiled = compile(
             "MATCH (u:User {id: 1}) RETURN u.username",
             Frontend::Gql,

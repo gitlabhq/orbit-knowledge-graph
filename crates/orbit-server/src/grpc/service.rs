@@ -1011,7 +1011,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         )
     }
 
@@ -1143,7 +1143,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let response = OrbitServiceImpl::build_structured_schema(
@@ -1177,7 +1177,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let response = OrbitServiceImpl::build_structured_schema(
@@ -1217,7 +1217,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let (outgoing, incoming) = OrbitServiceImpl::get_node_edge_names(
@@ -1245,7 +1245,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let (outgoing, incoming) = OrbitServiceImpl::get_node_edge_names(
@@ -1267,7 +1267,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let response = OrbitServiceImpl::build_structured_schema(
@@ -1300,7 +1300,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let response = OrbitServiceImpl::build_structured_schema(
@@ -1322,7 +1322,7 @@ mod tests {
     fn test_structured_schema_text_searchable_matches_the_query_validator() {
         let ontology = test_ontology();
         let model = compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap();
-        let settings = Arc::new(orbit_server_config::AppConfig::embedded_defaults().query);
+        let settings = crate::test_query_settings();
         let ctx = compiler::SecurityContext::new_with_roles(
             1,
             vec![compiler::AuthorizedPath::new(
@@ -1391,7 +1391,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let response = OrbitServiceImpl::build_structured_schema(
@@ -1423,7 +1423,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let response = OrbitServiceImpl::build_structured_schema(
@@ -1602,7 +1602,7 @@ mod tests {
             ClusterHealthChecker::default().into_arc(),
             &grpc_defaults(),
             Arc::new(orbit_server_config::AppConfig::embedded_defaults().analytics),
-            Arc::new(orbit_server_config::AppConfig::embedded_defaults().query),
+            crate::test_query_settings(),
         );
 
         let response = OrbitServiceImpl::build_structured_schema(

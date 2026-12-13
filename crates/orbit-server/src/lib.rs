@@ -27,3 +27,8 @@ mod status_query;
 pub mod tls;
 pub mod tools;
 pub mod user_agent;
+
+#[cfg(test)]
+pub(crate) fn test_query_settings() -> std::sync::Arc<settings::QuerySettings> {
+    std::sync::Arc::new(orbit_server_config::AppConfig::embedded_defaults().query)
+}
