@@ -47,9 +47,9 @@ Does this MR close or contribute to any issues/epics? `Closes #N` or
 ### Testing
 
 <!--
-How did you verify the change? One or two lines plus a CI job link is
-usually enough. Full test transcripts and exploratory notes go in the Agent
-context block.
+List only manual or extra checks CI does not run. Skip tests, linters, and
+pass counts from CI. When there is nothing else to show, write `Covered by CI`.
+Full test transcripts and exploratory notes go in the Agent context block.
 
 If the change alters what a user sees (CLI output, skill text, MCP tool
 descriptions, rendered docs), paste the before and after output here.

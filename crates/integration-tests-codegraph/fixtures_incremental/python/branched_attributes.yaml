@@ -18,7 +18,7 @@ fixtures:
 
   - path: app/probe.py
     content: |
-      from app.models import Client, make
+      from app.models import Client, Other, make
 
 
       class Holder:
@@ -59,6 +59,27 @@ fixtures:
           def plain_value(self):
               self.plain.get()
 
+
+      class OnlyOr:
+          def __init__(self, a=None):
+              self.a = a or Client()
+
+
+      class BothArms:
+          def __init__(self, flag=False):
+              self.a = Client() if flag else Other()
+
+          def from_both(self):
+              self.a.get()
+
+
+      class FunctionFirst:
+          def __init__(self):
+              self.a = make() or Client()
+
+          def from_second(self):
+              self.a.get()
+
 tests:
   - name: "an attribute assigned from a branch is typed from the class it creates"
     query: |
@@ -88,3 +109,32 @@ tests:
       RETURN callee.fqn AS target
     assert:
       - { row_count: 1 }
+
+  - name: "the constructor call inside an or is still linked"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE owner.name = "OnlyOr" AND caller.name = "__init__"
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: Client } }
+
+  - name: "an attribute assigned from a function call or a constructor is typed from the constructor"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "from_second" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: from_second, owner: Client } }
+
+  - name: "an attribute assigned from a conditional with two constructors is typed from both"
+    known_gap: "the self attribute index keeps one typed binding for each attribute, so only the first constructor types it"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "from_both" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: from_both, owner: Client } }
+      - { row: { caller: from_both, owner: Other } }

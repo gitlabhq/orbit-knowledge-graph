@@ -221,6 +221,114 @@ fixtures:
         end
       end
 
+  - path: method_named_local.rb
+    content: |
+      class MethodNamedLocal
+        def client
+          Other.new
+        end
+
+        def run
+          client ||= Client.new
+          client.get
+        end
+      end
+
+  - path: operator_rhs.rb
+    content: |
+      class OperatorRhs
+        def registry
+          Other.new
+        end
+
+        def setup(base)
+          @sum ||= base + Client.new
+          @list ||= [Client.new]
+          @entry ||= registry[:main]
+          @fn ||= -> { Client.new }
+        end
+
+        def run_sum
+          @sum.get
+        end
+
+        def run_list
+          @list.get
+        end
+
+        def run_entry
+          @entry.get
+        end
+
+        def run_fn
+          @fn.get
+        end
+
+        def run_local(base)
+          c = nil
+          c ||= base + Client.new
+          c.get
+        end
+
+        def run_local_list
+          c = nil
+          c ||= [Client.new]
+          c.get
+        end
+
+        def run_local_fn
+          c = nil
+          c ||= -> { Client.new }
+          c.get
+        end
+      end
+
+  - path: nested_or.rb
+    content: |
+      class NestedOr
+        def setup(cached)
+          @c ||= cached || Client.new
+        end
+
+        def run
+          @c.get
+        end
+
+        def run_local(cached)
+          c = nil
+          c ||= cached || Client.new
+          c.get
+        end
+      end
+
+  - path: and_assign.rb
+    content: |
+      class AndAssign
+        def setup
+          @c &&= Client.new
+        end
+
+        def run
+          @c.get
+        end
+
+        def run_local(c)
+          c &&= Client.new
+          c.get
+        end
+      end
+
+  - path: local_on_right.rb
+    content: |
+      class LocalOnRight
+        def run
+          fallback = Client.new
+          c = nil
+          c ||= fallback
+          c.get
+        end
+      end
+
 tests:
   - name: "A local assigned with ||= keeps the new value's type"
     query: |
@@ -299,3 +407,49 @@ tests:
       RETURN caller.fqn AS caller
     assert:
       - { row_count: 0 }
+
+  - name: "A local assigned with ||= does not call a method of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'method_named_local.rb' AND caller.name = 'run' AND callee.name IN ['client', 'get']
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }
+
+  - name: "||= with an operator, an index, an array or a lambda on the right is not typed from an operand"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'operator_rhs.rb' AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: ||= with || on the right still takes the new object"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'nested_or.rb' AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: run, target: Client::get } }
+      - { row: { caller: run_local, target: Client::get } }
+
+  - name: "A variable assigned with &&= keeps the new value's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'and_assign.rb' AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: run, target: Client::get } }
+      - { row: { caller: run_local, target: Client::get } }
+
+  - name: "A local on the right of ||= types the variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'local_on_right.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }

@@ -7,9 +7,19 @@ fixtures:
 
       go 1.22
 
+  - path: lib/lib.go
+    content: |
+      package lib
+
+      type Conn struct{}
+
+      func (c *Conn) Send() {}
+
   - path: main.go
     content: |
       package main
+
+      import "newbuiltin/lib"
 
       type Client struct{}
 
@@ -31,7 +41,7 @@ fixtures:
       	c.Get()
       }
 
-      func makeMap() {
+      func makeRegistry() {
       	r := make(Registry)
       	r.Lookup()
       }
@@ -39,6 +49,50 @@ fixtures:
       func fromPool() {
       	c := pool()
       	c.Get()
+      }
+
+      type Other struct{}
+
+      func (o *Other) Get() {}
+
+      func other() *Other { return nil }
+
+      func Sliced() ([]*Other, *Client) { return nil, new(Client) }
+
+      func parallel() {
+      	o, c := other(), new(Client)
+      	_ = c
+      	o.Get()
+      }
+
+      func sliced() {
+      	s, _ := Sliced()
+      	s.Get()
+      }
+
+      func makeSlice() {
+      	s := make([]Client, 3)
+      	s.Get()
+      }
+
+      func makeMap() {
+      	m := make(map[string]Client)
+      	m.Get()
+      }
+
+      func makeChan() {
+      	ch := make(chan Client)
+      	ch.Get()
+      }
+
+      func newSlice() {
+      	p := new([]Client)
+      	p.Get()
+      }
+
+      func qualifiedNew() {
+      	c := new(lib.Conn)
+      	c.Send()
       }
 
 tests:
@@ -55,7 +109,7 @@ tests:
   - name: "a local assigned from make(T) is typed T"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
-      WHERE caller.name = "makeMap" AND callee.name = "Lookup"
+      WHERE caller.name = "makeRegistry" AND callee.name = "Lookup"
       RETURN caller.name AS caller
     assert:
       - { row_count: 1 }
@@ -67,3 +121,38 @@ tests:
       RETURN callee.fqn AS target
     assert:
       - { empty: true }
+
+  - name: "Control: make or new of a slice, map, or channel does not type the local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["makeSlice", "makeMap", "makeChan", "newSlice"] AND callee.name = "Get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }
+
+  - name: "Control: a later new(T) in a parallel assignment does not type the first local"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "parallel" AND callee.name = "Get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Other } }
+
+  - name: "Control: a later new(T) in a return does not type a first result that is not a plain type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "sliced" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a local assigned from new(T) with a type from another package is typed T"
+    known_gap: "Go has no qualified type (pkg.T) support: a __member type chain rooted at a package import does not resolve"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "qualifiedNew" AND callee.name = "Send"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Conn } }

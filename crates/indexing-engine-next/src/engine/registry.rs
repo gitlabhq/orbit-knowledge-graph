@@ -3,17 +3,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
 
+use crate::api::Fence;
 use crate::api::planner::{Plan, PlanContext, PlanError, Planner};
 use crate::api::reconciler::{ReconcileContext, ReconcileError, Reconciler};
 use crate::api::trigger::{Fired, Trigger};
 use crate::api::worker::{
-    Access, EncodedOutcome, Exclusive, Sealed, Shared, TaskContext, TaskError, Worker,
-    WorkerVisitor,
+    EncodedOutcome, Permit, PoolAccess, Sealed, TaskContext, TaskError, Worker,
 };
 
 pub(crate) struct Registry {
-    workers: BTreeMap<&'static str, WorkerEntry>,
+    workers: BTreeMap<&'static str, Arc<dyn ErasedWorker>>,
     planners: BTreeMap<&'static str, PlannerEntry>,
     reconcilers: BTreeMap<&'static str, ReconcilerEntry>,
     pools: BTreeSet<&'static str>,
@@ -23,13 +24,7 @@ pub(crate) struct Registry {
 #[derive(Clone)]
 pub(crate) struct WorkerEntry {
     pub(crate) name: &'static str,
-    worker: RegisteredWorker,
-}
-
-#[derive(Clone)]
-pub(crate) enum RegisteredWorker {
-    Exclusive(Arc<dyn ErasedWorker<Exclusive>>),
-    Shared(Arc<dyn ErasedWorker<Shared>>),
+    pub(crate) worker: Arc<dyn ErasedWorker>,
 }
 
 #[derive(Clone)]
@@ -48,8 +43,16 @@ pub(crate) struct ReconcilerEntry {
 }
 
 #[async_trait]
-pub(crate) trait ErasedWorker<A: Access>: Send + Sync {
-    async fn run(&self, ctx: &TaskContext<A>, input: &[u8]) -> Result<EncodedOutcome, TaskError>;
+pub(crate) trait ErasedWorker: Send + Sync {
+    fn needs_lease(&self) -> bool;
+
+    async fn run(
+        &self,
+        pools: Arc<dyn PoolAccess>,
+        slot: Arc<Mutex<Option<Permit>>>,
+        fence: Fence,
+        input: &[u8],
+    ) -> Result<EncodedOutcome, TaskError>;
 }
 
 #[async_trait]
@@ -63,40 +66,24 @@ pub(crate) trait ErasedReconciler: Send + Sync {
 }
 
 impl Registry {
-    pub(crate) fn from_entries(
-        workers: Vec<WorkerEntry>,
-        planners: Vec<PlannerEntry>,
-        reconcilers: Vec<ReconcilerEntry>,
-        pools: Vec<&'static str>,
+    pub(crate) fn new(
+        workers: BTreeMap<&'static str, Arc<dyn ErasedWorker>>,
+        planners: BTreeMap<&'static str, PlannerEntry>,
+        reconcilers: BTreeMap<&'static str, ReconcilerEntry>,
+        pools: BTreeSet<&'static str>,
+        done_listeners: BTreeSet<&'static str>,
     ) -> Self {
-        let done_listeners = planners
-            .iter()
-            .flat_map(|entry| entry.triggers.iter())
-            .filter_map(|trigger| match trigger {
-                Trigger::Done(done) => Some(done.worker()),
-                Trigger::Stream { .. } | Trigger::Timer(_) => None,
-            })
-            .collect();
         Self {
-            workers: workers
-                .into_iter()
-                .map(|entry| (entry.name, entry))
-                .collect(),
-            planners: planners
-                .into_iter()
-                .map(|entry| (entry.name, entry))
-                .collect(),
-            reconcilers: reconcilers
-                .into_iter()
-                .map(|entry| (entry.name, entry))
-                .collect(),
-            pools: pools.into_iter().collect(),
+            workers,
+            planners,
+            reconcilers,
+            pools,
             done_listeners,
         }
     }
 
-    pub(crate) fn find_worker(&self, name: &str) -> Option<&RegisteredWorker> {
-        self.workers.get(name).map(|entry| &entry.worker)
+    pub(crate) fn find_worker(&self, name: &str) -> Option<&Arc<dyn ErasedWorker>> {
+        self.workers.get(name)
     }
 
     pub(crate) fn find_planner(&self, name: &str) -> Option<&Arc<dyn ErasedPlanner>> {
@@ -124,22 +111,8 @@ impl WorkerEntry {
     pub(crate) fn of<W: Worker>(worker: W) -> Self {
         Self {
             name: W::NAME,
-            worker: <W::Access as Sealed>::visit_worker(worker, RegisterWorker),
+            worker: Arc::new(worker),
         }
-    }
-}
-
-struct RegisterWorker;
-
-impl WorkerVisitor for RegisterWorker {
-    type Output = RegisteredWorker;
-
-    fn visit_exclusive<W: Worker<Access = Exclusive>>(self, worker: W) -> RegisteredWorker {
-        RegisteredWorker::Exclusive(Arc::new(worker))
-    }
-
-    fn visit_shared<W: Worker<Access = Shared>>(self, worker: W) -> RegisteredWorker {
-        RegisteredWorker::Shared(Arc::new(worker))
     }
 }
 
@@ -165,14 +138,21 @@ impl ReconcilerEntry {
 }
 
 #[async_trait]
-impl<W: Worker> ErasedWorker<W::Access> for W {
+impl<W: Worker> ErasedWorker for W {
+    fn needs_lease(&self) -> bool {
+        W::Access::NEEDS_LEASE
+    }
+
     async fn run(
         &self,
-        ctx: &TaskContext<W::Access>,
+        pools: Arc<dyn PoolAccess>,
+        slot: Arc<Mutex<Option<Permit>>>,
+        fence: Fence,
         input: &[u8],
     ) -> Result<EncodedOutcome, TaskError> {
         let input: W::Input = serde_json::from_slice(input).map_err(TaskError::permanent)?;
-        Worker::run(self, ctx, input).await?.encode()
+        let ctx = TaskContext::new(pools, W::Access::from_fence(fence), slot);
+        Worker::run(self, &ctx, input).await?.encode()
     }
 }
 
