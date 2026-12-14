@@ -1,0 +1,15 @@
+[package]
+name = "settings"
+version.workspace = true
+edition = "2024"
+license = "LicenseRef-EE"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+orbit-utils = { workspace = true }
+
+[lints]
+workspace = true

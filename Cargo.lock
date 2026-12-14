@@ -1602,9 +1602,6 @@ dependencies = [
  "chrono",
  "compiler-pipeline-macros",
  "ontology",
- "opentelemetry",
- "orbit-observability",
- "orbit-server-config",
  "orbit-utils",
  "orbit-versions",
  "pest",
@@ -1614,6 +1611,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "settings",
  "strum 0.28.0",
  "thiserror 2.0.18",
 ]
@@ -3442,13 +3440,14 @@ dependencies = [
  "async-nats",
  "async-trait",
  "bolero",
+ "bytes",
  "futures",
+ "indexing-engine-next",
  "opentelemetry",
  "opentelemetry_sdk",
  "orbit-log-fields",
  "orbit-observability",
  "parking_lot",
- "rand 0.10.2",
  "serde",
  "serde_json",
  "testcontainers",
@@ -3567,6 +3566,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "settings",
  "sqlparser",
  "strum 0.28.0",
  "tempfile",
@@ -3626,6 +3626,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "settings",
  "siphon-proto",
  "tar",
  "tempfile",
@@ -5175,6 +5176,7 @@ dependencies = [
  "nats-client",
  "ontology",
  "opentelemetry",
+ "opentelemetry_sdk",
  "orbit-analytics",
  "orbit-arrow",
  "orbit-billing",
@@ -5195,6 +5197,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "settings",
  "sha2 0.11.0",
  "strum 0.28.0",
  "tempfile",
@@ -5226,6 +5229,7 @@ dependencies = [
  "serde",
  "serde-saphyr 1.1.0",
  "serde_json",
+ "settings",
  "strum 0.28.0",
  "sysinfo",
  "tempfile",
@@ -8493,6 +8497,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "settings"
+version = "0.1.0"
+dependencies = [
+ "orbit-utils",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

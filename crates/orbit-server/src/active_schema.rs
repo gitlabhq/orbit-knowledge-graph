@@ -20,6 +20,8 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
 
+use crate::pipeline::metrics::count_compiler_rejection;
+
 #[derive(Default)]
 pub struct ActiveSchema {
     installed: RwLock<Option<Arc<SchemaSnapshot>>>,
@@ -244,7 +246,9 @@ fn fits_ontology(query: &NamedQuery, ontology: &Arc<Ontology>) -> Result<(), Str
         let rendered = query
             .render_example(language)
             .map_err(|error| error.to_string())?;
-        validate_normalize(&rendered, frontend, ontology).map_err(|error| error.to_string())?;
+        validate_normalize(&rendered, frontend, ontology)
+            .inspect_err(count_compiler_rejection)
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -264,4 +268,22 @@ fn register_state_gauge(active: &Arc<ActiveSchema>) {
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::metrics::testkit::Recorder;
+
+    #[test]
+    fn a_named_query_that_misses_the_ontology_is_counted_as_a_compiler_rejection() {
+        let recorder = Recorder::install();
+        let ontology = Arc::new(Ontology::new().with_nodes(["User"]));
+        let queries = NamedQueries::load_embedded().unwrap();
+        let query = queries.iter().next().unwrap();
+
+        assert!(fits_ontology(query, &ontology).is_err());
+
+        assert_eq!(recorder.compiler_rejections(), ["ontology"]);
+    }
 }
