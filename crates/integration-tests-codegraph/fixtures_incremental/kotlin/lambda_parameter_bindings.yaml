@@ -1,0 +1,86 @@
+name: "Kotlin: a named lambda parameter is a binding scoped to its lambda"
+
+fixtures:
+  - path: App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      class Other {
+          fun get() {}
+          fun port() {}
+      }
+
+      class Conf {
+          fun port() {}
+      }
+
+      fun typed(items: List<Client>) {
+          items.forEach { c: Client -> c.get() }
+      }
+
+      fun shadowed(x: Conf) {
+          val conf = Other()
+          x.let { conf -> conf.port() }
+      }
+
+      fun outerAfter(x: Conf) {
+          val c = Other()
+          x.let { c: Client -> c.get() }
+          c.get()
+      }
+
+      fun implicitIt(x: Conf) {
+          val conf = Other()
+          x.let { conf.port() }
+      }
+
+tests:
+  - name: "a typed lambda parameter types calls on it"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "typed" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: com.example.Client.get } }
+
+  - name: "a lambda parameter shadows an outer local of its name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "shadowed" AND callee.name = "port"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "the outer local keeps its type after the lambda"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "outerAfter" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { target: com.example.Client.get } }
+      - { row: { target: com.example.Other.get } }
+
+  - name: "the outer local keeps its type after a lambda with an untyped parameter of its name"
+    known_gap: "the read after the lambda has no edge, on main too, so the untyped parameter's declaration is not yet covered."
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "shadowedThenRead" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: com.example.Other.get } }
+
+  - name: "Control: a lambda without named parameters still reads the outer local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "implicitIt" AND callee.name = "port"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: com.example.Other.port } }
