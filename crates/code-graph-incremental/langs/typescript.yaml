@@ -85,6 +85,25 @@ config:
       - __source_root
 
 stages:
+  - name: casts
+    rules:
+      - match: '(as_expression $V:new_expression)'
+        replace: '$V'
+      - match: '(type_assertion (type_arguments) $V:new_expression)'
+        replace: '$V'
+      - match: '(variable_declarator name: $N type: $A value: (as_expression $V $T:type_identifier))'
+        replace: '(variable_declarator name: $N type: $A value: $V)'
+      - match: '(variable_declarator name: $N type: $A value: (type_assertion (type_arguments $T:type_identifier) $V))'
+        replace: '(variable_declarator name: $N type: $A value: $V)'
+      - match: '(variable_declarator name: $N value: (as_expression $V $T:type_identifier))'
+        replace: '(variable_declarator name: $N value: $V (ts_cast_type $T))'
+      - match: '(variable_declarator name: $N value: (type_assertion (type_arguments $T:type_identifier) $V))'
+        replace: '(variable_declarator name: $N value: $V (ts_cast_type $T))'
+      - match: '(assignment_expression left: $N right: (as_expression $V $T:type_identifier))'
+        replace: '(assignment_expression left: $N right: $V (ts_cast_type $T))'
+      - match: '(assignment_expression left: $N right: (type_assertion (type_arguments $T:type_identifier) $V))'
+        replace: '(assignment_expression left: $N right: $V (ts_cast_type $T))'
+
   - name: normalize
     rules:
       - match: '(await_expression $V:call_expression)'
@@ -282,6 +301,8 @@ stages:
 
   - name: classify
     rules:
+      - match: '(variable_declarator name: $N value: $V (ts_cast_type $T:type_identifier))'
+        replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__ssa_typed @$T) (__rhs $V))'
       - match: '(variable_declarator name: $N value: $V:arrow_function)'
         replace: '(__def (__defname @$N) (__declaration @$ROOT|ancestor_sym("variable_owner")) (__function) $V)'
       - match: '(variable_declarator name: $N type: (type_annotation $T:type_identifier) value:? $V)'
@@ -322,6 +343,8 @@ stages:
         replace: '(__binding @$N (__rhs (__ssa_branch (__ssa_arm @$N $N) (__ssa_arm $R))))'
       - match: '(assignment_expression left: $N:__ivar right: $B:(__ssa_branch (__ssa_arm (__call (__callee $F:identifier)))))'
         replace: '(__binding $N (__ssa_typed @$F $F) (__rhs $B))'
+      - match: '(assignment_expression left: $N right: $R (ts_cast_type $T:type_identifier))'
+        replace: '(__binding @$N $N (__ssa_typed @$T) (__rhs $R))'
       - match: '(assignment_expression left: $N right: $R:__call)'
         replace: '(__binding @$N $N (__rhs $R))'
       - match: '(assignment_expression left: $N right: $R)'
