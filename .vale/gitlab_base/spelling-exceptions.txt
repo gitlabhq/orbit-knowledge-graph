@@ -2,7 +2,6 @@ accessor
 accessors
 ACLs
 Adafruit
-ADRs
 agentic
 Agentic
 Airbnb
@@ -758,7 +757,6 @@ Packagecloud
 Packagist
 packfile
 packfiles
-packument
 Packwerk
 paginator
 Pandoc
@@ -835,11 +833,8 @@ Priyanka
 profiler
 Prometheus
 ProseMirror
-proto
-Proto
 protobuf
 protobufs
-protos
 protovalidate
 proxied
 proxies
@@ -1234,7 +1229,6 @@ unlinking
 unlinks
 unmappable
 unmapped
-Unmarshal
 unmergeable
 unmerged
 unmerges
