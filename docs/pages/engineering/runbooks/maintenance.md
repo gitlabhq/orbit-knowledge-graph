@@ -11,10 +11,11 @@
 > to an older schema version can start a full reindex. Check first:
 > [does a release reindex?](#does-a-release-reindex)
 
+Production (orbit-prd):
+
 1. Revert the last deploy MR in
    [argocd-apps](https://gitlab.com/gitlab-com/gl-infra/argocd/apps/-/merge_requests) and merge it.
-2. ArgoCD syncs staging and production at the same time. Watch the `service-gkg` app in
-   [ArgoCD](https://argocd.gitlab.net).
+2. Watch the `service-gkg` app in [ArgoCD](https://argocd.gitlab.net).
 3. Done when all Deployments show the old tag:
 
    ```shell
@@ -26,6 +27,18 @@
 
 ArgoCD rejects the old image because the chart needs a newer one? Revert the chart MR too, or
 page Orbit tier-2.
+
+Staging (orbit-stg) runs the `deploy/staging` branch of this project. The `deploy-staging` job
+pushes every `main` build that passes e2e, and only the automation bot can push to it.
+
+- Revert the bad commit on `main`. Its pipeline deploys the revert once e2e passes.
+- A bad chart release? e2e tests the latest Orbit chart release. Set the
+  `E2E_GKG_CHART_VERSION` CI/CD variable to the last good chart, and rerun the latest `main`
+  pipeline. Remove the variable once a fixed chart is released.
+- To roll back sooner, in argocd-apps set `gkg.chart.version` in
+  `services/gkg/env/orbit-stg/app.yaml` to an earlier `deploy/staging` commit SHA. Each commit
+  names the `main` commit it deploys. Set it back to `deploy/staging` once `main` is fixed, or
+  staging stops following `main`.
 
 </details>
 
@@ -54,7 +67,8 @@ Instrumentor rollback.
 2. An Orbit team member merges the MR. Close older deploy MRs that it replaces.
 3. Done when all Deployments show the new tag (command in [rollback](#rollback)).
 
-Chart upgrades come as a `[non-prod]` and a `[prod]` Renovate MR. Merge `[non-prod]` first.
+A new chart release reaches orbit-stg with the next `main` build that passes e2e. orbit-prd gets
+a `[prod]` Renovate MR. Merge it after the chart runs on orbit-stg.
 
 </details>
 
