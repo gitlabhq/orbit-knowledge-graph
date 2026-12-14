@@ -1312,7 +1312,7 @@ mod tests {
         let ontology = test_ontology();
         let model = compiler::data_model::clickhouse(
             Arc::clone(&ontology),
-            settings::QuerySettings::embedded(),
+            orbit_server_config::AppConfig::embedded_defaults().query,
         )
         .unwrap();
         let ctx = compiler::SecurityContext::new_with_roles(

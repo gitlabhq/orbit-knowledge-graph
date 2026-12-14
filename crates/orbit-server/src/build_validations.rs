@@ -29,9 +29,11 @@ fn orbit_skills_match_cli_commands() {
 #[test]
 fn named_queries_render_and_compile() {
     let directory = PathBuf::from(env!("NAMED_QUERIES_DIR"));
-    let data_model =
-        compiler::data_model::clickhouse(embedded_ontology(), settings::QuerySettings::embedded())
-            .expect("embedded ontology must derive a data model");
+    let data_model = compiler::data_model::clickhouse(
+        embedded_ontology(),
+        orbit_server_config::AppConfig::embedded_defaults().query,
+    )
+    .expect("embedded ontology must derive a data model");
     let security_context = compiler::SecurityContext::new_with_roles(
         1,
         vec![compiler::AuthorizedPath::new(

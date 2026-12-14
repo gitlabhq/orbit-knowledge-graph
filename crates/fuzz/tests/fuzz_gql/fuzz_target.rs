@@ -9,7 +9,7 @@ fn model() -> &'static Arc<ClickHouseDataModel> {
     MODEL.get_or_init(|| {
         compiler::data_model::clickhouse(
             Arc::new(Ontology::load_embedded().expect("load embedded ontology")),
-            compiler::data_model::QuerySettings::embedded(),
+            orbit_server_config::AppConfig::embedded_defaults().query,
         )
         .expect("derive data model")
     })

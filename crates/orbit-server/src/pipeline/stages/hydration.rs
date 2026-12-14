@@ -390,7 +390,7 @@ mod tests {
         let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let data_model = query_engine::compiler::data_model::clickhouse(
             Arc::clone(&ontology),
-            settings::QuerySettings::embedded(),
+            orbit_server_config::AppConfig::embedded_defaults().query,
         )
         .unwrap();
         let compiled = compile_model(

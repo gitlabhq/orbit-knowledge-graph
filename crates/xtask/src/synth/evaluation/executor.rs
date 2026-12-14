@@ -176,7 +176,7 @@ impl QueryExecutor {
         let ontology = Arc::new(ontology);
         let data_model = query_engine::compiler::data_model::clickhouse(
             Arc::clone(&ontology),
-            query_engine::compiler::data_model::QuerySettings::embedded(),
+            orbit_server_config::AppConfig::embedded_defaults().query,
         )
         .expect("ontology must derive a ClickHouse data model");
         Self {

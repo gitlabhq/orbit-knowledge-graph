@@ -41,7 +41,7 @@ impl CheckEnv {
                 Arc::new(
                     Ontology::load_embedded().map_err(|e| PlaybookError::Invalid(e.to_string()))?,
                 ),
-                compiler::data_model::QuerySettings::embedded(),
+                orbit_server_config::AppConfig::embedded_defaults().query,
             )
             .map_err(|e| PlaybookError::Invalid(e.to_string()))?,
         })

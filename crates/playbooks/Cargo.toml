@@ -8,6 +8,7 @@ license = "MIT"
 compiler = { workspace = true }
 named-queries = { workspace = true }
 ontology = { workspace = true }
+orbit-server-config = { workspace = true }
 orbit-utils = { workspace = true }
 pest = { workspace = true }
 pest_derive = { workspace = true }

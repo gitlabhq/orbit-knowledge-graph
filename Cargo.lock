@@ -3626,6 +3626,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "settings",
  "siphon-proto",
  "tar",
  "tempfile",
@@ -5078,6 +5079,7 @@ dependencies = [
  "code-graph",
  "compiler",
  "indexer",
+ "orbit-server-config",
  "pest_meta",
  "query-data-model",
  "serde_json",
@@ -6170,6 +6172,7 @@ dependencies = [
  "compiler",
  "named-queries",
  "ontology",
+ "orbit-server-config",
  "orbit-utils",
  "pest",
  "pest_derive",
@@ -8505,7 +8508,6 @@ version = "0.1.0"
 dependencies = [
  "orbit-utils",
  "serde",
- "serde-saphyr 1.1.0",
  "serde_json",
 ]
 
@@ -10866,6 +10868,7 @@ dependencies = [
  "orbit-migrations",
  "orbit-observability",
  "orbit-server",
+ "orbit-server-config",
  "orbit-utils",
  "orbit-versions",
  "parquet",

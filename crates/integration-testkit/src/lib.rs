@@ -66,7 +66,7 @@ pub fn derive_clickhouse_data_model(
 ) -> std::sync::Arc<query_data_model::ClickHouseDataModel> {
     query_engine::compiler::data_model::clickhouse(
         std::sync::Arc::clone(ontology),
-        settings::QuerySettings::embedded(),
+        orbit_server_config::AppConfig::embedded_defaults().query,
     )
     .expect("test ontology should produce a ClickHouse data model")
 }

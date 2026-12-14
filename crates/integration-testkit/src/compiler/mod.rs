@@ -605,8 +605,11 @@ impl Models {
             .unwrap();
         Self {
             remote: Arc::new(
-                ClickHouseDataModel::derive(ontology.clone(), settings::QuerySettings::embedded())
-                    .unwrap(),
+                ClickHouseDataModel::derive(
+                    ontology.clone(),
+                    orbit_server_config::AppConfig::embedded_defaults().query,
+                )
+                .unwrap(),
             ),
             local: Arc::new(DuckDbDataModel::derive(ontology, settings::DuckDbSettings).unwrap()),
             local_database,
@@ -2080,7 +2083,7 @@ fn hydration_planning_selects_paths_before_sql_rendering() {
 
     let model = ClickHouseDataModel::derive(
         Arc::new(ontology::Ontology::load_embedded().unwrap()),
-        settings::QuerySettings::embedded(),
+        orbit_server_config::AppConfig::embedded_defaults().query,
     )
     .unwrap();
     for (count, dynamic, budget, set, expected_paths) in [

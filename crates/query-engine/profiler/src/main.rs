@@ -433,7 +433,7 @@ async fn main() -> Result<()> {
     };
     let data_model = compiler::data_model::clickhouse(
         Arc::clone(&ontology),
-        compiler::data_model::QuerySettings::embedded(),
+        orbit_server_config::AppConfig::embedded_defaults().query,
     )?;
 
     let authorized_paths = cli

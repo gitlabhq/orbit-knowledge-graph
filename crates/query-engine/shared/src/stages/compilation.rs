@@ -81,7 +81,7 @@ mod tests {
         server_extensions.insert(
             compiler::data_model::clickhouse(
                 Arc::clone(&ontology),
-                compiler::data_model::QuerySettings::embedded(),
+                compiler::data_model::QuerySettings::default(),
             )
             .unwrap(),
         );

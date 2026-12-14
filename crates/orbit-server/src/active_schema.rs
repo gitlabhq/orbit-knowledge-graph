@@ -58,7 +58,7 @@ impl ActiveSchema {
         let snapshot = SchemaSnapshot::new(
             *orbit_migrations::version::SCHEMA_VERSION,
             ontology,
-            settings::QuerySettings::embedded(),
+            orbit_server_config::AppConfig::embedded_defaults().query,
         )
         .expect("pinned schema snapshot must load");
         Arc::new(Self {
@@ -295,7 +295,7 @@ mod tests {
         let recorder = Recorder::install();
         let data_model = query_engine::compiler::data_model::clickhouse(
             Arc::new(Ontology::new().with_nodes(["User"])),
-            settings::QuerySettings::embedded(),
+            orbit_server_config::AppConfig::embedded_defaults().query,
         )
         .unwrap();
         let queries = NamedQueries::load_embedded().unwrap();

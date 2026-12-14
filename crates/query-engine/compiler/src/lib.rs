@@ -153,7 +153,7 @@ pub(crate) mod testkit {
     }
 
     pub fn query_settings() -> settings::QuerySettings {
-        settings::QuerySettings::embedded()
+        settings::QuerySettings::default()
     }
 }
 
