@@ -130,6 +130,12 @@ stages:
         replace: '(__binding @$N $N (__ssa_typed @$T) (__rhs (__member (__object @$T $T))))'
       - match: '(parameter $N:simple_identifier)'
         replace: '(__binding @$N)'
+      - match: '(variable_declaration $N:simple_identifier $T:type_identifier ^/(lambda_parameters))'
+        replace: '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs (__member (__object @$T $T))))'
+      - match: '(variable_declaration $N:simple_identifier ^/(lambda_parameters))'
+        replace: '(__binding @$N (__declaration))'
+      - match: '(lambda_literal (lambda_parameters $$$P) (statements $$$S))'
+        replace: '(lambda_literal (statements $$$P $$$S))'
       - match: '(catch_block $N:simple_identifier $T:type_identifier $$$B)'
         replace: '(catch_block (__binding @$N (__ssa_typed @$T) (__rhs (__member (__object @$T $T)))) $$$B)'
 
