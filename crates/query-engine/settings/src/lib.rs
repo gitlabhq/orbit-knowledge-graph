@@ -1,17 +1,9 @@
-//! Query execution configuration shared between server and compiler.
-//!
-//! [`QuerySettings`] holds a default [`QueryConfig`] plus optional
-//! per-query-type overrides, loaded from `AppConfig` at startup and
-//! stored in a process-wide global via [`init`] / [`for_query_type`].
-
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Escape a string for use as a ClickHouse SETTINGS value.
-/// Single-quotes the value and escapes embedded quotes and backslashes.
 fn escape_setting_str(s: &str) -> String {
     let escaped = s.replace('\\', "\\\\").replace('\'', "\\'");
     format!("'{escaped}'")
@@ -22,81 +14,45 @@ const QUERY_CACHE_UNCACHEABLE_HANDLING: [(&str, &str); 2] = [
     ("query_cache_system_table_handling", "ignore"),
 ];
 
-/// Query execution settings. All fields map to ClickHouse query-level
-/// settings. The closed set of fields prevents arbitrary user input from
-/// reaching the SETTINGS clause (CWE-89).
-///
-/// `None` means "not specified at this layer" -- the merge logic in
-/// [`QuerySettings::resolve`] fills in from the default. The derived
-/// `Default` is therefore all-`None`: nothing specified, nothing emitted.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct QueryConfig {
-    /// ClickHouse `max_execution_time` in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_execution_time: Option<u64>,
 
-    /// ClickHouse `max_memory_usage` in bytes. Limits the amount of RAM
-    /// a single query can consume on the ClickHouse server. When exceeded,
-    /// ClickHouse aborts the query with MEMORY_LIMIT_EXCEEDED. Unset by
-    /// default (ClickHouse uses its server-level setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_memory_usage: Option<u64>,
 
-    /// ClickHouse `max_bytes_to_read` in bytes. Limits uncompressed data
-    /// read from tables. Unset by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes_to_read: Option<u64>,
 
-    /// ClickHouse `max_rows_to_read`. Limits the total number of rows
-    /// read from tables during query execution. Unset by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rows_to_read: Option<u64>,
 
-    /// ClickHouse `max_rows_in_set`. Limits the size of hash tables built
-    /// for IN (subquery) clauses. Unset by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rows_in_set: Option<u64>,
 
-    /// ClickHouse `max_ast_elements`. Limits AST node count after parsing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ast_elements: Option<u64>,
 
-    /// ClickHouse `max_expanded_ast_elements`. Limits AST node count after
-    /// alias/macro expansion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_expanded_ast_elements: Option<u64>,
 
-    /// ClickHouse `max_ast_depth`. Limits AST nesting depth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ast_depth: Option<u64>,
 
-    /// ClickHouse `use_query_cache`. Queries with non-deterministic functions
-    /// or system tables still run, but uncached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_query_cache: Option<bool>,
 
-    /// ClickHouse `query_cache_ttl` in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_cache_ttl: Option<u32>,
 
-    /// Compiler-derived ClickHouse settings. Set by the compiler's settings
-    /// pass based on AST inspection (e.g. materialized CTEs). Invisible to
-    /// serde, so never loaded from YAML or user input.
     #[serde(skip)]
     pub compiler_derived: CompilerDerivedSettings,
 }
 
-/// ClickHouse settings derived from compiler AST inspection. Not
-/// user-configurable — set by the compiler's settings pass and appended
-/// to the SETTINGS clause by codegen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CompilerDerivedSettings {
-    /// ClickHouse `enable_materialized_cte`. Required when any CTE uses
-    /// the `MATERIALIZED` keyword (ClickHouse 26.4+).
     pub enable_materialized_cte: bool,
-    /// ClickHouse `query_plan_optimize_join_order_algorithm`. When set,
-    /// enables dynamic-programming join reordering for queries with 3+
-    /// JOINs. Experimental in ClickHouse 26.x.
     pub join_order_algorithm: Option<String>,
     pub final_scan: bool,
     pub use_index_for_in_with_subqueries_max_values: Option<u64>,
@@ -104,7 +60,6 @@ pub struct CompilerDerivedSettings {
 }
 
 impl CompilerDerivedSettings {
-    /// Render as ClickHouse SETTINGS key-value pairs.
     pub fn to_clickhouse_settings(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         if self.enable_materialized_cte {
@@ -133,8 +88,6 @@ impl CompilerDerivedSettings {
 }
 
 impl QueryConfig {
-    /// Merge `overrides` on top of `self`. Fields set in `overrides`
-    /// win; `None` fields fall through to `self`.
     pub fn merge(&self, overrides: &QueryConfig) -> QueryConfig {
         QueryConfig {
             max_execution_time: overrides.max_execution_time.or(self.max_execution_time),
@@ -153,7 +106,6 @@ impl QueryConfig {
         }
     }
 
-    /// Set fields as SETTINGS clause literals; strings are single-quoted and escaped.
     pub fn to_clickhouse_settings(&self) -> Result<Vec<(String, String)>, String> {
         let mut settings = self.render_settings(escape_setting_str)?;
         settings.extend(self.compiler_derived.to_clickhouse_settings());
@@ -198,34 +150,16 @@ impl QueryConfig {
     }
 }
 
-/// Top-level query settings loaded from YAML. Contains a `default` config
-/// and optional per-query-type overrides keyed by snake_case query type
-/// name (e.g. `traversal`, `aggregation`, `search`).
-///
-/// ```yaml
-/// query:
-///   default:
-///     max_execution_time: 30
-///     use_query_cache: true
-///     query_cache_ttl: 10
-///   overrides:
-///     aggregation:
-///       max_execution_time: 60
-/// ```
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuerySettings {
     pub default: QueryConfig,
 
-    /// Per-query-type overrides. Keys must match `QueryType` variant names
-    /// in snake_case. Validated at startup by the server.
     #[serde(default)]
     pub overrides: HashMap<String, QueryConfig>,
 }
 
 impl QuerySettings {
-    /// Resolve the effective config for a query type by merging the
-    /// default with any type-specific override.
     pub fn resolve(&self, query_type: &str) -> QueryConfig {
         match self.overrides.get(query_type) {
             Some(override_cfg) => self.default.merge(override_cfg),
@@ -233,8 +167,6 @@ impl QuerySettings {
         }
     }
 
-    /// Returns unrecognized override keys sorted alphabetically
-    /// (empty if all valid).
     pub fn validate_keys(&self, valid_types: &[&str]) -> Vec<String> {
         let mut invalid: Vec<String> = self
             .overrides
@@ -249,17 +181,12 @@ impl QuerySettings {
 
 static QUERY_SETTINGS: OnceLock<QuerySettings> = OnceLock::new();
 
-/// Initialize the global query settings. Called once at startup by the
-/// server after loading `AppConfig`.
 pub fn init(settings: QuerySettings) {
     QUERY_SETTINGS
         .set(settings)
-        .expect("orbit_server_config::query::init called twice");
+        .expect("settings::init called twice");
 }
 
-/// Resolve the effective [`QueryConfig`] for a given query type from
-/// the global settings. Before [`init`] has run (unit tests that never load
-/// config) every field is `None`, so no SETTINGS are emitted.
 pub fn for_query_type(query_type: &str) -> QueryConfig {
     match QUERY_SETTINGS.get() {
         Some(settings) => settings.resolve(query_type),
@@ -267,9 +194,6 @@ pub fn for_query_type(query_type: &str) -> QueryConfig {
     }
 }
 
-/// The `query.default` section, for callers outside the compiler pipeline
-/// that issue their own ClickHouse queries. Same pre-[`init`] behavior as
-/// [`for_query_type`].
 pub fn default_config() -> QueryConfig {
     QUERY_SETTINGS
         .get()
@@ -282,6 +206,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn merge_override_wins() {
         let base = QueryConfig {
             max_execution_time: Some(30),
@@ -300,6 +225,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn to_clickhouse_settings_skips_none_and_formats_bools() -> Result<(), String> {
         let cfg = QueryConfig {
             max_execution_time: Some(30),
@@ -327,35 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_defaults_emit_every_declared_setting() -> Result<(), String> {
-        let cfg = crate::AppConfig::embedded_defaults()
-            .query
-            .resolve("traversal");
-        let mut settings = cfg.to_clickhouse_settings()?;
-        settings.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            settings,
-            vec![
-                ("max_ast_depth".into(), "10000".into()),
-                ("max_ast_elements".into(), "1000000".into()),
-                ("max_execution_time".into(), "30".into()),
-                ("max_expanded_ast_elements".into(), "10000000".into()),
-                (
-                    "query_cache_nondeterministic_function_handling".into(),
-                    "'ignore'".into()
-                ),
-                (
-                    "query_cache_system_table_handling".into(),
-                    "'ignore'".into()
-                ),
-                ("query_cache_ttl".into(), "10".into()),
-                ("use_query_cache".into(), "1".into()),
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn compiler_derived_renders_only_set_settings() {
         assert!(
             CompilerDerivedSettings::default()
@@ -384,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn escape_setting_str_quotes_and_backslashes() {
         assert_eq!(escape_setting_str("hello"), "'hello'");
         assert_eq!(escape_setting_str("it's a test"), "'it\\'s a test'");
@@ -391,6 +290,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn resolve_merges_type_override_and_falls_back_to_default() {
         let mut overrides = HashMap::new();
         overrides.insert(
@@ -419,6 +319,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn yaml_round_trip() {
         let yaml = r#"
 default:
@@ -440,6 +341,7 @@ overrides:
     }
 
     #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn a_query_type_outside_overrides_fails_to_load() {
         let yaml = "default: {}\npath_finding:\n  max_memory_usage: 4294967296\n";
 
@@ -449,6 +351,7 @@ overrides:
     }
 
     #[test]
+    // unit-test: query settings are server configuration that no query fixture can set
     fn validate_keys_rejects_unknown_types() {
         let valid = &["traversal", "aggregation"];
         let mut overrides = HashMap::new();

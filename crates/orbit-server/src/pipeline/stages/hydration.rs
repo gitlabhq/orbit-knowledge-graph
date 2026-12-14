@@ -26,6 +26,7 @@ use query_engine::shared::{
 use query_engine::types::QueryResult;
 
 use crate::pipeline::correlation;
+use crate::pipeline::metrics::count_compiler_rejection;
 
 #[derive(Clone)]
 pub struct HydrationStage;
@@ -166,6 +167,7 @@ impl HydrationStage {
             data_model,
             ctx.security_context()?,
         )
+        .inspect_err(count_compiler_rejection)
         .map_err(|e| PipelineError::Compile {
             client_safe: false,
             reason: e.rejection_reason(),
@@ -368,5 +370,60 @@ impl PipelineStage for HydrationStage {
             redacted_count,
             hydration_queries,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clickhouse_client::ClickHouseConfigurationExt;
+    use ontology::Ontology;
+    use query_engine::compiler::{Frontend, SecurityContext, compile};
+    use query_engine::pipeline::TypeMap;
+
+    use super::*;
+    use crate::pipeline::metrics::testkit::Recorder;
+
+    #[tokio::test]
+    async fn a_hydration_compile_rejection_is_counted() {
+        let recorder = Recorder::install();
+        let ontology = Arc::new(Ontology::load_embedded().unwrap());
+        let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
+        let compiled = compile(
+            "MATCH (u:User {id: 1}) RETURN u.username",
+            Frontend::Gql,
+            &ontology,
+            &security,
+        )
+        .unwrap();
+        let mut server_extensions = TypeMap::default();
+        server_extensions.insert(Arc::new(
+            orbit_server_config::AppConfig::embedded_defaults()
+                .graph
+                .build_client("graph"),
+        ));
+        server_extensions
+            .insert(query_engine::compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap());
+        let ctx = QueryPipelineContext {
+            query: String::new(),
+            frontend: Frontend::Gql,
+            compiled: Some(Arc::new(compiled)),
+            ontology,
+            security_context: Some(security),
+            server_extensions,
+            phases: TypeMap::default(),
+        };
+        let node = InputNode {
+            id: "x".into(),
+            entity: Some("NoSuchEntity".into()),
+            node_ids: vec![1],
+            ..InputNode::default()
+        };
+
+        let error = HydrationStage::execute_hydration(&ctx, vec![node], 1, "static")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, PipelineError::Compile { .. }), "{error}");
+        assert_eq!(recorder.compiler_rejections(), ["lowering"]);
     }
 }
