@@ -1558,6 +1558,14 @@ fn dispatch(
                     |name| method_up(ctx, class, name, usage.from_fi(), Role::Callable),
                 ),
             };
+            let targets = match call.member() {
+                Some(member) if targets.is_empty() => external_of(ctx, producer)
+                    .map(|id| {
+                        extension_members(ctx, Owner::External(id), member.sym(), usage.from_fi())
+                    })
+                    .unwrap_or_default(),
+                _ => targets,
+            };
             Some(Either::Right(call_edges(from, targets, usage.site)))
         })
         .flatten()
@@ -1625,12 +1633,15 @@ fn producer_class<'a>(ctx: &'a ResolveCtx, producer: Cursor<'a>) -> Option<Curso
     {
         return resolve_chain(ctx, rhs);
     }
-    let callee = if producer.is(C::Binding) {
-        resolve_chain(ctx, producer.typed()?)?
-    } else {
-        callee_of(ctx, producer)?
-    };
-    class_of(ctx, callee)
+    if producer.is(C::Binding) {
+        return resolve_chain(ctx, producer.typed()?)
+            .and_then(|ty| class_of(ctx, ty))
+            .or_else(|| {
+                let typed = Some(producer).filter(|p| p.has(C::SsaTyped))?;
+                producer_class(ctx, typed.child(C::Rhs)?.rhs_call()?)
+            });
+    }
+    class_of(ctx, callee_of(ctx, producer)?)
 }
 
 fn callee_of<'a>(ctx: &'a ResolveCtx, call: Cursor<'a>) -> Option<Cursor<'a>> {

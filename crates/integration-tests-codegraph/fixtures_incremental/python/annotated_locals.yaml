@@ -21,6 +21,21 @@ fixtures:
       def make():
           return None
 
+
+      def wrap(cls):
+          return cls
+
+  - path: app/nested.py
+    content: |
+      from app.models import wrap
+
+
+      class Box:
+          class Item:
+              def get(self):
+                  pass
+          Item = wrap(Item)
+
   - path: app/__init__.py
     content: ""
 
@@ -158,6 +173,7 @@ fixtures:
 
   - path: app/use.py
     content: |
+      from app.nested import Box
       from app.probe import Fields
 
 
@@ -171,6 +187,10 @@ fixtures:
 
       def via_class_attr():
           Fields.preset.get()
+
+
+      def nested_rebound(x):
+          Box.Item.get(x)
 
 tests:
   - name: "an annotated local is typed from its annotation"
@@ -194,6 +214,15 @@ tests:
       - { row: { caller: via_param, owner: Client } }
       - { row: { caller: via_ctor, owner: Client } }
       - { row: { caller: via_class_attr, owner: Client } }
+
+  - name: "a nested class rebound in its outer class body still resolves through the outer class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "nested_rebound" AND callee.name = "get"
+      RETURN owner.fqn AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: "app.nested.Box.Item" } }
 
   - name: "Control: an annotated local does not type an attribute of the same name"
     query: |
