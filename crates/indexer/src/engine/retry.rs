@@ -154,30 +154,6 @@ where
     Err(on_bound(&state))
 }
 
-pub enum Loop {
-    Continue,
-    Backoff,
-    Stop,
-}
-
-pub async fn drive_forever<F, Fut>(policy: &LocalRetry, mut step: F)
-where
-    F: FnMut(u32) -> Fut,
-    Fut: Future<Output = Loop>,
-{
-    let mut consecutive_failures = 0u32;
-    loop {
-        match step(consecutive_failures).await {
-            Loop::Continue => consecutive_failures = 0,
-            Loop::Stop => return,
-            Loop::Backoff => {
-                tokio::time::sleep(policy.backoff_for(consecutive_failures)).await;
-                consecutive_failures = consecutive_failures.saturating_add(1);
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryExhausted {
     pub attempts: u32,
@@ -299,18 +275,6 @@ mod tests {
             ..POLICY
         };
         assert_eq!(policy.backoff_for(0), Duration::ZERO);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn drive_forever_backs_off_on_failure_and_stops_on_request() {
-        let mut script = vec![Loop::Backoff, Loop::Backoff, Loop::Continue, Loop::Stop].into_iter();
-        let mut failure_counts = Vec::new();
-        drive_forever(&POLICY, |failures| {
-            failure_counts.push(failures);
-            std::future::ready(script.next().unwrap())
-        })
-        .await;
-        assert_eq!(failure_counts, vec![0, 1, 2, 0]);
     }
 
     #[test]

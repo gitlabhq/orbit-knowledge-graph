@@ -81,13 +81,11 @@ async fn claim_tick(
     key: &TimerKey,
     tick_at_millis: u64,
 ) -> anyhow::Result<bool> {
-    let stored = backend.timers.read(key).await?;
+    let timers = backend.timers();
+    let stored = timers.read(key).await?;
     if stored.value.is_some_and(|last| last >= tick_at_millis) {
         return Ok(false);
     }
-    let written = backend
-        .timers
-        .write(key, stored.revision, &tick_at_millis)
-        .await?;
+    let written = timers.write(key, stored.revision, &tick_at_millis).await?;
     Ok(matches!(written, WriteOutcome::Written(_)))
 }

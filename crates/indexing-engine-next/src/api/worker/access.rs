@@ -1,4 +1,3 @@
-use super::Worker;
 use crate::api::Fence;
 
 pub struct Exclusive {
@@ -12,10 +11,6 @@ pub trait Access: sealed::Sealed + Send + Sync + 'static {}
 impl Access for Exclusive {}
 
 impl Exclusive {
-    pub(crate) fn new(fence: Fence) -> Self {
-        Self { fence }
-    }
-
     pub(crate) fn fence(&self) -> Fence {
         self.fence
     }
@@ -23,42 +18,31 @@ impl Exclusive {
 
 impl Access for Shared {}
 
-pub(crate) use sealed::{Sealed, WorkerVisitor};
+pub(crate) use sealed::Sealed;
 
 mod sealed {
-    use super::{Exclusive, Shared, Worker};
+    use super::{Exclusive, Shared};
+    use crate::api::Fence;
 
     pub trait Sealed: Sized {
-        fn visit_worker<W, V>(worker: W, visitor: V) -> V::Output
-        where
-            W: Worker<Access = Self>,
-            V: WorkerVisitor;
-    }
+        const NEEDS_LEASE: bool;
 
-    pub trait WorkerVisitor {
-        type Output;
-
-        fn visit_exclusive<W: Worker<Access = Exclusive>>(self, worker: W) -> Self::Output;
-        fn visit_shared<W: Worker<Access = Shared>>(self, worker: W) -> Self::Output;
+        fn from_fence(fence: Fence) -> Self;
     }
 
     impl Sealed for Exclusive {
-        fn visit_worker<W, V>(worker: W, visitor: V) -> V::Output
-        where
-            W: Worker<Access = Self>,
-            V: WorkerVisitor,
-        {
-            visitor.visit_exclusive(worker)
+        const NEEDS_LEASE: bool = true;
+
+        fn from_fence(fence: Fence) -> Self {
+            Self { fence }
         }
     }
 
     impl Sealed for Shared {
-        fn visit_worker<W, V>(worker: W, visitor: V) -> V::Output
-        where
-            W: Worker<Access = Self>,
-            V: WorkerVisitor,
-        {
-            visitor.visit_shared(worker)
+        const NEEDS_LEASE: bool = false;
+
+        fn from_fence(_fence: Fence) -> Self {
+            Self
         }
     }
 }
