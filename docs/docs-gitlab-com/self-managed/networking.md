@@ -2,7 +2,7 @@
 stage: Analytics
 group: Context Systems
 info: To determine the technical writer assigned to the Stage/Group associated with this page, see https://handbook.gitlab.com/handbook/product/ux/technical-writing/#assignments
-description: Configure TLS between GitLab and GitLab Orbit, trust a private certificate authority, and encrypt NATS traffic.
+description: Configure TLS between GitLab and GitLab Orbit, trust a private certificate authority, send outbound traffic through a proxy, and encrypt NATS traffic.
 title: Networking for GitLab Orbit
 ---
 
@@ -59,6 +59,7 @@ Allow outbound HTTPS on port 443 from the GitLab Orbit webserver to:
 | `billing.prdsub.gitlab.net` | Usage reporting |
 
 If the webserver cannot reach `customers.gitlab.com`, queries fail with the error `Unable to verify GitLab credits`.
+To reach these hosts through an HTTP proxy, see [Send outbound traffic through a proxy](#send-outbound-traffic-through-a-proxy).
 
 For more information about billing, see [Billing requirements](orbit-setup.md#billing-requirements).
 
@@ -142,6 +143,24 @@ To trust a private CA:
 1. Run `helm upgrade` with the new values.
 
 After you rotate a CA certificate, restart the GitLab Orbit pods.
+
+## Send outbound traffic through a proxy
+
+When outbound traffic must go through an HTTP proxy, set the proxy variables in `orbit-values.yaml`:
+
+```yaml
+extraEnv:
+  - name: HTTPS_PROXY
+    value: http://proxy.example.com:3128
+  - name: NO_PROXY
+    value: .svc,.cluster.local
+```
+
+- GitLab Orbit sends traffic to GitLab, ClickHouse, and the [billing hosts](#billing-connections) through the proxy.
+- NATS does not support a proxy. GitLab Orbit must reach NATS directly.
+- Add every host that GitLab Orbit reaches without the proxy to `NO_PROXY`.
+  A short Service name, such as `gitlab-webservice-default`, needs its own entry.
+- If the proxy inspects TLS, [add its CA certificate to `trust.extraCAs`](#trust-a-private-ca-in-gitlab-orbit).
 
 ## Connect to GitLab over an internal address
 
