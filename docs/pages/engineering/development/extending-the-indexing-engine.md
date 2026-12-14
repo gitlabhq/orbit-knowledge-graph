@@ -214,8 +214,8 @@ impl TaskError {
 | `throttle` | A shared dependency pushes back. Redeliver. Stop pulling from the lane on this pod until the delay ends. | No |
 | `incompatible` | This binary lacks a feature that the input needs. Redeliver to another pod. | No |
 | Lane timeout | Move to the `on_timeout` lane, if Helm sets one. Else retry. | Yes |
-| `permanent` | Dead-letter now. | — |
-| Older than `max_age` | Dead-letter now, with the error class `expired`. | — |
+| `permanent` | Dead-letter now. | Not applicable |
+| Older than `max_age` | Dead-letter now, with the error class `expired`. | Not applicable |
 
 A shared client returns a `Throttle` error when its breaker is open. The worker only writes `?`.
 

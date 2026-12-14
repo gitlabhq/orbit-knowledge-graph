@@ -11,6 +11,9 @@ level: error
 action:
   name: replace
 ignorecase: true
+# To avoid false positive
+exceptions:
+  - Key Vault Administrator role
 swap:
   admin user: administrator
   admin users: administrators
@@ -30,8 +33,8 @@ swap:
   developer permissions: the Developer role
   disallow: prevent
   frontmatter: front matter
-  GitLab self hosted: GitLab Self-Managed
-  GitLab self-hosted: GitLab Self-Managed
+  GitLab self hosted: GitLab Self-Managed # https://docs.gitlab.com/development/documentation/styleguide/word_list/#gitlab-self-managed
+  GitLab self-hosted: GitLab Self-Managed # https://docs.gitlab.com/development/documentation/styleguide/word_list/#gitlab-self-managed
   GitLabber: GitLab team member
   GitLabbers: GitLab team members
   GitLab-shell: GitLab Shell
@@ -59,8 +62,8 @@ swap:
   reporter permission: the Reporter role
   reporter permissions: the Reporter role
   rubocop: RuboCop
-  self hosted GitLab: GitLab Self-Managed
-  self-hosted GitLab: GitLab Self-Managed
+  self hosted GitLab: GitLab Self-Managed # https://docs.gitlab.com/development/documentation/styleguide/word_list/#gitlab-self-managed
+  self-hosted GitLab: GitLab Self-Managed # https://docs.gitlab.com/development/documentation/styleguide/word_list/#gitlab-self-managed
   styleguide: style guide
   the administrator access level: administrator access
   to login: to log in
@@ -69,4 +72,6 @@ swap:
   to signin: to sign in
   to sign-in: to sign in
   x509: X.509
+  on the left sidebar: in the left sidebar # https://docs.gitlab.com/development/documentation/styleguide/word_list/#in-on
+  on the sidebar: in the sidebar # https://docs.gitlab.com/development/documentation/styleguide/word_list/#in-on
   yml: YAML

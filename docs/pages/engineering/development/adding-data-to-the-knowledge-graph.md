@@ -1,4 +1,4 @@
-# Adding data to GitLab Orbit — an agent's playbook
+# Adding data to GitLab Orbit: an agent's playbook
 
 **Warning:** This guide is stale. Read [`crates/indexer/AGENTS.md`](../../../../crates/indexer/AGENTS.md) before you change ontology pipelines.
 
@@ -65,11 +65,11 @@ Answer these before touching files:
 - **Node or edge?** Entity table → node. Join table → edge.
 - **Sharded on `project_id`?** Yes → generate Siphon table `--with-traversal-path`, and the replicated `project_id` is `Int64` (not `Nullable`) because of the CHECK constraint.
 - **Is the node redactable?** Almost always yes. Any node that maps to a project-scoped Rails resource needs a policy + redaction registration (Section 4). If you skip this, the node **fails closed and returns zero rows**. This is a silent, confusing failure.
-- **Edge ownership:** reuse the shared **`IN_PROJECT`** edge for "belongs to a project". Do **not** invent `HAS_X` edges for ownership. Every project-owned node uses `IN_PROJECT`, and "what does this project own?" is the inverse traversal.
+- **Edge ownership:** reuse the shared **`IN_PROJECT`** edge for "belongs to a project". Do not invent `HAS_X` edges for ownership. Every project-owned node uses `IN_PROJECT`, and "what does this project own?" is the inverse traversal.
 
 ---
 
-## 3. Monolith — Siphon CDC (one MR per source table)
+## 3. Monolith: Siphon CDC (one MR per source table)
 
 > The generic Siphon lifecycle (adding the migration and replicating the table)
 > is already documented in [ClickHouse table design with Siphon → Table replication example](https://docs.gitlab.com/development/database/clickhouse/clickhouse_table_design_with_siphon/#table-replication-example).
@@ -98,7 +98,7 @@ This emits three files:
 
 - **`project_id Int64`, not `Nullable(Int64)`**, justified by the `CHECK (project_id IS NOT NULL)` constraint. Same for any other CHECK-guarded or `NOT NULL` FK column. Leave genuinely nullable columns `Nullable`.
 - **Add an explicit `ORDER BY` to the main table** matching the `PRIMARY KEY` (e.g. `ORDER BY (traversal_path, id)`). The generator emits `PRIMARY KEY` only; the latest merged tables add the explicit `ORDER BY`.
-- **Keep the generator's CODECs.** Do **not** "normalize" `CODEC(DoubleDelta, ZSTD)` → `ZSTD(1)` or `Delta` → `Delta(8)`. The bare forms are the generator default; ClickHouse normalizes them at table creation and that normalized form is what `main.sql` records. Reviewers (and GitLab Duo) will suggest the explicit form. Decline it.
+- **Keep the generator's CODECs.** Do not "normalize" `CODEC(DoubleDelta, ZSTD)` → `ZSTD(1)` or `Delta` → `Delta(8)`. The bare forms are the generator default; ClickHouse normalizes them at table creation and that normalized form is what `main.sql` records. Reviewers (and GitLab Duo) will suggest the explicit form. Decline it.
 - **`smallint` → `Int16`**, no default (mirror existing tables).
 - Don't hand-tune the PK to a composite like `(package_id, id)`. The `id`-leading companion table is what reconciliation needs; premature tuning has been reverted in review.
 - Confirm `# frozen_string_literal: true` and every PostgreSQL column is represented.
@@ -129,14 +129,14 @@ docker rm -f gl-ch-dump
 
 ### 3.4 What to commit (and what NOT to)
 
-Stage **only**:
+Stage only:
 
 - the two migration `.rb` files,
 - `db/siphon/tables/<table>.yml`,
 - `db/click_house/main.sql`,
 - `db/click_house/schema_cache/main/siphon_<table>.yml` **and** `…_pg_pkey_ordered.yml`.
 
-Do **not** commit / explicitly discard:
+Do not commit / explicitly discard:
 
 - `db/click_house/schema_migrations/main/<TS>` markers: these land in a **separate batch commit**, not the feature MR.
 - Drift in unrelated `schema_cache/main/*.yml` (e.g. `siphon_ci_pipeline_metadata.yml` flipping the dict-name qualification). `git checkout --` those. The dump regenerates *all* tables; only your table's files are in scope.
@@ -158,7 +158,7 @@ column→type mapping), and `db:check-migrations`.
 
 ---
 
-## 4. Monolith — redaction registration (one MR, per new NODE)
+## 4. Monolith: redaction registration (one MR, per new NODE)
 
 Skip this for edges. An edge needs no registration as long as both endpoint
 **nodes** are registered. New nodes, however, **fail closed** unless registered in
@@ -199,12 +199,12 @@ Skip this for edges. An edge needs no registration as long as both endpoint
 
 ---
 
-## 5. knowledge-graph — the ontology (one MR)
+## 5. knowledge-graph: the ontology (one MR)
 
 Branch off **`main`** (the prior phase's branch is merged). The ontology is
 YAML-driven; the indexer and query compiler are Rust.
 
-### 5.1 Node YAML — `config/ontology/nodes/<domain>/<node>.yaml`
+### 5.1 Node YAML: `config/ontology/nodes/<domain>/<node>.yaml`
 
 Model it on the closest existing node (e.g. `nodes/packages/package.yaml`). Required pieces:
 
@@ -216,7 +216,7 @@ Model it on the closest existing node (e.g. `nodes/packages/package.yaml`). Requ
   - **How the ETL uses this (read before adding a mapping):** the `etl:` block declares an extraction plus a row-wise transform. The transform covers source columns → graph columns, FK-edge resolution, and type discriminators. Most nodes are a straight column projection. But some properties need a **mapping**: an Integer-to-Enum column, a computed value, or a non-trivial rename. Declare it here, so it does not fail at index time. See [SDLC indexing → ETL](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/blob/2da7a9340bb4ae77d07050e0b01f50cf507af66c/docs/design-documents/indexing/sdlc_indexing.md#etl) (and the Integer-to-Enum mapping note in that doc) for how plans, transforms, and column mappings are derived from the ontology.
 - `storage:` block: `primary_key`, `columns`, `indexes`, `projections`. Copy the shape from the template node.
 
-### 5.2 Edge YAML — `config/ontology/edges/<edge>.yaml`
+### 5.2 Edge YAML: `config/ontology/edges/<edge>.yaml`
 
 For a **join-table edge**, model on `edges/built_by.yaml`:
 
@@ -374,7 +374,7 @@ knowledge-graph:
 
 ---
 
-## 9. Reflect — keep this playbook current
+## 9. Reflect: keep this playbook current
 
 When you finish adding a table / node / edge, **close the loop on this document**.
 Conventions drift between phases (§1). So if anything you hit diverged from what's
