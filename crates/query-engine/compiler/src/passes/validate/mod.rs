@@ -412,6 +412,7 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
         }
         if let Some(field) = self.property(entity, property)
             && !model.property_is_hidden(field.id)
+            && !model.property_is_unresolvable(field.id)
         {
             if model.property_realization(field.id).is_none()
                 && model.entity_table(entity).is_some()
@@ -427,6 +428,7 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
             .into_iter()
             .flat_map(|entity| &entity.properties)
             .filter(|property| !model.property_is_hidden(**property))
+            .filter(|property| !model.property_is_unresolvable(**property))
             .map(|property| model.graph().property(*property).name.as_str())
             .collect();
         Err(QueryError::AllowlistRejected(format!(
@@ -670,12 +672,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
                 return Err(QueryError::Validation(format!(
                     "filter on \"{prop}\" for {entity}: virtual columns cannot be \
                      filtered in {qt} queries"
-                )));
-            }
-            if vs.disabled {
-                return Err(QueryError::Validation(format!(
-                    "filter on \"{prop}\" for {entity}: virtual column is not yet \
-                     resolvable"
                 )));
             }
             if node.node_ids.is_empty() {

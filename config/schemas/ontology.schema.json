@@ -84,7 +84,7 @@
         },
         "disabled": {
           "type": "boolean",
-          "description": "When true, the virtual field is declared but not resolvable. Queries requesting it will receive null.",
+          "description": "When true, the virtual field is declared but not resolvable. Queries that reference it are rejected as referencing an unknown property, and it is left out of schema listings and * expansion.",
           "default": false
         },
         "depends_on": {

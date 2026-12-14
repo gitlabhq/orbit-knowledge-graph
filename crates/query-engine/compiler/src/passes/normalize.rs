@@ -31,6 +31,7 @@ pub fn normalize<M: query_data_model::OrbitQueryModel>(input: Input, model: &M) 
                 .iter()
                 .filter(|property| model.property_realization(**property).is_some())
                 .filter(|property| !model.property_is_hidden(**property))
+                .filter(|property| !model.property_is_unresolvable(**property))
                 .filter(|property| !model.property_is_admin_only(**property))
                 .map(|property| model.graph().property(*property).name.clone())
                 .collect();

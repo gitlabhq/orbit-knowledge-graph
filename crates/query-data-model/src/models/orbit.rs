@@ -153,6 +153,13 @@ pub trait OrbitQueryModel {
             .is_some()
     }
 
+    fn property_is_unresolvable(&self, property: PropertyId) -> bool {
+        matches!(
+            self.property_realization(property),
+            Some(PropertyRealization::Virtual(source)) if source.disabled
+        )
+    }
+
     fn virtual_source_for_entity_id(
         &self,
         entity: EntityId,
