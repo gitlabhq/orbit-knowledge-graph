@@ -223,7 +223,7 @@ properties:
       lookup: pipeline_trace_id
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Trace ID for this pipeline in GitLab Observability, resolved at query time. Child pipelines share the root's trace. Null with no Observability instance, no exported trace yet, or an expired trace."
+    description: "Experimental. Moves to the `Trace` and `Span` nodes. Pipeline trace ID from GitLab Observability, shared by child pipelines. Null without an Observability instance or an exported, unexpired trace."
 
   gitlab_observability_trace_duration_nano:
     type: int64
@@ -233,7 +233,7 @@ properties:
       lookup: pipeline_trace_duration
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Duration of the pipeline trace in nanoseconds (duration is in seconds), resolved from GitLab Observability at query time. May differ from duration. Null when gitlab_observability_trace_id is null."
+    description: "Experimental. Moves to the `Trace` and `Span` nodes. Pipeline trace duration in nanoseconds (duration is in seconds). May differ from duration. Null when gitlab_observability_trace_id is null."
 
   gitlab_observability_trace_error_count:
     type: int64
@@ -243,7 +243,7 @@ properties:
       lookup: pipeline_trace_error_count
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Error spans in the root pipeline's trace within the queried time window, resolved from GitLab Observability at query time. Child pipelines share the root's count. Null when the trace ID is null."
+    description: "Experimental. Moves to the `Trace` and `Span` nodes. Error spans in the root pipeline's trace within the queried time window, shared by child pipelines. Null when the trace ID is null."
 
   traversal_path:
     type: string
