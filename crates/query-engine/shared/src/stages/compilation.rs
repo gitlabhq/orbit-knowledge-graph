@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Instant;
 
-use compiler::{CompileSource, CompileTarget, QueryError};
+use compiler::{CompileSource, CompileTarget};
 use pipeline::{PipelineError, PipelineObserver, PipelineStage, QueryPipelineContext};
 
 pub struct CompilationStage<M>(PhantomData<M>);
@@ -32,15 +32,8 @@ impl<M: CompileTarget + Send + Sync + 'static> PipelineStage for CompilationStag
             Some(query) => CompileSource::Parsed(Box::new(query.clone())),
             None => CompileSource::Raw(&ctx.query, ctx.frontend),
         };
-        let security_context = ctx.security_context.as_ref();
-        let compiled = M::compile(source, data_model, security_context)
-            .inspect_err(|e| {
-                let missing_context =
-                    security_context.is_none() && matches!(e, QueryError::Security(_));
-                if !missing_context {
-                    obs.compiler_rejected(e);
-                }
-            })
+        let compiled = M::compile(source, data_model, ctx.security_context.as_ref())
+            .inspect_err(|e| obs.compiler_rejected(e))
             .map_err(PipelineError::from)
             .inspect_err(|e| obs.record_error(e))?;
 
@@ -76,7 +69,7 @@ mod tests {
         fn authorized(&mut self, _elapsed: Duration) {}
         fn hydrated(&mut self, _elapsed: Duration) {}
         fn record_error(&self, _error: &PipelineError) {}
-        fn compiler_rejected(&self, error: &QueryError) {
+        fn compiler_rejected(&self, error: &compiler::QueryError) {
             self.0.lock().unwrap().push(error.rejection_reason());
         }
         fn finish(&self, _row_count: usize, _redacted_count: usize) {}
@@ -126,7 +119,7 @@ mod tests {
 
     #[tokio::test]
     // unit-test: fixtures always supply a security context, so its absence has no query form
-    async fn missing_security_context_is_not_a_compiler_rejection() {
+    async fn missing_security_context_is_a_security_rejection() {
         let mut ctx = context("not a query", None);
         let obs = &mut RejectionLog::default();
 
@@ -145,7 +138,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(obs.0.lock().unwrap().is_empty());
+        assert_eq!(*obs.0.lock().unwrap(), [RejectionReason::Security]);
     }
 
     #[tokio::test]
