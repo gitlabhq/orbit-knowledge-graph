@@ -1,0 +1,85 @@
+name: "Python: a parameter shadows a module name of the same name"
+
+fixtures:
+  - path: app/models.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
+
+      def make():
+          return Client()
+
+  - path: app/probe.py
+    content: |
+      from app.models import Client, make
+
+
+      shared = Client()
+
+
+      def reads_global():
+          shared.get()
+
+
+      def shadows_variable(shared):
+          shared.get()
+
+
+      def shadows_function(make):
+          make()
+
+
+      def shadows_class(Client):
+          Client()
+
+
+      def defaulted_shadow(shared=None):
+          shared.get()
+
+
+      def closure(shared):
+          def inner():
+              shared.get()
+          return inner
+
+
+      class Holder:
+          def noop(self):
+              pass
+
+          def uses_param(self, shared):
+              shared.get()
+
+          @classmethod
+          def build(cls, shared):
+              shared.get()
+
+tests:
+  - name: "a module variable is typed in a function that reads it"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "reads_global" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: reads_global, owner: Client } }
+
+  - name: "Control: a parameter that shadows a module name does not link to it"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["shadows_variable", "shadows_function", "shadows_class", "defaulted_shadow", "inner", "uses_param", "build"]
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a method whose body does not use self is still a method"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ["noop", "uses_param", "build"]
+      RETURN d.name AS name, d.definition_type AS kind
+    assert:
+      - { row_count: 3 }
+      - { row: { name: noop, kind: Method } }
+      - { row: { name: uses_param, kind: Method } }

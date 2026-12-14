@@ -110,6 +110,7 @@ impl EventBatch {
         }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn is_done(&self) -> bool {
         self.events
             .first()

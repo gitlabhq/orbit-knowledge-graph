@@ -22,20 +22,8 @@
 
 .indexing-engine-code-changes: &indexing-engine-code-changes
   - specs/indexing-engine-next/**/*
-  - crates/indexing-engine-next/src/lease/**/*
-  - crates/indexing-engine-next/src/task.rs
-  - crates/indexing-engine-next/src/testkit/simulation/**/*
+  - crates/indexing-engine-next/src/protocol/**/*
   - crates/indexing-engine-next/tests/protocol/**/*
-
-.indexing-engine-loop-changes: &indexing-engine-loop-changes
-  - specs/indexing-engine-next/**/*
-  - crates/indexing-engine-next/src/**/*
-  - crates/indexing-engine-next/tests/simulation.rs
-  - crates/indexing-engine-next/tests/nats_containers/**/*
-  - crates/indexing-engine-next/Cargo.toml
-  - .gitlab/ci/indexing-engine-spec.yml
-  - Cargo.lock
-  - mise.toml
 
 engine-spec-model-check:
   extends: .indexing-engine-spec
@@ -112,29 +100,3 @@ engine-nats:
         - mise.toml
   script:
     - mise run test:engine:nats
-
-engine-spec-nats-trace:
-  extends: .indexing-engine-nats
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
-    - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
-      changes: *indexing-engine-loop-changes
-      allow_failure: true
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes: *indexing-engine-loop-changes
-  script:
-    - mise run spec:engine:nats-trace
-
-engine-spec-trace:
-  extends: .indexing-engine-spec
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
-    - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
-      changes: *indexing-engine-loop-changes
-      allow_failure: true
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes: *indexing-engine-loop-changes
-  script:
-    - mise run spec:engine:trace

@@ -1,0 +1,45 @@
+name: "Kotlin: a local annotated with an external type keeps the call's class and the type's extensions"
+
+fixtures:
+  - path: App.kt
+    content: |
+      package com.ex
+
+      import org.external.Remote
+
+      fun Remote.ping() {}
+
+      class Local : Remote {
+          fun get() {}
+      }
+
+      fun make(): Local = Local()
+
+      fun annotatedExt() {
+          val c: Remote = make()
+          c.ping()
+      }
+
+      fun annotatedOwn() {
+          val c: Remote = make()
+          c.get()
+      }
+
+tests:
+  - name: "an extension on the external annotation still links"
+    query: |
+      MATCH (caller:Definition {name: 'annotatedExt'})-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'ping'
+      RETURN callee.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "com.ex.ping" } }
+
+  - name: "a member of the class the call returns links"
+    query: |
+      MATCH (caller:Definition {name: 'annotatedOwn'})-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'get'
+      RETURN callee.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "com.ex.Local.get" } }

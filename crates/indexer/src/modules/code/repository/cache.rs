@@ -508,4 +508,57 @@ mod tests {
             "binary content must not be written to disk"
         );
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn extract_archive_skips_uncreatable_symlinks_and_keeps_valid_files() {
+        use std::io::Write;
+
+        let (_dir, cache) = create_cache();
+        let mut tb = tar::Builder::new(Vec::new());
+
+        let content = b"fn main() {}";
+        let mut file_hdr = tar::Header::new_gnu();
+        file_hdr.set_size(content.len() as u64);
+        file_hdr.set_mode(0o644);
+        file_hdr.set_cksum();
+        tb.append_data(&mut file_hdr, "project-abc/src/main.rs", &content[..])
+            .unwrap();
+
+        let mut empty_link = tar::Header::new_gnu();
+        empty_link.set_entry_type(tar::EntryType::Symlink);
+        empty_link.set_size(0);
+        empty_link.set_mode(0o777);
+        empty_link.set_path("project-abc/empty_link").unwrap();
+        empty_link.set_cksum();
+        tb.append(&empty_link, std::io::empty()).unwrap();
+
+        let long_target = "a".repeat(4096);
+        let mut long_link = tar::Header::new_gnu();
+        long_link.set_entry_type(tar::EntryType::Symlink);
+        long_link.set_size(0);
+        long_link.set_mode(0o777);
+        long_link.set_cksum();
+        tb.append_link(&mut long_link, "project-abc/long_link", &long_target)
+            .unwrap();
+
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&tb.into_inner().unwrap()).unwrap();
+        let archive = enc.finish().unwrap();
+
+        let repo = cache
+            .extract_archive(archive_stream(archive))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            tokio::fs::read_to_string(repo.path().join("src/main.rs"))
+                .await
+                .unwrap(),
+            "fn main() {}"
+        );
+        assert!(repo.file_inventory.contains("src/main.rs"));
+        assert!(!repo.file_inventory.contains("empty_link"));
+        assert!(!repo.file_inventory.contains("long_link"));
+    }
 }
