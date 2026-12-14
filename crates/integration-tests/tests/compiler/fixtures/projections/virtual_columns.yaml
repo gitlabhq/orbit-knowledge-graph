@@ -149,3 +149,28 @@ cases:
               f:
                 virtual_columns: [{ column_name: content, service: gitaly, lookup: blob_content }]
                 filter_injected_columns: []
+
+  - name: A wildcard search on a pipeline leaves the disabled GitLab Observability columns out
+    query:
+      gql: |
+        MATCH (p:Pipeline {id: 1}) RETURN properties(p) LIMIT 5
+    logical:
+      expect: ["(Project p.id, ... (_))"]
+      reject: ["(Project ..., p.gitlab_observability_trace_error_count (_))"]
+    physical:
+      clickhouse:
+        sql:
+          not_contains: [observability_]
+        hydration: none
+
+  - name: A filter on a disabled GitLab Observability column is rejected as unknown, without listing the other disabled columns
+    query:
+      gql: |
+        MATCH (p:Pipeline {id: 1}) WHERE p.gitlab_observability_trace_id = 'abc' RETURN p
+    physical:
+      clickhouse:
+        rejected:
+          phase: validate
+          reason: ontology
+          contains: ['field "gitlab_observability_trace_id" does not exist on node type "Pipeline"']
+          not_contains: [gitlab_observability_trace_duration_nano, gitlab_observability_trace_error_count]
