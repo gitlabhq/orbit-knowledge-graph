@@ -1,0 +1,233 @@
+name: "TypeScript: a local assigned from an as or angle-bracket cast takes the cast type"
+
+fixtures:
+  - path: src/probe.ts
+    content: |
+      import { External } from "external";
+
+      class Client {
+        get() {}
+      }
+
+      class Other {
+        get() {}
+      }
+
+      function make(): unknown { return null; }
+      function other(): Other { return new Other(); }
+
+      function asCall() {
+        const c = make() as Client;
+        c.get();
+      }
+
+      function asLocal(x: unknown) {
+        const c = x as Client;
+        c.get();
+      }
+
+      function asTyped() {
+        const c = other() as unknown as Client;
+        c.get();
+      }
+
+      function angle() {
+        const c = <Client>make();
+        c.get();
+      }
+
+      function reassigned() {
+        let c;
+        c = make() as Client;
+        c.get();
+      }
+
+      function angleLocal(x: unknown) {
+        const c = <Client>x;
+        c.get();
+      }
+
+      function reassignedLocal(x: unknown) {
+        let c;
+        c = x as Client;
+        c.get();
+      }
+
+      function newExternal() {
+        const c = new Client() as External;
+        c.get();
+      }
+
+      function angleNewExternal() {
+        const c = <External>new Client();
+        c.get();
+      }
+
+      function newOther() {
+        const c = new Client() as Other;
+        c.get();
+      }
+
+      function plain() {
+        const c = make();
+        c.get();
+      }
+
+      interface IClient {
+        get(): void;
+      }
+
+      type ClientAlias = Client;
+
+      function client(): Client { return new Client(); }
+
+      function ifaceCast() {
+        const c = client() as IClient;
+        c.get();
+      }
+
+      function aliasCast() {
+        const c = client() as ClientAlias;
+        c.get();
+      }
+
+      function externalCast() {
+        const c = client() as External;
+        c.get();
+      }
+
+      function ifaceAnnotated() {
+        const c: IClient = client();
+        c.get();
+      }
+
+      function externalReassigned() {
+        let c;
+        c = client() as External;
+        c.get();
+      }
+
+      function unknownCast() {
+        const c = make() as External;
+        c.get();
+      }
+
+      function angleReassigned() {
+        let c;
+        c = <Client>make();
+        c.get();
+      }
+
+      function annotatedAs() {
+        const c: Other = make() as Client;
+        c.get();
+      }
+
+      function annotatedAngle() {
+        const c: Other = <Client>make();
+        c.get();
+      }
+
+      function annotatedExternal() {
+        const c: Other = make() as External;
+        c.get();
+      }
+
+      class Holder {
+        private client;
+
+        load() {
+          this.client = make() as Client;
+        }
+
+        fromField() {
+          this.client.get();
+        }
+      }
+
+tests:
+  - name: "a local assigned from a cast is typed from the cast"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["asCall", "asLocal", "asTyped", "angle", "reassigned", "angleLocal", "reassignedLocal", "angleReassigned", "fromField"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 9 }
+      - { row: { caller: angleReassigned, owner: Client } }
+      - { row: { caller: fromField, owner: Client } }
+      - { row: { caller: angleLocal, owner: Client } }
+      - { row: { caller: reassignedLocal, owner: Client } }
+      - { row: { caller: asCall, owner: Client } }
+      - { row: { caller: asLocal, owner: Client } }
+      - { row: { caller: asTyped, owner: Client } }
+      - { row: { caller: angle, owner: Client } }
+      - { row: { caller: reassigned, owner: Client } }
+
+  - name: "a cast to an alias or an unknown type keeps the call's return type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["aliasCast", "externalCast", "externalReassigned"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: aliasCast, owner: Client } }
+      - { row: { caller: externalCast, owner: Client } }
+      - { row: { caller: externalReassigned, owner: Client } }
+
+  - name: "a cast to an interface links the interface method, as an annotation does"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["ifaceCast", "ifaceAnnotated"] AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: ifaceCast, target: "IClient::get" } }
+      - { row: { caller: ifaceAnnotated, target: "IClient::get" } }
+
+  - name: "an annotation wins over the cast"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["annotatedAs", "annotatedAngle", "annotatedExternal"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: annotatedAs, owner: Other } }
+      - { row: { caller: annotatedAngle, owner: Other } }
+      - { row: { caller: annotatedExternal, owner: Other } }
+
+  - name: "a cast of a new expression keeps the created class"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["newExternal", "angleNewExternal", "newOther"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: newOther, owner: Client } }
+      - { row: { caller: newExternal, owner: Client } }
+      - { row: { caller: angleNewExternal, owner: Client } }
+
+  - name: "the call inside the cast is still linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["asCall", "angle"] AND callee.name = "make"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: asCall } }
+      - { row: { caller: angle } }
+
+  - name: "Control: a local assigned from an unknown value is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["plain", "unknownCast"] AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: a cast does not call the cast type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["asCall", "asLocal", "asTyped", "angle", "reassigned"] AND callee.name = "Client"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
