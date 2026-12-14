@@ -1,0 +1,38 @@
+name: "Rust: a local annotated with an external type keeps the call's struct and the type's trait methods"
+
+fixtures:
+  - path: src/lib.rs
+    content: |
+      use external::Remote;
+
+      trait Ping {
+          fn ping(&self);
+      }
+
+      impl Ping for Remote {
+          fn ping(&self) {}
+      }
+
+      struct Local;
+
+      impl Local {
+          fn get(&self) {}
+      }
+
+      fn make() -> Local {
+          Local
+      }
+
+      fn annotated_ext() {
+          let c: Remote = make();
+          c.ping();
+      }
+
+tests:
+  - name: "a trait method on the external annotation still links"
+    query: |
+      MATCH (caller:Definition {name: 'annotated_ext'})-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'ping'
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }

@@ -79,6 +79,45 @@ fixtures:
         end
       end
 
+  - path: lib/repo.rb
+    content: |
+      class Repo
+        def self.find(id); end
+        def get; end
+      end
+
+  - path: lookup_left.rb
+    content: |
+      class LookupLeft
+        def initialize
+          @c = Repo.find(1) || Client.new
+        end
+
+        def run
+          @c.get
+        end
+      end
+
+  - path: lib/billing/invoice.rb
+    content: |
+      module Billing
+        class Invoice
+          def get; end
+        end
+      end
+
+  - path: namespaced_ivar.rb
+    content: |
+      class NamespacedIvar
+        def initialize(cached)
+          @c = cached || Billing::Invoice.new
+        end
+
+        def run
+          @c.get
+        end
+      end
+
 tests:
   - name: "An instance variable assigned x || Client.new or x && Client.new can be a Client"
     query: |
@@ -125,3 +164,21 @@ tests:
       RETURN callee.fqn AS target
     assert:
       - { empty: true }
+
+  - name: "A lookup on the left of || leaves the new object on the right to type the instance variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'lookup_left.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }
+
+  - name: "Control: a namespaced new object on the right of || types the instance variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'namespaced_ivar.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Billing::Invoice::get } }

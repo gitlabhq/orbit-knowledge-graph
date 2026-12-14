@@ -471,6 +471,7 @@ pub struct BindingRule {
     pub value_extract: Option<Extract>,
     pub instance_attr_prefixes: &'static [&'static str],
     pub type_extract: Option<TypeExtract>,
+    pub unwrap_kinds: &'static [&'static str],
 }
 
 pub struct TypeExtract {
@@ -489,6 +490,7 @@ pub fn binding(kind: &'static str, binding_kind: crate::v2::types::BindingKind) 
         value_extract: None,
         instance_attr_prefixes: &[],
         type_extract: None,
+        unwrap_kinds: &[],
     }
 }
 
@@ -516,6 +518,30 @@ impl BindingRule {
     pub fn value_from_extract(mut self, extract: Extract) -> Self {
         self.value_extract = Some(extract);
         self
+    }
+
+    pub fn unwrap_kinds(mut self, kinds: &'static [&'static str]) -> Self {
+        self.unwrap_kinds = kinds;
+        self
+    }
+
+    pub fn value_node<'t>(&self, node: &N<'t>) -> Option<N<'t>> {
+        let mut value = if let Some(extract) = &self.value_extract {
+            extract.navigate(node)?
+        } else {
+            node.field(self.value_field?)?
+        };
+        while self.unwrap_kinds.contains(&value.kind().as_ref()) {
+            let only = {
+                let mut named = value.children().filter(|c| c.is_named());
+                match (named.next(), named.next()) {
+                    (Some(only), None) => only,
+                    _ => break,
+                }
+            };
+            value = only;
+        }
+        Some(value)
     }
 
     pub fn no_value(mut self) -> Self {
@@ -552,7 +578,17 @@ impl BindingRule {
             return self.extract_name(node).into_iter().collect();
         }
         if let Some(&first_field) = self.name_fields.first() {
-            let field_children: Vec<_> = node.field_children(first_field).collect();
+            let mut field_children: Vec<_> = node.field_children(first_field).collect();
+            if field_children.len() == 1
+                && self
+                    .unwrap_kinds
+                    .contains(&field_children[0].kind().as_ref())
+            {
+                field_children = field_children[0]
+                    .children()
+                    .filter(|c| c.is_named())
+                    .collect();
+            }
             if field_children.len() > 1 && self.name_fields.len() == 1 {
                 return field_children
                     .iter()
