@@ -1,6 +1,6 @@
-schema: 139
+schema: 140
 
-query_dsl: 14.0.1
+query_dsl: 14.1.0
 
 raw_output_format: 6.0.0
 
