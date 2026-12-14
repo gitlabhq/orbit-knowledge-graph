@@ -105,7 +105,7 @@ impl ArrowClickHouseClient {
         insert_settings: &std::collections::HashMap<String, String>,
         service: &'static str,
     ) -> Self {
-        let mut client = Client::default()
+        let mut client = crate::transport::proxy_aware_client()
             .with_url(url)
             .with_database(database)
             .with_user(username)

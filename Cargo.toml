@@ -135,6 +135,7 @@ opentelemetry_sdk = "0.32"
 url = "2.5"
 http = "1"
 hyper-util = "0.1.20"
+hyper-rustls = { version = "0.27.9", default-features = false, features = ["http1", "tls12", "native-tokio", "aws-lc-rs"] }
 tracing = "0.1.44"
 uuid = { version = "1.19.0", features = ["v4", "serde"] }
 bolero = "0.13.4"

@@ -6,6 +6,7 @@ mod profiling;
 pub mod stats;
 #[cfg(test)]
 mod testing;
+mod transport;
 
 pub use arrow_client::{ArrowClickHouseClient, ArrowQuery, QuerySummary};
 pub use configuration::ClickHouseConfigurationExt;
