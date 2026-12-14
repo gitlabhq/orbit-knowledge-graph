@@ -3626,7 +3626,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "settings",
  "siphon-proto",
  "tar",
  "tempfile",
