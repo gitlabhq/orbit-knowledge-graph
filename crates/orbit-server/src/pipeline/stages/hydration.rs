@@ -161,16 +161,11 @@ impl HydrationStage {
             .server_extensions
             .get::<Arc<query_data_model::ClickHouseDataModel>>()
             .ok_or_else(|| PipelineError::custom("query data model missing"))?;
-        let settings = ctx
-            .server_extensions
-            .get::<Arc<settings::QuerySettings>>()
-            .ok_or_else(|| PipelineError::custom("query settings missing"))?;
         let compiled = compile_input_model(
             hydration_input,
             options,
             data_model,
             ctx.security_context()?,
-            settings,
         )
         .inspect_err(count_compiler_rejection)
         .map_err(|e| PipelineError::Compile {
@@ -382,7 +377,7 @@ impl PipelineStage for HydrationStage {
 mod tests {
     use clickhouse_client::ClickHouseConfigurationExt;
     use ontology::Ontology;
-    use query_engine::compiler::{Frontend, SecurityContext, compile};
+    use query_engine::compiler::{Frontend, SecurityContext, compile_model};
     use query_engine::pipeline::TypeMap;
 
     use super::*;
@@ -393,24 +388,25 @@ mod tests {
         let recorder = Recorder::install();
         let ontology = Arc::new(Ontology::load_embedded().unwrap());
         let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
-        let settings = crate::test_query_settings();
-        let compiled = compile(
+        let data_model = query_engine::compiler::data_model::clickhouse(
+            Arc::clone(&ontology),
+            settings::QuerySettings::embedded(),
+        )
+        .unwrap();
+        let compiled = compile_model(
             "MATCH (u:User {id: 1}) RETURN u.username",
             Frontend::Gql,
-            &ontology,
-            &security,
-            &settings,
+            &data_model,
+            Some(&security),
         )
         .unwrap();
         let mut server_extensions = TypeMap::default();
-        server_extensions.insert(settings);
         server_extensions.insert(Arc::new(
             orbit_server_config::AppConfig::embedded_defaults()
                 .graph
                 .build_client("graph"),
         ));
-        server_extensions
-            .insert(query_engine::compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap());
+        server_extensions.insert(data_model);
         let ctx = QueryPipelineContext {
             query: String::new(),
             frontend: Frontend::Gql,

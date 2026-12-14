@@ -13,7 +13,6 @@ use ontology::EtlScope;
 use ontology::pipelines::PipelineDescriptor;
 use orbit_log_fields::warn;
 use orbit_utils::traversal_path::TraversalPath;
-use settings::QueryConfig;
 
 pub use self::domains::{DomainStatus, EntityStatus};
 pub use self::phase::Phase;
@@ -38,16 +37,11 @@ pub struct ScopeStatus {
 
 pub struct IndexingStatusService {
     client: Arc<ArrowClickHouseClient>,
-    config: QueryConfig,
 }
 
 impl IndexingStatusService {
-    pub fn new(client: Arc<ArrowClickHouseClient>, default: &QueryConfig) -> Self {
-        let config = QueryConfig {
-            use_query_cache: Some(false),
-            ..default.clone()
-        };
-        Self { client, config }
+    pub fn new(client: Arc<ArrowClickHouseClient>) -> Self {
+        Self { client }
     }
 
     pub async fn read_scope_statuses(
@@ -67,8 +61,8 @@ impl IndexingStatusService {
         roots.dedup();
 
         let (checkpoints, coverage) = tokio::join!(
-            checkpoints::read_plan_checkpoints(&self.client, &self.config, schema, &roots),
-            projects::read_project_coverage(&self.client, &self.config, &schema.ontology, scopes),
+            checkpoints::read_plan_checkpoints(&self.client, schema, &roots),
+            projects::read_project_coverage(&self.client, schema, scopes),
         );
         let checkpoints = checkpoints
             .inspect_err(|error| {

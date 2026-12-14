@@ -398,7 +398,6 @@ async fn run_pipeline(
     let mut server_extensions = TypeMap::default();
     server_extensions.insert(Arc::new(db.create_client()));
     server_extensions.insert(Arc::clone(data_model));
-    server_extensions.insert(integration_testkit::query_settings());
     server_extensions.insert(claims.clone());
     let mut registry = ColumnResolverRegistry::new();
     registry.register("gitaly", Arc::new(MockColumnResolver));

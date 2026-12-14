@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use compiler::Frontend;
 use compiler::config::{self, CompilerCtx};
+use compiler::passes::settings::BackendConfig as _;
 use compiler::passes::{frontend, normalize, plan};
 use duckdb_client::{DuckDbClient, OpenMode};
 use query_data_model::{ClickHouseDataModel, DuckDbDataModel};
@@ -592,7 +593,6 @@ type Compiled = (Vec<String>, Option<compiler::CompiledQueryContext>);
 struct Models {
     remote: Arc<ClickHouseDataModel>,
     local: Arc<DuckDbDataModel>,
-    settings: Arc<settings::QuerySettings>,
     local_database: DuckDbClient,
     reads_other_cte: std::cell::Cell<bool>,
 }
@@ -604,9 +604,11 @@ impl Models {
             .initialize_schema(&compiler::generate_local_ddl(&ontology, ""))
             .unwrap();
         Self {
-            remote: Arc::new(ClickHouseDataModel::derive(ontology.clone()).unwrap()),
-            local: Arc::new(DuckDbDataModel::derive(ontology).unwrap()),
-            settings: crate::query_settings(),
+            remote: Arc::new(
+                ClickHouseDataModel::derive(ontology.clone(), settings::QuerySettings::embedded())
+                    .unwrap(),
+            ),
+            local: Arc::new(DuckDbDataModel::derive(ontology, settings::DuckDbSettings).unwrap()),
             local_database,
             reads_other_cte: std::cell::Cell::default(),
         }
@@ -913,7 +915,7 @@ impl Expectations<'_> {
             check(
                 "query_config",
                 ctx.query_config().as_ref().map(|config| {
-                    let settings = self.backend.settings(config)?;
+                    let settings = config.sql_settings()?;
                     assertions.check(&settings, &format!("{label}.query_config"))
                 }),
             );
@@ -1090,9 +1092,12 @@ pub(crate) fn record_fixtures(
             let frontend = language
                 .parse()
                 .unwrap_or_else(|_| panic!("unknown query language '{language}'"));
-            if let Ok(compiled) =
-                compiler::compile_local(raw, frontend, &ontology, &crate::query_settings())
-            {
+            if let Ok(compiled) = compiler::compile_model(
+                raw,
+                frontend,
+                &crate::derive_duckdb_data_model(&ontology),
+                None,
+            ) {
                 coverage.record(&compiled.ast);
             }
         }
@@ -2073,8 +2078,11 @@ fn hydration_planning_selects_paths_before_sql_rendering() {
     use compiler::passes::plan::query_types::hydration::HydrationPathFilter;
     use orbit_utils::traversal_path::TraversalPath;
 
-    let model = ClickHouseDataModel::derive(Arc::new(ontology::Ontology::load_embedded().unwrap()))
-        .unwrap();
+    let model = ClickHouseDataModel::derive(
+        Arc::new(ontology::Ontology::load_embedded().unwrap()),
+        settings::QuerySettings::embedded(),
+    )
+    .unwrap();
     for (count, dynamic, budget, set, expected_paths) in [
         (256, true, None, false, 256),
         (257, true, None, true, 257),

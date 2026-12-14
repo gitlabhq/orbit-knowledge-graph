@@ -6,12 +6,13 @@ use indexer::checkpoint::{Checkpoint, NAMESPACE_KEY_PREFIX};
 use ontology::pipelines::PipelineDescriptor;
 use orbit_migrations::execute::CHECKPOINT_TABLE;
 use orbit_migrations::version::prefixed_table_name;
-use settings::QueryConfig;
 use tonic::Status;
 
 use super::phase::Phase;
 use crate::active_schema::SchemaSnapshot;
-use crate::status_query::{fetch_status_query_batches, map_column_extraction_error};
+use crate::status_query::{
+    fetch_status_query_batches, map_column_extraction_error, uncached_query_config,
+};
 
 const MAX_SDLC_ATTEMPTS: i64 = 5;
 const STALE_AFTER: TimeDelta = TimeDelta::hours(2);
@@ -83,7 +84,6 @@ impl PlanCheckpoints {
 
 pub async fn read_plan_checkpoints(
     client: &ArrowClickHouseClient,
-    config: &QueryConfig,
     schema: &SchemaSnapshot,
     roots: &[i64],
 ) -> Result<HashMap<i64, PlanCheckpoints>, Status> {
@@ -92,11 +92,12 @@ pub async fn read_plan_checkpoints(
     }
 
     let table = prefixed_table_name(CHECKPOINT_TABLE, schema.migration_version);
+    let config = uncached_query_config(schema.data_model.settings());
     let batches = fetch_status_query_batches(
         client,
         PLAN_CHECKPOINTS_SQL,
         "plan checkpoints",
-        config,
+        &config,
         |query| {
             query
                 .param("table", &table)

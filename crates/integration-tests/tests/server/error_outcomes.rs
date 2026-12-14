@@ -303,7 +303,6 @@ impl Server {
             ClusterHealthChecker::default().into_arc(),
             &AppConfig::embedded_defaults().grpc,
             Arc::new(AppConfig::embedded_defaults().analytics),
-            integration_testkit::query_settings(),
         )
         .with_resolver_registry(Arc::new(resolvers))
         .with_analytics(analytics.clone());

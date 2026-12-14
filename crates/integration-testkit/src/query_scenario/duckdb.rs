@@ -83,7 +83,6 @@ impl Engine for DuckdbEngine<'_> {
     async fn run(&self, query: &str, frontend: Frontend) -> Result<PipelineOutput, PipelineError> {
         let mut server_extensions = TypeMap::default();
         server_extensions.insert(Arc::clone(&self.data_model));
-        server_extensions.insert(crate::query_settings());
         let mut ctx = QueryPipelineContext {
             frontend,
             query: query.to_owned(),
@@ -122,8 +121,7 @@ impl Engine for DuckdbEngine<'_> {
             .map(|preset| seed_preset(presets, preset));
         let engine = DuckdbEngine {
             executor: DuckDbExecutor(Mutex::new(database)),
-            data_model: query_engine::compiler::local_data_model(&ontology)
-                .unwrap_or_else(|e| panic!("{name}: local data model: {e}")),
+            data_model: crate::derive_duckdb_data_model(&ontology),
             ontology,
             coverage: &env.coverage,
         };

@@ -2,7 +2,7 @@ use arrow::record_batch::RecordBatch;
 use clickhouse_client::{ArrowClickHouseClient, ArrowQuery};
 use orbit_log_fields::debug;
 use serde::Serialize;
-use settings::QueryConfig;
+use settings::{QueryConfig, QuerySettings};
 use tonic::Status;
 
 pub(crate) async fn fetch_status_query_batches(
@@ -54,4 +54,11 @@ pub(crate) fn bind_prefix_parameters(
 
 pub(crate) fn map_column_extraction_error(error: impl std::fmt::Display) -> Status {
     Status::internal(error.to_string())
+}
+
+pub(crate) fn uncached_query_config(settings: &QuerySettings) -> QueryConfig {
+    QueryConfig {
+        use_query_cache: Some(false),
+        ..settings.default.clone()
+    }
 }

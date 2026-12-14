@@ -90,11 +90,8 @@ impl Backend {
                     Err(error) => return (vec![format!("{label}: {error}")], None),
                 };
                 observe(expectations, config::ChHydrationCtx::PHASES, |observer| {
-                    let mut ctx = config::ChHydrationCtx::new(
-                        security(scenario),
-                        Arc::clone(&models.settings),
-                        Arc::clone(&models.remote),
-                    );
+                    let mut ctx =
+                        config::ChHydrationCtx::new(security(scenario), Arc::clone(&models.remote));
                     ctx.set_input(input);
                     ctx.set_hydration_options(options);
                     config::run_observed(&mut ctx, observer).ok()?;
@@ -109,7 +106,6 @@ impl Backend {
                         CompileSource::Raw(raw, frontend),
                         &models.remote,
                         Some(&security(scenario)),
-                        &models.settings,
                         observer,
                     )
                     .ok()
@@ -123,7 +119,6 @@ impl Backend {
                         CompileSource::Raw(raw, frontend),
                         &models.local,
                         None,
-                        &models.settings,
                         observer,
                     )
                     .ok()
@@ -133,18 +128,6 @@ impl Backend {
                 vec![format!("{label}: no {self} pipeline for this fixture")],
                 None,
             ),
-        }
-    }
-
-    pub(super) fn settings(
-        self,
-        config: &settings::QueryConfig,
-    ) -> Result<Vec<(String, String)>, String> {
-        match self {
-            Self::ClickHouse => config
-                .to_clickhouse_settings()
-                .map_err(|error| error.to_string()),
-            Self::DuckDb => Err("DuckDB has no query settings".into()),
         }
     }
 

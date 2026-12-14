@@ -263,6 +263,14 @@ gitlab:
     }
 
     #[test]
+    fn embedded_query_settings_match_the_embedded_defaults() {
+        assert_eq!(
+            serde_json::to_value(settings::QuerySettings::embedded()).unwrap(),
+            serde_json::to_value(AppConfig::embedded_defaults().query).unwrap(),
+        );
+    }
+
+    #[test]
     fn a_pool_insert_settings_overlay_keeps_the_other_defaults() {
         let yaml = r#"
 graph:

@@ -11,6 +11,7 @@ ontology = { workspace = true }
 orbit-utils = { workspace = true }
 pest = { workspace = true }
 pest_derive = { workspace = true }
+query-data-model = { workspace = true }
 rust-embed = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }

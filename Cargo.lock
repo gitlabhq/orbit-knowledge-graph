@@ -5079,8 +5079,8 @@ dependencies = [
  "compiler",
  "indexer",
  "pest_meta",
+ "query-data-model",
  "serde_json",
- "settings",
 ]
 
 [[package]]
@@ -6173,6 +6173,7 @@ dependencies = [
  "orbit-utils",
  "pest",
  "pest_derive",
+ "query-data-model",
  "rust-embed",
  "semver",
  "serde",
@@ -6619,6 +6620,7 @@ name = "query-data-model"
 version = "0.1.0"
 dependencies = [
  "ontology",
+ "settings",
  "thiserror 2.0.18",
 ]
 
@@ -6655,7 +6657,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "settings",
  "shared",
  "tokio",
  "tracing",
@@ -8504,6 +8505,7 @@ version = "0.1.0"
 dependencies = [
  "orbit-utils",
  "serde",
+ "serde-saphyr 1.1.0",
  "serde_json",
 ]
 
@@ -8553,7 +8555,6 @@ dependencies = [
  "query-data-model",
  "serde",
  "serde_json",
- "settings",
  "tokio",
  "types",
 ]
@@ -10870,6 +10871,7 @@ dependencies = [
  "parquet",
  "prost-build",
  "prost-protovalidate-types",
+ "query-data-model",
  "query-engine",
  "rand 0.10.2",
  "regex",

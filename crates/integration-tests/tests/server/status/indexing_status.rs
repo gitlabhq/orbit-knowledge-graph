@@ -92,12 +92,9 @@ async fn read(ctx: &TestContext, scopes: &[&str]) -> Vec<ScopeStatus> {
         .iter()
         .map(|s| TraversalPath::new_unchecked(*s))
         .collect();
-    IndexingStatusService::new(
-        Arc::new(ctx.create_client()),
-        &integration_testkit::query_settings().default,
-    )
-    .read_scope_statuses(&pinned_schema(), &scopes)
-    .await
+    IndexingStatusService::new(Arc::new(ctx.create_client()))
+        .read_scope_statuses(&pinned_schema(), &scopes)
+        .await
 }
 
 async fn read_one(ctx: &TestContext, scope: &str) -> ScopeStatus {

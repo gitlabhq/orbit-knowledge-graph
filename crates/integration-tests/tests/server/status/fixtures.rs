@@ -122,13 +122,10 @@ pub async fn count_items(
         .iter()
         .map(|scope| TraversalPath::new_unchecked(*scope))
         .collect();
-    ItemCountService::new(
-        Arc::new(ctx.create_client()),
-        &integration_testkit::query_settings().default,
-    )
-    .count_items(&load_ontology(), security_context, &scopes)
-    .await
-    .expect("item counts")
+    ItemCountService::new(Arc::new(ctx.create_client()))
+        .count_items(&pinned_schema(), security_context, &scopes)
+        .await
+        .expect("item counts")
 }
 
 pub fn admin_context() -> SecurityContext {

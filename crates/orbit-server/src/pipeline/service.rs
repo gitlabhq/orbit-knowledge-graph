@@ -48,7 +48,6 @@ pub struct QueryPipelineService {
     billing_tracker: Option<Arc<dyn BillingTracker>>,
     analytics_tracker: Option<Arc<dyn AnalyticsTracker>>,
     analytics_config: Arc<AnalyticsConfig>,
-    query_settings: Arc<settings::QuerySettings>,
     stream_timeout: Duration,
 }
 
@@ -56,7 +55,6 @@ impl QueryPipelineService {
     pub fn new(
         client: Arc<ArrowClickHouseClient>,
         analytics_config: Arc<AnalyticsConfig>,
-        query_settings: Arc<settings::QuerySettings>,
         stream_timeout: Duration,
     ) -> Self {
         Self {
@@ -65,7 +63,6 @@ impl QueryPipelineService {
             billing_tracker: None,
             analytics_tracker: None,
             analytics_config,
-            query_settings,
             stream_timeout,
         }
     }
@@ -115,7 +112,6 @@ impl QueryPipelineService {
         let mut server_extensions = TypeMap::default();
         server_extensions.insert(Arc::clone(&self.client));
         server_extensions.insert(Arc::clone(&schema.data_model));
-        server_extensions.insert(Arc::clone(&self.query_settings));
         server_extensions.insert(claims);
         server_extensions.insert(tx.clone());
         server_extensions.insert(stream);

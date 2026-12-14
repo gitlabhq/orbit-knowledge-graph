@@ -5,11 +5,13 @@ pub type ClickHouseDataModel = crate::DataModel<
     crate::Relational<crate::implementations::clickhouse::layout::ClickHouse>,
     crate::implementations::ClickHouseBindings,
     crate::GitLabAuthzCatalog,
+    settings::QuerySettings,
 >;
 pub type DuckDbDataModel = crate::DataModel<
     crate::Relational<crate::implementations::duckdb::layout::DuckDb>,
     crate::implementations::DuckDbBindings,
     crate::TrustedLocalCatalog,
+    settings::DuckDbSettings,
 >;
 
 use crate::layout::relational::{
@@ -19,7 +21,7 @@ use crate::{Entity, EntityId, GraphCatalog, Property, PropertyId};
 
 use crate::GitLabPolicy;
 
-impl<B, M, A> OrbitQueryModel for crate::DataModel<crate::Relational<B>, M, A>
+impl<B, M, A, C> OrbitQueryModel for crate::DataModel<crate::Relational<B>, M, A, C>
 where
     B: crate::RelationalBackend,
     M: crate::Mapping<crate::Relational<B>> + RelationalMapping,
@@ -27,6 +29,7 @@ where
 {
     type BackendCatalog = M;
     type AuthorizationCatalog = A;
+    type Settings = C;
 
     fn graph(&self) -> &GraphCatalog {
         self.graph()
@@ -37,6 +40,9 @@ where
     fn query_authorization(&self) -> &A {
         self.authorization()
     }
+    fn settings(&self) -> &C {
+        self.settings()
+    }
 }
 
 pub trait OrbitQueryModel {
@@ -45,10 +51,12 @@ pub trait OrbitQueryModel {
     }
     type BackendCatalog: RelationalMapping;
     type AuthorizationCatalog: GitLabPolicy;
+    type Settings;
 
     fn graph(&self) -> &GraphCatalog;
     fn query_backend(&self) -> &Self::BackendCatalog;
     fn query_authorization(&self) -> &Self::AuthorizationCatalog;
+    fn settings(&self) -> &Self::Settings;
 
     fn supports_deferred_node_loading(&self) -> bool {
         self.query_backend().supports_deferred_node_loading()

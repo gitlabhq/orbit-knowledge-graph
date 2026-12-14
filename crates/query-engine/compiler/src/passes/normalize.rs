@@ -1,16 +1,8 @@
 use crate::error::{QueryError, Result};
 use crate::input::{ColumnSelection, Direction, Input, InputFilter, PredicateTarget, QueryType};
 use ontology::EnumType;
-use query_data_model::ClickHouseDataModel;
-use query_data_model::EntityAuthConfig;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-
-pub fn build_entity_auth(ontology: &ontology::Ontology) -> HashMap<String, EntityAuthConfig> {
-    ClickHouseDataModel::derive(std::sync::Arc::new(ontology.clone()))
-        .map(|model| model.authorization().entity_auth().clone())
-        .unwrap_or_default()
-}
 
 pub fn normalize<M: query_data_model::OrbitQueryModel>(input: Input, model: &M) -> Result<Input> {
     let mut input = input;

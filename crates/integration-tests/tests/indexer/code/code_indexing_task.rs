@@ -538,12 +538,12 @@ async fn indexes_calls_and_extends_edges() {
     let security_ctx = compiler::SecurityContext::new(1, vec!["1/".into()])
         .expect("security context")
         .with_role(true, None);
-    let compiled = compiler::compile(
+    let data_model = integration_testkit::derive_clickhouse_data_model(&ontology);
+    let compiled = compiler::compile_model(
         &query,
         compiler::Frontend::Gql,
-        &ontology,
-        &security_ctx,
-        &integration_testkit::query_settings(),
+        &data_model,
+        Some(&security_ctx),
     )
     .expect("CALLS query compiles");
     let sql = compiled.base.render();

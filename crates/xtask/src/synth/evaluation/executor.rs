@@ -5,7 +5,7 @@ use anyhow::Result;
 use clickhouse_client::ArrowClickHouseClient;
 use futures::stream::{self, StreamExt};
 use ontology::Ontology;
-use query_engine::compiler::{Frontend, ParamValue, SecurityContext, compile};
+use query_engine::compiler::{Frontend, ParamValue, SecurityContext, compile_model};
 use rand::RngExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,7 @@ impl ExecutionResult {
 pub struct QueryExecutor {
     client: ArrowClickHouseClient,
     ontology: Arc<Ontology>,
+    data_model: Arc<query_data_model::ClickHouseDataModel>,
     sampler: ParameterSampler,
     security_contexts: Vec<(i64, String)>,
     query_settings: String,
@@ -172,9 +173,16 @@ impl QueryExecutor {
     ) -> Self {
         let sampler = ParameterSampler::new(client.clone(), sample_size);
         let query_settings = Self::build_settings(user_settings);
+        let ontology = Arc::new(ontology);
+        let data_model = query_engine::compiler::data_model::clickhouse(
+            Arc::clone(&ontology),
+            query_engine::compiler::data_model::QuerySettings::embedded(),
+        )
+        .expect("ontology must derive a ClickHouse data model");
         Self {
             client,
-            ontology: Arc::new(ontology),
+            ontology,
+            data_model,
             sampler,
             security_contexts: Vec::new(),
             query_settings,
@@ -481,12 +489,11 @@ impl QueryExecutor {
 
         builder = builder.substituted_query(serde_json::Value::String(substituted.clone()));
 
-        let compiled = match compile(
+        let compiled = match compile_model(
             &substituted,
             Frontend::Gql,
-            &self.ontology,
-            &security_ctx,
-            &Arc::default(),
+            &self.data_model,
+            Some(&security_ctx),
         ) {
             Ok(c) => c,
             Err(e) => {

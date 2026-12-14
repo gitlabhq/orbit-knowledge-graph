@@ -221,7 +221,6 @@ async fn run_webserver(
         tls_config,
         config.grpc.clone(),
         Arc::new(config.analytics.clone()),
-        Arc::new(config.query.clone()),
     )
     .with_resolver_registry(Arc::new(resolver_registry))
     .with_shutdown(shutdown);

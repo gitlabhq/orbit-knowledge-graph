@@ -159,6 +159,19 @@ pub struct QuerySettings {
 }
 
 impl QuerySettings {
+    pub fn embedded() -> Self {
+        #[derive(Deserialize)]
+        struct Document {
+            query: QuerySettings,
+        }
+        serde_saphyr::from_str::<Document>(include_str!(concat!(
+            env!("ORBIT_CONFIG_DIR"),
+            "/default.yaml"
+        )))
+        .expect("the embedded config/default.yaml has a valid query section")
+        .query
+    }
+
     pub fn resolve(&self, query_type: &str) -> QueryConfig {
         match self.overrides.get(query_type) {
             Some(override_cfg) => self.default.merge(override_cfg),
@@ -177,6 +190,12 @@ impl QuerySettings {
         invalid
     }
 }
+
+#[derive(Clone, Debug)]
+pub struct DuckDbSettings;
+
+#[derive(Clone, Debug)]
+pub struct DuckDbConfig;
 
 #[cfg(test)]
 mod tests {

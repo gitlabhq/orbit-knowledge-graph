@@ -29,7 +29,9 @@ fn orbit_skills_match_cli_commands() {
 #[test]
 fn named_queries_render_and_compile() {
     let directory = PathBuf::from(env!("NAMED_QUERIES_DIR"));
-    let ontology = embedded_ontology();
+    let data_model =
+        compiler::data_model::clickhouse(embedded_ontology(), settings::QuerySettings::embedded())
+            .expect("embedded ontology must derive a data model");
     let security_context = compiler::SecurityContext::new_with_roles(
         1,
         vec![compiler::AuthorizedPath::new(
@@ -38,7 +40,6 @@ fn named_queries_render_and_compile() {
         )],
     )
     .expect("static security context must be valid");
-    let settings = crate::test_query_settings();
     let queries = named_queries::NamedQueries::load_from_dir(&directory)
         .unwrap_or_else(|error| panic!("named queries failed to load: {error}"));
 
@@ -51,7 +52,7 @@ fn named_queries_render_and_compile() {
                 .render_example(language)
                 .unwrap_or_else(|error| panic!("named query failed to render: {error}"));
             if let Err(error) =
-                compiler::compile(&rendered, frontend, &ontology, &security_context, &settings)
+                compiler::compile_model(&rendered, frontend, &data_model, Some(&security_context))
             {
                 panic!(
                     "named query `{}` ({language:?}) failed to compile: {error}",

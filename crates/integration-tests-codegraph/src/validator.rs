@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use arrow::array::{Array, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
-use compiler::{Frontend, compile_local};
+use compiler::{Frontend, compile_model};
 use duckdb_client::DuckDbClient;
 use ontology::Ontology;
 use orbit_arrow::ArrowUtils;
@@ -131,12 +131,8 @@ fn execute_cypher(
         eprintln!("  ALIASES: {aliases:?}");
         eprintln!("  REWRITTEN: {clean_query}");
     }
-    let compiled = compile_local(
-        &clean_query,
-        Frontend::Gql,
-        ontology,
-        &std::sync::Arc::default(),
-    )?;
+    let model = compiler::data_model::duckdb(ontology, compiler::data_model::DuckDbSettings)?;
+    let compiled = compile_model(&clean_query, Frontend::Gql, &model, None)?;
     let sql = compiled.base.render();
     eprintln!("  SQL: {sql}");
     let batches = client.query_arrow(&sql)?;

@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use clickhouse_client::ArrowClickHouseClient;
-use integration_testkit::{load_ontology, run_subtests_shared, t};
+use integration_testkit::{run_subtests_shared, t};
 use orbit_server::item_counts::{ItemCountService, ScopeItemCounts};
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{AuthorizedPath, SecurityContext};
 
 use super::fixtures::{
-    admin_context, count_items, query_cache_ttls, query_cache_usage, read_cached_query_log,
-    seed_namespaces,
+    admin_context, count_items, pinned_schema, query_cache_ttls, query_cache_usage,
+    read_cached_query_log, seed_namespaces,
 };
 use crate::common::{GRAPH_SCHEMA_SQL, TestContext};
 
@@ -119,17 +119,14 @@ async fn missing_table_fails_the_count_and_zeroes_the_graph_status(ctx: &TestCon
     let db = ctx.fork("item_counts_missing_table").await;
     db.execute(&format!("DROP TABLE {}", t("gl_merge_request")))
         .await;
-    let service = ItemCountService::new(
-        Arc::new(db.create_client()),
-        &integration_testkit::query_settings().default,
-    );
+    let service = ItemCountService::new(Arc::new(db.create_client()));
     let scopes = [TraversalPath::new_unchecked("1/100/")];
 
     let failed = service
-        .count_items(&load_ontology(), &admin_context(), &scopes)
+        .count_items(&pinned_schema(), &admin_context(), &scopes)
         .await;
     let zeros = service
-        .count_items_or_zeros(&load_ontology(), &admin_context(), &scopes)
+        .count_items_or_zeros(&pinned_schema(), &admin_context(), &scopes)
         .await
         .remove(0)
         .counts;
@@ -186,17 +183,14 @@ async fn a_parallel_replica_cluster_turns_on_parallel_reads(ctx: &TestContext) {
         "graph",
     );
 
-    ItemCountService::new(
-        Arc::new(client),
-        &integration_testkit::query_settings().default,
-    )
-    .count_items(
-        &load_ontology(),
-        &admin_context(),
-        &[TraversalPath::new_unchecked("1/100/")],
-    )
-    .await
-    .expect("item counts");
+    ItemCountService::new(Arc::new(client))
+        .count_items(
+            &pinned_schema(),
+            &admin_context(),
+            &[TraversalPath::new_unchecked("1/100/")],
+        )
+        .await
+        .expect("item counts");
 
     let shapes = read_cached_query_log(
         &db,
@@ -253,12 +247,9 @@ async fn count_with_dropped_table(
         TraversalPath::new_unchecked("1/100/"),
         TraversalPath::new_unchecked("1/101/"),
     ];
-    ItemCountService::new(
-        Arc::new(db.create_client()),
-        &integration_testkit::query_settings().default,
-    )
-    .count_items(&load_ontology(), security_context, &scopes)
-    .await
+    ItemCountService::new(Arc::new(db.create_client()))
+        .count_items(&pinned_schema(), security_context, &scopes)
+        .await
 }
 
 async fn a_failed_path_is_left_out(ctx: &TestContext) {

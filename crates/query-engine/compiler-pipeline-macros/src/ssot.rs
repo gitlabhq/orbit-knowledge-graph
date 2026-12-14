@@ -230,7 +230,9 @@ pub fn generate(input: TokenStream) -> TokenStream {
     }
 
     trait_sigs.push(quote! {
-        type Model: query_data_model::OrbitQueryModel + Send + Sync;
+        type Model: query_data_model::OrbitQueryModel<Settings: crate::passes::settings::BackendSettings>
+            + Send
+            + Sync;
         fn data_model(&self) -> &Self::Model;
         fn current_phase(&self) -> &'static str;
         fn set_current_phase(&mut self, phase: &'static str);
@@ -505,25 +507,26 @@ pub fn generate(input: TokenStream) -> TokenStream {
         let arms = pipelines.iter().map(|pipeline| {
             let ctx_name = format_ident!("{}Ctx", to_pascal(&pipeline.name.to_string()));
             let frontend = &pipeline.frontend;
-            (frontend, ctx_name, &pipeline.env)
+            let secured = pipeline.env.iter().any(|name| name == "security_ctx");
+            (frontend, ctx_name, secured)
         });
         let phase_arms = arms.clone().map(|(frontend, ctx_name, _)| {
             quote! { crate::Frontend::#frontend => <#ctx_name as Pipeline>::PHASES, }
         });
-        let compile_arms = arms.map(|(frontend, ctx_name, env)| {
-            let env_args = env.iter().map(|name| match name.to_string().as_str() {
-                "security_ctx" => quote! {
-                    security
-                        .ok_or_else(|| crate::error::QueryError::Security(
-                            "security context is required".into(),
-                        ))?
-                        .clone()
-                },
-                "query_settings" => quote! { std::sync::Arc::clone(settings) },
-                other => panic!("compile target cannot supply env field `{other}`"),
-            });
-            let constructor = quote! {
-                #ctx_name::new(#(#env_args,)* std::sync::Arc::clone(model))
+        let compile_arms = arms.map(|(frontend, ctx_name, secured)| {
+            let constructor = if secured {
+                quote! {
+                    #ctx_name::new(
+                        security
+                            .ok_or_else(|| crate::error::QueryError::Security(
+                                "security context is required".into(),
+                            ))?
+                            .clone(),
+                        std::sync::Arc::clone(model),
+                    )
+                }
+            } else {
+                quote! { #ctx_name::new(std::sync::Arc::clone(model)) }
             };
             quote! {
                 crate::Frontend::#frontend => {
@@ -545,7 +548,6 @@ pub fn generate(input: TokenStream) -> TokenStream {
                     source: crate::CompileSource,
                     model: &std::sync::Arc<Self>,
                     security: Option<&crate::types::SecurityContext>,
-                    settings: &std::sync::Arc<::settings::QuerySettings>,
                     observer: &mut impl PhaseObserver,
                 ) -> crate::error::Result<crate::passes::codegen::CompiledQueryContext> {
                     match source.frontend() {

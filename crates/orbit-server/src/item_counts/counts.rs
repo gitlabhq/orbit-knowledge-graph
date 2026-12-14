@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use clickhouse_client::{ArrowClickHouseClient, FromArrowColumn};
 use futures::StreamExt;
 use orbit_utils::traversal_path::TraversalPath;
-use settings::QueryConfig;
+use settings::{QueryConfig, QuerySettings};
 use tonic::Status;
 
 use super::visibility::{Visibility, VisibleEntity};
@@ -25,18 +25,19 @@ pub type ScopeCounts = HashMap<String, Result<HashMap<String, i64>, Status>>;
 
 pub async fn count_visible_entities(
     client: &ArrowClickHouseClient,
-    config: &QueryConfig,
+    settings: &QuerySettings,
     scopes: &[&TraversalPath],
     visibility: &Visibility,
     parallel_replicas: bool,
 ) -> ScopeCounts {
+    let config = count_query_config(settings);
     let queries: Vec<_> = scopes
         .iter()
         .enumerate()
         .map(|(index, scope)| {
             count_scope(
                 client,
-                config,
+                &config,
                 scope,
                 visibility.entities_in_scope(index),
                 parallel_replicas,
@@ -112,9 +113,9 @@ fn build_scope_parameter_name(index: usize) -> String {
     format!("scope_{index}")
 }
 
-pub(super) fn count_query_config(default: &QueryConfig) -> QueryConfig {
+fn count_query_config(settings: &QuerySettings) -> QueryConfig {
     QueryConfig {
         query_cache_ttl: Some(COUNT_CACHE_TTL_SECONDS),
-        ..default.clone()
+        ..settings.default.clone()
     }
 }

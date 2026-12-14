@@ -1,4 +1,4 @@
-use settings::{QueryConfig, QuerySettings};
+use settings::{DuckDbConfig, DuckDbSettings, QueryConfig, QuerySettings};
 
 use crate::ast::visit::{visit_queries, visit_relations};
 use crate::ast::{Node, TableRef};
@@ -11,14 +11,54 @@ const PATHFINDING_MEMORY_CEILING_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 
 const IN_SUBQUERY_INDEX_MAX_VALUES: u64 = 1_000_000;
 
-pub fn resolve(
-    query_settings: &QuerySettings,
+pub trait BackendSettings {
+    type Config: BackendConfig;
+
+    fn config(&self, input: &Input, node: &Node, plan: &QueryPlan) -> Result<Self::Config>;
+}
+
+pub trait BackendConfig: Clone + std::fmt::Debug {
+    fn sql_settings(&self) -> std::result::Result<Vec<(String, String)>, String>;
+}
+
+impl BackendConfig for QueryConfig {
+    fn sql_settings(&self) -> std::result::Result<Vec<(String, String)>, String> {
+        self.to_clickhouse_settings()
+    }
+}
+
+impl BackendConfig for DuckDbConfig {
+    fn sql_settings(&self) -> std::result::Result<Vec<(String, String)>, String> {
+        Ok(Vec::new())
+    }
+}
+
+pub type ConfigOf<C> = <<<C as crate::config::CompilerCtx>::Model as query_data_model::OrbitQueryModel>::Settings as BackendSettings>::Config;
+
+impl BackendSettings for DuckDbSettings {
+    type Config = DuckDbConfig;
+
+    fn config(&self, _: &Input, _: &Node, _: &QueryPlan) -> Result<DuckDbConfig> {
+        Ok(DuckDbConfig)
+    }
+}
+
+impl BackendSettings for QuerySettings {
+    type Config = QueryConfig;
+
+    fn config(&self, input: &Input, node: &Node, plan: &QueryPlan) -> Result<QueryConfig> {
+        resolve(self, input, node, plan)
+    }
+}
+
+fn resolve(
+    settings: &QuerySettings,
     input: &Input,
     node: &Node,
     plan: &QueryPlan,
 ) -> Result<QueryConfig> {
     let query_type: &str = input.query_type.into();
-    let mut config = query_settings.resolve(query_type);
+    let mut config = settings.resolve(query_type);
 
     let Node::Query(query) = node;
     let derived = &mut config.compiler_derived;

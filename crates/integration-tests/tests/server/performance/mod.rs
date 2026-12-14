@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use query_engine::compiler::{Frontend, SecurityContext, compile};
+use query_engine::compiler::{Frontend, SecurityContext, compile_model};
 use serde::Deserialize;
 
 const SCENARIOS: &str = concat!(
@@ -17,7 +17,8 @@ struct PerformanceScenario {
 
 #[test]
 fn performance_queries() {
-    let ontology = integration_testkit::load_ontology();
+    let data_model =
+        integration_testkit::derive_clickhouse_data_model(&integration_testkit::load_ontology());
     let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
     let files = integration_testkit::scenario::yaml_files(Path::new(SCENARIOS));
     assert!(!files.is_empty());
@@ -31,13 +32,8 @@ fn performance_queries() {
             .query
             .get("gql")
             .unwrap_or_else(|| panic!("{}: missing query.gql", file.display()));
-        compile(
-            query,
-            Frontend::Gql,
-            &ontology,
-            &security,
-            &integration_testkit::query_settings(),
-        )
-        .unwrap_or_else(|error| panic!("{}: {}: {error}", file.display(), scenario.description));
+        compile_model(query, Frontend::Gql, &data_model, Some(&security)).unwrap_or_else(|error| {
+            panic!("{}: {}: {error}", file.display(), scenario.description)
+        });
     }
 }
