@@ -1,0 +1,121 @@
+name: "Kotlin: a val assigned from run, let or with takes the type of the lambda's last expression"
+
+fixtures:
+  - path: App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      class Conf {
+          fun port(): Int = 1
+          fun <T> retry(block: () -> T): Conf = this
+      }
+
+      fun log() {}
+
+      fun <T> retry(block: () -> T): Conf = Conf()
+
+      fun viaRun() {
+          val c = run { Client() }
+          c.get()
+      }
+
+      fun viaWith(x: Conf) {
+          val c = with(x) { Client() }
+          c.get()
+      }
+
+      fun viaLet(x: Conf) {
+          val c = x.let { Client() }
+          c.get()
+      }
+
+      fun viaSafeLet(x: Conf?) {
+          val c = x?.let { Client() }
+          c?.get()
+      }
+
+      fun viaReceiverRun(x: Conf) {
+          val c = x.run { Client() }
+          c.get()
+      }
+
+      fun lastExpression(x: Conf) {
+          val c = x.let {
+              log()
+              Client()
+          }
+          c.get()
+      }
+
+      fun unitLast(x: Conf) {
+          val c = x.let {
+              Client()
+              log()
+          }
+          c.get()
+      }
+
+      fun otherFunction() {
+          val c = retry { Client() }
+          c.get()
+      }
+
+      fun otherMember(x: Conf) {
+          val c = x.retry { Client() }
+          c.get()
+      }
+
+      fun namedParameter(x: Conf) {
+          val c = x.let { conf -> Client() }
+          c.get()
+      }
+
+tests:
+  - name: "a call on the val links to the class its lambda returns"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["viaRun", "viaWith", "viaLet", "viaSafeLet", "viaReceiverRun", "lastExpression"]
+        AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: viaRun, target: com.example.Client.get } }
+      - { row: { caller: viaWith, target: com.example.Client.get } }
+      - { row: { caller: viaLet, target: com.example.Client.get } }
+      - { row: { caller: viaSafeLet, target: com.example.Client.get } }
+      - { row: { caller: viaReceiverRun, target: com.example.Client.get } }
+      - { row: { caller: lastExpression, target: com.example.Client.get } }
+
+  - name: "the calls inside the lambda keep their edges"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["lastExpression", "unitLast"] AND callee.name IN ["log", "Client"]
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: lastExpression, callee: log } }
+      - { row: { caller: lastExpression, callee: Client } }
+      - { row: { caller: unitLast, callee: log } }
+      - { row: { caller: unitLast, callee: Client } }
+
+  - name: "Control: a lambda that ends in a Unit call, or a function other than a scope function, does not type the val"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["unitLast", "otherFunction", "otherMember"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }
+
+  - name: "a lambda with a named parameter types the val"
+    known_gap: "the rule moves the lambda's statements into the binding, so a lambda with named parameters is left alone to keep them in scope."
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "namedParameter" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: com.example.Client.get } }

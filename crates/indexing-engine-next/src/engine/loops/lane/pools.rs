@@ -9,17 +9,15 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinSet;
-use uuid::Uuid;
 
 use super::leases::{Extension, delete_lease_if_ours, extend_lease_if_ours, take_lease_if_free};
-use crate::api::TaskId;
 use crate::api::config::{ClusterPoolConfig, PoolConfig};
 use crate::api::worker::{Permit, PoolAccess, TaskError};
+use crate::engine::Telemetry;
 use crate::engine::schedule::{elapsed_since, remaining_until, time_until};
 use crate::ports::Backend;
 use crate::ports::clock::Clock;
-use crate::ports::observer::{EngineEvent, Observer, PoolEvent, PoolStep};
-use crate::ports::store::{PoolPermitKey, VersionedStore};
+use crate::ports::store::{PoolPermitKey, TypedStore};
 use crate::protocol::lease::{Claim, Hold, HolderId, Lease, LeaseRules};
 
 const INITIAL_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -29,9 +27,9 @@ const SHARED_RENEW_RETRY: Duration = Duration::from_secs(1);
 pub(super) struct Pools {
     registered: BTreeSet<&'static str>,
     sizes: BTreeMap<String, PoolConfig>,
-    store: Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
+    store: TypedStore<PoolPermitKey, Lease>,
     clock: Arc<dyn Clock>,
-    observer: Arc<dyn Observer>,
+    telemetry: Telemetry,
     holder: HolderId,
     lease_rules: LeaseRules,
     semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
@@ -49,6 +47,16 @@ struct ClaimedSeat {
     hold: Hold,
 }
 
+struct SharedPermitKeeper {
+    store: TypedStore<PoolPermitKey, Lease>,
+    clock: Arc<dyn Clock>,
+    telemetry: Telemetry,
+    rules: LeaseRules,
+    seat: ClaimedSeat,
+    release: oneshot::Receiver<()>,
+    on_permit_lost: Arc<Notify>,
+}
+
 enum PermitRenewal {
     Extended,
     RetryAt(SystemTime),
@@ -60,15 +68,15 @@ impl Pools {
         registered: BTreeSet<&'static str>,
         sizes: BTreeMap<String, PoolConfig>,
         backend: &Backend,
-        observer: Arc<dyn Observer>,
+        telemetry: Telemetry,
         holder: HolderId,
     ) -> Self {
         Self {
             registered,
             sizes,
-            store: Arc::clone(&backend.pool_permits),
+            store: backend.pool_permits(),
             clock: Arc::clone(&backend.clock),
-            observer,
+            telemetry,
             holder,
             lease_rules: backend.lease_rules,
             semaphores: Mutex::new(HashMap::new()),
@@ -165,7 +173,7 @@ impl Pools {
             let now = self.clock.now().await;
             let Some(remaining) = remaining_until(deadline, now) else {
                 let waited = elapsed_since(started, now);
-                observe_pool_step(&self.observer, pool, PoolStep::TimedOut { waited });
+                self.telemetry.record_pool_timed_out(&pool, waited);
                 return Err(TaskError::defer(config.max_wait, "pool_wait"));
             };
             let jittered = spread_poll_delay(poll_delay, self.next_seat.load(Ordering::Relaxed));
@@ -196,15 +204,9 @@ impl Pools {
                 key: key.clone(),
                 seat: (start + offset) % seats,
             };
-            let claim = Claim::new(self.holder.clone(), TaskId::new(Uuid::now_v7()));
-            if let Some(hold) = take_lease_if_free(
-                self.store.as_ref(),
-                &self.lease_rules,
-                claim,
-                &seat_key,
-                now,
-            )
-            .await?
+            let claim = Claim::new(self.holder.clone());
+            if let Some(hold) =
+                take_lease_if_free(&self.store, &self.lease_rules, claim, &seat_key, now).await?
             {
                 return Ok(Some(ClaimedSeat {
                     key: seat_key,
@@ -221,10 +223,11 @@ impl Pools {
         held: OwnedSemaphorePermit,
         waited: Duration,
     ) -> Permit {
-        observe_pool_step(&self.observer, pool.clone(), PoolStep::Acquired { waited });
-        let observer = Arc::clone(&self.observer);
-        Permit::with_release(held, move || {
-            observe_pool_step(&observer, pool, PoolStep::Released);
+        self.telemetry.record_pool_acquired(&pool, waited);
+        let telemetry = self.telemetry.clone();
+        Permit::from_release(move || {
+            drop(held);
+            telemetry.record_pool_released(&pool);
         })
     }
 
@@ -236,27 +239,27 @@ impl Pools {
         on_permit_lost: Arc<Notify>,
     ) -> Permit {
         let pool = seat.key.pool.clone();
-        observe_pool_step(&self.observer, pool.clone(), PoolStep::Acquired { waited });
+        self.telemetry.record_pool_acquired(&pool, waited);
 
-        let (release_tx, release_rx) = oneshot::channel();
+        let (release_tx, release) = oneshot::channel();
+        let keeper = SharedPermitKeeper {
+            store: self.store.clone(),
+            clock: Arc::clone(&self.clock),
+            telemetry: self.telemetry.clone(),
+            rules: self.lease_rules,
+            seat,
+            release,
+            on_permit_lost,
+        };
         let mut keepers = self.keepers.lock();
         while keepers.try_join_next().is_some() {}
-        keepers.spawn(keep_shared_permit(
-            Arc::clone(&self.store),
-            Arc::clone(&self.clock),
-            Arc::clone(&self.observer),
-            self.lease_rules,
-            seat,
-            acquired_at,
-            release_rx,
-            on_permit_lost,
-        ));
+        keepers.spawn(keeper.run(acquired_at));
         drop(keepers);
 
-        let observer = Arc::clone(&self.observer);
+        let telemetry = self.telemetry.clone();
         Permit::from_release(move || {
             let _ = release_tx.send(());
-            observe_pool_step(&observer, pool, PoolStep::Released);
+            telemetry.record_pool_released(&pool);
         })
     }
 }
@@ -270,81 +273,73 @@ impl PoolAccess for TaskPools {
     }
 }
 
-fn observe_pool_step(observer: &Arc<dyn Observer>, pool: String, step: PoolStep) {
-    observer.observe(&EngineEvent::Pool(PoolEvent { pool, step }));
-}
-
 fn spread_poll_delay(base: Duration, seed: u32) -> Duration {
     const FACTORS_PERCENT: [u32; 5] = [75, 90, 100, 110, 125];
     let percent = FACTORS_PERCENT[(seed as usize) % FACTORS_PERCENT.len()];
     (base * percent) / 100
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "background permit keeper owns its port handles and cancellation channels"
-)]
-async fn keep_shared_permit(
-    store: Arc<dyn VersionedStore<PoolPermitKey, Lease>>,
-    clock: Arc<dyn Clock>,
-    observer: Arc<dyn Observer>,
-    rules: LeaseRules,
-    mut seat: ClaimedSeat,
-    mut now: SystemTime,
-    mut release: oneshot::Receiver<()>,
-    on_permit_lost: Arc<Notify>,
-) {
-    let mut next_renew = seat.hold.renew_at();
-    loop {
-        let wait = time_until(next_renew, now);
-        tokio::select! {
-            biased;
-            _ = &mut release => break,
-            () = clock.sleep(wait) => {}
-        }
-        now = clock.now().await;
-        match renew_shared_permit(store.as_ref(), &rules, &mut seat, now).await {
-            PermitRenewal::Extended => next_renew = seat.hold.renew_at(),
-            PermitRenewal::RetryAt(at) => next_renew = at,
-            PermitRenewal::Lost => {
-                if matches!(release.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
-                    observe_pool_step(&observer, seat.key.pool, PoolStep::Lost);
-                    on_permit_lost.notify_one();
+impl SharedPermitKeeper {
+    async fn run(mut self, mut now: SystemTime) {
+        let mut next_renew = self.seat.hold.renew_at();
+        loop {
+            let wait = time_until(next_renew, now);
+            tokio::select! {
+                biased;
+                _ = &mut self.release => break,
+                () = self.clock.sleep(wait) => {}
+            }
+            now = self.clock.now().await;
+            match self.renew(now).await {
+                PermitRenewal::Extended => next_renew = self.seat.hold.renew_at(),
+                PermitRenewal::RetryAt(at) => next_renew = at,
+                PermitRenewal::Lost => {
+                    if matches!(
+                        self.release.try_recv(),
+                        Err(oneshot::error::TryRecvError::Empty)
+                    ) {
+                        self.telemetry.record_pool_lost(&self.seat.key.pool);
+                        self.on_permit_lost.notify_one();
+                    }
+                    return;
                 }
-                return;
             }
         }
-    }
-    if let Err(error) = delete_lease_if_ours(store.as_ref(), &seat.hold, &seat.key).await {
-        orbit_log_fields::warn!(
-            safe(POOL) = seat.key.pool.as_str(),
-            safe(ERROR_TYPE) = "pool_permit_release_failed",
-            expanded(ERROR_MESSAGE) = %error,
-            "a shared pool permit release failed"
-        );
-    }
-}
-
-async fn renew_shared_permit(
-    store: &dyn VersionedStore<PoolPermitKey, Lease>,
-    rules: &LeaseRules,
-    seat: &mut ClaimedSeat,
-    now: SystemTime,
-) -> PermitRenewal {
-    match extend_lease_if_ours(store, rules, &mut seat.hold, &seat.key, now).await {
-        Ok(Extension::Extended) => PermitRenewal::Extended,
-        Ok(Extension::Lost) => PermitRenewal::Lost,
-        Err(error) => {
+        if let Err(error) = delete_lease_if_ours(&self.store, &self.seat.hold, &self.seat.key).await
+        {
             orbit_log_fields::warn!(
-                safe(POOL) = seat.key.pool.as_str(),
-                safe(ERROR_TYPE) = "pool_permit_renewal_failed",
+                safe(POOL) = self.seat.key.pool.as_str(),
+                safe(ERROR_TYPE) = "pool_permit_release_failed",
                 expanded(ERROR_MESSAGE) = %error,
-                "a shared pool permit renewal failed"
+                "a shared pool permit release failed"
             );
-            if now >= seat.hold.expires_at() {
-                PermitRenewal::Lost
-            } else {
-                PermitRenewal::RetryAt(now + SHARED_RENEW_RETRY)
+        }
+    }
+
+    async fn renew(&mut self, now: SystemTime) -> PermitRenewal {
+        match extend_lease_if_ours(
+            &self.store,
+            &self.rules,
+            &mut self.seat.hold,
+            &self.seat.key,
+            now,
+        )
+        .await
+        {
+            Ok(Extension::Extended) => PermitRenewal::Extended,
+            Ok(Extension::Lost) => PermitRenewal::Lost,
+            Err(error) => {
+                orbit_log_fields::warn!(
+                    safe(POOL) = self.seat.key.pool.as_str(),
+                    safe(ERROR_TYPE) = "pool_permit_renewal_failed",
+                    expanded(ERROR_MESSAGE) = %error,
+                    "a shared pool permit renewal failed"
+                );
+                if now >= self.seat.hold.expires_at() {
+                    PermitRenewal::Lost
+                } else {
+                    PermitRenewal::RetryAt(now + SHARED_RENEW_RETRY)
+                }
             }
         }
     }

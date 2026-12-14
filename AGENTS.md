@@ -32,6 +32,19 @@ After you create a worktree, run `mise trust`. Then set the shared hooks path:
 git config core.hooksPath "$(git rev-parse --git-common-dir)/hooks"
 ```
 
+## Testing placement
+
+- Prefer integration or scenario tests over inline `#[cfg(test)]` unit tests in
+  `src/` for black-box behavior, filesystem I/O, or cross-module flows. Put them
+  in a crate `tests/*.rs` target or a YAML scenario in
+  `crates/integration-tests` or `crates/integration-tests-codegraph`. Read
+  [the testing guide](docs/pages/engineering/testing/README.md) first.
+- Keep inline `#[cfg(test)]` unit tests in `src/` for pure logic that a higher
+  layer cannot reach.
+- Register any new crate test target (`tests/*.rs` or `tests/<name>/main.rs`) so
+  CI runs it. Add no-Docker targets to `scripts/dev/run-unit-tests.sh`, and add
+  `crates/integration-tests` or container/CLI targets to `.gitlab-ci.yml`.
+
 ## Where to find things
 
 Read the owning guide before you act:

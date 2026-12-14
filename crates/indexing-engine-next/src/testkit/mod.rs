@@ -3,8 +3,6 @@ pub mod events;
 mod ledger;
 pub mod memory;
 mod port_faults;
-pub mod simulation;
-mod timeline;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -21,18 +19,21 @@ use crate::api::planner::{Plan, PlanError, Planner};
 use crate::api::reconciler::{JobSummary, ReconcileHost};
 use crate::api::trigger::{Fired, StreamEvent};
 use crate::api::worker::Worker;
-use crate::engine::{Engine, EngineBuilder, ErasedPlanner, list_event_sources};
+use crate::engine::{
+    Engine, EngineBuilder, ErasedPlanner, Timeline, TriggerKind, list_event_sources,
+};
 use crate::ports::Backend;
+use crate::ports::dead_letter::DeadLetter;
 use crate::ports::events::{EventConsumer, EventStream};
 use crate::ports::ledger::Ledger;
-use crate::ports::observer::TriggerKind;
 use crate::protocol::lease::HolderId;
 
 pub use ledger::{MemoryLedger, TaskSummary};
-pub use port_faults::fail_every_nth_progress_read;
+pub use port_faults::{
+    InterceptLedger, InterceptQueue, InterceptStore, fail_every_nth_progress_read,
+};
 
 use memory::MemoryBackend;
-use timeline::Timeline;
 
 const UNCONFIGURED_LANE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -67,14 +68,14 @@ impl Testkit {
     }
 
     pub fn start_on(builder: EngineBuilder, memory: MemoryBackend, backend: Backend) -> Self {
-        let timeline = Arc::new(Timeline::default());
+        let timeline = Arc::new(Timeline::new(memory.elapsed_clock()));
         let ledger: Arc<dyn Ledger> = memory.ledger();
         let unconfigured = LaneConfig::new(NonZeroU32::MIN, UNCONFIGURED_LANE_TIMEOUT);
         let built = builder
             .run_planners()
             .fill_worker_lanes(&unconfigured)
             .default_ledger(ledger)
-            .observer(Arc::clone(&timeline))
+            .timeline(Arc::clone(&timeline))
             .holder(HolderId::new("testkit"))
             .build(backend.clone());
         let engine = match built {
@@ -170,6 +171,19 @@ impl Testkit {
 
     pub fn find_tasks<W: Worker>(&self) -> Vec<TaskSummary> {
         self.pod.memory.ledger().find_tasks(W::NAME)
+    }
+
+    pub fn find_dead_letters<W: Worker>(&self) -> Vec<DeadLetter> {
+        self.pod
+            .memory
+            .list_dead_letters()
+            .into_iter()
+            .filter(|letter| letter.worker == W::NAME)
+            .collect()
+    }
+
+    pub fn list_dead_letters(&self) -> Vec<DeadLetter> {
+        self.pod.memory.list_dead_letters()
     }
 }
 

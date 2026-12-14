@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Counter, Histogram};
 
-use orbit_observability::query::pipeline as spec;
+use orbit_observability::query::{engine, pipeline as spec};
+use query_engine::compiler::QueryError;
 use query_engine::pipeline::{PipelineError, PipelineObserver};
 
 static METRICS: LazyLock<QueryPipelineMetrics> = LazyLock::new(QueryPipelineMetrics::new);
@@ -23,10 +24,13 @@ struct QueryPipelineMetrics {
     ch_read_bytes: Counter<u64>,
     ch_memory_usage: Histogram<u64>,
     failed: Counter<u64>,
+    compiler_rejected: Counter<u64>,
 }
 
 impl QueryPipelineMetrics {
     fn new() -> Self {
+        #[cfg(test)]
+        testkit::install_provider();
         let meter = orbit_observability::meter();
         Self {
             queries: spec::QUERIES.build_counter_u64(&meter),
@@ -42,8 +46,19 @@ impl QueryPipelineMetrics {
             ch_read_bytes: spec::CH_READ_BYTES.build_counter_u64(&meter),
             ch_memory_usage: spec::CH_MEMORY_USAGE.build_histogram_u64(&meter),
             failed: spec::FAILED.build_counter_u64(&meter),
+            compiler_rejected: engine::COMPILER_REJECTED.build_counter_u64(&meter),
         }
     }
+}
+
+pub(crate) fn count_compiler_rejection(error: &QueryError) {
+    METRICS.compiler_rejected.add(
+        1,
+        &[KeyValue::new(
+            engine::labels::FAILURE_REASON,
+            <&str>::from(error.rejection_reason()),
+        )],
+    );
 }
 
 pub(crate) fn failure_reason(err: &PipelineError) -> Option<&'static str> {
@@ -150,6 +165,10 @@ impl PipelineObserver for OTelPipelineObserver {
         }
     }
 
+    fn compiler_rejected(&self, error: &QueryError) {
+        count_compiler_rejection(error);
+    }
+
     fn finish(&self, row_count: usize, redacted_count: usize) {
         let qt = [KeyValue::new(spec::labels::QUERY_TYPE, self.query_type)];
         self.record_outcome("ok", "success");
@@ -162,5 +181,82 @@ impl PipelineObserver for OTelPipelineObserver {
         METRICS.batches.record(self.batch_count as u64, &qt);
         METRICS.result_set_rows.record(row_count as u64, &qt);
         METRICS.redactions.record(redacted_count as u64, &qt);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+    use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
+
+    static PROVIDER: LazyLock<(SdkMeterProvider, InMemoryMetricExporter)> = LazyLock::new(|| {
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_reader(PeriodicReader::builder(exporter.clone()).build())
+            .build();
+        opentelemetry::global::set_meter_provider(provider.clone());
+        (provider, exporter)
+    });
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn install_provider() {
+        LazyLock::force(&PROVIDER);
+    }
+
+    pub(crate) struct Recorder {
+        _guard: MutexGuard<'static, ()>,
+        before: HashMap<String, u64>,
+    }
+
+    impl Recorder {
+        pub(crate) fn install() -> Self {
+            let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            install_provider();
+            LazyLock::force(&super::METRICS);
+            Self {
+                _guard: guard,
+                before: rejection_counts(),
+            }
+        }
+
+        pub(crate) fn compiler_rejections(&self) -> Vec<String> {
+            let mut rejections: Vec<String> = rejection_counts()
+                .into_iter()
+                .flat_map(|(reason, count)| {
+                    let new = count - self.before.get(&reason).copied().unwrap_or(0);
+                    std::iter::repeat_n(reason, new as usize)
+                })
+                .collect();
+            rejections.sort();
+            rejections
+        }
+    }
+
+    fn rejection_counts() -> HashMap<String, u64> {
+        let (provider, exporter) = &*PROVIDER;
+        provider.force_flush().unwrap();
+        let metrics = exporter.get_finished_metrics().unwrap();
+        let latest = metrics
+            .iter()
+            .rev()
+            .flat_map(|resource| resource.scope_metrics())
+            .flat_map(|scope| scope.metrics())
+            .find(|metric| metric.name() == "gkg.query.engine.compiler.rejected");
+        let Some(AggregatedMetrics::U64(MetricData::Sum(sum))) = latest.map(|m| m.data()) else {
+            return HashMap::new();
+        };
+        sum.data_points()
+            .map(|point| {
+                let reason = point
+                    .attributes()
+                    .find(|kv| kv.key.as_str() == "failure_reason")
+                    .map(|kv| kv.value.to_string())
+                    .unwrap_or_default();
+                (reason, point.value())
+            })
+            .collect()
     }
 }

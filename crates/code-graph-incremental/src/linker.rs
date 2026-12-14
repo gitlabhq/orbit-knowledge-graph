@@ -1513,7 +1513,8 @@ impl<'t> Fold<'t> {
         let index = ivars.entry(class).or_insert_with(|| {
             let mut m = FxHashMap::default();
             let bindings = || {
-                let nodes = self.tree.cursor(class).descendants();
+                let nested = |n: Cursor<'t>| n.is_class() && !n.has(C::ImplBlock);
+                let nodes = self.tree.cursor(class).descendants_pruned(nested);
                 nodes
                     .filter(|n| n.is(C::Binding))
                     .filter_map(|n| Some((n.child_sym(C::Ivar)?, n)))
