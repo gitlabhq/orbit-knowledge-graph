@@ -1,4 +1,4 @@
-use orbit_server_config::QueryConfig;
+use settings::QueryConfig;
 
 use crate::ast::{Cte, Expr, Function, Node, Op, Query, SqlType, TableRef, TextMatch};
 use crate::error::Result;

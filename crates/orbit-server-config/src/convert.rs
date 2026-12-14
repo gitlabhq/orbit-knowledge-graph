@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::net::{AddrParseError, SocketAddr};
 
+use settings::{QueryConfig, QuerySettings};
+
 use crate::analytics::{
     AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
 };
@@ -31,7 +33,6 @@ use crate::object_storage::{ObjectStorageAuth, ObjectStorageConfig, ObjectStorag
 use crate::observability::ObservabilityConfig;
 use crate::probe_server::ProbeServerConfig;
 use crate::proto;
-use crate::query::{QueryConfig, QuerySettings};
 use crate::schema::SchemaConfig;
 use crate::tls::{ListenerTlsConfig, TlsConfig};
 

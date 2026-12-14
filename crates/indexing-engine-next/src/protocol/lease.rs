@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub use crate::api::Fence;
 
 use super::versioned::{Revision, Versioned};
-use crate::api::TaskId;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lease {
@@ -33,13 +32,11 @@ pub struct LeaseRules {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
     holder: HolderId,
-    task: TaskId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hold {
     holder: HolderId,
-    task: TaskId,
     fence: Fence,
     seen: Revision,
     expires_at: SystemTime,
@@ -63,8 +60,8 @@ impl HolderId {
 }
 
 impl Claim {
-    pub fn new(holder: HolderId, task: TaskId) -> Self {
-        Self { holder, task }
+    pub fn new(holder: HolderId) -> Self {
+        Self { holder }
     }
 
     pub fn lease_if_free(
@@ -94,7 +91,6 @@ impl Claim {
     ) -> Hold {
         Hold {
             holder: self.holder,
-            task: self.task,
             fence: lease.fence,
             seen: written,
             expires_at: lease.expires_at,
@@ -139,10 +135,6 @@ impl Hold {
 
     pub fn still_holds(&self, entry: &Versioned<Lease>) -> bool {
         entry.is_held_by(&self.holder, self.fence, self.seen)
-    }
-
-    pub fn task(&self) -> TaskId {
-        self.task
     }
 
     pub fn fence(&self) -> Fence {
