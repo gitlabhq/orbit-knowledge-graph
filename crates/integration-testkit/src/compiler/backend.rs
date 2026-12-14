@@ -133,7 +133,7 @@ impl Backend {
 
     pub(super) fn settings(
         self,
-        config: &orbit_server_config::QueryConfig,
+        config: &settings::QueryConfig,
     ) -> Result<Vec<(String, String)>, String> {
         match self {
             Self::ClickHouse => config

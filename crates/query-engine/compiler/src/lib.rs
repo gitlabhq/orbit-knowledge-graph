@@ -4,7 +4,6 @@ pub mod constants;
 pub mod data_model;
 pub mod error;
 pub mod input;
-pub mod metrics;
 pub(crate) mod query_limits;
 
 pub mod tp_bounds;
@@ -24,7 +23,6 @@ pub use error::{QueryError, RejectionReason, Result};
 pub use input::{
     ColumnSelection, DynamicColumnMode, FilterOp, Input, InputFilter, InputNode, QueryType,
 };
-pub use metrics::{METRICS, QueryEngineMetrics};
 pub use ontology::{Ontology, OntologyError};
 pub use query_data_model::EntityAuthConfig;
 
@@ -45,7 +43,6 @@ pub use passes::plan::HydrationCompileOptions;
 pub use passes::result_contract::{EdgeMeta, RedactionNode, ResultContext};
 pub use types::{AccessLevel, AuthorizedPath, DEFAULT_PATH_ACCESS_LEVEL, Realm, SecurityContext};
 
-use metrics::CountErr;
 use std::sync::Arc;
 
 use config::CompilerCtx as _;
@@ -54,13 +51,11 @@ pub(crate) fn finish<C: config::Pipeline>(
     ctx: &mut C,
     observer: &mut impl config::PhaseObserver,
 ) -> Result<CompiledQueryContext> {
-    config::run_observed(ctx, observer)
-        .and_then(|()| {
-            ctx.take_output().ok_or_else(|| {
-                error::QueryError::PipelineInvariant("pipeline did not produce output".into())
-            })
+    config::run_observed(ctx, observer).and_then(|()| {
+        ctx.take_output().ok_or_else(|| {
+            error::QueryError::PipelineInvariant("pipeline did not produce output".into())
         })
-        .count_err()
+    })
 }
 
 #[must_use = "the compiled query context should be used"]
@@ -159,13 +154,11 @@ pub fn validate_normalize(raw: &str, fe: Frontend, ontology: &Arc<Ontology>) -> 
             )
         }
     };
-    result
-        .and_then(|()| {
-            input.ok_or_else(|| {
-                error::QueryError::PipelineInvariant("validate_normalize produced no input".into())
-            })
+    result.and_then(|()| {
+        input.ok_or_else(|| {
+            error::QueryError::PipelineInvariant("validate_normalize produced no input".into())
         })
-        .count_err()
+    })
 }
 
 pub fn compile_input(
@@ -188,13 +181,11 @@ pub fn compile_input_model(
     let mut ctx = config::ChHydrationCtx::new(ctx.clone(), Arc::clone(data_model));
     ctx.set_input(input);
     ctx.set_hydration_options(options);
-    config::run_observed(&mut ctx, &mut config::NoObserver)
-        .and_then(|()| {
-            ctx.take_output().ok_or_else(|| {
-                error::QueryError::PipelineInvariant("pipeline did not produce output".into())
-            })
+    config::run_observed(&mut ctx, &mut config::NoObserver).and_then(|()| {
+        ctx.take_output().ok_or_else(|| {
+            error::QueryError::PipelineInvariant("pipeline did not produce output".into())
         })
-        .count_err()
+    })
 }
 
 #[cfg(test)]

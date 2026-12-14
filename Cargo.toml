@@ -21,6 +21,7 @@ members = [
   "crates/query-engine/formatters",
   "crates/query-engine/profiler",
   "crates/query-engine/compiler-pipeline-macros",
+  "crates/query-engine/settings",
   "crates/orbit-cli",
 
   "crates/orbit-analytics",
@@ -289,6 +290,7 @@ pipeline = { path = "crates/query-engine/pipeline" }
 playbooks = { path = "crates/playbooks" }
 query-data-model = { path = "crates/query-data-model" }
 query-engine = { path = "crates/query-engine" }
+settings = { path = "crates/query-engine/settings" }
 shared = { path = "crates/query-engine/shared" }
 treesitter-visit = { path = "crates/code-graph/treesitter-visit" }
 types = { path = "crates/query-engine/types" }
