@@ -1,17 +1,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-const LAYERS: &[&[&str]] = &[
-    &["arena"],
-    &["val"],
+const TOP_LAYERS: &[&[&str]] = &[
+    &["base"],
     &["tree"],
-    &["ir"],
-    &["store"],
-    &["eval"],
-    &["index"],
-    &["std", "load"],
-    &["run"],
+    &["ir", "sink"],
+    &["session"],
+    &["vm"],
+    &["modules"],
+];
+
+const SUB_LAYERS: &[(&str, &[&[&str]])] = &[
+    ("base", &[&["arena"], &["symbols"], &["val"], &["mod"]]),
+    ("session", &[&["crag"], &["rel"], &["mod"], &["persist"]]),
+    (
+        "vm",
+        &[
+            &["cx"],
+            &["eval", "pattern"],
+            &["lookup"],
+            &["run"],
+            &["mod"],
+        ],
+    ),
+    ("modules", &[&["mod"], &["core"]]),
 ];
 
 fn src_dir() -> PathBuf {
@@ -22,24 +35,44 @@ fn declared_mods(lib_rs: &str) -> BTreeSet<String> {
     lib_rs
         .lines()
         .filter_map(|line| {
-            let s = line.trim().strip_prefix("pub mod ")?.strip_suffix(';')?;
-            Some(s.to_owned())
+            let trimmed = line.trim().strip_prefix("pub mod ")?.strip_suffix(';')?;
+            Some(trimmed.to_owned())
         })
         .collect()
 }
 
-fn crate_refs(src: &str) -> BTreeSet<String> {
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn crate_paths(src: &str) -> BTreeSet<(String, Option<String>)> {
     let mut out = BTreeSet::new();
     let mut rest = src;
-    while let Some(i) = rest.find("crate::") {
-        rest = &rest[i + "crate::".len()..];
-        let name: String = rest
+    while let Some(idx) = rest.find("crate::") {
+        rest = &rest[idx + "crate::".len()..];
+        let first: String = rest
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
             .collect();
-        if !name.is_empty() {
-            out.insert(name);
+        if first.is_empty() {
+            continue;
         }
+        let after_first = &rest[first.len()..];
+        let second = after_first.strip_prefix("::").and_then(|tail| {
+            let name: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            (!name.is_empty()).then_some(name)
+        });
+        out.insert((first, second));
     }
     out
 }
@@ -53,51 +86,119 @@ fn strict_bottom_up_layer_dag_and_unsafe_boundary() {
         "lib.rs must contain #![deny(unsafe_code)]"
     );
 
-    let mut rank: BTreeMap<&str, usize> = BTreeMap::new();
-    for (layer, mods) in LAYERS.iter().enumerate() {
+    let mut top_rank: BTreeMap<&str, usize> = BTreeMap::new();
+    for (layer, mods) in TOP_LAYERS.iter().enumerate() {
         for &m in *mods {
-            assert!(
-                rank.insert(m, layer).is_none(),
-                "duplicate layer entry: {m}"
-            );
+            assert!(top_rank.insert(m, layer).is_none(), "duplicate layer: {m}");
         }
     }
-    let expected: BTreeSet<String> = rank.keys().map(|&s| s.to_owned()).collect();
+    let expected_top: BTreeSet<String> = top_rank.keys().map(|&s| s.to_owned()).collect();
     assert_eq!(
         declared_mods(&lib_rs),
-        expected,
-        "lib.rs pub mods must match LAYERS"
+        expected_top,
+        "lib.rs pub mods must match TOP_LAYERS"
     );
 
-    let mut disk_mods = BTreeSet::new();
-    for entry in fs::read_dir(&dir).expect("read src dir") {
-        let path = entry.expect("entry").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            let stem = path.file_stem().expect("stem").to_str().expect("utf8");
-            if stem != "lib" {
-                disk_mods.insert(stem.to_owned());
+    let mut sub_ranks: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+    for &(parent, layers) in SUB_LAYERS {
+        let mut map = BTreeMap::new();
+        for (layer, mods) in layers.iter().enumerate() {
+            for &m in *mods {
+                assert!(
+                    map.insert(m, layer).is_none(),
+                    "duplicate sub-layer {parent}::{m}"
+                );
             }
         }
+        sub_ranks.insert(parent, map);
     }
-    assert_eq!(disk_mods, expected, "every src/*.rs file must be in LAYERS");
 
+    let mut files = Vec::new();
+    collect_rs(&dir, &mut files);
+    files.sort();
+
+    let mut disk_top = BTreeSet::new();
     let mut violations = Vec::new();
-    for (&m, &layer) in &rank {
-        let src = fs::read_to_string(dir.join(format!("{m}.rs"))).expect("read module");
-        if m != "arena" && src.contains("allow(unsafe_code)") {
-            violations.push(format!("{m}.rs enables unsafe_code (only arena.rs may)"));
+
+    for file in &files {
+        let rel = file.strip_prefix(&dir).expect("relative path");
+        let components: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if components == ["lib.rs"] {
+            continue;
         }
-        for dep in crate_refs(&src) {
-            match rank.get(dep.as_str()) {
-                None => violations.push(format!("{m}.rs references unknown crate::{dep}")),
-                Some(&dep_layer) if dep_layer >= layer => violations.push(format!(
-                    "layer violation: {m}.rs (layer {layer}) imports crate::{dep} (layer {dep_layer})"
-                )),
-                Some(_) => {}
+        let top = components[0].strip_suffix(".rs").unwrap_or(&components[0]);
+        disk_top.insert(top.to_owned());
+
+        let Some(&file_top_layer) = top_rank.get(top) else {
+            violations.push(format!("{}: unknown top-level module {top}", rel.display()));
+            continue;
+        };
+
+        let sub_stem = if components.len() == 2 {
+            components[1].strip_suffix(".rs")
+        } else {
+            None
+        };
+
+        if let (Some(sub_map), Some(stem)) = (sub_ranks.get(top), sub_stem)
+            && !sub_map.contains_key(stem)
+        {
+            violations.push(format!(
+                "{}: sub-module {top}::{stem} not in SUB_LAYERS",
+                rel.display()
+            ));
+        }
+
+        let src = fs::read_to_string(file).expect("read module");
+        let is_arena = rel == Path::new("base/arena.rs");
+        if !is_arena && src.contains("allow(unsafe_code)") {
+            violations.push(format!(
+                "{} enables unsafe_code (only base/arena.rs may)",
+                rel.display()
+            ));
+        }
+
+        for (dep_top, dep_sub) in crate_paths(&src) {
+            let Some(&dep_top_layer) = top_rank.get(dep_top.as_str()) else {
+                violations.push(format!(
+                    "{} references unknown crate::{dep_top}",
+                    rel.display()
+                ));
+                continue;
+            };
+            if dep_top_layer > file_top_layer {
+                violations.push(format!(
+                    "layer violation: {} (layer {file_top_layer}) imports crate::{dep_top} (layer {dep_top_layer})",
+                    rel.display()
+                ));
+            } else if dep_top_layer == file_top_layer {
+                if dep_top != top {
+                    violations.push(format!(
+                        "peer-layer violation: {} ({top}, layer {file_top_layer}) imports crate::{dep_top} (layer {dep_top_layer})",
+                        rel.display()
+                    ));
+                } else if let (Some(sub_map), Some(cur_stem), Some(target_sub)) =
+                    (sub_ranks.get(top), sub_stem, dep_sub.as_deref())
+                    && let Some(&target_rank) = sub_map.get(target_sub)
+                    && let Some(&cur_rank) = sub_map.get(cur_stem)
+                    && target_rank >= cur_rank
+                {
+                    violations.push(format!(
+                        "sub-layer violation: {} ({top}::{cur_stem} rank {cur_rank}) imports {top}::{target_sub} (rank {target_rank})",
+                        rel.display()
+                    ));
+                }
             }
         }
     }
 
+    assert_eq!(
+        disk_top, expected_top,
+        "every top-level src entry must be in TOP_LAYERS"
+    );
     assert!(
         violations.is_empty(),
         "architecture guard failed:\n  {}",

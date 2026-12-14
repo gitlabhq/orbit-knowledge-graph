@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use regex::Regex;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::val::{Val, Vals, intern};
+use crate::base::symbols::SymbolTable;
+use crate::base::val::{Val, Vals};
+
+pub type TextMatcher = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub enum Expr {
@@ -18,6 +20,7 @@ pub enum Expr {
 
 #[derive(Debug, Clone, Default)]
 pub struct Call {
+    pub id: u32,
     pub f: u32,
     pub args: Vec<Expr>,
     pub named: Vec<(u32, Expr)>,
@@ -25,9 +28,16 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn named(&self, name: &str) -> Option<&Expr> {
-        let n = intern(name);
-        self.named.iter().find(|x| x.0 == n).map(|x| &x.1)
+    pub fn named_sym(&self, sym: u32) -> Option<&Expr> {
+        self.named
+            .iter()
+            .find(|entry| entry.0 == sym)
+            .map(|entry| &entry.1)
+    }
+
+    pub fn named(&self, name: &str, symbols: &SymbolTable) -> Option<&Expr> {
+        let sym = symbols.lookup(name)?;
+        self.named_sym(sym)
     }
 }
 
@@ -43,7 +53,7 @@ pub enum Head {
 #[derive(Debug, Clone)]
 pub enum Text {
     Lit(u32),
-    Re(Regex),
+    Pred(u32),
     Hole(Expr),
 }
 
@@ -78,7 +88,10 @@ pub type Env = SmallVec<[(u32, Vals); 4]>;
 
 #[inline]
 pub fn env_get(env: &Env, name: u32) -> Option<&Vals> {
-    env.iter().rev().find(|e| e.0 == name).map(|e| &e.1)
+    env.iter()
+        .rev()
+        .find(|entry| entry.0 == name)
+        .map(|entry| &entry.1)
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +121,7 @@ pub struct Scope {
     pub sees: Vec<u32>,
 }
 
+#[derive(Clone)]
 pub struct Pass {
     pub name: String,
     pub repeat: bool,
@@ -118,6 +132,7 @@ pub struct Pass {
     pub kind_mask: u64,
 }
 
+#[derive(Clone)]
 pub struct Phase {
     pub name: String,
     pub walks: Vec<u32>,
@@ -125,8 +140,58 @@ pub struct Phase {
     pub exclusive: bool,
 }
 
-pub trait OutputSink: Send + Sync {
-    fn write_bytes(&self, bytes: &[u8]);
+#[derive(Debug, Clone)]
+pub struct StoredQuery {
+    pub pattern: Arc<Elem>,
+    pub by: Option<Expr>,
+    pub depth: usize,
+    pub stop: Option<Elem>,
+    pub free: Vec<u32>,
+}
+
+impl StoredQuery {
+    pub fn as_spec(&self) -> QuerySpec<'_> {
+        QuerySpec {
+            site: 0,
+            target: &[],
+            pattern: &self.pattern,
+            by: self.by.as_ref(),
+            key: None,
+            depth: self.depth,
+            stop: self.stop.as_ref(),
+            free: &self.free,
+        }
+    }
+}
+
+pub struct QuerySpec<'a> {
+    pub site: u64,
+    pub target: &'a [Val],
+    pub pattern: &'a Arc<Elem>,
+    pub by: Option<&'a Expr>,
+    pub key: Option<&'a [u32]>,
+    pub depth: usize,
+    pub stop: Option<&'a Elem>,
+    pub free: &'a [u32],
+}
+
+#[derive(Clone)]
+pub struct PlanIr {
+    pub symbols: SymbolTable,
+    pub bits: Arc<[u32]>,
+    pub defines: Vec<Define>,
+    pub scopes: Vec<Scope>,
+    pub edges: Vec<u32>,
+    pub attrs: Vec<u32>,
+    pub scope_kinds: Vec<u32>,
+    pub root: u32,
+    pub phases: Vec<Phase>,
+    pub passes: Vec<Vec<Vec<Pass>>>,
+    pub scope_names: Vec<String>,
+    pub variants: FxHashMap<u32, Vec<Vec<Elem>>>,
+    pub mount_kind: u32,
+    pub matchers: Vec<TextMatcher>,
+    pub program_hash: [u8; 16],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,91 +201,56 @@ pub enum Outcome {
     Cycle = 2,
 }
 
-pub enum Event<'a> {
-    PhaseEnd {
-        phase: &'a str,
-        mode: &'a str,
-        items: usize,
-        laps: usize,
-        edges: usize,
-        memos: usize,
-        hits: u64,
-        misses: u64,
-        cycles: u64,
-        ns: u64,
-    },
-    Lap {
-        phase: &'a str,
-        lap: usize,
-        stale: usize,
-        flips: usize,
-        ns: u64,
-    },
-    EvalSummary {
-        phase: &'a str,
-        rows: &'a [(u32, u8, u64, u64)],
-    },
-    ItemCut {
-        phase: &'a str,
-        file: &'a str,
-        reason: &'a str,
-        ms: u64,
-    },
-}
-
-pub trait EventSink: Send + Sync {
-    fn on(&self, event: Event<'_>);
-}
-
-pub struct NoopSink;
-impl EventSink for NoopSink {
-    fn on(&self, _: Event<'_>) {}
-}
-
-pub fn root_guard(e: &Elem, root: u32) -> Option<(usize, Option<&Elem>)> {
-    match e {
-        Elem::Capture(n, t, _) if *n == root => {
-            Some((0, t.as_ref().filter(|t| !t.0).map(|t| &*t.1)))
-        }
-        Elem::Capture(_, Some((_, t)), _) => root_guard(t, root),
-        Elem::Alt(a) => a.iter().find_map(|x| root_guard(x, root)),
+pub fn root_guard(elem: &Elem, root: u32) -> Option<(usize, Option<&Elem>)> {
+    match elem {
+        Elem::Capture(name, test, _) if *name == root => Some((
+            0,
+            test.as_ref()
+                .filter(|(neg, _)| !*neg)
+                .map(|(_, inner)| &**inner),
+        )),
+        Elem::Capture(_, Some((_, inner)), _) => root_guard(inner, root),
+        Elem::Alt(alts) => alts.iter().find_map(|alt| root_guard(alt, root)),
         Elem::Node(_, items) => items
             .iter()
-            .filter(|i| !i.neg)
-            .find_map(|i| root_guard(&i.elem, root))
-            .map(|(d, g)| (d + 1, g)),
+            .filter(|item| !item.neg)
+            .find_map(|item| root_guard(&item.elem, root))
+            .map(|(depth, guard)| (depth + 1, guard)),
         _ => None,
     }
 }
 
-pub fn root_path(e: &Elem, root: u32, data: &FxHashMap<u32, Vals>) -> (usize, Option<Vec<u32>>) {
-    let (depth, guard) = root_guard(e, root).unwrap_or((0, Some(e)));
-    (depth, guard.and_then(|g| kinds(g, data)))
+pub fn root_path(elem: &Elem, root: u32, data: &FxHashMap<u32, Vals>) -> (usize, Option<Vec<u32>>) {
+    let (depth, guard) = root_guard(elem, root).unwrap_or((0, Some(elem)));
+    (depth, guard.and_then(|inner| kinds(inner, data)))
 }
 
-fn kinds(e: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
-    match e {
-        Elem::Capture(_, Some((false, t)), _) => kinds(t, data),
-        Elem::Alt(a) => a
+fn kinds(elem: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
+    match elem {
+        Elem::Capture(_, Some((false, inner)), _) => kinds(inner, data),
+        Elem::Alt(alts) => alts
             .iter()
-            .map(|x| kinds(x, data))
+            .map(|alt| kinds(alt, data))
             .collect::<Option<Vec<_>>>()
-            .map(|k| k.concat()),
+            .map(|lists| lists.concat()),
         Elem::Node(heads, _) => heads
             .iter()
-            .map(|h| match h {
-                Head::Kind(k) => Some(vec![*k]),
-                Head::Data(n) => Some(
-                    data.get(n)
+            .map(|head| match head {
+                Head::Kind(kind) => Some(vec![*kind]),
+                Head::Data(name) => Some(
+                    data.get(name)
                         .into_iter()
                         .flatten()
-                        .filter_map(|v| if let Val::Sym(k) = v { Some(*k) } else { None })
+                        .filter_map(|val| match val {
+                            Val::Sym(kind) => Some(*kind),
+                            _ => None,
+                        })
                         .collect(),
                 ),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()
-            .map(|k| k.concat()),
+            .map(|lists| lists.concat()),
         _ => None,
     }
 }

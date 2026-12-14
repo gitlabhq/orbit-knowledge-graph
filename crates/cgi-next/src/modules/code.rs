@@ -2,29 +2,39 @@ use std::borrow::Cow;
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
-use tree_vm_next::eval::{Cx, Native};
+use tree_vm_next::base::symbols::ROOT;
+use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
 use tree_vm_next::ir::{Call, Env};
-use tree_vm_next::store::DepKey;
-use tree_vm_next::val::{Loc, Val, Vals, dedup, intern, live};
+use tree_vm_next::modules::Module;
+use tree_vm_next::session::DepKey;
+use tree_vm_next::vm::{Cx, Native};
 
-pub fn host_builtins() -> Vec<(&'static str, Native)> {
-    let mut fns: Vec<(&'static str, Native)> = vec![
-        ("instances", instances),
-        ("instance", instance),
-        ("nodes", nodes),
-        ("aligned", aligned),
-        ("map_prefix", |cx, c, env| edit(cx, c, env, 2, map_prefix)),
-        ("prefix_patterns", prefix_patterns),
-        ("keep_last", |cx, c, env| edit(cx, c, env, 3, keep_last)),
-        ("stem", |cx, c, env| edit(cx, c, env, 0, stem)),
-        ("grammar", grammar),
-        ("collapse_index", collapse_index_fn),
-        ("file", file_fn),
-        ("elsewhere", |cx, c, env| filter_files(cx, c, env, false)),
-        ("in_files", |cx, c, env| filter_files(cx, c, env, true)),
-    ];
-    fns.extend(crate::ssa::functions());
-    fns
+use crate::frontend::GRAMMAR_TAG;
+
+pub struct Code;
+
+impl Module for Code {
+    fn name(&self) -> &'static str {
+        "code"
+    }
+
+    fn functions(&self) -> Vec<(&'static str, Native)> {
+        vec![
+            ("instances", instances),
+            ("instance", instance),
+            ("nodes", nodes),
+            ("aligned", aligned),
+            ("map_prefix", |cx, c, env| edit(cx, c, env, 2, map_prefix)),
+            ("prefix_patterns", prefix_patterns),
+            ("keep_last", |cx, c, env| edit(cx, c, env, 3, keep_last)),
+            ("stem", |cx, c, env| edit(cx, c, env, 0, stem)),
+            ("grammar", grammar),
+            ("collapse_index", collapse_index_fn),
+            ("file", file_fn),
+            ("elsewhere", |cx, c, env| filter_files(cx, c, env, false)),
+            ("in_files", |cx, c, env| filter_files(cx, c, env, true)),
+        ]
+    }
 }
 
 fn edit(
@@ -36,6 +46,7 @@ fn edit(
 ) -> Vals {
     let input = cx.arg(c, 0, env);
     let opts: Vec<String> = (1..=n).map(|i| cx.sym(c, i, env).to_owned()).collect();
+    let symbols = cx.symbols();
     let mut out = Vals::new();
     for v in input {
         if v == Val::Stop {
@@ -44,7 +55,7 @@ fn edit(
         let s = cx.text(v);
         let r = f(&s, &opts);
         if !r.is_empty() {
-            out.push(Val::Sym(intern(&r)));
+            out.push(Val::Sym(symbols.intern(&r)));
         }
     }
     out
@@ -54,10 +65,11 @@ fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let input = cx.arg(c, 0, env);
     let set = cx.arg(c, 1, env);
     let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
+    let symbols = cx.symbols();
     let mut out = Vals::new();
     for v in input {
         let s = cx.text(v);
-        out.push(Val::Sym(intern(&collapse_index(&s, &opts))));
+        out.push(Val::Sym(symbols.intern(&collapse_index(&s, &opts))));
     }
     out
 }
@@ -65,7 +77,7 @@ fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
 fn instances(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     cx.arg(c, 0, env)
         .into_iter()
-        .filter(|v| matches!(v, Val::Type(_)))
+        .filter(|v| matches!(v, Val::Marked(_)))
         .collect()
 }
 
@@ -73,7 +85,7 @@ fn instance(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     cx.arg(c, 0, env)
         .into_iter()
         .filter_map(|v| v.loc())
-        .map(Val::Type)
+        .map(Val::Marked)
         .collect()
 }
 
@@ -111,16 +123,17 @@ fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let Some(v) = cx.arg(c, 0, env).first().copied() else {
         return Vals::new();
     };
+    let symbols = cx.symbols();
     let path = cx.text(v);
     let exact = std::iter::once(0)
         .chain(path.match_indices('/').map(|(at, _)| at))
         .chain(std::iter::once(path.len()))
-        .map(|at| intern(&path[..at]));
+        .map(|at| symbols.intern(&path[..at]));
     let star = path
         .char_indices()
         .map(|(at, _)| at)
         .chain(std::iter::once(path.len()))
-        .map(|at| intern(&format!("{}*", &path[..at])));
+        .map(|at| symbols.intern(&format!("{}*", &path[..at])));
     let mut keys: Vec<u32> = exact.chain(star).collect();
     keys.sort();
     keys.dedup();
@@ -128,11 +141,12 @@ fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
 }
 
 fn grammar(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
+    let grammar_sym = cx.intern(GRAMMAR_TAG);
     let mut out = Vals::new();
     for at in cx.arg(c, 0, env).iter().filter_map(|v| v.loc()) {
-        let g = cx.node(at).tree.grammar.clone();
-        if !g.is_empty() {
-            out.push(Val::Sym(intern(&g)));
+        let root = cx.node(at).tree.root;
+        if let Some(val) = cx.node_tag(Loc::new(at.tree, root), grammar_sym) {
+            out.push(val);
         }
     }
     out
@@ -203,9 +217,8 @@ fn file_loc(cx: &mut Cx<'_>, l: Loc) -> Loc {
     let r = if t.mounts.is_empty() {
         t.root
     } else {
-        let rk = intern("root");
         t.ancestors(l.node)
-            .find(|&n| t.tag(n, rk).is_some())
+            .find(|&n| t.tag(n, ROOT).is_some())
             .unwrap_or(t.root)
     };
     Loc::new(l.tree, r)

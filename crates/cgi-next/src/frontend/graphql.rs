@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
+use tree_vm_next::base::symbols::SymbolTable;
 use tree_vm_next::tree::Tree;
-use tree_vm_next::val::intern;
 
 static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
@@ -10,18 +10,22 @@ static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("a valid pattern")
 });
 
-pub fn parse(source: &str, label: &str) -> Tree {
+pub fn parse(source: &str, label: &str, symbols: &SymbolTable) -> Tree {
     let node = crate::frontend::spanned;
-    let document = intern("graphql_document");
-    let mut tree = Tree::new(1, node(document, intern(label), 0, source.len()), label);
+    let document = symbols.intern("graphql_document");
+    let mut tree = Tree::new(
+        1,
+        node(document, symbols.intern(label), 0, source.len()),
+        label,
+    );
     tree.trim = true;
-    let operation = intern("graphql_operation");
+    let operation = symbols.intern("graphql_operation");
     for found in OPERATION.captures_iter(source) {
         let Some(name) = found.get(1) else {
             continue;
         };
         let root = tree.root;
-        let sym = intern(name.as_str());
+        let sym = symbols.intern(name.as_str());
         tree.add(root, node(operation, sym, name.start(), name.end()));
     }
     tree

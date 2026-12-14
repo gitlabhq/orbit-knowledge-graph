@@ -1237,11 +1237,11 @@ name = "cgi-next"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "code-graph-incremental",
  "globset",
  "integration-tests-codegraph",
  "memchr",
  "ontology",
+ "orbit-arrow",
  "orbit-utils",
  "rayon",
  "regex",
@@ -1274,8 +1274,8 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-vue-next",
  "tree-sitter-zig",
- "tree-vm",
  "tree-vm-next",
+ "tree-vm-utils",
 ]
 
 [[package]]
@@ -4994,9 +4994,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrow",
+ "cgi-next",
  "clap",
  "cliclack",
- "code-graph-incremental",
  "cynic",
  "dirs",
  "duckdb-client",
@@ -5038,7 +5038,7 @@ dependencies = [
  "toon-format",
  "tracing",
  "tracing-subscriber",
- "tree-vm",
+ "tree-vm-next",
  "uuid",
 ]
 
@@ -9791,15 +9791,31 @@ dependencies = [
 name = "tree-vm-next"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
+ "hashbrown 0.16.1",
+ "rayon",
+ "rkyv",
+ "rustc-hash 2.1.3",
+ "smallvec",
+ "stacker",
+ "tempfile",
+ "twox-hash",
+ "zstd 0.14.3",
+]
+
+[[package]]
+name = "tree-vm-utils"
+version = "0.1.0"
+dependencies = [
  "pest",
  "pest_derive",
- "rayon",
  "regex",
  "rustc-hash 2.1.3",
  "serde-saphyr 1.1.0",
  "serde_json",
  "smallvec",
- "stacker",
+ "tree-vm-next",
+ "twox-hash",
 ]
 
 [[package]]

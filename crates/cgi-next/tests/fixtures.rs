@@ -3,48 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-use cgi_next::builtins::host_builtins;
-use cgi_next::frontend::{collect_yaml, failed_tree, languages, parse_with_depth};
-use cgi_next::project::ProjectTree;
-use cgi_next::sinks::VecSink;
-use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
-use code_graph_incremental::language::{self, Language};
-use code_graph_incremental::{Envelope, Scalar};
+use cgi_next::backend::tables::{self, ExportConfig, Scope, Tables};
+use cgi_next::driver::{Content, Input};
+use cgi_next::language::Language;
+use cgi_next::{Envelope, Fingerprint, Scalar, Session};
 use integration_tests_codegraph::assertions::{FixtureFile, Severity, TestSuite};
 use integration_tests_codegraph::{create_test_db, run_suite};
 use ontology::Ontology;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
-use tree_vm_next::ir::NoopSink;
-use tree_vm_next::load::{Plan, load_plan};
-use tree_vm_next::run::run_pipeline;
-use tree_vm_next::std::builtins;
-use tree_vm_next::store::{Config, State};
-use tree_vm_next::tree::NONE;
-use tree_vm_next::val::intern;
-
-static PLAN: LazyLock<Plan> = LazyLock::new(|| {
-    let config_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../code-graph-incremental");
-    let pipeline_yaml =
-        std::fs::read_to_string(config_root.join("config/pipeline.yaml")).expect("pipeline");
-    let mut modules = Vec::new();
-    for sub in ["config/rules", "config/lib", "langs"] {
-        collect_yaml(&config_root.join(sub), &mut modules);
-    }
-    let scopes: Vec<(String, Vec<String>)> = Language::all()
-        .map(|l| {
-            let sees = l
-                .group_members()
-                .into_iter()
-                .map(|m| m.name().to_owned())
-                .collect();
-            (l.name().to_owned(), sees)
-        })
-        .collect();
-    let mut natives = builtins();
-    natives.extend(host_builtins());
-    load_plan(&pipeline_yaml, &modules, &natives, &scopes).expect("load_plan")
-});
 
 static ONTOLOGY: LazyLock<Arc<Ontology>> =
     LazyLock::new(|| Arc::new(Ontology::load_embedded().expect("ontology")));
@@ -77,6 +43,28 @@ fn collect_suites(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn make_inputs(files: &BTreeMap<String, Vec<u8>>) -> Vec<Input<'_>> {
+    files
+        .iter()
+        .map(|(path, bytes)| {
+            let content = if path.ends_with(".png") || path.ends_with(".min.js") {
+                Content::Skipped("skip_excluded_extension")
+            } else if bytes.contains(&0) {
+                Content::Skipped("skip_binary")
+            } else {
+                Content::Bytes(bytes)
+            };
+            Input {
+                name: path,
+                grammar: None,
+                print: Fingerprint::of(bytes),
+                bytes: bytes.len() as u64,
+                content,
+            }
+        })
+        .collect()
+}
+
 fn run_one_suite(path: &Path) -> Result<(), String> {
     let yaml = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     if yaml.contains("\nscaling:") || yaml.starts_with("scaling:") {
@@ -107,173 +95,24 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
         .into_iter()
         .map(Language::name)
         .collect();
-    let routing = language::routing(&members);
-    let langs = languages();
-    let plan = &*PLAN;
+    let engine = cgi_next::engine(&members)
+        .budget_ms(5_000)
+        .max_tree_depth(suite.max_tree_depth.unwrap_or(0))
+        .build()
+        .map_err(|e| format!("engine: {e}"))?;
 
-    let mut project = ProjectTree::default();
-    let mut group_scopes: Vec<u32> = Vec::new();
-    for &m in &members {
-        if let Some(sc) = plan.scope_names.iter().position(|s| s == m) {
-            group_scopes.push(sc as u32);
-            let settings = |k: &str| plan.settings[sc].get(k).cloned().unwrap_or_default();
-            let _ = project.load(&settings);
-        }
-    }
-
-    let files_set = plan
-        .sets
-        .get("per_input")
-        .copied()
-        .unwrap_or_else(|| intern("files"));
-    let project_set = plan
-        .sets
-        .get("whole")
-        .copied()
-        .unwrap_or_else(|| intern("project"));
-    let fail_set = plan
-        .sets
-        .get("failures")
-        .copied()
-        .unwrap_or_else(|| intern("failures"));
-    let max_depth = suite.max_tree_depth.unwrap_or(0);
-
-    let mount = |host: u32, grammar: &str, name: &str, text: &str| {
-        let host_name = &plan.scope_names[host as usize];
-        let route = routing.routes.iter().find(|r| r.name == *host_name)?;
-        let target_lang = Language::named(grammar).or_else(|| Language::from_alias(grammar))?;
-        let lang = langs.iter().find(|l| l.scope == target_lang.name())?;
-        if !route.embeds.iter().any(|e| e == lang.scope) {
-            return None;
-        }
-        let scope = plan.scope_names.iter().position(|s| s == lang.scope)? as u32;
-        let tree = parse_with_depth(lang, name, text.as_bytes().into(), max_depth)?;
-        Some((tree, scope))
-    };
-
-    let mut state = State {
-        bits: plan.bits.clone(),
-        cfg: Config {
-            budget_ms: 5_000,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut item_ids: FxHashMap<String, (u32, Vec<u8>)> = FxHashMap::default();
-    let mut project_id: Option<u32> = None;
-
-    let sync_files = |state: &mut State,
-                      item_ids: &mut FxHashMap<String, (u32, Vec<u8>)>,
-                      project_id: &mut Option<u32>,
-                      files: &BTreeMap<String, Vec<u8>>| {
-        let gone: Vec<String> = item_ids
-            .keys()
-            .filter(|p| !files.contains_key(*p))
-            .cloned()
-            .collect();
-        for p in gone {
-            if let Some((id, _)) = item_ids.remove(&p) {
-                state.remove_tree(id);
-            }
-        }
-        let mut proj_members: Vec<(&str, Option<&str>)> = Vec::new();
-        for (p, bytes) in files {
-            let skipped = p.ends_with(".png") || p.ends_with(".min.js") || bytes.contains(&0);
-            let route = (routing.route)(p);
-            if !skipped && project.accepts(p) {
-                proj_members.push((p.as_str(), std::str::from_utf8(bytes).ok()));
-            } else if route.is_some() && !skipped {
-                proj_members.push((p.as_str(), None));
-            }
-            let Some(route_name) = route else {
-                if item_ids.get(p).is_some_and(|(_, prev)| prev == bytes) {
-                    continue;
-                }
-                let reason = if p.ends_with(".png") || p.ends_with(".min.js") {
-                    "skip_excluded_extension"
-                } else if bytes.contains(&0) {
-                    "skip_binary"
-                } else {
-                    ""
-                };
-                let tree = failed_tree(p, reason, None);
-                match item_ids.get(p).map(|&(id, _)| id) {
-                    Some(id) => {
-                        state.replace_tree(id, tree);
-                        item_ids.insert(p.clone(), (id, bytes.clone()));
-                    }
-                    None => {
-                        let id = state.add_tree(tree, fail_set, 0);
-                        item_ids.insert(p.clone(), (id, bytes.clone()));
-                    }
-                }
-                continue;
-            };
-            if item_ids.get(p).is_some_and(|(_, prev)| prev == bytes) {
-                continue;
-            }
-            let Some(lang) = langs.iter().find(|l| l.scope == route_name) else {
-                continue;
-            };
-            let scope = plan
-                .scope_names
-                .iter()
-                .position(|s| s == route_name)
-                .unwrap_or(0) as u32;
-            let (tree, set, sc) = if skipped {
-                let reason = if bytes.contains(&0) {
-                    "skip_binary"
-                } else {
-                    "skip_excluded_extension"
-                };
-                (failed_tree(p, reason, Some(route_name)), fail_set, scope)
-            } else {
-                match parse_with_depth(lang, p, bytes.clone().into(), max_depth) {
-                    Some(t) => (t, files_set, scope),
-                    None => (
-                        failed_tree(p, "skip_timeout_parse", Some(route_name)),
-                        fail_set,
-                        scope,
-                    ),
-                }
-            };
-            match item_ids.get(p).map(|&(id, _)| id) {
-                Some(id) => {
-                    state.replace_tree(id, tree);
-                    item_ids.insert(p.clone(), (id, bytes.clone()));
-                }
-                None => {
-                    let id = state.add_tree(tree, set, sc);
-                    item_ids.insert(p.clone(), (id, bytes.clone()));
-                }
-            }
-        }
-        let mut proj_tree = project.tree(&proj_members);
-        let host = group_scopes.first().copied().unwrap_or(0);
-        for &s in group_scopes.iter().skip(1) {
-            proj_tree.mounts.push((NONE, s));
-        }
-        match *project_id {
-            Some(id) => state.replace_tree(id, proj_tree),
-            None => *project_id = Some(state.add_tree(proj_tree, project_set, host)),
-        }
-    };
-
-    let check_step = |bytes: Vec<u8>,
+    let check_step = |report: &cgi_next::Report,
                       tests: &[integration_tests_codegraph::assertions::TestCase]|
      -> Result<(), String> {
         if tests.is_empty() {
             return Ok(());
         }
-        let report = tree_vm::Report {
-            output: vec![bytes.into_boxed_slice()],
-        };
         let envelope = Envelope::new([
             ("project_id", Scalar::Int(1)),
             ("branch", Scalar::Str("main")),
             ("commit_sha", Scalar::Str("test")),
         ]);
-        let tables = tables::export(&report, &TABLES, &envelope, &Scope::all())
+        let tables = tables::export(report, &TABLES, &envelope, &Scope::all())
             .map_err(|e| format!("export: {e}"))?;
         let db = create_test_db().map_err(|e| format!("db: {e}"))?;
         for (name, batch) in tables {
@@ -312,10 +151,11 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
         }
     };
 
-    sync_files(&mut state, &mut item_ids, &mut project_id, &files);
-    let sink = VecSink::default();
-    run_pipeline(plan, &mut state, &mount, &sink, &NoopSink);
-    check_step(sink.0.into_inner().expect("out"), &suite.tests)?;
+    let inputs = make_inputs(&files);
+    let (mut session, report) = engine
+        .run(Session::default(), &inputs, &|_| None, &|| false)
+        .map_err(|e| format!("run: {e}"))?;
+    check_step(&report, &suite.tests)?;
 
     for (si, step) in suite.steps.iter().enumerate() {
         for r in &step.remove {
@@ -324,11 +164,12 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
         for f in step.add.iter().chain(&step.modify) {
             files.insert(f.path.clone(), fixture_bytes(f));
         }
-        sync_files(&mut state, &mut item_ids, &mut project_id, &files);
-        let sink = VecSink::default();
-        run_pipeline(plan, &mut state, &mount, &sink, &NoopSink);
-        check_step(sink.0.into_inner().expect("out"), &step.tests)
-            .map_err(|e| format!("step {si}: {e}"))?;
+        let inputs = make_inputs(&files);
+        let (next_session, report) = engine
+            .run(session, &inputs, &|_| None, &|| false)
+            .map_err(|e| format!("step {si} run: {e}"))?;
+        session = next_session;
+        check_step(&report, &step.tests).map_err(|e| format!("step {si}: {e}"))?;
     }
     Ok(())
 }
@@ -365,10 +206,6 @@ fn run_all_incremental_fixtures() {
     );
     eprintln!("Slowest 15:");
     for (n, ms) in by_time.iter().take(15) {
-        eprintln!("  {ms:8.1}ms  {n}");
-    }
-    eprintln!("Fastest 10 (non-skipped, >0.1ms):");
-    for (n, ms) in by_time.iter().rev().filter(|(_, ms)| *ms > 0.1).take(10) {
         eprintln!("  {ms:8.1}ms  {n}");
     }
     let passed = results.iter().filter(|(_, _, r)| r.is_ok()).count();

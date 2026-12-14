@@ -1,28 +1,41 @@
-//! On-demand canonical Braun et al. (2013) SSA construction, memoized per file.
-//!
-//! Exposes three lookup functions (`ssa_lookup`, `ssa_phi_prev`, `ssa_before`) to
-//! `ssa.yaml` without mutating the AST, emitting SSA edges, or running an `ssa` phase.
-
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
-use tree_vm_next::eval::{Cx, Native};
+use tree_vm_next::base::symbols::SymbolTable;
+use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, live};
 use tree_vm_next::ir::{Call, Env};
-use tree_vm_next::store::DepKey;
+use tree_vm_next::modules::Module;
+use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::{NAMED_FLAG, Node, SYNTH};
-use tree_vm_next::val::{Loc, Val, Vals, intern, kind_bit, live, resolve};
+use tree_vm_next::vm::{Cx, Native};
+
+pub struct Ssa;
+
+impl Module for Ssa {
+    fn name(&self) -> &'static str {
+        "ssa"
+    }
+
+    fn functions(&self) -> Vec<(&'static str, Native)> {
+        vec![
+            ("ssa_lookup", ssa_lookup),
+            ("ssa_phi_prev", ssa_phi_prev),
+            ("ssa_before", ssa_before),
+        ]
+    }
+}
 
 macro_rules! roles {
     ($($field:ident = $name:literal),* $(,)?) => {
         #[derive(Clone, Copy)]
         struct Roles { $($field: u32,)* }
-        fn roles() -> Roles {
-            static R: OnceLock<Roles> = OnceLock::new();
-            *R.get_or_init(|| Roles { $($field: intern($name),)* })
+        impl Roles {
+            fn from_symbols(symbols: &SymbolTable) -> Self {
+                Self { $($field: symbols.intern($name),)* }
+            }
         }
     };
 }
@@ -57,15 +70,7 @@ impl Roles {
     }
 }
 
-pub fn functions() -> Vec<(&'static str, Native)> {
-    vec![
-        ("ssa_lookup", ssa_lookup),
-        ("ssa_phi_prev", ssa_phi_prev),
-        ("ssa_before", ssa_before),
-    ]
-}
-
-type CacheKey = (u32, u32, usize, usize, usize, usize);
+type CacheKey = (u64, u32, u32);
 
 struct FileSsa {
     key: CacheKey,
@@ -81,20 +86,19 @@ thread_local! {
 fn load_file(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Option<(Loc, Rc<FileSsa>)> {
     let site = live(cx.arg(call, 0, env)).first().and_then(|v| v.loc())?;
     cx.read_key(DepKey::Tree(site.tree));
+    let symbols = cx.symbols();
     let tree = cx.tree(site.tree);
     let key = (
+        cx.session.id,
         site.tree,
         cx.dep_version(DepKey::Tree(site.tree)),
-        tree.nodes.as_ptr() as usize,
-        tree.nodes.len(),
-        tree.source.as_ptr() as usize,
-        tree.source.len(),
     );
     let ssa = FILE_SSA
         .with(|slot| slot.borrow().as_ref().filter(|f| f.key == key).cloned())
         .unwrap_or_else(|| {
             let root = Node {
                 tree,
+                symbols,
                 ti: site.tree,
                 id: tree.root,
             };
@@ -209,7 +213,6 @@ impl BraunGraph {
         id
     }
 
-    /// Iterative Braun `readVariable` + `readVariableRecursive` + `addPhiOperands`.
     fn read(&mut self, var: u32, start: BlockId) -> Value {
         if let Some(&val) = self.defs.get(&(var, start)) {
             return self.resolve(val);
@@ -267,7 +270,6 @@ impl BraunGraph {
         }
     }
 
-    /// Iterative Braun `tryRemoveTrivialPhi`.
     fn try_remove_trivial_phi(&mut self, root: PhiId) -> Value {
         let mut queue = SmallVec::<[PhiId; 8]>::from_slice(&[root]);
         let mut root_result = Value::Phi(root);
@@ -307,7 +309,6 @@ impl BraunGraph {
         self.resolve(root_result)
     }
 
-    /// Braun `sealBlock`.
     fn seal_block(&mut self, block: BlockId) {
         let incomplete = std::mem::take(&mut self.incomplete[block.0 as usize]);
         let preds = self.preds[block.0 as usize].clone();
@@ -409,7 +410,7 @@ struct Builder<'t> {
 
 impl<'t> Builder<'t> {
     fn new(root: Node<'t>, key_cache: CacheKey) -> Self {
-        let r = roles();
+        let r = Roles::from_symbols(root.symbols);
         let mut graph = BraunGraph::default();
         let cur = graph.block([], true);
         let mut b = Self {
@@ -1138,21 +1139,22 @@ impl<'t> Builder<'t> {
 
     fn inline_module(&mut self, import: Node<'t>) -> Option<Node<'t>> {
         let r = self.r;
+        let symbols = self.root.symbols;
         let mut segs = import
             .child_sym(r.source_path)
-            .map_or("", resolve)
+            .map_or("", |sym| symbols.resolve(sym))
             .split('/')
             .filter(|s| !s.is_empty());
         let Some(first) = segs.next() else {
             return Some(self.root);
         };
         let mut module = self
-            .lookup(intern(first))
+            .lookup(symbols.intern(first))
             .into_iter()
             .map(|n| self.root.at(n))
             .find(|n| n.is(r.def))?;
         for seg in segs {
-            let sym = intern(seg);
+            let sym = symbols.intern(seg);
             module = module
                 .children_of(r.def)
                 .find(|d| d.child_sym(r.defname) == Some(sym))?;

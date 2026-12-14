@@ -20,8 +20,8 @@ ignored = ["libduckdb-sys"]
 mimalloc = { workspace = true }
 tempfile = { workspace = true }
 arrow = { workspace = true, features = ["prettyprint", "csv", "json"] }
-code-graph-incremental = { path = "../code-graph-incremental" }
-tree-vm = { path = "../tree-vm" }
+cgi-next = { path = "../cgi-next" }
+tree-vm-next = { path = "../tree-vm-next" }
 duckdb-client = { path = "../duckdb-client" }
 libduckdb-sys = { workspace = true }
 labkit-events = { workspace = true }

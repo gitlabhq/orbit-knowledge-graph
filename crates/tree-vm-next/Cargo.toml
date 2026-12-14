@@ -11,12 +11,13 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
-pest = { workspace = true }
-pest_derive = { workspace = true }
+crossbeam-channel = { workspace = true }
+hashbrown = { workspace = true }
 rayon = { workspace = true }
-regex = { workspace = true }
+rkyv = { workspace = true }
 rustc-hash = { workspace = true }
-serde-saphyr = { workspace = true }
-serde_json = { workspace = true, features = ["preserve_order"] }
 smallvec = { workspace = true }
 stacker = { workspace = true }
+tempfile = { workspace = true }
+twox-hash = { workspace = true, features = ["xxhash3_128"] }
+zstd = { workspace = true }

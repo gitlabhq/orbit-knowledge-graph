@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
-use code_graph_incremental::frontend::project::ProjectTree;
-use code_graph_incremental::language::Language;
+use cgi_next::frontend::project::ProjectTree;
+use cgi_next::language::Language;
 use orbit_utils::vfs::{
     Limits, Loading, Options, Source, SourceError, Tag, Vfs,
     sources::{Diff, Directory},
 };
 use orbit_utils::vfs_policies::CodePolicy;
-use tree_vm::Fingerprint;
+use rustc_hash::FxHashMap;
+use tree_vm_next::Fingerprint;
 
 use crate::workspace;
 
@@ -65,7 +66,7 @@ pub(super) fn print(root: &Path) -> Result<impl Fn(&Vfs<()>, &str) -> Fingerprin
     Ok(
         move |repository: &Vfs<()>, path: &str| match blobs.get(path) {
             Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
-            _ => code_graph_incremental::driver::content_print(repository, path),
+            _ => cgi_next::driver::content_print(repository, path),
         },
     )
 }
@@ -112,8 +113,12 @@ pub(super) fn split(
         if Some(*family) == owner {
             continue;
         }
-        let reads = manifest_reader(*family);
-        paths.extend(unparsed.iter().filter(|path| reads(path)).cloned());
+        paths.extend(
+            unparsed
+                .iter()
+                .filter(|path| manifest_accepts(*family, path))
+                .cloned(),
+        );
     }
     if let Some(owner) = owner.filter(|_| !unparsed.is_empty()) {
         families
@@ -125,17 +130,32 @@ pub(super) fn split(
     families
 }
 
-/// Whether a family's project frontend reads the file at a path.
-fn manifest_reader(family: Language) -> impl Fn(&str) -> bool {
-    let mut project = ProjectTree::default();
-    let loaded =
-        code_graph_incremental::engine(&code_graph_incremental::language::members(family.group()))
-            .build()
-            .is_ok_and(|engine| {
-                let set = format!("project.{}", family.group());
-                project.load(&|name| engine.setting(&set, name)).is_ok()
-            });
-    move |path| loaded && project.accepts(path)
+static MANIFEST_PROJECTS: LazyLock<FxHashMap<&'static str, Arc<ProjectTree>>> =
+    LazyLock::new(|| {
+        let mut map = FxHashMap::default();
+        for lang in Language::all() {
+            let group = lang.group();
+            if map.contains_key(group) {
+                continue;
+            }
+            let mut project = ProjectTree::default();
+            let loaded = cgi_next::engine(&cgi_next::language::members(group))
+                .build()
+                .is_ok_and(|engine| {
+                    let set = format!("project.{group}");
+                    project.load(&|name| engine.setting(&set, name)).is_ok()
+                });
+            if loaded {
+                map.insert(group, Arc::new(project));
+            }
+        }
+        map
+    });
+
+fn manifest_accepts(family: Language, path: &str) -> bool {
+    MANIFEST_PROJECTS
+        .get(family.group())
+        .is_some_and(|project| project.accepts(path))
 }
 
 pub(super) fn readers(path: &str, owner: Option<Language>, families: &[Language]) -> Vec<Language> {
@@ -145,7 +165,7 @@ pub(super) fn readers(path: &str, owner: Option<Language>, families: &[Language]
     families
         .iter()
         .copied()
-        .filter(|family| Some(*family) == owner || manifest_reader(*family)(path))
+        .filter(|family| Some(*family) == owner || manifest_accepts(*family, path))
         .collect()
 }
 
@@ -154,10 +174,10 @@ pub(super) fn split_removed(
     owner: Option<Language>,
     families: &[Language],
 ) -> BTreeMap<&'static str, Vec<String>> {
-    let readers: Vec<_> = families
+    let non_owners: Vec<Language> = families
         .iter()
-        .filter(|family| Some(**family) != owner)
-        .map(|family| (family.group(), manifest_reader(*family)))
+        .copied()
+        .filter(|family| Some(*family) != owner)
         .collect();
     let mut removed: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     for path in paths {
@@ -165,9 +185,12 @@ pub(super) fn split_removed(
             removed.entry(language.group()).or_default().push(path);
             continue;
         }
-        for (family, reads) in &readers {
-            if reads(&path) {
-                removed.entry(family).or_default().push(path.clone());
+        for family in &non_owners {
+            if manifest_accepts(*family, &path) {
+                removed
+                    .entry(family.group())
+                    .or_default()
+                    .push(path.clone());
             }
         }
         if let Some(owner) = owner {

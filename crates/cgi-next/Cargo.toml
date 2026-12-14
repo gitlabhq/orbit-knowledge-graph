@@ -8,8 +8,11 @@ license = "LicenseRef-EE"
 workspace = true
 
 [dependencies]
+arrow = { workspace = true }
 globset = { workspace = true }
 memchr = { workspace = true }
+ontology = { path = "../ontology" }
+orbit-arrow = { path = "../utils/arrow" }
 orbit-utils = { path = "../utils", features = ["markdown"] }
 rayon = { workspace = true }
 regex = { workspace = true }
@@ -42,11 +45,8 @@ tree-sitter-typescript = { workspace = true }
 tree-sitter-vue-next = { workspace = true }
 tree-sitter-zig = { workspace = true }
 tree-vm-next = { path = "../tree-vm-next" }
+tree-vm-utils = { path = "../tree-vm-utils" }
 
 [dev-dependencies]
-arrow = { workspace = true }
-code-graph-incremental = { path = "../code-graph-incremental" }
 integration-tests-codegraph = { path = "../integration-tests-codegraph" }
-ontology = { path = "../ontology" }
 tempfile = { workspace = true }
-tree-vm = { path = "../tree-vm" }

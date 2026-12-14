@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use code_graph_incremental::language::Language;
+use cgi_next::language::Language;
 
 use ontology::Ontology;
 
@@ -466,7 +466,7 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         indexing: &|paths| state::Indexing {
             root: git.repo_path.clone(),
             paths,
-            run: tree_vm::Meter::none(),
+            cancel: Arc::new(|| false),
             bars: None,
         },
     };

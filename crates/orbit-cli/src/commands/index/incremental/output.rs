@@ -1,14 +1,14 @@
 use anyhow::Result;
 use arrow::array::{BooleanArray, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
-use code_graph_incremental::backend::tables::{Scope, Tables};
-use code_graph_incremental::driver::{self, Report};
-use code_graph_incremental::language::Language;
-use code_graph_incremental::{Envelope, Scalar};
+use cgi_next::backend::tables::{Scope, Tables};
+use cgi_next::driver::{self, Report};
+use cgi_next::language::Language;
+use cgi_next::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
 
-use tree_vm::Session;
+use tree_vm_next::Session;
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -23,7 +23,7 @@ pub(crate) struct FamilyOutput {
 pub(super) struct Exporter<'a> {
     git: &'a GitInfo,
     writer: &'a GraphWriter,
-    ontology: &'a ontology::Ontology,
+    tables: Tables,
     directories: FxHashSet<i64>,
     files: FxHashSet<i64>,
     containment: FxHashSet<(i64, i64)>,
@@ -34,15 +34,15 @@ impl<'a> Exporter<'a> {
         git: &'a GitInfo,
         writer: &'a GraphWriter,
         ontology: &'a ontology::Ontology,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
             git,
             writer,
-            ontology,
+            tables: Tables::load(ontology, &Default::default())?,
             directories: FxHashSet::default(),
             files: FxHashSet::default(),
             containment: FxHashSet::default(),
-        }
+        })
     }
 
     pub(super) fn write(
@@ -51,9 +51,9 @@ impl<'a> Exporter<'a> {
         state: &Session,
         report: &Report,
     ) -> Result<FamilyOutput> {
-        let tables = code_graph_incremental::backend::tables::export(
+        let tables = cgi_next::backend::tables::export(
             report,
-            &Tables::load(self.ontology, &Default::default())?,
+            &self.tables,
             &envelope(self.git),
             &Scope::all(),
         )?;
@@ -112,7 +112,7 @@ pub(super) fn family_output(family: Language, files: usize, report: &Report) -> 
     FamilyOutput {
         family: family.group().to_string(),
         files,
-        skipped_files: report.failures.iter().filter(|f| f.stop.is_some()).count(),
+        skipped_files: report.failures.iter().filter(|f| f.cut).count(),
     }
 }
 
@@ -136,12 +136,12 @@ pub(super) struct Replacement {
 pub(super) fn replacement(
     git: &GitInfo,
     ontology: &ontology::Ontology,
+    tables: &Tables,
     state: &Session,
     report: &Report,
     files: &FxHashSet<String>,
 ) -> Result<Replacement> {
     let envelope = envelope(git);
-    let tables = Tables::load(ontology, &Default::default())?;
     let edge_table = ontology
         .local_edge_table_name()
         .ok_or_else(|| anyhow::anyhow!("local_db.edge_table.name must be configured"))?;
@@ -159,9 +159,7 @@ pub(super) fn replacement(
         owns_file: &|_| true,
         only: Some(&only),
     };
-    for (table, batch) in
-        code_graph_incremental::backend::tables::export(report, &tables, &envelope, &scope)?
-    {
+    for (table, batch) in cgi_next::backend::tables::export(report, tables, &envelope, &scope)? {
         if table == edge_table {
             edges.push(batch);
             continue;
@@ -169,17 +167,7 @@ pub(super) fn replacement(
         if Some(table.as_str()) == directories {
             continue;
         }
-        let Some(column) = ["file_path", "path"]
-            .into_iter()
-            .find(|name| batch.schema().column_with_name(name).is_some())
-        else {
-            continue;
-        };
-        let paths = string_column(&batch, column)?;
-        let keep: BooleanArray = (0..batch.num_rows())
-            .map(|row| Some(files.contains(paths.value(row))))
-            .collect();
-        rows.push((table, arrow::compute::filter_record_batch(&batch, &keep)?));
+        rows.push((table, batch));
     }
     let mut ids = FxHashSet::default();
     for (_, batch) in &rows {
@@ -220,7 +208,7 @@ pub(super) fn directory_rows(
     ontology: &ontology::Ontology,
     paths: &[&str],
 ) -> Result<Vec<(String, RecordBatch)>> {
-    Ok(code_graph_incremental::backend::tables::export_directories(
+    Ok(cgi_next::backend::tables::export_directories(
         paths,
         ontology,
         &envelope(git),

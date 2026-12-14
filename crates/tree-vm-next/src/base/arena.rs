@@ -13,7 +13,9 @@ const MIN_SHIFT: u32 = 6;
 const BASE: usize = 1 << MIN_SHIFT;
 const SLABS: usize = 24;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 pub struct Id(pub u32);
 impl Id {
     pub const NONE: Self = Self(NONE);
@@ -135,7 +137,7 @@ impl<T> Segs<T> {
             l,
         }
     }
-    pub fn append(&self, seg: usize, items: &[T]) -> u32 {
+    pub(crate) fn append(&self, seg: usize, items: &[T]) -> u32 {
         let mut start = self.lens[seg].load(Relaxed);
         let (slab, off) = loop {
             let (slab, off, cap) = slab_of(start);
@@ -167,7 +169,7 @@ impl<T> Segs<T> {
         self.l.id(seg, self.push_at(seg, item))
     }
     #[inline]
-    pub fn push_at(&self, seg: usize, item: T) -> u32 {
+    pub(crate) fn push_at(&self, seg: usize, item: T) -> u32 {
         self.append(seg, std::slice::from_ref(&item))
     }
     #[inline]
@@ -175,9 +177,10 @@ impl<T> Segs<T> {
         if n == 0 {
             return &[];
         }
-        debug_assert!(start as usize + n <= self.lens[seg].load(Acquire) as usize);
+        let len = self.lens[seg].load(Acquire) as usize;
+        assert!(start as usize + n <= len);
         let (slab, off, cap) = slab_of(start);
-        debug_assert!(off + n <= cap);
+        assert!(off + n <= cap);
         let p = self.slabs[seg * SLABS + slab].load(Acquire);
         // SAFETY: append wrote [off, off + n) and published ptr + len with Release.
         unsafe { std::slice::from_raw_parts(p.add(off), n) }
@@ -193,11 +196,14 @@ impl<T> Segs<T> {
     }
     #[inline]
     pub fn get_mut_slot(&mut self, seg: usize, slot: u32) -> &mut T {
-        debug_assert!(slot < *self.lens[seg].get_mut());
+        assert!(slot < *self.lens[seg].get_mut());
         let (slab, off, _) = slab_of(slot);
         let p = *self.slabs[seg * SLABS + slab].get_mut();
         // SAFETY: exclusive &mut self and slot < len guarantees initialized element.
         unsafe { &mut *p.add(off) }
+    }
+    pub fn seg_len(&self, seg: usize) -> u32 {
+        self.lens[seg].load(Acquire)
     }
     pub fn len(&self) -> usize {
         self.lens.iter().map(|l| l.load(Acquire) as usize).sum()
@@ -215,6 +221,55 @@ impl<T> Segs<T> {
                 .filter(|(_, c)| !c.load(Relaxed).is_null())
                 .map(|(i, _)| (BASE << (i % SLABS)) * size_of::<T>())
                 .sum::<usize>()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct StrSpan {
+    start: u32,
+    len: u32,
+}
+
+impl StrSpan {
+    #[inline]
+    pub fn len(self) -> u32 {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+pub struct StrSegs(Segs<u8>);
+
+impl StrSegs {
+    pub fn new(layout: Layout) -> Self {
+        Self(Segs::new(layout))
+    }
+
+    #[inline]
+    pub(crate) fn append(&self, seg: usize, text: &str) -> StrSpan {
+        StrSpan {
+            start: self.0.append(seg, text.as_bytes()),
+            len: text.len() as u32,
+        }
+    }
+
+    #[inline]
+    pub fn slice(&self, seg: usize, span: StrSpan) -> &str {
+        // SAFETY: StrSegs only appends bytes from valid UTF-8 &str slices and StrSpan is opaque.
+        unsafe { std::str::from_utf8_unchecked(self.0.slice(seg, span.start, span.len as usize)) }
+    }
+
+    #[inline]
+    pub fn slice_bytes(&self, seg: usize, span: StrSpan) -> &[u8] {
+        self.0.slice(seg, span.start, span.len as usize)
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.0.bytes()
     }
 }
 
@@ -249,6 +304,22 @@ impl<T: Copy + Send + Sync> Pool<T> {
         let (start, len) = *self.spans.get(id);
         self.elems
             .slice(self.elems.l.split(id).0, start, len as usize)
+    }
+    pub fn span_count(&self) -> u32 {
+        debug_assert_eq!(self.spans.l.segs, 1);
+        self.spans.seg_len(0)
+    }
+    #[inline]
+    pub fn get_single(&self, slot: u32) -> &[T] {
+        let (start, len) = *self.spans.get_slot(0, slot);
+        self.elems.slice(0, start, len as usize)
+    }
+    #[inline]
+    pub fn push_single(&self, run: &[T]) -> Id {
+        let start = self.elems.append(0, run);
+        self.spans
+            .l
+            .id(0, self.spans.push_at(0, (start, run.len() as u32)))
     }
     pub fn bytes(&self) -> usize {
         self.elems.bytes() + self.spans.bytes()
@@ -345,6 +416,12 @@ impl<T> Table<T> {
             (n != NONE).then_some(n)
         })
         .filter(move |&id| same(self.vals.get_slot(0, id)))
+    }
+    pub fn len(&self) -> usize {
+        self.vals.seg_len(0) as usize
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
     pub fn bytes(&self) -> usize {
         self.vals.bytes() + self.next.bytes() + cap_bytes(&self.heads)
