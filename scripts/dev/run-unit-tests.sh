@@ -13,10 +13,7 @@ args=(cargo nextest run --workspace \
   --test budgets --test export --test link --test parse --test pipeline \
   --test resolve --test rewrite --test snapshot --test tree_storage \
   --test macros --test compile_fail --test introduced_versions \
-  --test build --test config --test dedupe --test errors --test jobs \
-  --test lanes --test pools --test reconcilers --test sweeps --test testkit \
-  --test protocol --test simulation --test serve --test runner --test port_faults \
-  --test retries --test detach --test conformance --test ledger --test triggers --test timers)
+  --test engine --test protocol)
 
 args+=("$@")
 

@@ -18,6 +18,8 @@ fixtures:
 
   - path: app/probe.py
     content: |
+      from typing import Optional
+
       from app.models import Client, Other
 
 
@@ -81,6 +83,26 @@ fixtures:
           def member(self):
               self.p.get()
 
+
+      class Shapes:
+          def __init__(self, o: Optional[Client], many: list[Client], *rest: Client, k: Client):
+              self.o = o
+              self.many = many
+              self.rest = rest
+              self.k = k
+
+          def optional(self):
+              self.o.get()
+
+          def keyword(self):
+              self.k.get()
+
+          def generic(self):
+              self.many.get()
+
+          def starred(self):
+              self.rest.get()
+
 tests:
   - name: "an attribute assigned from a typed parameter is typed from it"
     query: |
@@ -108,5 +130,23 @@ tests:
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
       WHERE caller.name IN ["untyped", "rebound", "shadowed", "inner_param", "member"] AND callee.name = "get"
       RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { empty: true }
+
+  - name: "an attribute assigned from an Optional or keyword-only parameter is typed from it"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["optional", "keyword"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: optional, owner: Client } }
+      - { row: { caller: keyword, owner: Client } }
+
+  - name: "Control: an attribute assigned from a generic or star parameter is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["generic", "starred"] AND callee.name = "get"
+      RETURN caller.name AS caller
     assert:
       - { empty: true }

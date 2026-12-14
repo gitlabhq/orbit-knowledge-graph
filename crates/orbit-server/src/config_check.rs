@@ -1,7 +1,8 @@
 use std::path::Path;
 
-use orbit_server_config::{AppConfig, QuerySettings};
+use orbit_server_config::AppConfig;
 use query_engine::compiler::input::QueryType;
+use settings::QuerySettings;
 use strum::VariantNames;
 
 pub fn run(overlay: Option<&Path>) -> anyhow::Result<()> {
