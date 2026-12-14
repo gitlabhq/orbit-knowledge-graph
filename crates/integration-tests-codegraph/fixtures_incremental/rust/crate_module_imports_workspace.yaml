@@ -18,15 +18,32 @@ fixtures:
     content: |
       pub mod app;
       pub mod net;
+      pub mod tools;
       pub mod utils;
 
   - path: crates/a/src/net.rs
     content: |
       pub fn connect() {}
 
+      pub struct Client;
+
+      impl Client {
+          pub fn new() -> Client {
+              Client
+          }
+      }
+
   - path: crates/a/src/utils.rs
     content: |
       pub fn parse() {}
+
+  - path: crates/a/src/tools.rs
+    content: |
+      pub mod check;
+
+  - path: crates/a/src/tools/check.rs
+    content: |
+      pub fn run() {}
 
   - path: crates/a/src/app.rs
     content: |
@@ -52,11 +69,20 @@ fixtures:
     content: |
       pub mod app;
       pub mod net;
+      pub mod tools;
       pub mod utils;
 
   - path: crates/b/src/net.rs
     content: |
       pub fn connect() {}
+
+      pub struct Client;
+
+      impl Client {
+          pub fn new() -> Client {
+              Client
+          }
+      }
 
   - path: crates/b/src/utils.rs
     content: |
@@ -66,12 +92,34 @@ fixtures:
     content: |
       pub fn run() {}
 
+  - path: crates/b/src/tools.rs
+    content: |
+      pub fn check() {}
+
   - path: crates/b/src/app.rs
     content: |
       use crate::net;
+      use crate::net::Client;
+      use crate::tools::check;
 
       pub fn via_module() {
           net::connect();
+      }
+
+      pub fn via_path() {
+          crate::net::connect();
+      }
+
+      pub fn via_type_path() {
+          crate::net::Client::new();
+      }
+
+      pub fn via_item_import() {
+          Client::new();
+      }
+
+      pub fn via_item() {
+          check();
       }
 
 tests:
@@ -89,7 +137,19 @@ tests:
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'via_item'
-      RETURN callee.file_path AS tgt
+      RETURN caller.file_path AS src, callee.file_path AS tgt
     assert:
-      - { row_count: 1 }
-      - { row: { tgt: "crates/a/src/utils.rs" } }
+      - { row_count: 2 }
+      - { row: { src: "crates/a/src/app.rs", tgt: "crates/a/src/utils.rs" } }
+      - { row: { src: "crates/b/src/app.rs", tgt: "crates/b/src/tools.rs" } }
+
+  - name: "A crate:: path below the crate root resolves in the importing crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['via_path', 'via_type_path', 'via_item_import'] AND callee.name IN ['connect', 'new']
+      RETURN caller.name AS caller, callee.file_path AS tgt
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: via_path, tgt: "crates/b/src/net.rs" } }
+      - { row: { caller: via_type_path, tgt: "crates/b/src/net.rs" } }
+      - { row: { caller: via_item_import, tgt: "crates/b/src/net.rs" } }

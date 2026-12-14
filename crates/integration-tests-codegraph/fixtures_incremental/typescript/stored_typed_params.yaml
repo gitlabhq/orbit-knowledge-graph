@@ -29,6 +29,64 @@ fixtures:
         }
       }
 
+      class Variants {
+        private optional;
+        private nullable;
+        private asserted;
+        private nullish;
+        private untyped;
+        private either;
+        private inner;
+
+        constructor(
+          optional?: Client,
+          nullable: Client | null,
+          asserted: Client | null,
+          nullish: Client,
+          untyped,
+          either: Client | Other,
+          items: Other[],
+        ) {
+          this.optional = optional;
+          this.nullable = nullable;
+          this.asserted = asserted!;
+          this.nullish ??= nullish;
+          this.untyped = untyped;
+          this.either = either;
+          items.forEach((inner: Other) => {
+            this.inner = inner;
+          });
+        }
+
+        fromOptional() {
+          this.optional.get();
+        }
+
+        fromNullable() {
+          this.nullable.get();
+        }
+
+        fromAsserted() {
+          this.asserted.get();
+        }
+
+        fromNullish() {
+          this.nullish.get();
+        }
+
+        fromUntyped() {
+          this.untyped.get();
+        }
+
+        fromEither() {
+          this.either.get();
+        }
+
+        fromInner() {
+          this.inner.get();
+        }
+      }
+
 tests:
   - name: "an untyped field is typed from the parameter, and a declared type wins over it"
     query: |
@@ -39,3 +97,31 @@ tests:
       - { row_count: 2 }
       - { row: { caller: stored, owner: Client } }
       - { row: { caller: declared, owner: Other } }
+
+  - name: "a field assigned from an optional, nullable or asserted typed parameter takes its type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromOptional", "fromNullable", "fromAsserted", "fromNullish"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: fromOptional, owner: Client } }
+      - { row: { caller: fromNullable, owner: Client } }
+      - { row: { caller: fromAsserted, owner: Client } }
+      - { row: { caller: fromNullish, owner: Client } }
+
+  - name: "Control: an untyped or two-class parameter does not type the field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["fromUntyped", "fromEither"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }
+
+  - name: "Control: a parameter of an inner arrow function is not the constructor parameter"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "fromInner" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { not: true, row: { owner: Client } }

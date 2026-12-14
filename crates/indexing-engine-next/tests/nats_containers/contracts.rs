@@ -9,14 +9,13 @@ use uuid::Uuid;
 use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::TaskId;
 use indexing_engine_next::backend::{
-    Backend, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream, PoolPermitKey,
-    Revision, StartPolicy, StreamEvent, TaskMessage, TaskProgress, TimerKey, Versioned,
-    VersionedStore, WorkerKey, WriteOutcome,
+    Backend, DeadLetter, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream,
+    PoolPermitKey, Revision, StartPolicy, StoreKey, StreamEvent, TaskMessage, TaskProgress,
+    TimerKey, TypedStore, Versioned, WorkerKey, WriteOutcome,
 };
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::testkit::memory::MemoryBackend;
-use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::{JobId, Key, MAX_TASK_AGE, NonZeroDuration, Tenant};
 use indexing_engine_next::{Lane, LaneId};
 
@@ -30,8 +29,7 @@ const SETTINGS: NatsSettings = NatsSettings {
 };
 
 enum Harness {
-    Memory(MemoryBackend),
-    Simulated(SimulatedNats),
+    Memory(Box<MemoryBackend>),
     Nats(Box<NatsHarness>),
 }
 
@@ -63,7 +61,6 @@ impl Harness {
     fn backend(&self) -> Backend {
         match self {
             Self::Memory(memory) => memory.backend(),
-            Self::Simulated(world) => world.backend(),
             Self::Nats(nats) => nats.backend.clone(),
         }
     }
@@ -71,30 +68,24 @@ impl Harness {
     fn ack_wait(&self) -> Duration {
         match self {
             Self::Memory(memory) => memory.ack_wait(),
-            Self::Simulated(world) => world.ack_wait(),
             Self::Nats(_) => SETTINGS.ack_wait.get(),
         }
     }
 
     async fn wait(&self, duration: Duration) {
-        match self {
-            Self::Memory(_) => tokio::time::sleep(duration).await,
-            Self::Simulated(world) => world.wait_whole_ticks_in(duration).await,
-            Self::Nats(_) => tokio::time::sleep(duration).await,
-        }
+        tokio::time::sleep(duration).await;
     }
 
     async fn wipe(&mut self) {
         match self {
             Self::Memory(memory) => memory.wipe(),
-            Self::Simulated(world) => world.wipe(),
             Self::Nats(nats) => delete_every_stream(&nats.client).await,
         }
     }
 
     async fn restart_after_wipe(&mut self) {
         match self {
-            Self::Memory(_) | Self::Simulated(_) => {}
+            Self::Memory(_) => {}
             Self::Nats(nats) => {
                 nats.backend = open_backend(nats.client.clone(), SETTINGS)
                     .await
@@ -106,12 +97,7 @@ impl Harness {
 
 #[tokio::test(start_paused = true)]
 async fn the_memory_backend_keeps_every_contract() {
-    check_every_contract(Harness::Memory(MemoryBackend::default())).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_simulated_backend_keeps_every_contract() {
-    check_every_contract(Harness::Simulated(SimulatedNats::default())).await;
+    check_every_contract(Harness::Memory(Box::default())).await;
 }
 
 #[tokio::test]
@@ -122,7 +108,7 @@ async fn the_nats_backend_keeps_every_contract() {
 #[tokio::test]
 async fn the_nats_bucket_forgets_a_deleted_entry() {
     let nats = NatsHarness::start().await;
-    let progress = nats.backend.progress.clone();
+    let progress = nats.backend.progress();
     let task = TaskId::new(Uuid::from_u128(41));
 
     let written = expect_written(progress.write(&task, Revision(0), &progress_of(1)).await);
@@ -164,24 +150,95 @@ async fn the_nats_progress_bucket_expires_each_entry_after_the_max_task_age() {
     assert_eq!(info.config.max_age, MAX_TASK_AGE);
 }
 
+#[tokio::test]
+async fn the_nats_dead_letter_stream_keeps_failed_tasks_and_deduplicates_by_task_id() {
+    let nats = NatsHarness::start().await;
+    let jetstream = async_nats::jetstream::new(nats.client.clone());
+    let mut stream = jetstream
+        .get_stream("ORBIT_ENGINE_DEAD_LETTERS")
+        .await
+        .expect("the dead-letter stream exists");
+    let info = stream
+        .info()
+        .await
+        .expect("NATS describes the dead-letter stream");
+    assert_eq!(
+        info.config.retention,
+        async_nats::jetstream::stream::RetentionPolicy::Limits
+    );
+    assert_eq!(info.config.max_age, Duration::from_secs(30 * 24 * 60 * 60));
+    assert_eq!(info.config.max_bytes, 256 * 1024 * 1024);
+    assert_eq!(
+        info.config.duplicate_window,
+        Duration::from_secs(24 * 60 * 60)
+    );
+
+    let letter = DeadLetter {
+        task: TaskId::new(Uuid::from_u128(77)),
+        job: JobId::new(Uuid::from_u128(78)),
+        tenant: Tenant::new("contract"),
+        worker: WORKER.to_owned(),
+        key: Key::new("contract", 77),
+        lane: Lane::DEFAULT,
+        submitted_at: UNIX_EPOCH + Duration::from_secs(1),
+        failed_at: UNIX_EPOCH + Duration::from_secs(5),
+        attempts: 5,
+        moves: 0,
+        class: "failed".to_owned(),
+        reason: "the store did not answer".to_owned(),
+        input: br#"{"id":77}"#.to_vec(),
+    };
+    nats.backend
+        .dead_letters
+        .publish(letter.clone())
+        .await
+        .expect("the dead-letter stream takes the letter");
+    nats.backend
+        .dead_letters
+        .publish(letter.clone())
+        .await
+        .expect("the dead-letter stream deduplicates the retry");
+
+    let info = stream
+        .info()
+        .await
+        .expect("NATS reports the dead-letter count");
+    assert_eq!(info.state.messages, 1);
+
+    let raw = stream
+        .get_raw_message(1)
+        .await
+        .expect("NATS returns the stored dead letter");
+    assert_eq!(
+        raw.subject.as_str(),
+        format!("orbit.engine.dlq.{WORKER}.default")
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&raw.payload).expect("the dead letter is valid JSON");
+    assert_eq!(json["input"], serde_json::json!({ "id": 77 }));
+    let decoded: DeadLetter =
+        serde_json::from_slice(&raw.payload).expect("the dead letter decodes");
+    assert_eq!(decoded, letter);
+}
+
 async fn check_every_contract(mut harness: Harness) {
     let backend = harness.backend();
     a_write_or_delete_needs_the_version_of_the_last_read(
-        backend.leases.as_ref(),
+        &backend.leases(),
         worker_key("compare-and-set"),
         lease("p1"),
         lease("p2"),
     )
     .await;
     a_write_or_delete_needs_the_version_of_the_last_read(
-        backend.pending.as_ref(),
+        &backend.pending(),
         worker_key("compare-and-set"),
         task_message(1),
         task_message(2),
     )
     .await;
     a_write_or_delete_needs_the_version_of_the_last_read(
-        backend.progress.as_ref(),
+        &backend.progress(),
         TaskId::new(Uuid::from_u128(40)),
         progress_of(1),
         progress_of(2),
@@ -191,8 +248,18 @@ async fn check_every_contract(mut harness: Harness) {
         planner: "contract.planner".to_owned(),
         timer: "refresh".to_owned(),
     };
-    a_write_or_delete_needs_the_version_of_the_last_read(backend.timers.as_ref(), timer, 1, 2)
-        .await;
+    a_write_or_delete_needs_the_version_of_the_last_read(&backend.timers(), timer, 1, 2).await;
+    a_write_or_delete_needs_the_version_of_the_last_read(
+        &backend.pool_permits(),
+        PoolPermitKey {
+            pool: "contract.pool".to_owned(),
+            key: Some("s1".to_owned()),
+            seat: 0,
+        },
+        lease("p1"),
+        lease("p2"),
+    )
+    .await;
     a_task_with_a_live_copy_is_published_once(&backend).await;
     a_lane_delivers_only_its_own_tasks(&backend).await;
     a_delivered_task_waits_for_its_ack_and_stays_gone_after_the_ack_wait(&harness).await;
@@ -203,12 +270,13 @@ async fn check_every_contract(mut harness: Harness) {
 }
 
 async fn a_write_or_delete_needs_the_version_of_the_last_read<K, V>(
-    store: &dyn VersionedStore<K, V>,
+    store: &TypedStore<K, V>,
     key: K,
     first: V,
     second: V,
 ) where
-    V: Clone + Debug + PartialEq,
+    K: StoreKey,
+    V: Clone + Debug + PartialEq + serde::Serialize + serde::de::DeserializeOwned,
 {
     let empty = store.read(&key).await.expect("the store reads a new key");
     assert_eq!(empty.value, None);
@@ -406,13 +474,13 @@ async fn a_restart_after_a_wipe_starts_from_empty_state(harness: &mut Harness) {
     let backend = harness.backend();
     let key = worker_key("wipe");
     let entry = backend
-        .leases
+        .leases()
         .read(&key)
         .await
         .expect("the store reads the key");
     expect_written(
         backend
-            .leases
+            .leases()
             .write(&key, entry.revision, &lease("p1"))
             .await,
     );
@@ -428,7 +496,7 @@ async fn a_restart_after_a_wipe_starts_from_empty_state(harness: &mut Harness) {
 
     let backend = harness.backend();
     let after_wipe = backend
-        .leases
+        .leases()
         .read(&key)
         .await
         .expect("the store reads the key");
@@ -501,7 +569,7 @@ const SIPHON_SUBJECT: &str = "siphon.contract.projects";
 
 #[tokio::test(start_paused = true)]
 async fn the_memory_event_stream_keeps_every_contract() {
-    check_every_event_contract(&Harness::Memory(MemoryBackend::default())).await;
+    check_every_event_contract(&Harness::Memory(Box::default())).await;
 }
 
 #[tokio::test]
@@ -965,7 +1033,7 @@ fn payloads_of(deliveries: &[EventDelivery]) -> Vec<&[u8]> {
 #[tokio::test]
 async fn the_nats_pool_permit_store_isolates_named_empty_and_unknown_keys() {
     let harness = NatsHarness::start().await;
-    let store = &harness.backend.pool_permits;
+    let store = harness.backend.pool_permits();
 
     let keys = [
         (
@@ -1028,4 +1096,56 @@ async fn the_nats_pool_permit_store_isolates_named_empty_and_unknown_keys() {
         let entry = store.read(key).await.expect("read deleted pool permit key");
         assert_eq!(entry.value, None);
     }
+}
+
+#[tokio::test]
+async fn the_nats_task_queue_recovers_after_its_durable_consumer_is_deleted() {
+    let harness = NatsHarness::start().await;
+    let first = task_message(70);
+    let lane = lane_of(&first);
+    harness
+        .backend
+        .queue
+        .publish(first.clone())
+        .await
+        .expect("the queue takes the first task");
+    let initial = pull_within(&harness.backend, &lane, Duration::from_secs(2)).await;
+    assert_eq!(task_ids(&initial), [first.task]);
+    initial[0]
+        .in_flight
+        .ack()
+        .await
+        .expect("the queue takes the ack");
+
+    let jetstream = async_nats::jetstream::new(harness.client.clone());
+    let stream = jetstream
+        .get_stream("ORBIT_ENGINE_TASKS")
+        .await
+        .expect("the task stream exists");
+    stream
+        .delete_consumer("engine-contract-worker-default")
+        .await
+        .expect("NATS deletes the durable task consumer");
+
+    let second = task_message(71);
+    harness
+        .backend
+        .queue
+        .publish(second.clone())
+        .await
+        .expect("the queue takes the second task");
+
+    let stale = harness.backend.queue.pull(&lane, 1).await;
+    assert!(
+        stale.is_err(),
+        "the first pull against a deleted cached consumer reports the error and evicts it"
+    );
+
+    let recovered = pull_within(&harness.backend, &lane, Duration::from_secs(2)).await;
+    assert_eq!(task_ids(&recovered), [second.task]);
+    recovered[0]
+        .in_flight
+        .ack()
+        .await
+        .expect("the queue takes the recovered ack");
 }
