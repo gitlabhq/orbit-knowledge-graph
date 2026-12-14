@@ -25,7 +25,6 @@ arrow = { workspace = true }
 base64 = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true }
-circuit-breaker = { workspace = true }
 clickhouse-client = { workspace = true }
 orbit-analytics = { workspace = true }
 orbit-billing = { workspace = true }
@@ -55,6 +54,7 @@ rustls = { workspace = true, features = ["fips"] }
 aws-lc-rs = { workspace = true, features = ["fips"] }
 query-engine = { workspace = true }
 gitlab-client = { workspace = true }
+gitlab-observability = { workspace = true }
 jsonschema = { workspace = true }
 jsonwebtoken = { workspace = true }
 labkit = { workspace = true, features = ["grpc", "health", "otel", "prometheus", "verbose-logs"] }

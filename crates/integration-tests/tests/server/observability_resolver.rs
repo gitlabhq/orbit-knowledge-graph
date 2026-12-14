@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use clickhouse_client::ArrowClickHouseClient;
+use gitlab_observability::ObservabilityService;
+use gitlab_observability::host_map::TenantRoute;
+use gitlab_observability::traces::{self, TenantTraces, TraceLookup};
 use orbit_arrow::ColumnValue;
-use orbit_server::content::observability::ObservabilityService;
-use orbit_server::content::observability::host_map::TenantRoute;
-use orbit_server::content::observability::traces::{self, TenantTraces, TraceLookup};
 use orbit_server_config::ObservabilityResolverSettings;
 use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext};
 

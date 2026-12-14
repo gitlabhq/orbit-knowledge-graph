@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use gitlab_observability::SERVICE_NAME as SERVICE;
 use integration_testkit::seeded_resolver::SeededColumnResolver;
 use orbit_arrow::ColumnValue;
-use orbit_server::content::observability::SERVICE_NAME as SERVICE;
 use query_engine::compiler::VirtualColumnRequest;
 use query_engine::shared::content::{
     ColumnResolverRegistry, PropertyMap, PropertyRow, ResolverContext, resolve_virtual_columns,
@@ -258,10 +258,7 @@ async fn an_unknown_lookup_resolves_to_null() {
 #[tokio::test]
 async fn an_unavailable_observability_service_resolves_columns_to_null_not_an_error() {
     let mut registry = ColumnResolverRegistry::new();
-    registry.register(
-        SERVICE,
-        orbit_server::content::observability::resolver_or_nulls(None),
-    );
+    registry.register(SERVICE, gitlab_observability::resolver_or_nulls(None));
     let requests = [
         request("gitlab_observability_trace_id", "pipeline_trace_id"),
         request(

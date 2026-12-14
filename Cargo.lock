@@ -2826,6 +2826,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitlab-observability"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "async-trait",
+ "axum",
+ "chrono",
+ "circuit-breaker",
+ "clickhouse-client",
+ "futures",
+ "ontology",
+ "orbit-arrow",
+ "orbit-log-fields",
+ "orbit-server-config",
+ "orbit-utils",
+ "query-engine",
+ "reqwest 0.13.4",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3597,6 +3622,7 @@ dependencies = [
  "futures",
  "gitaly-protos",
  "gitlab-client",
+ "gitlab-observability",
  "health-check",
  "indexer",
  "indexer-duckdb",
@@ -5155,12 +5181,12 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
- "circuit-breaker",
  "clap",
  "clickhouse-client",
  "compiler",
  "futures",
  "gitlab-client",
+ "gitlab-observability",
  "health-check",
  "indexer",
  "indexer-duckdb",

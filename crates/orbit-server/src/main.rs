@@ -190,7 +190,7 @@ async fn run_webserver(
     ) {
         match config.observability.resolver_settings() {
             Ok(Some(settings)) => {
-                let service = content::observability::build(&settings);
+                let service = gitlab_observability::build(&settings);
                 match service {
                     Some(_) => info!("Observability column resolution enabled"),
                     None => {
@@ -217,8 +217,8 @@ async fn run_webserver(
         None
     };
     resolver_registry.register(
-        content::observability::SERVICE_NAME,
-        content::observability::resolver_or_nulls(observability),
+        gitlab_observability::SERVICE_NAME,
+        gitlab_observability::resolver_or_nulls(observability),
     );
 
     info!("initializing NATS connection");

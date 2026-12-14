@@ -1,0 +1,32 @@
+[package]
+name = "gitlab-observability"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+arrow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+circuit-breaker = { workspace = true }
+clickhouse-client = { workspace = true }
+futures = { workspace = true }
+orbit-arrow = { workspace = true }
+orbit-log-fields = { workspace = true }
+orbit-server-config = { workspace = true }
+orbit-utils = { workspace = true }
+query-engine = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+ontology = { workspace = true }
+rustls = { workspace = true, features = ["fips"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

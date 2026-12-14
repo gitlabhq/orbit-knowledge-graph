@@ -15,6 +15,7 @@ orbit-analytics = { workspace = true, features = ["testkit"] }
 code-graph = { workspace = true }
 duckdb-client = { workspace = true }
 orbit-server = { workspace = true, features = ["testkit"] }
+gitlab-observability = { workspace = true }
 orbit-server-config = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-arrow = { workspace = true }

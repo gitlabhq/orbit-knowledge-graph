@@ -32,6 +32,7 @@ members = [
   "crates/orbit-migrations",
   "crates/orbit-server-config",
   "crates/orbit-server",
+  "crates/sources/gitlab-observability",
   "crates/ontology",
   "crates/query-data-model",
 
@@ -282,6 +283,7 @@ orbit-prompts = { path = "crates/orbit-prompts" }
 orbit-search = { path = "crates/orbit-search" }
 orbit-server = { path = "crates/orbit-server" }
 orbit-server-config = { path = "crates/orbit-server-config" }
+gitlab-observability = { path = "crates/sources/gitlab-observability" }
 indexing-engine-next = { path = "crates/indexing-engine-next" }
 orbit-utils = { path = "crates/utils" }
 orbit-versions = { path = "crates/orbit-versions" }
