@@ -2,20 +2,28 @@ use std::sync::Arc;
 
 use clickhouse_client::FromArrowColumn;
 use indexer::orchestrator::scheduled::ScheduledTask;
-use indexer::orchestrator::siphon::enabled_namespaces::{
+use indexer::orchestrator::scheduled::enabled_namespaces_reconciliation::{
     EnabledNamespacesReconciler, reconcile_enabled_namespaces,
 };
 use indexer::schema::version::{SCHEMA_VERSION, ensure_version_table, mark_version_active};
 use integration_testkit::{GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL, TestContext, t};
 use ontology::Ontology;
-use orbit_migrations::internal_visibility::{
-    ensure_enabled_namespaces_table, ensure_path_visibility_dictionary, path_visibility_dict_name,
-};
-use orbit_migrations::schema::DictionaryCredentials;
+use orbit_migrations::execute::{create_unversioned_definitions, replace_query_dictionaries};
+use orbit_migrations::schema::{DictionaryCredentials, GraphSchema};
 use orbit_server_config::AppConfig;
 
 fn embedded_ontology() -> Ontology {
     Ontology::load_embedded().unwrap()
+}
+
+async fn ensure_unversioned_tables(
+    client: &clickhouse_client::ArrowClickHouseClient,
+    ontology: &Ontology,
+) {
+    let schema = GraphSchema::from_ontology_replicated(ontology, client.is_replicated()).unwrap();
+    create_unversioned_definitions(client, &schema)
+        .await
+        .unwrap();
 }
 
 fn dictionary_credentials(ctx: &TestContext) -> DictionaryCredentials {
@@ -53,10 +61,8 @@ async fn visibility_dictionary_reflects_transitions_and_survives_optimize_cleanu
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
 
     let ontology = embedded_ontology();
-    ensure_enabled_namespaces_table(&client, &ontology)
-        .await
-        .unwrap();
-    ensure_path_visibility_dictionary(
+    ensure_unversioned_tables(&client, &ontology).await;
+    replace_query_dictionaries(
         &client,
         &ontology,
         &dictionary_credentials(&ctx),
@@ -64,7 +70,7 @@ async fn visibility_dictionary_reflects_transitions_and_survives_optimize_cleanu
     )
     .await
     .unwrap();
-    ensure_path_visibility_dictionary(
+    replace_query_dictionaries(
         &client,
         &ontology,
         &dictionary_credentials(&ctx),
@@ -73,7 +79,7 @@ async fn visibility_dictionary_reflects_transitions_and_survives_optimize_cleanu
     .await
     .unwrap();
 
-    let dict_name = path_visibility_dict_name(*SCHEMA_VERSION);
+    let dict_name = t("gl_path_visibility_dict");
     let group_table = t("gl_group");
     let project_table = t("gl_project");
 
@@ -137,10 +143,8 @@ async fn reconcile_enabled_namespaces_backfills_pre_upgrade_disabled_and_reenrol
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
 
     let ontology = embedded_ontology();
-    ensure_enabled_namespaces_table(&client, &ontology)
-        .await
-        .unwrap();
-    ensure_path_visibility_dictionary(
+    ensure_unversioned_tables(&client, &ontology).await;
+    replace_query_dictionaries(
         &client,
         &ontology,
         &dictionary_credentials(&ctx),
@@ -149,7 +153,7 @@ async fn reconcile_enabled_namespaces_backfills_pre_upgrade_disabled_and_reenrol
     .await
     .unwrap();
 
-    let dict_name = path_visibility_dict_name(*SCHEMA_VERSION);
+    let dict_name = t("gl_path_visibility_dict");
     let group_table = t("gl_group");
 
     ctx.execute(&format!(
@@ -200,10 +204,8 @@ async fn reconcile_older_datalake_timestamp_does_not_overwrite_newer_cdc_disable
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
 
     let ontology = embedded_ontology();
-    ensure_enabled_namespaces_table(&client, &ontology)
-        .await
-        .unwrap();
-    ensure_path_visibility_dictionary(
+    ensure_unversioned_tables(&client, &ontology).await;
+    replace_query_dictionaries(
         &client,
         &ontology,
         &dictionary_credentials(&ctx),
@@ -212,7 +214,7 @@ async fn reconcile_older_datalake_timestamp_does_not_overwrite_newer_cdc_disable
     .await
     .unwrap();
 
-    let dict_name = path_visibility_dict_name(*SCHEMA_VERSION);
+    let dict_name = t("gl_path_visibility_dict");
     let group_table = t("gl_group");
 
     ctx.execute(&format!(
@@ -256,11 +258,9 @@ async fn periodic_reconciler_populates_mirror_and_creates_deferred_dictionary() 
     ensure_version_table(&client).await.unwrap();
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
     let ontology = embedded_ontology();
-    ensure_enabled_namespaces_table(&client, &ontology)
-        .await
-        .unwrap();
+    ensure_unversioned_tables(&client, &ontology).await;
 
-    let dict_name = path_visibility_dict_name(*SCHEMA_VERSION);
+    let dict_name = t("gl_path_visibility_dict");
     let group_table = t("gl_group");
     ctx.execute(&format!(
         "INSERT INTO {group_table} (id, name, visibility_level, full_path, created_at, updated_at, traversal_path, _version, _deleted) VALUES \

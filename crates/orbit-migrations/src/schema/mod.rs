@@ -757,4 +757,62 @@ mod tests {
             assert!(sql.contains(" SETTINGS compatibility = '26.6'$q$"), "{sql}");
         }
     }
+
+    #[test]
+    fn query_backed_dictionaries_render_create_or_replace_idempotently() {
+        let ontology = Ontology::load_embedded().expect("ontology must load");
+        let prefixed_ontology = ontology.clone().with_schema_version_prefix("v140_");
+        let schema = GraphSchema::from_ontology(&ontology).unwrap();
+        let prefixed_schema = GraphSchema::from_ontology(&prefixed_ontology).unwrap();
+        let credentials = DictionaryCredentials {
+            database: "gkg".into(),
+            user: "default".into(),
+            password: Some("secret".into()),
+        };
+
+        let query_dictionaries: Vec<&Dictionary> = schema
+            .dictionaries
+            .iter()
+            .filter(|dictionary| dictionary.is_query_backed())
+            .collect();
+        assert!(!query_dictionaries.is_empty());
+
+        for dictionary in query_dictionaries {
+            let base_name = ontology::strip_schema_version_prefix(&dictionary.name);
+            let sql = dictionary
+                .render_create_sql(&ontology, &credentials, 140, "v140_", Some("25.8"), true)
+                .unwrap();
+            assert!(
+                sql.contains(&format!("CREATE OR REPLACE DICTIONARY v140_{base_name}")),
+                "{sql}"
+            );
+            assert!(sql.contains("SETTINGS compatibility = '25.8'"), "{sql}");
+            if let DictionarySource::Query {
+                invalidate_query_template: Some(_),
+                ..
+            } = &dictionary.source
+            {
+                assert!(sql.contains("INVALIDATE_QUERY"), "{sql}");
+            }
+
+            let prefixed_dict = prefixed_schema
+                .dictionaries
+                .iter()
+                .find(|candidate| {
+                    ontology::strip_schema_version_prefix(&candidate.name) == base_name
+                })
+                .expect("prefixed schema must include same dictionary");
+            let prefixed_sql = prefixed_dict
+                .render_create_sql(
+                    &prefixed_ontology,
+                    &credentials,
+                    140,
+                    "v140_",
+                    Some("25.8"),
+                    true,
+                )
+                .unwrap();
+            assert_eq!(prefixed_sql, sql);
+        }
+    }
 }

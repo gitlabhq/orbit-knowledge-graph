@@ -41,9 +41,9 @@ use orchestrator::Trigger;
 use orchestrator::dispatch::{CodeBackfill, NamespaceIndexingDispatch};
 use orchestrator::max_deliveries::MaxDeliveriesReconciler;
 use orchestrator::scheduled::{
-    CodeBackfillSweep, CodeStaleSweep, GlobalDispatcher, GraphStatsSnapshot,
-    MigrationCompletionChecker, NamespaceDeletionScheduler, NamespaceDispatcher,
-    NamespaceFreshness, Scheduled, StaleEdgeReconciliation, TableCleanup,
+    CodeBackfillSweep, CodeStaleSweep, EnabledNamespacesReconciler, GlobalDispatcher,
+    GraphStatsSnapshot, MigrationCompletionChecker, NamespaceDeletionScheduler,
+    NamespaceDispatcher, NamespaceFreshness, Scheduled, StaleEdgeReconciliation, TableCleanup,
 };
 use orchestrator::scheduled::{ScheduledTask, ScheduledTaskMetrics};
 use orchestrator::siphon::{CodeIndexingTaskRoute, EnabledNamespacesRoute, Route, Siphon};
@@ -250,7 +250,7 @@ pub async fn run_dispatcher(
         .await
         .map_err(schema::migration::DispatcherMigrationError::from)?;
     let startup_reconcile_ok = if enable_path_visibility_dict {
-        match orchestrator::siphon::enabled_namespaces::reconcile_enabled_namespaces_with_retry(
+        match orchestrator::scheduled::enabled_namespaces_reconciliation::reconcile_enabled_namespaces_with_retry(
             &datalake, &graph,
         )
         .await
@@ -303,7 +303,7 @@ pub async fn run_dispatcher(
     match schema::version::read_active_version(&graph).await {
         Ok(Some(active_version)) => {
             if enable_path_visibility_dict && startup_reconcile_ok {
-                orbit_migrations::internal_visibility::ensure_path_visibility_dictionary(
+                orbit_migrations::execute::replace_query_dictionaries(
                     &graph,
                     &ontology,
                     &dictionary_credentials,
@@ -439,23 +439,21 @@ pub async fn run_dispatcher(
                 catalog,
             );
             if enable_path_visibility_dict {
-                checker.with_path_visibility_dictionary(dictionary_credentials.clone())
+                checker.with_dictionary_credentials(dictionary_credentials.clone())
             } else {
                 checker
             }
         }),
     ];
     if enable_path_visibility_dict {
-        tasks.push(Box::new(
-            orchestrator::siphon::enabled_namespaces::EnabledNamespacesReconciler::new(
-                clients.datalake.clone(),
-                clients.graph.clone(),
-                Arc::new(ontology),
-                dictionary_credentials,
-                config.schedule.tasks.namespace_freshness.schedule.clone(),
-                dictionary_ensured,
-            ),
-        ));
+        tasks.push(Box::new(EnabledNamespacesReconciler::new(
+            clients.datalake.clone(),
+            clients.graph.clone(),
+            Arc::new(ontology),
+            dictionary_credentials,
+            config.schedule.tasks.namespace_freshness.schedule.clone(),
+            dictionary_ensured,
+        )));
     }
     if let Some(task) = graph_stats {
         info!("graph stats analytics enabled");

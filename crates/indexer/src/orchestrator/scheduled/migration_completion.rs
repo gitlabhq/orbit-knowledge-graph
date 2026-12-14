@@ -62,7 +62,7 @@ pub struct MigrationCompletionChecker {
     campaign: Arc<CampaignState>,
     nats_client: async_nats::Client,
     catalog: OntologyCatalog,
-    path_visibility_dict_credentials: Option<DictionaryCredentials>,
+    dictionary_credentials: Option<DictionaryCredentials>,
 }
 
 impl MigrationCompletionChecker {
@@ -94,12 +94,12 @@ impl MigrationCompletionChecker {
             campaign,
             nats_client,
             catalog,
-            path_visibility_dict_credentials: None,
+            dictionary_credentials: None,
         }
     }
 
-    pub fn with_path_visibility_dictionary(mut self, credentials: DictionaryCredentials) -> Self {
-        self.path_visibility_dict_credentials = Some(credentials);
+    pub fn with_dictionary_credentials(mut self, credentials: DictionaryCredentials) -> Self {
+        self.dictionary_credentials = Some(credentials);
         self
     }
 }
@@ -219,8 +219,8 @@ impl MigrationCompletionChecker {
                 "replace refreshable views for v{migrating_version}: {error}"
             ))
         })?;
-        if let Some(credentials) = &self.path_visibility_dict_credentials {
-            orbit_migrations::internal_visibility::ensure_path_visibility_dictionary(
+        if let Some(credentials) = &self.dictionary_credentials {
+            orbit_migrations::execute::replace_query_dictionaries(
                 &self.graph,
                 &self.ontology,
                 credentials,
@@ -229,7 +229,7 @@ impl MigrationCompletionChecker {
             .await
             .map_err(|error| {
                 TaskError::new(format!(
-                    "create path visibility dictionary for v{migrating_version}: {error}"
+                    "replace query dictionaries for v{migrating_version}: {error}"
                 ))
             })?;
         }
