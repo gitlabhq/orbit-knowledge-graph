@@ -1,0 +1,107 @@
+name: "Kotlin: a val delegated to lazy takes the type of the lambda's last expression"
+
+fixtures:
+  - path: App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      fun make(): Client = Client()
+
+      fun log() {}
+
+      class Factory {
+          fun get() {}
+      }
+
+      fun <T> viewModels(factory: () -> Factory): Lazy<T> = TODO()
+
+      class Holder {
+          val client by lazy { Client() }
+
+          fun useProperty() {
+              client.get()
+          }
+      }
+
+      fun local() {
+          val c by lazy { Client() }
+          c.get()
+      }
+
+      fun withMode() {
+          val c by lazy(LazyThreadSafetyMode.NONE) { Client() }
+          c.get()
+      }
+
+      fun fromFactory() {
+          val c by lazy { make() }
+          c.get()
+      }
+
+      fun lastExpression() {
+          val c by lazy {
+              log()
+              Client()
+          }
+          c.get()
+      }
+
+      fun unitLast() {
+          val c by lazy {
+              Client()
+              log()
+          }
+          c.get()
+      }
+
+      fun otherDelegate() {
+          val vm by viewModels { Factory() }
+          vm.get()
+      }
+
+tests:
+  - name: "a call on a lazy val links to the class its lambda returns"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["useProperty", "local", "withMode", "fromFactory", "lastExpression"]
+        AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: useProperty, target: com.example.Client.get } }
+      - { row: { caller: local, target: com.example.Client.get } }
+      - { row: { caller: withMode, target: com.example.Client.get } }
+      - { row: { caller: fromFactory, target: com.example.Client.get } }
+      - { row: { caller: lastExpression, target: com.example.Client.get } }
+
+  - name: "the calls inside the lambda keep their edges"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["lastExpression", "unitLast"] AND callee.name IN ["log", "Client"]
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: lastExpression, callee: log } }
+      - { row: { caller: lastExpression, callee: Client } }
+      - { row: { caller: unitLast, callee: log } }
+      - { row: { caller: unitLast, callee: Client } }
+
+  - name: "Control: a lambda that ends in a Unit call does not type the val"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "unitLast" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "Control: a delegate other than lazy does not take its lambda's type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "otherDelegate" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

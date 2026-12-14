@@ -190,6 +190,8 @@ stages:
         replace: '(kt_prop (__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T))))) (__binding @$N (__declaration) (__ssa_typed @$T) (__rhs (__member (__object @$T)))))'
       - match: '(property_declaration (binding_pattern_kind) (variable_declaration $N:simple_identifier) $V:(__call (__type) (__callee $T:type_identifier)))'
         replace: '(kt_prop (__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T))))) (__binding @$N (__declaration) (__rhs $V)))'
+      - match: '(property_declaration (binding_pattern_kind) (variable_declaration $N:simple_identifier) (property_delegate (__call $L:(__callee (simple_identifier "lazy")) $$$X (annotated_lambda (lambda_literal $B:statements)))))'
+        replace: '(kt_prop (__def (__defname @$N) (__property)) (__binding @$N (__declaration) (__rhs $B)) (__call $L $$$X))'
       - match: '(property_declaration (binding_pattern_kind) (variable_declaration $N:simple_identifier) (__call $F:__callee $$$A))'
         replace: '(kt_prop (__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call $F)))) (__binding @$N (__declaration) (__rhs (__call $F $$$A))))'
       - match: '(property_declaration (binding_pattern_kind) (variable_declaration $N:simple_identifier) $V:__ssa_branch)'
