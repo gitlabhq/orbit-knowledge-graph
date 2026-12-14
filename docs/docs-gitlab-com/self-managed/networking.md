@@ -146,21 +146,30 @@ After you rotate a CA certificate, restart the GitLab Orbit pods.
 
 ## Send outbound traffic through a proxy
 
-When outbound traffic must go through an HTTP proxy, set the proxy variables in `orbit-values.yaml`:
+GitLab Orbit can reach GitLab and the [billing hosts](#billing-connections) through an HTTP proxy.
+ClickHouse and NATS do not support a proxy. GitLab Orbit must reach them directly.
 
-```yaml
-extraEnv:
-  - name: HTTPS_PROXY
-    value: http://proxy.example.com:3128
-  - name: NO_PROXY
-    value: .svc,.cluster.local
-```
+To send outbound traffic through a proxy:
 
-- GitLab Orbit sends traffic to GitLab, ClickHouse, and the [billing hosts](#billing-connections) through the proxy.
-- NATS does not support a proxy. GitLab Orbit must reach NATS directly.
-- Add every host that GitLab Orbit reaches without the proxy to `NO_PROXY`.
-  A short Service name, such as `gitlab-webservice-default`, needs its own entry.
-- If the proxy inspects TLS, [add its CA certificate to `trust.extraCAs`](#trust-a-private-ca-in-gitlab-orbit).
+1. In `orbit-values.yaml`, set the proxy variables in `extraEnv`:
+
+   ```yaml
+   extraEnv:
+     - name: HTTPS_PROXY
+       value: http://proxy.example.com:3128
+     - name: HTTP_PROXY
+       value: http://proxy.example.com:3128
+     - name: NO_PROXY
+       value: .svc,.cluster.local,clickhouse.example.com,nats.example.com
+   ```
+
+   - `HTTPS_PROXY` applies to `https://` URLs, and `HTTP_PROXY` applies to `http://` URLs.
+   - `NO_PROXY` lists the hosts that GitLab Orbit reaches directly. Add the ClickHouse and NATS hosts,
+     and a short Service name, such as `gitlab-webservice-default`, as its own entry.
+   - If you set `gitlab.resolveHost`, add the host of `gitlab.baseUrl` to `NO_PROXY`.
+
+1. If the proxy inspects TLS, [add its CA certificate to `trust.extraCAs`](#trust-a-private-ca-in-gitlab-orbit).
+1. Run `helm upgrade` with the new values.
 
 ## Connect to GitLab over an internal address
 
