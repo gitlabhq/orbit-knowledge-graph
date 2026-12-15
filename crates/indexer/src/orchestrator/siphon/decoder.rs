@@ -55,6 +55,18 @@ impl<'a> ColumnExtractor<'a> {
             _ => None,
         }
     }
+
+    pub fn get_timestamp_micros(&self, event: &ReplicationEvent, column_name: &str) -> Option<i64> {
+        let index = get_column_index(self.events, column_name)?;
+        let value = get_column_value(event, index)?;
+        match &value.value {
+            Some(value::Value::TimestampValue(ts)) => ts
+                .seconds
+                .checked_mul(1_000_000)?
+                .checked_add(i64::from(ts.nanos / 1_000)),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
