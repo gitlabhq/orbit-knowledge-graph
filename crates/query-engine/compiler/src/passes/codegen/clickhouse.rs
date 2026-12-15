@@ -33,7 +33,6 @@ pub fn codegen(
         sql,
         params: ctx.params.into_map(),
         result_context,
-        query_config,
         dialect: SqlDialect::ClickHouse,
     })
 }

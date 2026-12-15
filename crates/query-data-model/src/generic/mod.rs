@@ -6,20 +6,31 @@ pub use ids::{EntityId, PropertyId, RelationshipId, RelationshipVariantId};
 
 use crate::{DataModelError, Layout, Mapping};
 
-pub struct DataModel<S, M: Mapping<S>, A> {
+pub struct DataModel<S, M: Mapping<S>, A, C> {
     graph: GraphCatalog,
     layout: Layout<S, M>,
     authorization: A,
+    settings: C,
 }
 
-impl<S, M: Mapping<S>, A> DataModel<S, M, A> {
-    pub fn build(graph: GraphCatalog, schema: S, authorization: A) -> Result<Self, DataModelError> {
+impl<S, M: Mapping<S>, A, C> DataModel<S, M, A, C> {
+    pub fn build(
+        graph: GraphCatalog,
+        schema: S,
+        authorization: A,
+        settings: C,
+    ) -> Result<Self, DataModelError> {
         let layout = Layout::build(&graph, schema)?;
         Ok(Self {
             graph,
             layout,
             authorization,
+            settings,
         })
+    }
+
+    pub fn settings(&self) -> &C {
+        &self.settings
     }
 
     pub fn graph(&self) -> &GraphCatalog {

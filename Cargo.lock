@@ -3626,7 +3626,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "settings",
  "siphon-proto",
  "tar",
  "tempfile",
@@ -5079,7 +5078,9 @@ dependencies = [
  "code-graph",
  "compiler",
  "indexer",
+ "orbit-server-config",
  "pest_meta",
+ "query-data-model",
  "serde_json",
 ]
 
@@ -6170,9 +6171,11 @@ dependencies = [
  "compiler",
  "named-queries",
  "ontology",
+ "orbit-server-config",
  "orbit-utils",
  "pest",
  "pest_derive",
+ "query-data-model",
  "rust-embed",
  "semver",
  "serde",
@@ -6619,6 +6622,7 @@ name = "query-data-model"
 version = "0.1.0"
 dependencies = [
  "ontology",
+ "settings",
  "thiserror 2.0.18",
 ]
 
@@ -10863,11 +10867,13 @@ dependencies = [
  "orbit-migrations",
  "orbit-observability",
  "orbit-server",
+ "orbit-server-config",
  "orbit-utils",
  "orbit-versions",
  "parquet",
  "prost-build",
  "prost-protovalidate-types",
+ "query-data-model",
  "query-engine",
  "rand 0.10.2",
  "regex",

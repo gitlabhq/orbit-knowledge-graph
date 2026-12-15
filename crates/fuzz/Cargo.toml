@@ -12,6 +12,8 @@ pest_meta = { workspace = true }
 code-graph = { workspace = true }
 indexer = { workspace = true }
 bolero = { workspace = true }
+orbit-server-config = { workspace = true }
+query-data-model = { workspace = true }
 serde_json.workspace = true
 
 [[test]]
