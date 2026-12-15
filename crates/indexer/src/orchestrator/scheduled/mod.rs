@@ -2,6 +2,7 @@ mod metrics;
 
 pub mod backfill_sweep;
 pub mod code_stale_sweep;
+pub mod enabled_namespaces_reconciliation;
 pub mod global;
 pub mod graph_stats;
 pub mod migration_completion;
@@ -12,6 +13,7 @@ pub mod table_cleanup;
 
 pub use backfill_sweep::CodeBackfillSweep;
 pub use code_stale_sweep::CodeStaleSweep;
+pub use enabled_namespaces_reconciliation::EnabledNamespacesReconciler;
 pub use global::GlobalDispatcher;
 pub use graph_stats::GraphStatsSnapshot;
 pub use metrics::ScheduledTaskMetrics;

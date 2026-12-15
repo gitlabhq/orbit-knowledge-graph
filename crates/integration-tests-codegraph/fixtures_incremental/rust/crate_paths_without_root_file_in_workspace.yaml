@@ -1,0 +1,113 @@
+name: "Rust: crate:: paths in a workspace crate without lib.rs or main.rs stay out of other crates"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "top"
+      version = "0.1.0"
+      edition = "2021"
+
+      [workspace]
+      members = ["crates/a", "crates/b", "crates/util"]
+
+  - path: lib.rs
+    content: |
+      pub mod y;
+
+  - path: y.rs
+    content: |
+      pub fn f() {}
+
+  - path: crates/a/Cargo.toml
+    content: |
+      [package]
+      name = "a"
+      version = "0.1.0"
+      edition = "2021"
+
+      [lib]
+      path = "src/entry.rs"
+
+  - path: crates/a/src/entry.rs
+    content: |
+      pub mod y;
+      pub mod x;
+      pub mod util {
+          pub fn helper() {}
+      }
+
+  - path: crates/a/src/x.rs
+    content: |
+      use crate::y::f;
+      pub fn go() { f(); }
+      pub fn tool() { crate::util::helper(); }
+
+  - path: crates/a/src/y.rs
+    content: |
+      pub fn f() {}
+
+  - path: crates/b/Cargo.toml
+    content: |
+      [package]
+      name = "b"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: crates/b/src/lib.rs
+    content: |
+      pub mod y;
+      pub mod util {
+          pub fn helper() {}
+      }
+
+  - path: crates/b/src/y.rs
+    content: |
+      pub fn f() {}
+
+  - path: crates/util/Cargo.toml
+    content: |
+      [package]
+      name = "util"
+      version = "0.1.0"
+      edition = "2021"
+
+      [lib]
+      path = "lib.rs"
+
+  - path: crates/util/lib.rs
+    content: |
+      pub fn helper() {}
+
+tests:
+  - name: "a module file stays out of the other workspace crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'go' AND callee.file_path = 'crates/b/src/y.rs'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+  - name: "a module file stays out of the crate at the repository root"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'go' AND callee.file_path = 'y.rs'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+  - name: "an inline module stays out of a same-named module in another crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'tool' AND callee.file_path = 'crates/b/src/lib.rs'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+  - name: "an inline module stays out of a sibling crate with the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'tool' AND callee.file_path = 'crates/util/lib.rs'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }

@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use orbit_arrow::ArrowUtils;
 use orbit_log_fields::{info, warn};
 use orbit_migrations::catalog::OntologyCatalog;
+use orbit_migrations::schema::DictionaryCredentials;
 use orbit_migrations::scope::{CODE_INDEXING_CHECKPOINT_TABLE, MigrationScope};
 use orbit_migrations::version::{
     SCHEMA_VERSION, promote_version, read_migrating_version, table_prefix,
@@ -61,6 +62,7 @@ pub struct MigrationCompletionChecker {
     campaign: Arc<CampaignState>,
     nats_client: async_nats::Client,
     catalog: OntologyCatalog,
+    dictionary_credentials: Option<DictionaryCredentials>,
 }
 
 impl MigrationCompletionChecker {
@@ -92,7 +94,13 @@ impl MigrationCompletionChecker {
             campaign,
             nats_client,
             catalog,
+            dictionary_credentials: None,
         }
+    }
+
+    pub fn with_dictionary_credentials(mut self, credentials: DictionaryCredentials) -> Self {
+        self.dictionary_credentials = Some(credentials);
+        self
     }
 }
 
@@ -211,6 +219,20 @@ impl MigrationCompletionChecker {
                 "replace refreshable views for v{migrating_version}: {error}"
             ))
         })?;
+        if let Some(credentials) = &self.dictionary_credentials {
+            orbit_migrations::execute::replace_query_dictionaries(
+                &self.graph,
+                &self.ontology,
+                credentials,
+                migrating_version,
+            )
+            .await
+            .map_err(|error| {
+                TaskError::new(format!(
+                    "replace query dictionaries for v{migrating_version}: {error}"
+                ))
+            })?;
+        }
 
         info!(
             safe(MIGRATING_SCHEMA_VERSION) = migrating_version,

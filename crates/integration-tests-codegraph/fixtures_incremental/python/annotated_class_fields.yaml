@@ -1,0 +1,104 @@
+name: "Python: a class-level annotation types the attribute"
+
+fixtures:
+  - path: app/models.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
+
+      class Other:
+          def get(self):
+              pass
+
+
+      def make():
+          return None
+
+  - path: app/probe.py
+    content: |
+      from app.models import Client, Other, make
+
+
+      class Holder:
+          client: Client
+          preset: Client = make()
+          created: Other
+          injected: Other
+          items: list[Client]
+          first = Other()
+          first: Client
+          late = make()
+          late: Client
+
+          def __init__(self, injected: Client):
+              self.created = Client()
+              self.injected = injected
+
+          def declared(self):
+              self.client.get()
+
+          def defaulted(self):
+              self.preset.get()
+
+          def assigned(self):
+              self.created.get()
+
+          def over_param(self):
+              self.injected.get()
+
+          def assigned_first(self):
+              self.first.get()
+
+          def called_first(self):
+              self.late.get()
+
+          def generic(self):
+              self.items.get()
+
+
+      class Local:
+          def build(self):
+              thing: Client = make()
+              return thing
+
+          def leaked(self):
+              self.thing.get()
+
+
+      class Unrelated:
+          def missing(self):
+              self.client.get()
+
+tests:
+  - name: "an attribute declared in the class body is typed from its annotation"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["declared", "defaulted", "assigned_first", "called_first"]
+        AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: declared, owner: Client } }
+      - { row: { caller: defaulted, owner: Client } }
+      - { row: { caller: assigned_first, owner: Client } }
+      - { row: { caller: called_first, owner: Client } }
+
+  - name: "a typed assignment wins over the annotation, and the annotation wins over a stored parameter"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["assigned", "over_param"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: assigned, owner: Client } }
+      - { row: { caller: over_param, owner: Other } }
+
+  - name: "Control: a local annotation, another class's field or a generic annotation is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["leaked", "missing", "generic"] AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }

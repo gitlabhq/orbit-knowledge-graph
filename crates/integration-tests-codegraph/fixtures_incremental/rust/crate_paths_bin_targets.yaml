@@ -1,0 +1,50 @@
+name: "Rust: crate:: paths in src/bin targets resolve inside their own binary crate"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "tool"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub mod util {
+          pub fn helper() {}
+      }
+
+  - path: src/bin/cli.rs
+    content: |
+      mod util {
+          pub fn helper() {}
+      }
+      fn main() { crate::util::helper(); }
+
+  - path: src/bin/multi/main.rs
+    content: |
+      mod util;
+      fn main() { crate::util::helper(); }
+
+  - path: src/bin/multi/util.rs
+    content: |
+      pub fn helper() {}
+
+tests:
+  - name: "a single-file binary reaches its own inline module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'src/bin/cli.rs' AND callee.name = 'helper'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/bin/cli.rs } }
+
+  - name: "a multi-file binary reaches its own module file"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'src/bin/multi/main.rs' AND callee.name = 'helper'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/bin/multi/util.rs } }

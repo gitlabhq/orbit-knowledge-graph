@@ -1,0 +1,8 @@
+SELECT concat(
+    toString((SELECT max(_version) FROM `{{ database }}`.`{{ nodes.Group.physical_table }}`)), '|',
+    toString((SELECT sum(cityHash64(id, _version)) FROM `{{ database }}`.`{{ nodes.Group.physical_table }}`)), '|',
+    toString((SELECT max(_version) FROM `{{ database }}`.`{{ nodes.Project.physical_table }}`)), '|',
+    toString((SELECT sum(cityHash64(id, _version)) FROM `{{ database }}`.`{{ nodes.Project.physical_table }}`)), '|',
+    toString((SELECT max(_version) FROM `{{ database }}`.enabled_namespaces)), '|',
+    toString((SELECT sum(cityHash64(root_namespace_id, enabled, _version)) FROM `{{ database }}`.enabled_namespaces))
+)
