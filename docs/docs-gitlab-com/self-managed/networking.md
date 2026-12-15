@@ -146,8 +146,12 @@ After you rotate a CA certificate, restart the GitLab Orbit pods.
 
 ## Send outbound traffic through a proxy
 
-GitLab Orbit can reach GitLab and the [billing hosts](#billing-connections) through an HTTP proxy.
-ClickHouse and NATS do not support a proxy. GitLab Orbit must reach them directly.
+Use an HTTP proxy when GitLab Orbit cannot connect directly to GitLab or the [billing hosts](#billing-connections).
+
+Prerequisites:
+
+- GitLab Orbit Helm chart 9.1.0 or later.
+- A direct connection from GitLab Orbit to ClickHouse and NATS. They do not support a proxy.
 
 To send outbound traffic through a proxy:
 
@@ -157,19 +161,20 @@ To send outbound traffic through a proxy:
    extraEnv:
      - name: HTTPS_PROXY
        value: http://proxy.example.com:3128
-     - name: HTTP_PROXY
-       value: http://proxy.example.com:3128
      - name: NO_PROXY
-       value: .svc,.cluster.local,clickhouse.example.com,nats.example.com
+       value: .svc,.cluster.local,gitlab.internal.example.com
    ```
 
-   - `HTTPS_PROXY` applies to `https://` URLs, and `HTTP_PROXY` applies to `http://` URLs.
-   - `NO_PROXY` lists the hosts that GitLab Orbit reaches directly. Add the ClickHouse and NATS hosts,
-     and a short Service name, such as `gitlab-webservice-default`, as its own entry.
-   - If you set `gitlab.resolveHost`, add the host of `gitlab.baseUrl` to `NO_PROXY`.
+   - `HTTPS_PROXY`: The proxy for `https://` URLs. If `gitlab.baseUrl` uses `http://`, also set `HTTP_PROXY`.
+   - `NO_PROXY`: The hosts that GitLab Orbit reaches without the proxy. Add a short Service name,
+     such as `gitlab-webservice-default`, as a separate entry. If you set `gitlab.resolveHost`, add the host of `gitlab.baseUrl`.
+   - If the proxy URL contains credentials, set `HTTPS_PROXY` with `valueFrom.secretKeyRef`.
+     Create the Secret before you run `helm upgrade`.
 
-1. If the proxy inspects TLS, [add its CA certificate to `trust.extraCAs`](#trust-a-private-ca-in-gitlab-orbit).
+1. If the proxy decrypts TLS traffic, [add its CA certificate to `trust.extraCAs`](#trust-a-private-ca-in-gitlab-orbit).
 1. Run `helm upgrade` with the new values.
+1. Run the query from [Verify the installation](orbit-setup.md#verify-the-installation).
+   If it fails with `Unable to verify GitLab credits`, check that the proxy allows the billing hosts.
 
 ## Connect to GitLab over an internal address
 
