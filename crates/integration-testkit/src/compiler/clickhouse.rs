@@ -174,7 +174,6 @@ async fn check_indexes(
             sql,
             params,
             result_context: compiled.base.result_context.clone(),
-            query_config: compiled.base.query_config.clone(),
             dialect: compiled.base.dialect,
         }))
         .collect();

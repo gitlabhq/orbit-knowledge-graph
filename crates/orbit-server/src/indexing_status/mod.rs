@@ -62,7 +62,7 @@ impl IndexingStatusService {
 
         let (checkpoints, coverage) = tokio::join!(
             checkpoints::read_plan_checkpoints(&self.client, schema, &roots),
-            projects::read_project_coverage(&self.client, &schema.ontology, scopes),
+            projects::read_project_coverage(&self.client, schema, scopes),
         );
         let checkpoints = checkpoints
             .inspect_err(|error| {

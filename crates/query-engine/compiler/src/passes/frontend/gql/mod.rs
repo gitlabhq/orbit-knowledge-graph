@@ -65,12 +65,19 @@ pub enum PreparedStatement {
 pub fn prepare(
     raw: &str,
     ontology: &Ontology,
+    data_model: &Arc<query_data_model::ClickHouseDataModel>,
     security_context: &SecurityContext,
     scope: IntrospectionScope,
 ) -> Result<PreparedStatement> {
     match route(raw, ontology, scope)? {
-        RoutedStatement::Query(query) => compile_query(*query, ontology, security_context)
-            .map(|compiled| PreparedStatement::Query(Box::new(compiled))),
+        RoutedStatement::Query(query) => {
+            <query_data_model::ClickHouseDataModel as crate::CompileTarget>::compile(
+                crate::CompileSource::Parsed(query),
+                data_model,
+                Some(security_context),
+            )
+            .map(|compiled| PreparedStatement::Query(Box::new(compiled)))
+        }
         RoutedStatement::Schema(response) => Ok(PreparedStatement::Schema(response)),
     }
 }
@@ -97,21 +104,6 @@ pub fn parse_query(raw: &str) -> Result<ParsedQuery> {
             "schema calls are not graph queries; use gql::prepare instead".into(),
         )),
     }
-}
-
-fn compile_query(
-    query: ParsedQuery,
-    ontology: &Ontology,
-    security_context: &SecurityContext,
-) -> Result<CompiledQueryContext> {
-    let ontology = Arc::new(ontology.clone());
-    let data_model = crate::data_model::clickhouse(Arc::clone(&ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    <query_data_model::ClickHouseDataModel as crate::CompileTarget>::compile(
-        crate::CompileSource::Parsed(Box::new(query)),
-        &data_model,
-        Some(security_context),
-    )
 }
 
 fn resolve_schema(

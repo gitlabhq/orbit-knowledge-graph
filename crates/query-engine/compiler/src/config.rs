@@ -1,5 +1,3 @@
-use ::settings::QueryConfig;
-
 use crate::ast::Node;
 use crate::error::{QueryError, Result};
 use crate::input::Input;
@@ -58,7 +56,7 @@ compiler_pipeline_macros::define_compiler_ctx! {
         pub node: Node,
         pub lowered_metadata: LoweredMetadata,
         pub result_ctx: ResultContext,
-        pub query_config: QueryConfig,
+        pub query_config: crate::passes::settings::ConfigOf<Self>,
         pub hydration_plan: HydrationPlan,
         pub output: CompiledQueryContext,
     }
@@ -130,6 +128,7 @@ compiler_pipeline_macros::define_compiler_ctx! {
             mutates: [hydration_plan]
         }
         settings {
+            reads_env: [data_model]
             reads_state: [input, node]
             mutates: [query_plan, query_config]
         }
@@ -169,8 +168,8 @@ compiler_pipeline_macros::define_compiler_ctx! {
             frontend: Gql
             model: query_data_model::DuckDbDataModel
             env: []
-            state: [raw, input, tp_bounds, hydration_options, query_plan, node, lowered_metadata, result_ctx, hydration_plan, output]
-            phases: [gql_parse, validate_local, validate_relationships, normalize, plan_duckdb, lower, paginate, result_contract, duckdb_codegen]
+            state: [raw, input, tp_bounds, hydration_options, query_plan, node, lowered_metadata, result_ctx, query_config, hydration_plan, output]
+            phases: [gql_parse, validate_local, validate_relationships, normalize, plan_duckdb, lower, paginate, result_contract, settings, duckdb_codegen]
         }
         validate_normalize_gql {
             model: query_data_model::ClickHouseDataModel
@@ -350,15 +349,23 @@ fn settings(ctx: &mut impl CompilerCtx) -> Result<()> {
     let input = require(ctx.input().clone(), "input")?;
     let node = require(ctx.node().clone(), "node")?;
     let query_plan = require(ctx.take_query_plan(), "query_plan")?;
-    let config = settings::resolve(&input, &node, &query_plan)?;
+    let config = settings::BackendSettings::config(
+        query_data_model::OrbitQueryModel::settings(ctx.data_model()),
+        &input,
+        &node,
+        &query_plan,
+    )?;
     ctx.set_query_plan(query_plan);
     ctx.set_query_config(config);
     Ok(())
 }
 
-fn codegen(ctx: &mut impl CompilerCtx) -> Result<()> {
+fn codegen<C: CompilerCtx>(ctx: &mut C) -> Result<()>
+where
+    C::Model: query_data_model::OrbitQueryModel<Settings = ::settings::QuerySettings>,
+{
     let result_context = require(ctx.take_result_ctx(), "result_ctx")?;
-    let query_config = ctx.take_query_config().unwrap_or_default();
+    let query_config = require(ctx.take_query_config(), "query_config")?;
     let hydration = ctx.take_hydration_plan().unwrap_or(HydrationPlan::None);
     let node = require(ctx.take_node(), "node")?;
     let input = require(ctx.input().clone(), "input")?;

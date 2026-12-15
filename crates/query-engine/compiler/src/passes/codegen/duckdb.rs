@@ -1,5 +1,3 @@
-use settings::QueryConfig;
-
 use crate::ast::{Cte, Expr, Function, Node, Op, Query, SqlType, TableRef, TextMatch};
 use crate::error::{QueryError, Result};
 use crate::passes::result_contract::ResultContext;
@@ -47,7 +45,6 @@ pub fn codegen(ast: &Node, result_context: ResultContext) -> Result<Parameterize
         sql,
         params: ctx.params,
         result_context,
-        query_config: QueryConfig::default(),
         dialect: SqlDialect::DuckDb,
     })
 }
