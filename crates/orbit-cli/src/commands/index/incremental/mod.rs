@@ -449,7 +449,7 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
     let sessions = state::Saved::open(&state_dir, &families)?;
     let saved_files = sessions.files();
     let (changed, removed) =
-        state::refresh_changes(&git.repo_path, &state_dir, &saved_files, working, files);
+        state::refresh_changes(&git.repo_path, &state_dir, &saved_files, &working, files);
     if changed.is_empty() && removed.is_empty() {
         return Ok(());
     }
@@ -459,13 +459,11 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
     let reader = state::Reader {
         git: &git,
         ontology: &ontology,
-        state_dir: &state_dir,
         owner,
         families: &families,
         saved_files: &saved_files,
-        indexing: &|paths| state::Indexing {
-            root: git.repo_path.clone(),
-            paths,
+        working: &working,
+        indexing: &|_| state::Indexing {
             cancel: Arc::new(|| false),
             bars: None,
         },

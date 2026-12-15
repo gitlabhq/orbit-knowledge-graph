@@ -10,7 +10,7 @@ use orbit_utils::vfs::{
     sources::{Diff, Directory},
 };
 use orbit_utils::vfs_policies::CodePolicy;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::Fingerprint;
 
 use crate::workspace;
@@ -57,16 +57,16 @@ impl Source for WorkingTree<'_> {
 
 /// Prints each file by the blob id git's index holds while the file matches it,
 /// and by its bytes only when it is modified or untracked.
-pub(super) fn print(root: &Path) -> Result<impl Fn(&Vfs<()>, &str) -> Fingerprint> {
+pub(super) fn print(
+    root: &Path,
+    working: &workspace::GitChanges,
+) -> Result<impl Fn(&Vfs<()>, &str) -> Fingerprint> {
     let blobs = workspace::git_index_blobs(root)?;
-    let dirty: std::collections::HashSet<String> = workspace::git_working_changes(root)?
-        .changed
-        .into_iter()
-        .collect();
+    let dirty: FxHashSet<String> = working.changed.iter().cloned().collect();
     Ok(
         move |repository: &Vfs<()>, path: &str| match blobs.get(path) {
             Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
-            _ => cgi_next::driver::content_print(repository, path),
+            _ => cgi_next::frontend::content_print(repository, path),
         },
     )
 }
@@ -139,12 +139,10 @@ static MANIFEST_PROJECTS: LazyLock<FxHashMap<&'static str, Arc<ProjectTree>>> =
                 continue;
             }
             let mut project = ProjectTree::default();
-            let loaded = cgi_next::engine(&cgi_next::language::members(group))
-                .build()
-                .is_ok_and(|engine| {
-                    let set = format!("project.{group}");
-                    project.load(&|name| engine.setting(&set, name)).is_ok()
-                });
+            let loaded = cgi_next::plan().is_ok_and(|compiled| {
+                let set = format!("project.{group}");
+                project.load(&|name| compiled.setting(&set, name)).is_ok()
+            });
             if loaded {
                 map.insert(group, Arc::new(project));
             }

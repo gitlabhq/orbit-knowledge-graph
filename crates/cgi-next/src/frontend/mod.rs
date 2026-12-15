@@ -1,69 +1,69 @@
 pub mod graphql;
 pub mod markdown;
 pub mod project;
+mod sync;
 pub mod treesitter;
+
+pub use sync::{Content, Failure, Input, SyncReport, content_print, mount_for, sync, sync_vfs};
 
 use std::sync::{Arc, LazyLock};
 
-use tree_vm_next::base::symbols::SymbolTable;
+use rustc_hash::FxHashMap;
+use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::Val;
-use tree_vm_next::tree::{NAMED_FLAG, NodeSpec, Tree};
+use tree_vm_next::tree::{NAMED_FLAG, Tree};
 
 pub const GRAMMAR_TAG: &str = "__grammar";
+const GRAMMAR_TAG_SYM: Sym = Sym::inline(GRAMMAR_TAG);
 
 pub enum Grammar {
     TreeSitter(fn() -> tree_sitter::Language),
-    Native(fn(&str, &str, &SymbolTable) -> Tree),
+    Native(fn(&str, &str) -> Tree),
 }
 
 pub enum PreparedKind {
     TreeSitter(tree_sitter::Language, treesitter::TsSymbols),
-    Native(fn(&str, &str, &SymbolTable) -> Tree),
+    Native(fn(&str, &str) -> Tree),
 }
 
 pub struct PreparedGrammar {
     kind: PreparedKind,
-    grammar_tag: u32,
-    lang_sym: u32,
+    lang_name: String,
+    lang_sym: Sym,
 }
 
 impl PreparedGrammar {
-    pub fn new(grammar: &'static Grammar, language_name: &str, symbols: &SymbolTable) -> Self {
+    pub fn new(grammar: &'static Grammar, language_name: &str) -> Self {
         let kind = match grammar {
             Grammar::TreeSitter(lang_fn) => {
                 let ts_lang = lang_fn();
-                let ts_syms = treesitter::TsSymbols::new(&ts_lang, symbols);
+                let ts_syms = treesitter::TsSymbols::new(&ts_lang);
                 PreparedKind::TreeSitter(ts_lang, ts_syms)
             }
             Grammar::Native(read) => PreparedKind::Native(*read),
         };
         Self {
             kind,
-            grammar_tag: symbols.intern(GRAMMAR_TAG),
-            lang_sym: symbols.intern(language_name),
+            lang_name: language_name.to_owned(),
+            lang_sym: Sym::from_str(language_name),
         }
     }
 
-    pub fn parse(
-        &self,
-        source: Arc<[u8]>,
-        label: &str,
-        symbols: &SymbolTable,
-        max_depth: usize,
-    ) -> Option<Tree> {
+    pub fn parse(&self, source: Arc<[u8]>, label: &str, max_depth: usize) -> Option<Tree> {
         let text = std::str::from_utf8(&source).ok()?;
         let mut tree = match &self.kind {
             PreparedKind::TreeSitter(ts_lang, ts_syms) => {
-                treesitter::parse(ts_lang, ts_syms, text, label, symbols, max_depth)?
+                treesitter::parse(ts_lang, ts_syms, text, label, max_depth)?
             }
-            PreparedKind::Native(read) => read(text, label, symbols),
+            PreparedKind::Native(read) => read(text, label),
         };
         let root = tree.root;
-        tree.set_tag(root, self.grammar_tag, Val::Sym(self.lang_sym));
-        tree.lines = memchr::memchr_iter(b'\n', text.as_bytes())
+        tree.record_long(self.lang_sym, &self.lang_name);
+        tree.set_tag(root, GRAMMAR_TAG_SYM, Val::Str(self.lang_sym));
+        let lines = memchr::memchr_iter(b'\n', text.as_bytes())
             .map(|idx| idx as u32 + 1)
             .collect();
-        tree.source = source;
+        tree.set_source(source, lines);
         Some(tree)
     }
 }
@@ -74,28 +74,24 @@ impl Grammar {
         source: Arc<[u8]>,
         label: &str,
         language_name: &str,
-        symbols: &SymbolTable,
         max_depth: usize,
     ) -> Option<Tree> {
         let text = std::str::from_utf8(&source).ok()?;
         let mut tree = match self {
             Grammar::TreeSitter(lang_fn) => {
                 let ts_lang = lang_fn();
-                let ts_syms = treesitter::TsSymbols::new(&ts_lang, symbols);
-                treesitter::parse(&ts_lang, &ts_syms, text, label, symbols, max_depth)?
+                let ts_syms = treesitter::TsSymbols::new(&ts_lang);
+                treesitter::parse(&ts_lang, &ts_syms, text, label, max_depth)?
             }
-            Grammar::Native(read) => read(text, label, symbols),
+            Grammar::Native(read) => read(text, label),
         };
         let root = tree.root;
-        tree.set_tag(
-            root,
-            symbols.intern(GRAMMAR_TAG),
-            Val::Sym(symbols.intern(language_name)),
-        );
-        tree.lines = memchr::memchr_iter(b'\n', text.as_bytes())
+        let lang_sym = tree.intern_str(language_name);
+        tree.set_tag(root, GRAMMAR_TAG_SYM, Val::Str(lang_sym));
+        let lines = memchr::memchr_iter(b'\n', text.as_bytes())
             .map(|idx| idx as u32 + 1)
             .collect();
-        tree.source = source;
+        tree.set_source(source, lines);
         Some(tree)
     }
 }
@@ -143,49 +139,35 @@ pub fn grammar(name: &str) -> Option<&'static Grammar> {
         .map(|(_, g)| g)
 }
 
-pub(crate) fn spanned(kind: u32, sym: u32, start: usize, end: usize) -> NodeSpec {
-    NodeSpec {
-        kind,
-        flags: NAMED_FLAG,
-        sym,
-        start: start as u32,
-        end: end as u32,
-        ..Default::default()
-    }
+static PREPARED_GRAMMARS: LazyLock<FxHashMap<&'static str, PreparedGrammar>> =
+    LazyLock::new(|| {
+        GRAMMARS
+            .iter()
+            .map(|(name, g)| (*name, PreparedGrammar::new(g, name)))
+            .collect()
+    });
+
+pub fn prepared_grammar(name: &str) -> Option<&'static PreparedGrammar> {
+    PREPARED_GRAMMARS.get(name)
 }
 
-pub fn failed_tree(
-    path: &str,
-    bytes: u64,
-    reason: &str,
-    language: Option<&str>,
-    symbols: &SymbolTable,
-) -> Tree {
+pub fn failed_tree(path: &str, bytes: u64, reason: &str, language: Option<&str>) -> Tree {
     let mut tree = Tree::new(
         1,
-        NodeSpec {
-            kind: symbols.intern("__failed"),
-            flags: NAMED_FLAG,
-            sym: symbols.intern(path),
-            end: bytes as u32,
-            ..Default::default()
-        },
+        Sym::inline("__failed"),
+        Sym::from_str(path),
+        NAMED_FLAG,
+        (0, bytes as u32),
         path,
     );
     let root = tree.root;
     if !reason.is_empty() {
-        tree.set_tag(
-            root,
-            symbols.intern("reason"),
-            Val::Sym(symbols.intern(reason)),
-        );
+        let reason_sym = tree.intern_str(reason);
+        tree.set_tag(root, Sym::inline("reason"), Val::Str(reason_sym));
     }
     if let Some(lang) = language {
-        tree.set_tag(
-            root,
-            symbols.intern("language"),
-            Val::Sym(symbols.intern(lang)),
-        );
+        let lang_sym = tree.intern_str(lang);
+        tree.set_tag(root, Sym::inline("language"), Val::Str(lang_sym));
     }
     tree
 }

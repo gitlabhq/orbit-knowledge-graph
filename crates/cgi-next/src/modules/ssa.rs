@@ -4,13 +4,104 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
-use tree_vm_next::base::symbols::SymbolTable;
-use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, live};
+use tree_vm_next::base::symbols::Sym;
+use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, live, preorder};
 use tree_vm_next::ir::{Call, Env};
 use tree_vm_next::modules::Module;
-use tree_vm_next::session::DepKey;
-use tree_vm_next::tree::{NAMED_FLAG, Node, SYNTH};
+use tree_vm_next::session::{DepKey, Session};
+use tree_vm_next::tree::{ColdData, NAMED_FLAG, NONE, Node, SYNTH, Tree};
 use tree_vm_next::vm::{Cx, Native};
+
+#[derive(Clone, Copy)]
+struct NodeRef<'a> {
+    tree: &'a Tree,
+    cold: Option<&'a ColdData>,
+    id: u32,
+    ti: u32,
+}
+
+impl<'a> NodeRef<'a> {
+    #[inline]
+    fn data(&self) -> &'a Node {
+        &self.tree.nodes[self.id as usize]
+    }
+
+    #[inline]
+    fn kind(&self) -> Sym {
+        self.tree.kind(self.id)
+    }
+
+    fn sym(&self) -> Sym {
+        self.sym_opt().unwrap_or(Sym::EMPTY)
+    }
+
+    fn sym_opt(&self) -> Option<Sym> {
+        let data = self.data();
+        if data.sym != 0 {
+            return Some(self.tree.sym(self.id));
+        }
+        if data.flags & SYNTH != 0 || self.tree.has_kids(self.id) {
+            return None;
+        }
+        let text = self.source_text();
+        (!text.is_empty()).then(|| Sym::from_str(text))
+    }
+
+    fn source_text(&self) -> &'a str {
+        self.cold.map_or("", |cold| cold.source_text(self.id))
+    }
+
+    #[inline]
+    fn at(&self, id: u32) -> NodeRef<'a> {
+        NodeRef { id, ..*self }
+    }
+
+    fn parent(&self) -> Option<NodeRef<'a>> {
+        let parent = self.data().parent;
+        (parent != NONE).then(|| self.at(parent))
+    }
+
+    fn tag(&self, key: Sym) -> Option<Val> {
+        self.tree.tag_with(self.id, key, self.cold)
+    }
+
+    fn child(&self, kind: Sym) -> Option<NodeRef<'a>> {
+        self.children().find(|kid| kid.kind() == kind)
+    }
+
+    fn child_sym(&self, kind: Sym) -> Option<Sym> {
+        self.child(kind).and_then(|kid| kid.sym_opt())
+    }
+
+    #[inline]
+    fn is(&self, kind: Sym) -> bool {
+        self.kind() == kind
+    }
+
+    fn has(&self, kind: Sym) -> bool {
+        self.child(kind).is_some()
+    }
+
+    fn has_tag(&self, key: Sym) -> bool {
+        self.tag(key).is_some()
+    }
+
+    fn children(self) -> impl Iterator<Item = NodeRef<'a>> + 'a {
+        self.tree.kids(self.id).map(move |kid| self.at(kid))
+    }
+
+    fn children_of(self, kind: Sym) -> impl Iterator<Item = NodeRef<'a>> + 'a {
+        self.children().filter(move |kid| kid.kind() == kind)
+    }
+
+    fn preorder(self, open: impl Fn(NodeRef<'a>) -> bool) -> Vec<NodeRef<'a>> {
+        preorder(self, |node, stack| {
+            if node.id == self.id || open(node) {
+                stack.extend(node.children());
+            }
+        })
+    }
+}
 
 pub struct Ssa;
 
@@ -31,11 +122,9 @@ impl Module for Ssa {
 macro_rules! roles {
     ($($field:ident = $name:literal),* $(,)?) => {
         #[derive(Clone, Copy)]
-        struct Roles { $($field: u32,)* }
+        struct Roles { $($field: Sym,)* }
         impl Roles {
-            fn from_symbols(symbols: &SymbolTable) -> Self {
-                Self { $($field: symbols.intern($name),)* }
-            }
+            const CONST: Self = Self { $($field: Sym::inline($name),)* };
         }
     };
 }
@@ -58,7 +147,7 @@ roles! {
 }
 
 impl Roles {
-    fn class_like(self) -> [u32; 6] {
+    fn class_like(self) -> [Sym; 6] {
         [
             self.class,
             self.struct_type,
@@ -86,8 +175,6 @@ thread_local! {
 fn load_file(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Option<(Loc, Rc<FileSsa>)> {
     let site = live(cx.arg(call, 0, env)).first().and_then(|v| v.loc())?;
     cx.read_key(DepKey::Tree(site.tree));
-    let symbols = cx.symbols();
-    let tree = cx.tree(site.tree);
     let key = (
         cx.session.id,
         site.tree,
@@ -96,13 +183,16 @@ fn load_file(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Option<(Loc, Rc<Fil
     let ssa = FILE_SSA
         .with(|slot| slot.borrow().as_ref().filter(|f| f.key == key).cloned())
         .unwrap_or_else(|| {
-            let root = Node {
-                tree,
-                symbols,
+            let tree = cx.tree(site.tree);
+            let fetched = tree.cold.is_none().then(|| cx.session.cold(site.tree));
+            let cold = tree.cold.as_ref().or(fetched.as_deref());
+            let root = NodeRef {
+                tree: &tree,
+                cold,
                 ti: site.tree,
                 id: tree.root,
             };
-            let built = Rc::new(Builder::new(root, key).run());
+            let built = Rc::new(Builder::new(root, cx.session, key).run());
             FILE_SSA.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&built)));
             built
         });
@@ -347,9 +437,9 @@ impl BraunGraph {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
-    Name(u32),
-    Declaration(u32, u32),
-    Field(u32, u32),
+    Name(Sym),
+    Declaration(u32, Sym),
+    Field(u32, Sym),
 }
 
 enum Frame {
@@ -382,19 +472,20 @@ enum Step {
 }
 
 type Read = SmallVec<[Value; 2]>;
-type Undo = Vec<(u32, Option<(u32, usize)>)>;
-type Fields = FxHashMap<u32, u32>;
+type Undo = Vec<(Sym, Option<(u32, usize)>)>;
+type Fields = FxHashMap<Sym, u32>;
 
 struct Builder<'t> {
-    root: Node<'t>,
+    root: NodeRef<'t>,
+    session: &'t Session,
     key_cache: CacheKey,
     r: Roles,
     graph: BraunGraph,
     cur: BlockId,
     open_loops: usize,
     frames: Vec<Frame>,
-    scopes: Vec<(u32, Undo)>,
-    visible: FxHashMap<u32, (u32, usize)>,
+    scopes: Vec<(Sym, Undo)>,
+    visible: FxHashMap<Sym, (u32, usize)>,
     statics: FxHashMap<u32, Value>,
     keys: FxHashMap<Key, u32>,
     defined_keys: FxHashSet<u32>,
@@ -409,12 +500,13 @@ struct Builder<'t> {
 }
 
 impl<'t> Builder<'t> {
-    fn new(root: Node<'t>, key_cache: CacheKey) -> Self {
-        let r = Roles::from_symbols(root.symbols);
+    fn new(root: NodeRef<'t>, session: &'t Session, key_cache: CacheKey) -> Self {
+        let r = Roles::CONST;
         let mut graph = BraunGraph::default();
         let cur = graph.block([], true);
         let mut b = Self {
             root,
+            session,
             key_cache,
             r,
             graph,
@@ -511,7 +603,7 @@ impl<'t> Builder<'t> {
                 .find(|leaves| !leaves.is_empty());
             let Some(leaves) = found else {
                 if self.unbound.contains(&site) {
-                    reads.insert(site, Val::Sym(r.ssa_free).one());
+                    reads.insert(site, Val::Str(r.ssa_free).one());
                 }
                 continue;
             };
@@ -520,7 +612,7 @@ impl<'t> Builder<'t> {
             {
                 reads.insert(
                     site,
-                    Vals::from_slice(&[Val::Sym(r.ssa_phi), Val::Node(Loc::new(tree_id, head))]),
+                    Vals::from_slice(&[Val::Str(r.ssa_phi), Val::Node(Loc::new(tree_id, head))]),
                 );
                 continue;
             }
@@ -528,7 +620,7 @@ impl<'t> Builder<'t> {
             for leaf in leaves {
                 let val = match leaf {
                     Value::Of(n) => Val::Node(Loc::new(tree_id, n)),
-                    Value::Opaque(_) => Val::Sym(r.opaque),
+                    Value::Opaque(_) => Val::Str(r.opaque),
                     Value::Phi(phi) => match phi_head.get(&phi) {
                         Some(&head) => Val::Node(Loc::new(tree_id, head)),
                         None => continue,
@@ -606,17 +698,17 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn record(&mut self, node: Node<'t>) {
+    fn record(&mut self, node: NodeRef<'t>) {
         let r = self.r;
-        let spec = node.spec();
-        let kind = spec.kind;
+        let spec = node.data();
+        let kind = node.kind();
         let recordable = if spec.sym != 0 {
             kind != r.str_lit && kind != r.num_lit && kind != r.bool_lit && kind != r.source_path
         } else if spec.flags & SYNTH == 0
             && spec.flags & NAMED_FLAG != 0
             && node.children().next().is_none()
         {
-            let text = node.text();
+            let text = node.source_text();
             !text.is_empty()
                 && text.len() <= 128
                 && !text.bytes().any(|b| {
@@ -652,7 +744,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn bind_child_imports(&mut self, parent: Node<'t>) {
+    fn bind_child_imports(&mut self, parent: NodeRef<'t>) {
         let r = self.r;
         for imp in parent
             .children()
@@ -662,7 +754,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn visit(&mut self, node: Node<'t>, stack: &mut Vec<Step>) {
+    fn visit(&mut self, node: NodeRef<'t>, stack: &mut Vec<Step>) {
         let r = self.r;
         self.record(node);
 
@@ -700,8 +792,8 @@ impl<'t> Builder<'t> {
             self.cur = self.graph.block([parent], true);
             let label = node.has_tag(r.scoped).then(|| {
                 node.tag(r.scoped).map(|v| match v {
-                    Val::Sym(s) => s,
-                    _ => 0,
+                    Val::Str(s) => s,
+                    _ => Sym::EMPTY,
                 })
             });
             self.enter_scope(
@@ -717,8 +809,8 @@ impl<'t> Builder<'t> {
             }
         } else if node.is(r.scope) {
             let label = node.tag(r.scoped).map(|v| match v {
-                Val::Sym(s) => s,
-                _ => 0,
+                Val::Str(s) => s,
+                _ => Sym::EMPTY,
             });
             self.enter_scope(node, label, node.has_tag(r.hoisted), None);
             exits.push(Act::Leave);
@@ -805,7 +897,7 @@ impl<'t> Builder<'t> {
 
     fn binding_order(
         &mut self,
-        node: Node<'t>,
+        node: NodeRef<'t>,
         exits: &mut SmallVec<[Act; 2]>,
     ) -> Option<Vec<Vec<u32>>> {
         let r = self.r;
@@ -879,7 +971,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn fork(&mut self, sink: Option<Node<'t>>) {
+    fn fork(&mut self, sink: Option<NodeRef<'t>>) {
         let r = self.r;
         let sink = match sink {
             Some(c) if c.is(r.binding) => Some(c.id),
@@ -942,21 +1034,21 @@ impl<'t> Builder<'t> {
     }
 
     fn key(&mut self, key: Key) -> u32 {
-        if key == Key::Name(0) {
+        if key == Key::Name(Sym::EMPTY) {
             return 0;
         }
         let next = self.keys.len() as u32 + 1;
         *self.keys.entry(key).or_insert(next)
     }
 
-    fn binding(&mut self, name: u32) -> u32 {
+    fn binding(&mut self, name: Sym) -> u32 {
         match self.visible.get(&name) {
             Some(&(binding, _)) => binding,
             None => self.key(Key::Name(name)),
         }
     }
 
-    fn bind_name(&mut self, name: u32, binding: u32) {
+    fn bind_name(&mut self, name: Sym, binding: u32) {
         let depth = self.scopes.len() - 1;
         let previous = self.visible.insert(name, (binding, depth));
         if previous.is_none_or(|(key, at)| at != depth || self.statics.contains_key(&key)) {
@@ -964,7 +1056,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn declare(&mut self, node: Node<'_>, name: u32) -> u32 {
+    fn declare(&mut self, node: NodeRef<'_>, name: Sym) -> u32 {
         let binding = match node.child_sym(self.r.declaration) {
             Some(_) => self.binding(name),
             None => self.key(Key::Declaration(node.id, name)),
@@ -973,13 +1065,13 @@ impl<'t> Builder<'t> {
         binding
     }
 
-    fn define(&mut self, node: Node<'_>, name: u32, value: Value) {
+    fn define(&mut self, node: NodeRef<'_>, name: Sym, value: Value) {
         let binding = self.declare(node, name);
         self.write_def(binding, self.cur, value);
         self.statics.insert(binding, value);
     }
 
-    fn lookup_static(&self, name: u32) -> Option<Value> {
+    fn lookup_static(&self, name: Sym) -> Option<Value> {
         let &(binding, depth) = self.visible.get(&name)?;
         if let Some(&value) = self.statics.get(&binding) {
             return Some(value);
@@ -994,7 +1086,7 @@ impl<'t> Builder<'t> {
             .find_map(|prev| self.statics.get(&prev?.0).copied())
     }
 
-    fn bound_at(&self, name: u32, at: usize) -> Option<u32> {
+    fn bound_at(&self, name: Sym, at: usize) -> Option<u32> {
         let hit = self.scopes[at + 1..]
             .iter()
             .flat_map(|(_, undo)| undo)
@@ -1006,8 +1098,8 @@ impl<'t> Builder<'t> {
 
     fn enter_scope(
         &mut self,
-        scope: Node<'t>,
-        label: Option<u32>,
+        scope: NodeRef<'t>,
+        label: Option<Sym>,
         hoisted: bool,
         resume: Option<BlockId>,
     ) {
@@ -1021,7 +1113,7 @@ impl<'t> Builder<'t> {
         if hoisted {
             self.predeclare(scope);
         }
-        if label == 0
+        if label.is_empty()
             || self
                 .root
                 .tree
@@ -1031,8 +1123,9 @@ impl<'t> Builder<'t> {
         {
             return;
         }
-        let boundary =
-            move |n: Node<'_>| n.is(r.def) || n.is(r.lambda) || (n.is(r.scope) && n.sym() == label);
+        let boundary = move |n: NodeRef<'_>| {
+            n.is(r.def) || n.is(r.lambda) || (n.is(r.scope) && n.sym() == label)
+        };
         let mut decls: Vec<_> = scope
             .preorder(|n| !boundary(n))
             .into_iter()
@@ -1062,7 +1155,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn predeclare(&mut self, scope: Node<'t>) {
+    fn predeclare(&mut self, scope: NodeRef<'t>) {
         let r = self.r;
         for def in scope
             .children()
@@ -1072,7 +1165,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn declare_def(&mut self, def: Node<'t>) {
+    fn declare_def(&mut self, def: NodeRef<'t>) {
         let r = self.r;
         let Some(name) = def.child_sym(r.defname) else {
             return;
@@ -1085,7 +1178,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn bind_import(&mut self, import: Node<'t>, shadows: bool) {
+    fn bind_import(&mut self, import: NodeRef<'t>, shadows: bool) {
         let r = self.r;
         if !self.bound.insert(import.id) {
             return;
@@ -1122,14 +1215,14 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn joined_import(&mut self, local: u32, value: Value) -> Value {
+    fn joined_import(&mut self, local: Sym, value: Value) -> Value {
         let r = self.r;
         let depth = self.scopes.len() - 1;
         let Some(&(binding, at)) = self.visible.get(&local) else {
             return value;
         };
         let prior = self.lookup(local);
-        let joins = |n: Node<'t>| n.is(r.name) || (n.is(r.def) && n.has(r.impl_block));
+        let joins = |n: NodeRef<'t>| n.is(r.name) || (n.is(r.def) && n.has(r.impl_block));
         if at != depth || prior.is_empty() || !prior.iter().all(|&n| joins(self.root.at(n))) {
             return value;
         }
@@ -1137,24 +1230,26 @@ impl<'t> Builder<'t> {
         Value::Phi(self.graph.new_phi(&[prev, value]))
     }
 
-    fn inline_module(&mut self, import: Node<'t>) -> Option<Node<'t>> {
+    fn inline_module(&mut self, import: NodeRef<'t>) -> Option<NodeRef<'t>> {
         let r = self.r;
-        let symbols = self.root.symbols;
-        let mut segs = import
+        let path = import
             .child_sym(r.source_path)
-            .map_or("", |sym| symbols.resolve(sym))
+            .map(|sym| self.session.resolve(sym));
+        let mut segs = path
+            .as_deref()
+            .unwrap_or("")
             .split('/')
             .filter(|s| !s.is_empty());
         let Some(first) = segs.next() else {
             return Some(self.root);
         };
         let mut module = self
-            .lookup(symbols.intern(first))
+            .lookup(Sym::from_str(first))
             .into_iter()
             .map(|n| self.root.at(n))
             .find(|n| n.is(r.def))?;
         for seg in segs {
-            let sym = symbols.intern(seg);
+            let sym = Sym::from_str(seg);
             module = module
                 .children_of(r.def)
                 .find(|d| d.child_sym(r.defname) == Some(sym))?;
@@ -1162,9 +1257,9 @@ impl<'t> Builder<'t> {
         Some(module)
     }
 
-    fn bind_from_def(&mut self, module: Node<'t>, name: Node<'t>, local: u32) -> bool {
+    fn bind_from_def(&mut self, module: NodeRef<'t>, name: NodeRef<'t>, local: Sym) -> bool {
         let r = self.r;
-        let targets: Vec<(u32, u32)> = if name.sym() == r.star {
+        let targets: Vec<(Sym, u32)> = if name.sym() == r.star {
             module
                 .children_of(r.def)
                 .filter_map(|d| Some((d.child_sym(r.defname)?, d.id)))
@@ -1183,7 +1278,7 @@ impl<'t> Builder<'t> {
         !targets.is_empty()
     }
 
-    fn name_read(&mut self, name: u32) -> Read {
+    fn name_read(&mut self, name: Sym) -> Read {
         let binding = self.binding(name);
         smallvec![
             self.read_def(binding, self.cur),
@@ -1191,7 +1286,7 @@ impl<'t> Builder<'t> {
         ]
     }
 
-    fn lookup(&mut self, name: u32) -> SmallVec<[u32; 4]> {
+    fn lookup(&mut self, name: Sym) -> SmallVec<[u32; 4]> {
         let read = self.name_read(name);
         let found = read
             .into_iter()
@@ -1207,7 +1302,7 @@ impl<'t> Builder<'t> {
             .collect()
     }
 
-    fn read(&mut self, node: Node<'t>) -> Read {
+    fn read(&mut self, node: NodeRef<'t>) -> Read {
         let r = self.r;
         if node.has(r.qualifier) {
             return self.lookup_static(node.sym()).into_iter().collect();
@@ -1231,7 +1326,7 @@ impl<'t> Builder<'t> {
         self.name_read(node.sym())
     }
 
-    fn member_of(&self, node: Node<'t>) -> Option<Node<'t>> {
+    fn member_of(&self, node: NodeRef<'t>) -> Option<NodeRef<'t>> {
         let r = self.r;
         node.is(r.member)
             .then_some(node)
@@ -1239,7 +1334,7 @@ impl<'t> Builder<'t> {
             .or_else(|| node.child(r.ivar))
     }
 
-    fn member_binding(&mut self, node: Node<'t>) -> Option<(u32, u32)> {
+    fn member_binding(&mut self, node: NodeRef<'t>) -> Option<(u32, Sym)> {
         let member = self.member_of(node)?;
         let object = member
             .child(self.r.object)
@@ -1248,11 +1343,11 @@ impl<'t> Builder<'t> {
         (root != 0 && !self.statics.contains_key(&root)).then_some((root, member.sym()))
     }
 
-    fn object_binding(&mut self, object: Node<'t>) -> u32 {
-        let mut path = SmallVec::<[(u32, u32); 4]>::new();
+    fn object_binding(&mut self, object: NodeRef<'t>) -> u32 {
+        let mut path = SmallVec::<[(u32, Sym); 4]>::new();
         let mut at = object;
         let mut root = loop {
-            if at.sym() != 0 {
+            if !at.sym().is_empty() {
                 break self.binding(at.sym());
             }
             if let Some(&known) = self.chains.get(&at.id) {
@@ -1285,7 +1380,7 @@ impl<'t> Builder<'t> {
         root
     }
 
-    fn target(&mut self, node: Node<'t>) -> Option<u32> {
+    fn target(&mut self, node: NodeRef<'t>) -> Option<u32> {
         let r = self.r;
         let field = self.member_binding(node).map(|(root, field)| {
             let key = self.key(Key::Field(root, field));
@@ -1305,7 +1400,7 @@ impl<'t> Builder<'t> {
         (lhs != 0 && !(node.has(r.ivar) && field.is_none())).then_some(lhs)
     }
 
-    fn bind(&mut self, target: Node<'t>, values: &[Value], from: Option<Node<'t>>) {
+    fn bind(&mut self, target: NodeRef<'t>, values: &[Value], from: Option<NodeRef<'t>>) {
         let r = self.r;
         let Some(lhs) = self.target(target) else {
             return;
@@ -1335,13 +1430,13 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn bind_fields(&mut self, lhs: u32, from: Node<'t>) {
+    fn bind_fields(&mut self, lhs: u32, from: NodeRef<'t>) {
         let r = self.r;
         let sources: Fields = if from.is(r.obj) || from.is(r.args) {
             from.children_of(r.config_field)
                 .map(|f| {
                     let src = f.child_sym(r.binding).or_else(|| f.child_sym(r.rhs));
-                    (f.sym(), self.binding(src.unwrap_or(0)))
+                    (f.sym(), self.binding(src.unwrap_or(Sym::EMPTY)))
                 })
                 .collect()
         } else {
@@ -1441,7 +1536,7 @@ impl<'t> Builder<'t> {
         false
     }
 
-    fn source(&mut self, rhs: Node<'t>) -> Node<'t> {
+    fn source(&mut self, rhs: NodeRef<'t>) -> NodeRef<'t> {
         let r = self.r;
         let tail = self.tail(rhs);
         if tail.is(r.obj) {
@@ -1456,7 +1551,7 @@ impl<'t> Builder<'t> {
         }
     }
 
-    fn tail(&self, mut node: Node<'t>) -> Node<'t> {
+    fn tail(&self, mut node: NodeRef<'t>) -> NodeRef<'t> {
         let r = self.r;
         while ![
             r.call,
@@ -1472,7 +1567,7 @@ impl<'t> Builder<'t> {
         {
             let next = node
                 .children()
-                .filter(|c| c.spec().flags & NAMED_FLAG != 0 && !c.is(r.side_effect))
+                .filter(|c| c.data().flags & NAMED_FLAG != 0 && !c.is(r.side_effect))
                 .last()
                 .filter(|c| !(node.has_tag(r.labelled) && c.has_tag(r.lifted)));
             match next {
@@ -1483,14 +1578,14 @@ impl<'t> Builder<'t> {
         node
     }
 
-    fn ends_flow(&self, arm: Node<'t>) -> bool {
+    fn ends_flow(&self, arm: NodeRef<'t>) -> bool {
         let tail = self.tail(arm);
         tail.is(self.r.ssa_return) || (tail.is(self.r.ssa_branch) && !tail.has(self.r.ssa_arm))
     }
 
-    fn names_class(&mut self, callee: Node<'t>) -> bool {
+    fn names_class(&mut self, callee: NodeRef<'t>) -> bool {
         let r = self.r;
-        if callee.sym() == 0 || callee.has(r.member) || callee.has(r.ivar) {
+        if callee.sym().is_empty() || callee.has(r.member) || callee.has(r.ivar) {
             return false;
         }
         let binding = self.binding(callee.sym());

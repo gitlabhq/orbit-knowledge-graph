@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use tree_vm_next::base::symbols::SymbolTable;
-use tree_vm_next::tree::{NAMED_FLAG, NodeSpec, Tree};
+use tree_vm_next::base::symbols::Sym;
+use tree_vm_next::tree::{NAMED_FLAG, Tree};
 
 #[derive(Clone)]
 pub enum ParseFormat {
@@ -57,7 +57,7 @@ impl ProjectTree {
             .is_some()
     }
 
-    pub fn tree(&self, inputs: &[(&str, Option<&str>)], symbols: &SymbolTable) -> Tree {
+    pub fn tree(&self, inputs: &[(&str, Option<&str>)]) -> Tree {
         let contents: FxHashMap<&str, &str> = inputs
             .iter()
             .filter_map(|&(name, content)| Some((name, content?)))
@@ -87,7 +87,7 @@ impl ProjectTree {
                 kids
             })
             .collect();
-        let mut tree = Tree::new(1, leaf(symbols.intern("__root"), 0), "");
+        let mut tree = Tree::new(1, Sym::inline("__root"), Sym::EMPTY, NAMED_FLAG, (0, 0), "");
         let mut path: Vec<&str> = Vec::new();
         let mut stack = vec![(0, tree.root, 0)];
         while let Some((dir, parent, next)) = stack.pop() {
@@ -96,13 +96,9 @@ impl ProjectTree {
                 continue;
             };
             stack.push((dir, parent, next + 1));
-            let node = tree.add(
-                parent,
-                leaf(
-                    symbols.intern(if is_file { "__file" } else { "__dir" }),
-                    symbols.intern(segment),
-                ),
-            );
+            let kind = Sym::inline(if is_file { "__file" } else { "__dir" });
+            let seg_sym = tree.intern_str(segment);
+            let node = tree.add(parent, kind, Sym::EMPTY, seg_sym, NAMED_FLAG, (0, 0));
             if !is_file {
                 path.push(segment);
                 stack.push((dirs[&(dir, segment)], node, 0));
@@ -111,7 +107,7 @@ impl ProjectTree {
             if let Some(spec) = self.parse_file(segment) {
                 let full = [path.as_slice(), &[segment]].concat().join("/");
                 if let Some(content) = contents.get(full.as_str()) {
-                    inline_config(content, &spec.format, node, &mut tree, symbols);
+                    inline_config(content, &spec.format, node, &mut tree);
                 }
             }
         }
@@ -123,35 +119,30 @@ impl ProjectTree {
     }
 }
 
-fn leaf(kind: u32, sym: u32) -> NodeSpec {
-    NodeSpec {
-        kind,
-        flags: NAMED_FLAG,
-        sym,
-        ..Default::default()
-    }
-}
-
-fn inline_config(
-    content: &str,
-    format: &ParseFormat,
-    parent: u32,
-    tree: &mut Tree,
-    symbols: &SymbolTable,
-) {
+fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tree) {
     match format {
         ParseFormat::Raw(re) => {
             for cap in re.captures_iter(content) {
                 let Some(key) = cap.get(1) else { continue };
                 let Some(val) = cap.get(2) else { continue };
                 let val_str = val.as_str().strip_prefix("./").unwrap_or(val.as_str());
+                let key_sym = tree.intern_str(key.as_str());
                 let field = tree.add(
                     parent,
-                    leaf(symbols.intern("__field"), symbols.intern(key.as_str())),
+                    Sym::inline("__field"),
+                    Sym::EMPTY,
+                    key_sym,
+                    NAMED_FLAG,
+                    (0, 0),
                 );
+                let val_sym = tree.intern_str(val_str);
                 tree.add(
                     field,
-                    leaf(symbols.intern("__str"), symbols.intern(val_str)),
+                    Sym::inline("__str"),
+                    Sym::EMPTY,
+                    val_sym,
+                    NAMED_FLAG,
+                    (0, 0),
                 );
             }
         }
@@ -171,7 +162,7 @@ fn inline_config(
                 },
                 ParseFormat::Raw(_) => unreachable!(),
             };
-            emit_json_value(&value, parent, tree, symbols);
+            emit_json_value(&value, parent, tree);
         }
     }
 }
@@ -243,37 +234,73 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
     }
 }
 
-fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree, symbols: &SymbolTable) {
+fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree) {
     match val {
         serde_json::Value::Object(map) => {
-            let obj = tree.add(parent, leaf(symbols.intern("__obj"), 0));
+            let obj = tree.add(
+                parent,
+                Sym::inline("__obj"),
+                Sym::EMPTY,
+                Sym::EMPTY,
+                NAMED_FLAG,
+                (0, 0),
+            );
             for (key, child) in map {
-                let field = tree.add(obj, leaf(symbols.intern("__field"), symbols.intern(key)));
-                emit_json_value(child, field, tree, symbols);
+                let key_sym = tree.intern_str(key);
+                let field = tree.add(
+                    obj,
+                    Sym::inline("__field"),
+                    Sym::EMPTY,
+                    key_sym,
+                    NAMED_FLAG,
+                    (0, 0),
+                );
+                emit_json_value(child, field, tree);
             }
         }
         serde_json::Value::Array(arr) => {
-            let arr_node = tree.add(parent, leaf(symbols.intern("__arr"), 0));
+            let arr_node = tree.add(
+                parent,
+                Sym::inline("__arr"),
+                Sym::EMPTY,
+                Sym::EMPTY,
+                NAMED_FLAG,
+                (0, 0),
+            );
             for child in arr {
-                emit_json_value(child, arr_node, tree, symbols);
+                emit_json_value(child, arr_node, tree);
             }
         }
         serde_json::Value::String(s) => {
-            tree.add(parent, leaf(symbols.intern("__str"), symbols.intern(s)));
-        }
-        serde_json::Value::Number(n) => {
+            let val_sym = tree.intern_str(s);
             tree.add(
                 parent,
-                leaf(symbols.intern("__num"), symbols.intern(&n.to_string())),
+                Sym::inline("__str"),
+                Sym::EMPTY,
+                val_sym,
+                NAMED_FLAG,
+                (0, 0),
+            );
+        }
+        serde_json::Value::Number(n) => {
+            let val_sym = tree.intern_str(&n.to_string());
+            tree.add(
+                parent,
+                Sym::inline("__num"),
+                Sym::EMPTY,
+                val_sym,
+                NAMED_FLAG,
+                (0, 0),
             );
         }
         serde_json::Value::Bool(b) => {
             tree.add(
                 parent,
-                leaf(
-                    symbols.intern("__bool"),
-                    symbols.intern(if *b { "true" } else { "false" }),
-                ),
+                Sym::inline("__bool"),
+                Sym::EMPTY,
+                Sym::inline(if *b { "true" } else { "false" }),
+                NAMED_FLAG,
+                (0, 0),
             );
         }
         serde_json::Value::Null => {}
@@ -289,13 +316,7 @@ mod tests {
         let path = format!("{}notes.txt", "d/".repeat(5_000));
         let nodes = std::thread::Builder::new()
             .stack_size(256 * 1024)
-            .spawn(move || {
-                let symbols = SymbolTable::new();
-                ProjectTree::default()
-                    .tree(&[(&path, None)], &symbols)
-                    .nodes
-                    .len() as u32
-            })
+            .spawn(move || ProjectTree::default().tree(&[(&path, None)]).nodes.len() as u32)
             .unwrap()
             .join()
             .unwrap();

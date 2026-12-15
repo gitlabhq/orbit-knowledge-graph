@@ -1,32 +1,40 @@
-use std::mem::{size_of, size_of_val};
+use std::io;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::base::arena::{
-    Id, Layout, NONE, Pool, Table, cap_bytes, hash, map_bytes, map_spill_bytes,
-};
+use crate::base::hash;
+use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
 use crate::ir::{Env, StoredQuery};
-use crate::session::crag::{DepKey, Edge};
+use crate::session::memo::{DepKey, Edge, from_bytes, to_bytes};
+use crate::session::phase_item_key;
+use crate::sst::{LsmTable, SstStore, TableProfile};
 
 const CACHE_SHARDS: usize = 64;
+const BACKPTR_PHASE: u16 = u16::MAX;
+
+pub(crate) const EDGES_TABLE: &str = "edges";
+pub(crate) const EDGE_OWNERS_TABLE: &str = "edge_owners";
+pub(crate) const EDGES_PREFIX: usize = 10;
+pub(crate) const EDGE_OWNERS_PREFIX: usize = 6;
 
 pub struct LookupSlice {
     pub ver: u32,
-    pub keys: Box<[u32]>,
+    pub keys: Box<[Sym]>,
     pub deps: Box<[(DepKey, u32)]>,
 }
 
 pub struct SubtreeSlice {
     pub ver: u32,
-    pub buckets: FxHashMap<u32, Box<[Loc]>>,
+    pub buckets: FxHashMap<Sym, Box<[Loc]>>,
     pub deps: Box<[(DepKey, u32)]>,
 }
 
-pub type SyncRow = (u32, u32, FxHashMap<u32, Vec<Loc>>, Box<[(DepKey, u32)]>);
+pub type SyncRow = (u32, u32, FxHashMap<Sym, Vec<Loc>>, Box<[(DepKey, u32)]>);
 
 pub struct SyncBatch {
     pub todo: Vec<(u32, u32, u32)>,
@@ -45,7 +53,7 @@ pub struct SyncBatch {
 }
 
 pub struct LookupTable {
-    pub set_sym: u32,
+    pub set_sym: Sym,
     pub scope: usize,
     pub query: StoredQuery,
     pub env: Env,
@@ -55,18 +63,14 @@ pub struct LookupTable {
     pub keyed: bool,
     pub has_extra: bool,
     pub per_tree: FxHashMap<u32, LookupSlice>,
-    pub buckets: FxHashMap<u32, Vec<Loc>>,
+    pub buckets: FxHashMap<Sym, Vec<Loc>>,
     pub in_flight: Option<Arc<SyncBatch>>,
 }
 
-#[derive(Default)]
-pub struct GenerationalCache {
-    pub current: FxHashMap<u64, Arc<SubtreeSlice>>,
-    pub previous: FxHashMap<u64, Arc<SubtreeSlice>>,
-}
+type SubtreeMap = FxHashMap<u64, Arc<SubtreeSlice>>;
 
 pub struct SubtreeCache {
-    shards: Box<[RwLock<GenerationalCache>; CACHE_SHARDS]>,
+    shards: Box<[RwLock<(SubtreeMap, SubtreeMap)>; CACHE_SHARDS]>,
 }
 
 impl Default for SubtreeCache {
@@ -78,124 +82,128 @@ impl Default for SubtreeCache {
 }
 
 impl SubtreeCache {
+    fn shard(&self, key: u64) -> &RwLock<(SubtreeMap, SubtreeMap)> {
+        &self.shards[(hash(&key) as usize) & (CACHE_SHARDS - 1)]
+    }
+
     pub fn get(&self, key: u64) -> Option<Arc<SubtreeSlice>> {
-        let guard = self.shards[(hash(&key) as usize) & (CACHE_SHARDS - 1)]
-            .read()
-            .expect("subtree cache");
-        guard
-            .current
-            .get(&key)
-            .or_else(|| guard.previous.get(&key))
-            .cloned()
+        let guard = self.shard(key).read().expect("subtree cache");
+        guard.0.get(&key).or_else(|| guard.1.get(&key)).cloned()
     }
 
     pub fn put(&self, key: u64, slice: Arc<SubtreeSlice>) {
-        let mut guard = self.shards[(hash(&key) as usize) & (CACHE_SHARDS - 1)]
-            .write()
-            .expect("subtree cache");
-        if guard.current.len() >= 4_000 {
-            guard.previous = std::mem::take(&mut guard.current);
+        let mut guard = self.shard(key).write().expect("subtree cache");
+        if guard.0.len() >= 4_000 {
+            guard.1 = std::mem::take(&mut guard.0);
         }
-        guard.current.insert(key, slice);
-    }
-
-    pub fn bytes(&self) -> usize {
-        let mut total = 0usize;
-        for shard in self.shards.iter() {
-            let guard = shard.read().expect("subtree cache");
-            total += map_bytes(&guard.current) + map_bytes(&guard.previous);
-            for slice in guard.current.values().chain(guard.previous.values()) {
-                total += size_of_val(&*slice.deps)
-                    + map_bytes(&slice.buckets)
-                    + slice
-                        .buckets
-                        .values()
-                        .map(|bucket| size_of_val(&**bucket))
-                        .sum::<usize>();
-            }
-        }
-        total
+        guard.0.insert(key, slice);
     }
 }
 
-#[derive(Clone, Copy, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub(crate) struct EdgeRec {
-    pub(crate) phase: u8,
-    pub(crate) kind: u8,
-    pub(crate) refs: u16,
-    pub(crate) from: Loc,
-    pub(crate) to: Loc,
-    pub(crate) attrs: Id,
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OwnedEdge {
+    pub phase: u16,
+    pub kind: u8,
+    pub from: Loc,
+    pub to: Loc,
+    pub attrs: SmallVec<[Val; 4]>,
 }
 
-#[derive(Clone, Copy)]
-struct Adj {
-    kind: u8,
-    slot: u8,
-    at: Loc,
-    edge: u32,
+impl OwnedEdge {
+    fn touches_any(&self, trees: &FxHashSet<u32>) -> bool {
+        trees.contains(&self.from.tree)
+            || trees.contains(&self.to.tree)
+            || self
+                .attrs
+                .iter()
+                .any(|v| v.loc().is_some_and(|l| trees.contains(&l.tree)))
+    }
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
-)]
+fn edge_prefix(kind: u8, slot: u8, at: Loc, phase: u16) -> [u8; 12] {
+    let mut out = [0u8; 12];
+    out[0] = kind;
+    out[1] = slot;
+    out[2..6].copy_from_slice(&at.tree.to_be_bytes());
+    out[6..10].copy_from_slice(&at.node.to_be_bytes());
+    out[10..12].copy_from_slice(&phase.to_be_bytes());
+    out
+}
+
+fn edge_slot_key(edge: &OwnedEdge, at: Loc, slot: u8) -> Vec<u8> {
+    let mut key = edge_prefix(edge.kind, slot, at, edge.phase).to_vec();
+    key.extend_from_slice(&to_bytes(&(edge.from, edge.to, &edge.attrs)));
+    key
+}
+
+fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> Vec<u8> {
+    [
+        phase_item_key(BACKPTR_PHASE, ref_tree),
+        phase_item_key(owner_phase, owner_tree),
+    ]
+    .concat()
+}
+
+fn ref_tree_set<'a>(owner: u32, edges: impl Iterator<Item = &'a OwnedEdge>) -> FxHashSet<u32> {
+    let mut set = FxHashSet::default();
+    for edge in edges {
+        set.extend([edge.from.tree, edge.to.tree]);
+        set.extend(edge.attrs.iter().filter_map(|v| v.loc().map(|l| l.tree)));
+    }
+    if !set.is_empty() {
+        set.insert(owner);
+    }
+    set
+}
+
+fn update_owner_edges(
+    owners: &mut LsmTable,
+    phase: u16,
+    owner: u32,
+    old_refs: &FxHashSet<u32>,
+    new_edges: &[&OwnedEdge],
+) {
+    let key = phase_item_key(phase, owner).to_vec();
+    if new_edges.is_empty() {
+        owners.delete(key);
+    } else {
+        owners.put(key, to_bytes(new_edges));
+    }
+    let new_refs = ref_tree_set(owner, new_edges.iter().copied());
+    for &tree_id in new_refs.difference(old_refs) {
+        owners.put(backptr_key(tree_id, phase, owner), Vec::new());
+    }
+    for &tree_id in old_refs.difference(&new_refs) {
+        owners.delete(backptr_key(tree_id, phase, owner));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct EdgeSlotKey {
     pub kind: u8,
     pub slot: u8,
     pub at: Loc,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseVersion {
     pub phase: u8,
     pub count: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct RelBytes {
-    pub edges: usize,
-    pub adj: usize,
-    pub attrs: usize,
-    pub lookups: usize,
-}
-
-type EdgeVersions = FxHashMap<EdgeSlotKey, SmallVec<[PhaseVersion; 2]>>;
-
+#[derive(Default, Serialize, Deserialize)]
 pub struct Rel {
     pub rev: u32,
     pub(crate) versions: FxHashMap<DepKey, u32>,
-    pub(crate) edge_vers: EdgeVersions,
-    pub(crate) edges: Table<EdgeRec>,
+    pub(crate) edge_vers: FxHashMap<EdgeSlotKey, SmallVec<[PhaseVersion; 2]>>,
     pub live_edges: usize,
-    adj: Table<Adj>,
-    pub attrs: Pool<Val>,
-    pub(crate) owner_edges: FxHashMap<(u16, u32), Vec<u32>>,
     pub edge_trees: FxHashSet<u32>,
+    #[serde(skip)]
     pub lookup_tables: RwLock<FxHashMap<u64, Arc<RwLock<LookupTable>>>>,
+    #[serde(skip)]
     pub subtrees: SubtreeCache,
+    #[serde(skip)]
     pub(crate) has_unbacked_lookups: bool,
-}
-
-impl Default for Rel {
-    fn default() -> Self {
-        const {
-            assert!(size_of::<EdgeRec>() == 24 && size_of::<Adj>() == 16);
-        }
-        Self {
-            rev: 0,
-            versions: Default::default(),
-            edge_vers: Default::default(),
-            edges: Table::default(),
-            live_edges: 0,
-            adj: Table::default(),
-            attrs: Pool::new(Layout::single()),
-            owner_edges: Default::default(),
-            edge_trees: Default::default(),
-            lookup_tables: Default::default(),
-            subtrees: SubtreeCache::default(),
-            has_unbacked_lookups: false,
-        }
-    }
 }
 
 impl Rel {
@@ -211,8 +219,8 @@ impl Rel {
                 };
                 self.edge_vers.get(&slot_key).map_or(0, |vers| {
                     vers.iter()
-                        .filter(|entry| entry.phase <= max_phase)
-                        .fold(0u32, |acc, entry| acc.wrapping_add(entry.count))
+                        .filter(|e| e.phase <= max_phase)
+                        .fold(0u32, |acc, e| acc.wrapping_add(e.count))
                 })
             }
             DepKey::Tag(tree_id, _) => self
@@ -247,288 +255,211 @@ impl Rel {
             .clone()
     }
 
-    pub(crate) fn push_restored_edge(&mut self, rec: EdgeRec) -> u32 {
-        let key = (rec.phase, rec.kind, rec.from, rec.to);
-        let h = hash(&key);
-        self.edges
-            .push(rec, h, |r| hash(&(r.phase, r.kind, r.from, r.to)), |_| true)
-    }
-
-    pub(crate) fn rebuild_adj(&mut self) {
-        self.adj = Table::default();
-        self.live_edges = 0;
-        let count = self.edges.len() as u32;
-        for edge_id in 0..count {
-            let rec = *self.edges.get(edge_id);
-            if rec.refs == 0 {
-                continue;
-            }
-            self.live_edges += 1;
-            let mut slots: SmallVec<[(Loc, u8); 4]> = smallvec::smallvec![(rec.from, 0)];
-            for (idx, val) in self.attrs.get(rec.attrs).iter().enumerate() {
-                if let Some(loc) = val.loc() {
-                    slots.push((loc, idx as u8 + 1));
-                }
-            }
-            for (at, slot) in slots {
-                let h = hash(&(rec.kind, slot, at));
-                self.adj.push(
-                    Adj {
-                        kind: rec.kind,
-                        slot,
-                        at,
-                        edge: edge_id,
-                    },
-                    h,
-                    |adj| hash(&(adj.kind, adj.slot, adj.at)),
-                    |adj| adj.edge != NONE,
-                );
-            }
-        }
-    }
-
-    fn intern_edge(&mut self, phase: u16, edge: Edge, src: &[Val]) -> u32 {
-        let key = (phase as u8, edge.kind as u8, edge.from, edge.to);
-        let h = hash(&key);
-        if let Some(id) = self
-            .edges
-            .find(h, |rec| {
-                (rec.phase, rec.kind, rec.from, rec.to) == key && self.attrs.get(rec.attrs) == src
-            })
-            .next()
-        {
-            return id;
-        }
-        let rec = EdgeRec {
-            phase: phase as u8,
-            kind: edge.kind as u8,
-            refs: 0,
-            from: edge.from,
-            to: edge.to,
-            attrs: self.attrs.push(src),
-        };
-        self.edges
-            .push(rec, h, |r| hash(&(r.phase, r.kind, r.from, r.to)), |_| true)
-    }
-
     pub fn diff_item(
         &mut self,
+        store: &mut SstStore,
         phase: u16,
         item: u32,
         new_edges: &[Edge],
-        src_vals: &Pool<Val>,
-    ) -> Vec<(u32, bool)> {
-        if new_edges.is_empty() && !self.owner_edges.contains_key(&(phase, item)) {
-            return Vec::new();
+    ) -> io::Result<Vec<(OwnedEdge, bool)>> {
+        assert!(phase < BACKPTR_PHASE, "phase exceeds limit");
+        let owners = store.table(EDGE_OWNERS_TABLE, TableProfile::prefix(EDGE_OWNERS_PREFIX))?;
+        let key = phase_item_key(phase, item);
+        let old_list = owners
+            .get_with(&key, from_bytes::<Vec<OwnedEdge>>)?
+            .transpose()?
+            .unwrap_or_default();
+        if new_edges.is_empty() && old_list.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut seen = FxHashSet::with_capacity_and_hasher(new_edges.len(), Default::default());
-        let new_ids: Vec<u32> = new_edges
+        let old_set: FxHashSet<OwnedEdge> = old_list.into_iter().collect();
+        let new_set: FxHashSet<OwnedEdge> = new_edges
             .iter()
-            .map(|&edge| self.intern_edge(phase, edge, src_vals.get(edge.attrs)))
-            .filter(|id| seen.insert(*id))
+            .map(|e| OwnedEdge {
+                phase,
+                kind: e.kind as u8,
+                from: e.from,
+                to: e.to,
+                attrs: e.attrs.clone(),
+            })
             .collect();
-        let old_ids = self.owner_edges.remove(&(phase, item)).unwrap_or_default();
-        let old_set: FxHashSet<u32> = old_ids.iter().copied().collect();
-        let deltas = new_ids
-            .iter()
-            .filter(|id| !old_set.contains(id))
-            .map(|&id| (id, true))
-            .chain(
-                old_ids
-                    .iter()
-                    .filter(|id| !seen.contains(id))
-                    .map(|&id| (id, false)),
-            )
-            .collect();
-        if !new_ids.is_empty() {
-            self.owner_edges.insert((phase, item), new_ids);
+        if old_set == new_set {
+            return Ok(Vec::new());
         }
-        deltas
+        let old_refs = ref_tree_set(item, old_set.iter());
+        let stored: Vec<&OwnedEdge> = new_set.iter().collect();
+        update_owner_edges(owners, phase, item, &old_refs, &stored);
+        Ok(new_set
+            .difference(&old_set)
+            .map(|e| (e.clone(), true))
+            .chain(old_set.difference(&new_set).map(|e| (e.clone(), false)))
+            .collect())
     }
 
-    pub fn retract_trees(&mut self, trees: &FxHashSet<u32>) -> Vec<(u16, u32)> {
-        if trees.is_empty() || self.owner_edges.is_empty() {
-            for tree_id in trees {
-                self.edge_trees.remove(tree_id);
-            }
-            return Vec::new();
+    pub fn retract_trees(
+        &mut self,
+        store: &mut SstStore,
+        trees: &FxHashSet<u32>,
+    ) -> io::Result<Vec<(u16, u32)>> {
+        if trees.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut affected = FxHashSet::default();
+        let owners = store.table(EDGE_OWNERS_TABLE, TableProfile::prefix(EDGE_OWNERS_PREFIX))?;
+        for &tree_id in trees {
+            owners.for_each_prefix(&phase_item_key(BACKPTR_PHASE, tree_id), |key, _| {
+                if key.len() == 12 {
+                    let phase = u16::from_be_bytes(key[6..8].try_into().expect("phase"));
+                    let owner = u32::from_be_bytes(key[8..12].try_into().expect("owner"));
+                    affected.insert((phase, owner));
+                }
+                Ok(())
+            })?;
         }
         let mut invalidated = Vec::new();
-        let mut owners = std::mem::take(&mut self.owner_edges);
-        owners.retain(|&owner_key, ids| {
-            let mut hit = false;
-            ids.retain(|&id| {
-                let rec = *self.edges.get(id);
-                let drop_edge = trees.contains(&owner_key.1)
-                    || trees.contains(&rec.from.tree)
-                    || trees.contains(&rec.to.tree)
-                    || self
-                        .attrs
-                        .get(rec.attrs)
-                        .iter()
-                        .any(|val| val.loc().is_some_and(|loc| trees.contains(&loc.tree)));
-                if drop_edge {
-                    self.apply_one(id, false);
-                    hit = true;
-                }
-                !drop_edge
-            });
-            if hit && !trees.contains(&owner_key.1) {
-                invalidated.push(owner_key);
+        for (phase, owner) in affected {
+            let owners =
+                store.table(EDGE_OWNERS_TABLE, TableProfile::prefix(EDGE_OWNERS_PREFIX))?;
+            let list = owners
+                .get_with(&phase_item_key(phase, owner), from_bytes::<Vec<OwnedEdge>>)?
+                .transpose()?
+                .unwrap_or_default();
+            let (dropped, kept): (Vec<_>, Vec<_>) = list
+                .into_iter()
+                .partition(|edge| trees.contains(&owner) || edge.touches_any(trees));
+            if dropped.is_empty() {
+                continue;
             }
-            !ids.is_empty()
-        });
-        self.owner_edges = owners;
+            let old_refs = ref_tree_set(owner, kept.iter().chain(dropped.iter()));
+            let kept_refs: Vec<&OwnedEdge> = kept.iter().collect();
+            update_owner_edges(owners, phase, owner, &old_refs, &kept_refs);
+            for edge in &dropped {
+                self.apply_one(store, edge, false)?;
+            }
+            if !trees.contains(&owner) {
+                invalidated.push((phase, owner));
+            }
+        }
         for tree_id in trees {
             self.edge_trees.remove(tree_id);
         }
-        invalidated
+        Ok(invalidated)
     }
 
-    pub fn retract_tree(&mut self, tree_id: u32) -> Vec<(u16, u32)> {
-        let mut trees = FxHashSet::default();
-        trees.insert(tree_id);
-        self.retract_trees(&trees)
-    }
-
-    pub fn commit(&mut self, deltas: &[(u32, bool)]) -> usize {
-        deltas
-            .iter()
-            .filter(|&&(id, add)| self.apply_one(id, add))
-            .count()
-    }
-
-    fn apply_one(&mut self, id: u32, add: bool) -> bool {
-        let rec = self.edges.get_mut(id);
-        if !add && rec.refs == 0 {
-            return false;
+    pub fn commit(
+        &mut self,
+        store: &mut SstStore,
+        deltas: &[(OwnedEdge, bool)],
+    ) -> io::Result<usize> {
+        let mut flips = 0;
+        for (edge, add) in deltas {
+            flips += usize::from(self.apply_one(store, edge, *add)?);
         }
-        rec.refs = if add {
-            rec.refs.saturating_add(1)
+        Ok(flips)
+    }
+
+    fn apply_one(&mut self, store: &mut SstStore, edge: &OwnedEdge, add: bool) -> io::Result<bool> {
+        let edges = store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
+        let key0 = edge_slot_key(edge, edge.from, 0);
+        let old_refs = edges
+            .get_with(&key0, from_bytes::<u32>)?
+            .transpose()?
+            .unwrap_or(0);
+        if !add && old_refs == 0 {
+            return Ok(false);
+        }
+        let new_refs = if add {
+            old_refs.saturating_add(1)
         } else {
-            rec.refs - 1
+            old_refs - 1
         };
-        if rec.refs != add as u16 {
-            return false;
+        if new_refs > 0 {
+            edges.put(key0, to_bytes(&new_refs));
+        } else {
+            edges.delete(key0);
+        }
+        if !((add && old_refs == 0) || (!add && new_refs == 0)) {
+            return Ok(false);
         }
         self.live_edges = self
             .live_edges
             .wrapping_add(if add { 1 } else { usize::MAX });
-        let rec = *rec;
-        let mut slots: SmallVec<[(Loc, u8); 4]> = smallvec::smallvec![(rec.from, 0)];
-        for (idx, val) in self.attrs.get(rec.attrs).iter().enumerate() {
-            if let Some(loc) = val.loc() {
-                slots.push((loc, idx as u8 + 1));
-            }
-        }
         if add {
-            self.edge_trees.extend([rec.from.tree, rec.to.tree]);
+            self.edge_trees.insert(edge.to.tree);
         }
+        let slots = std::iter::once((edge.from, 0u8)).chain(
+            edge.attrs
+                .iter()
+                .enumerate()
+                .filter_map(|(pos, val)| val.loc().map(|loc| (loc, pos as u8 + 1))),
+        );
         for (at, slot) in slots {
-            let h = hash(&(rec.kind, slot, at));
-            if add {
-                self.edge_trees.insert(at.tree);
-                self.adj.push(
-                    Adj {
-                        kind: rec.kind,
-                        slot,
-                        at,
-                        edge: id,
-                    },
-                    h,
-                    |adj| hash(&(adj.kind, adj.slot, adj.at)),
-                    |adj| adj.edge != NONE,
-                );
-            } else {
-                let adj_id = self
-                    .adj
-                    .find(h, |adj| {
-                        (adj.kind, adj.slot, adj.at) == (rec.kind, slot, at) && adj.edge == id
-                    })
-                    .next();
-                if let Some(adj_id) = adj_id {
-                    self.adj.get_mut(adj_id).edge = NONE;
-                    self.adj.remove(adj_id, h);
+            if slot > 0 {
+                let slot_key = edge_slot_key(edge, at, slot);
+                if add {
+                    edges.put(slot_key, Vec::new());
+                } else {
+                    edges.delete(slot_key);
                 }
             }
-            let slot_key = EdgeSlotKey {
-                kind: rec.kind,
+            if add {
+                self.edge_trees.insert(at.tree);
+            }
+            let phase = edge.phase as u8;
+            let key = EdgeSlotKey {
+                kind: edge.kind,
                 slot,
                 at,
             };
-            let versions = self.edge_vers.entry(slot_key).or_default();
-            match versions.iter_mut().find(|entry| entry.phase == rec.phase) {
+            let vers = self.edge_vers.entry(key).or_default();
+            match vers.iter_mut().find(|e| e.phase == phase) {
                 Some(entry) => entry.count += 1,
-                None => versions.push(PhaseVersion {
-                    phase: rec.phase,
-                    count: 1,
-                }),
+                None => vers.push(PhaseVersion { phase, count: 1 }),
             }
             self.rev += 1;
         }
-        true
+        Ok(true)
     }
 
     pub fn edges(
         &self,
+        store: &SstStore,
         kind: u16,
         at: Loc,
         slot: usize,
         max_phase: u16,
-    ) -> SmallVec<[(Loc, &[Val]); 4]> {
-        let kind_u8 = kind as u8;
-        let slot_u8 = slot as u8;
-        let max_phase_u8 = max_phase as u8;
-        let mut adj_ids: SmallVec<[u32; 8]> = self
-            .adj
-            .find(hash(&(kind_u8, slot_u8, at)), |adj| {
-                (adj.kind, adj.slot, adj.at) == (kind_u8, slot_u8, at)
-            })
-            .collect();
-        adj_ids.reverse();
-        let mut out: SmallVec<[(Loc, &[Val]); 4]> = SmallVec::new();
-        for adj_id in adj_ids {
-            let rec = *self.edges.get(self.adj.get(adj_id).edge);
-            if rec.phase <= max_phase_u8 {
-                let row = (rec.to, self.attrs.get(rec.attrs));
-                if !out.contains(&row) {
-                    out.push(row);
+    ) -> SmallVec<[(Loc, SmallVec<[Val; 4]>); 4]> {
+        let slot_key = EdgeSlotKey {
+            kind: kind as u8,
+            slot: slot as u8,
+            at,
+        };
+        let max_u8 = max_phase.min(u8::MAX as u16) as u8;
+        let has_edges = self
+            .edge_vers
+            .get(&slot_key)
+            .is_some_and(|vers| vers.iter().any(|e| e.phase <= max_u8));
+        let Some(tbl) = has_edges.then(|| store.get_table(EDGES_TABLE)).flatten() else {
+            return SmallVec::new();
+        };
+        let start = edge_prefix(kind as u8, slot as u8, at, 0);
+        let mut out: SmallVec<[(Loc, SmallVec<[Val; 4]>); 4]> = SmallVec::new();
+        let mut visit = |key: &[u8], _: &[u8]| -> io::Result<()> {
+            if key.len() > 12 {
+                let (_, to, attrs): (Loc, Loc, SmallVec<[Val; 4]>) = from_bytes(&key[12..])?;
+                if !out.iter().any(|row| row.0 == to && row.1 == attrs) {
+                    out.push((to, attrs));
                 }
             }
+            Ok(())
+        };
+        if max_phase < u16::MAX {
+            let end = edge_prefix(kind as u8, slot as u8, at, max_phase + 1);
+            tbl.for_each_range(&start, Some(&end), &mut visit)
+        } else {
+            tbl.for_each_prefix(&start[..10], &mut visit)
         }
+        .expect("edges scan");
         out
-    }
-
-    pub fn bytes(&self) -> RelBytes {
-        let edges = self.edges.bytes()
-            + map_bytes(&self.owner_edges)
-            + self.owner_edges.values().map(cap_bytes).sum::<usize>();
-        let adj = self.adj.bytes()
-            + map_spill_bytes(&self.edge_vers)
-            + map_bytes(&self.versions)
-            + self.edge_trees.capacity() * 5;
-        let table_bytes: usize = self
-            .lookup_tables
-            .read()
-            .expect("lookup_tables")
-            .values()
-            .map(|slot| {
-                let table = slot.read().expect("lookup_table");
-                map_bytes(&table.buckets)
-                    + map_bytes(&table.per_tree)
-                    + table.buckets.values().map(cap_bytes).sum::<usize>()
-                    + table
-                        .per_tree
-                        .values()
-                        .map(|slice| size_of_val(&*slice.keys) + size_of_val(&*slice.deps))
-                        .sum::<usize>()
-            })
-            .sum();
-        RelBytes {
-            edges,
-            adj,
-            attrs: self.attrs.bytes(),
-            lookups: table_bytes + self.subtrees.bytes(),
-        }
     }
 }

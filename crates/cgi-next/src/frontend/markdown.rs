@@ -1,10 +1,9 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME};
 
-use tree_vm_next::base::symbols::SymbolTable;
-use tree_vm_next::tree::Tree;
+use tree_vm_next::base::symbols::Sym;
+use tree_vm_next::tree::{NAMED_FLAG, Tree};
 
-pub fn parse(source: &str, label: &str, symbols: &SymbolTable) -> Tree {
-    let node = crate::frontend::spanned;
+pub fn parse(source: &str, label: &str) -> Tree {
     let document = markdown::parse(source);
     let sections = document.sections;
     let targets: Vec<_> = document
@@ -21,27 +20,40 @@ pub fn parse(source: &str, label: &str, symbols: &SymbolTable) -> Tree {
     });
     let mut tree = Tree::new(
         1 + front_matter_nodes + 4 * sections.len() + 2 * targets.len(),
-        node(
-            symbols.intern("document"),
-            symbols.intern(label),
-            0,
-            source.len(),
-        ),
+        Sym::inline("document"),
+        Sym::from_str(label),
+        NAMED_FLAG,
+        (0, source.len() as u32),
         label,
     );
     tree.trim = true;
 
     if let Some(block) = document.front_matter {
-        let (start, end) = (block.start, block.end);
+        let span = (block.start as u32, block.end as u32);
         let root = tree.root;
-        let id = tree.add(root, node(symbols.intern("front_matter"), 0, start, end));
-        let name = symbols.intern(FRONT_MATTER_NAME);
-        tree.add(id, node(symbols.intern("name"), name, start, end));
-        tree.add(id, node(symbols.intern("segment"), name, start, end));
+        let id = tree.add(
+            root,
+            Sym::inline("front_matter"),
+            Sym::EMPTY,
+            Sym::EMPTY,
+            NAMED_FLAG,
+            span,
+        );
+        let name = tree.intern_str(FRONT_MATTER_NAME);
+        tree.add(id, Sym::inline("name"), Sym::EMPTY, name, NAMED_FLAG, span);
+        tree.add(
+            id,
+            Sym::inline("segment"),
+            Sym::EMPTY,
+            name,
+            NAMED_FLAG,
+            span,
+        );
         for (field, value) in FRONT_MATTER_FIELDS.iter().zip(&block.values) {
             if !value.is_empty() {
-                let kind = symbols.intern(&format!("__{}", field.column));
-                tree.add(id, node(kind, symbols.intern(value), start, end));
+                let kind = tree.intern_str(&format!("__{}", field.column));
+                let val_sym = tree.intern_str(value);
+                tree.add(id, kind, Sym::EMPTY, val_sym, NAMED_FLAG, span);
             }
         }
     }
@@ -51,15 +63,40 @@ pub fn parse(source: &str, label: &str, symbols: &SymbolTable) -> Tree {
         let parent = section.parent.map_or(tree.root, |index| ids[index]);
         let id = tree.add(
             parent,
-            node(symbols.intern("section"), 0, section.start, section.end),
+            Sym::inline("section"),
+            Sym::EMPTY,
+            Sym::EMPTY,
+            NAMED_FLAG,
+            (section.start as u32, section.end as u32),
         );
-        let (start, end) = (section.start, section.heading_end);
-        let name = symbols.intern(&section.name);
-        let segment = symbols.intern(&section.segment);
-        let anchor = symbols.intern(&section.anchor);
-        tree.add(id, node(symbols.intern("heading"), name, start, end));
-        tree.add(id, node(symbols.intern("section_key"), segment, start, end));
-        tree.add(id, node(symbols.intern("__anchor"), anchor, start, end));
+        let span = (section.start as u32, section.heading_end as u32);
+        let name = tree.intern_str(&section.name);
+        let segment = tree.intern_str(&section.segment);
+        let anchor = tree.intern_str(&section.anchor);
+        tree.add(
+            id,
+            Sym::inline("heading"),
+            Sym::EMPTY,
+            name,
+            NAMED_FLAG,
+            span,
+        );
+        tree.add(
+            id,
+            Sym::inline("section_key"),
+            Sym::EMPTY,
+            segment,
+            NAMED_FLAG,
+            span,
+        );
+        tree.add(
+            id,
+            Sym::inline("__anchor"),
+            Sym::EMPTY,
+            anchor,
+            NAMED_FLAG,
+            span,
+        );
         ids.push(id);
     }
     for fence in fences(source) {
@@ -69,31 +106,46 @@ pub fn parse(source: &str, label: &str, symbols: &SymbolTable) -> Tree {
             .filter(|(_, s)| s.start <= fence.start && fence.end <= s.end)
             .max_by_key(|(_, s)| s.start)
             .map_or(tree.root, |(at, _)| ids[at]);
-        let (start, end) = (fence.start, fence.end);
-        let block = tree.add(parent, node(symbols.intern("code_block"), 0, start, end));
-        let info = symbols.intern(fence.info);
-        tree.add(block, node(symbols.intern("code_info"), info, start, start));
+        let start = fence.start as u32;
+        let end = fence.end as u32;
+        let block = tree.add(
+            parent,
+            Sym::inline("code_block"),
+            Sym::EMPTY,
+            Sym::EMPTY,
+            NAMED_FLAG,
+            (start, end),
+        );
+        let info = tree.intern_str(fence.info);
+        tree.add(
+            block,
+            Sym::inline("code_info"),
+            Sym::EMPTY,
+            info,
+            NAMED_FLAG,
+            (start, start),
+        );
     }
-    let end = source.len();
+    let end = source.len() as u32;
     for target in targets {
+        let path_sym = tree.intern_str(&target.path);
         let link = tree.add(
             tree.root,
-            node(
-                symbols.intern("__link"),
-                symbols.intern(&target.path),
-                end,
-                end,
-            ),
+            Sym::inline("__link"),
+            Sym::EMPTY,
+            path_sym,
+            NAMED_FLAG,
+            (end, end),
         );
         if let Some(anchor) = target.anchor {
+            let anchor_sym = tree.intern_str(&anchor);
             tree.add(
                 link,
-                node(
-                    symbols.intern("__anchor"),
-                    symbols.intern(&anchor),
-                    end,
-                    end,
-                ),
+                Sym::inline("__anchor"),
+                Sym::EMPTY,
+                anchor_sym,
+                NAMED_FLAG,
+                (end, end),
             );
         }
     }

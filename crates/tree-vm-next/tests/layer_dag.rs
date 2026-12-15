@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const TOP_LAYERS: &[&[&str]] = &[
-    &["base"],
+    &["base", "sst"],
     &["tree"],
     &["ir", "sink"],
     &["session"],
@@ -12,8 +12,9 @@ const TOP_LAYERS: &[&[&str]] = &[
 ];
 
 const SUB_LAYERS: &[(&str, &[&[&str]])] = &[
-    ("base", &[&["arena"], &["symbols"], &["val"], &["mod"]]),
-    ("session", &[&["crag"], &["rel"], &["mod"], &["persist"]]),
+    ("base", &[&["symbols"], &["val"], &["mod"]]),
+    ("sst", &[&["file"], &["store"], &["mod"]]),
+    ("session", &[&["memo"], &["rel"], &["mod"]]),
     (
         "vm",
         &[
@@ -82,8 +83,8 @@ fn strict_bottom_up_layer_dag_and_unsafe_boundary() {
     let dir = src_dir();
     let lib_rs = fs::read_to_string(dir.join("lib.rs")).expect("read lib.rs");
     assert!(
-        lib_rs.contains("#![deny(unsafe_code)]"),
-        "lib.rs must contain #![deny(unsafe_code)]"
+        lib_rs.contains("#![forbid(unsafe_code)]"),
+        "lib.rs must contain #![forbid(unsafe_code)]"
     );
 
     let mut top_rank: BTreeMap<&str, usize> = BTreeMap::new();
@@ -153,10 +154,9 @@ fn strict_bottom_up_layer_dag_and_unsafe_boundary() {
         }
 
         let src = fs::read_to_string(file).expect("read module");
-        let is_arena = rel == Path::new("base/arena.rs");
-        if !is_arena && src.contains("allow(unsafe_code)") {
+        if src.contains("allow(unsafe_code)") || src.contains("unsafe") {
             violations.push(format!(
-                "{} enables unsafe_code (only base/arena.rs may)",
+                "{} contains forbidden unsafe code or allow(unsafe_code)",
                 rel.display()
             ));
         }

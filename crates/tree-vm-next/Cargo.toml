@@ -5,19 +5,20 @@ edition = "2024"
 license = "LicenseRef-EE"
 
 [lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 
 [dependencies]
 crossbeam-channel = { workspace = true }
-hashbrown = { workspace = true }
+lz4_flex = { workspace = true }
+postcard = { workspace = true }
 rayon = { workspace = true }
-rkyv = { workspace = true }
 rustc-hash = { workspace = true }
-smallvec = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
+smallvec = { workspace = true, features = ["serde"] }
 stacker = { workspace = true }
 tempfile = { workspace = true }
-twox-hash = { workspace = true, features = ["xxhash3_128"] }
-zstd = { workspace = true }
+twox-hash = { workspace = true, features = ["xxhash3_128", "xxhash64"] }
+xorf = { workspace = true }

@@ -4,8 +4,9 @@ pub mod lookup;
 pub mod pattern;
 pub mod run;
 
-pub use cx::{BoundPlan, Cx, EvalStats, MountFn, Native, OutcomeCounts};
+pub use cx::{BoundPlan, Cx, EvalStats, MountFn, Native, OutcomeCounts, TextVal, TreeRef};
 
+use crate::base::symbols::Sym;
 use crate::ir::PlanIr;
 
 pub fn bind(mut plan: PlanIr, natives: &[(&str, Native)]) -> BoundPlan {
@@ -14,7 +15,10 @@ pub fn bind(mut plan: PlanIr, natives: &[(&str, Native)]) -> BoundPlan {
     let mut hash_buf = Vec::with_capacity(16 + natives.len() * 16);
     hash_buf.extend_from_slice(&plan.program_hash);
     for &(name, native) in natives {
-        let sym = plan.symbols.intern(name);
+        let sym = Sym::from_str(name);
+        if !sym.is_inline() && !plan.long_strings.iter().any(|(s, _)| *s == sym) {
+            plan.long_strings.push((sym, name.into()));
+        }
         let id = base + bound_natives.len() as u32;
         bound_natives.push(native);
         for scope in &mut plan.scopes {

@@ -3,56 +3,55 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::base::symbols::SymbolTable;
+use crate::base::symbols::Sym;
 use crate::base::val::{Val, Vals};
 
 pub type TextMatcher = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub enum Expr {
-    Var(u32),
+    Var(Sym),
     Lit(Vals),
     Term(Arc<Elem>),
     Call(Arc<Call>),
-    Lambda(u32, Arc<Expr>),
+    Lambda(Sym, Arc<Expr>),
     Or(Vec<Expr>),
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Call {
     pub id: u32,
-    pub f: u32,
+    pub f: Sym,
     pub args: Vec<Expr>,
-    pub named: Vec<(u32, Expr)>,
-    pub free: Vec<u32>,
+    pub named: Vec<(Sym, Expr)>,
+    pub free: Vec<Sym>,
 }
 
 impl Call {
-    pub fn named_sym(&self, sym: u32) -> Option<&Expr> {
+    pub fn named_sym(&self, sym: Sym) -> Option<&Expr> {
         self.named
             .iter()
             .find(|entry| entry.0 == sym)
             .map(|entry| &entry.1)
     }
 
-    pub fn named(&self, name: &str, symbols: &SymbolTable) -> Option<&Expr> {
-        let sym = symbols.lookup(name)?;
-        self.named_sym(sym)
+    pub fn named(&self, name: &str) -> Option<&Expr> {
+        self.named_sym(Sym::from_str(name))
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum Head {
     Any,
-    Kind(u32),
+    Kind(Sym),
     Hole(Expr),
-    Data(u32),
+    Data(Sym),
     Not(Vec<Head>),
 }
 
 #[derive(Debug, Clone)]
 pub enum Text {
-    Lit(u32),
+    Lit(Sym),
     Pred(u32),
     Hole(Expr),
 }
@@ -62,10 +61,10 @@ pub enum Elem {
     Node(Vec<Head>, Vec<Item>),
     Alt(Vec<Elem>),
     Any,
-    Capture(u32, Option<(bool, Box<Elem>)>, Option<u32>),
-    Hole(Expr, Option<u32>),
-    Extend(u32, Vec<Item>),
-    Tag(u32, Option<Text>),
+    Capture(Sym, Option<(bool, Box<Elem>)>, Option<Sym>),
+    Hole(Expr, Option<Sym>),
+    Extend(Sym, Vec<Item>),
+    Tag(Sym, Option<Text>),
     Text(Text),
 }
 
@@ -79,15 +78,15 @@ pub enum Quant {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub neg: bool,
-    pub field: Option<u32>,
+    pub field: Option<Sym>,
     pub elem: Elem,
     pub quant: Quant,
 }
 
-pub type Env = SmallVec<[(u32, Vals); 4]>;
+pub type Env = SmallVec<[(Sym, Vals); 4]>;
 
 #[inline]
-pub fn env_get(env: &Env, name: u32) -> Option<&Vals> {
+pub fn env_get(env: &Env, name: Sym) -> Option<&Vals> {
     env.iter()
         .rev()
         .find(|entry| entry.0 == name)
@@ -109,15 +108,15 @@ pub struct Case {
 
 #[derive(Debug, Clone)]
 pub struct Define {
-    pub name_sym: u32,
-    pub params: Vec<u32>,
+    pub name_sym: Sym,
+    pub params: Vec<Sym>,
     pub body: Body,
 }
 
 #[derive(Default, Clone)]
 pub struct Scope {
-    pub names: FxHashMap<u32, u32>,
-    pub data: FxHashMap<u32, Vals>,
+    pub names: FxHashMap<Sym, u32>,
+    pub data: FxHashMap<Sym, Vals>,
     pub sees: Vec<u32>,
 }
 
@@ -127,7 +126,7 @@ pub struct Pass {
     pub repeat: bool,
     pub mounted: bool,
     pub groups: Vec<Arc<Vec<Case>>>,
-    pub by_kind: FxHashMap<u32, Vec<(usize, usize)>>,
+    pub by_kind: FxHashMap<Sym, Vec<(usize, usize)>>,
     pub any_kind: Vec<(usize, usize)>,
     pub kind_mask: u64,
 }
@@ -135,7 +134,7 @@ pub struct Pass {
 #[derive(Clone)]
 pub struct Phase {
     pub name: String,
-    pub walks: Vec<u32>,
+    pub walks: Vec<Sym>,
     pub bottom_up: bool,
     pub exclusive: bool,
 }
@@ -146,7 +145,7 @@ pub struct StoredQuery {
     pub by: Option<Expr>,
     pub depth: usize,
     pub stop: Option<Elem>,
-    pub free: Vec<u32>,
+    pub free: Vec<Sym>,
 }
 
 impl StoredQuery {
@@ -169,29 +168,35 @@ pub struct QuerySpec<'a> {
     pub target: &'a [Val],
     pub pattern: &'a Arc<Elem>,
     pub by: Option<&'a Expr>,
-    pub key: Option<&'a [u32]>,
+    pub key: Option<&'a [Sym]>,
     pub depth: usize,
     pub stop: Option<&'a Elem>,
-    pub free: &'a [u32],
+    pub free: &'a [Sym],
 }
 
 #[derive(Clone)]
 pub struct PlanIr {
-    pub symbols: SymbolTable,
-    pub bits: Arc<[u32]>,
+    pub long_strings: Vec<(Sym, Box<str>)>,
+    pub bits: Arc<[Sym]>,
     pub defines: Vec<Define>,
     pub scopes: Vec<Scope>,
-    pub edges: Vec<u32>,
-    pub attrs: Vec<u32>,
-    pub scope_kinds: Vec<u32>,
-    pub root: u32,
+    pub edges: Vec<Sym>,
+    pub attrs: Vec<Sym>,
+    pub scope_kinds: Vec<Sym>,
+    pub root: Sym,
     pub phases: Vec<Phase>,
     pub passes: Vec<Vec<Vec<Pass>>>,
     pub scope_names: Vec<String>,
     pub variants: FxHashMap<u32, Vec<Vec<Elem>>>,
-    pub mount_kind: u32,
+    pub mount_kind: Sym,
     pub matchers: Vec<TextMatcher>,
     pub program_hash: [u8; 16],
+}
+
+impl PlanIr {
+    pub fn program_hash_u64(&self) -> u64 {
+        u64::from_le_bytes(self.program_hash[..8].try_into().expect("hash"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +206,7 @@ pub enum Outcome {
     Cycle = 2,
 }
 
-pub fn root_guard(elem: &Elem, root: u32) -> Option<(usize, Option<&Elem>)> {
+pub fn root_guard(elem: &Elem, root: Sym) -> Option<(usize, Option<&Elem>)> {
     match elem {
         Elem::Capture(name, test, _) if *name == root => Some((
             0,
@@ -220,12 +225,12 @@ pub fn root_guard(elem: &Elem, root: u32) -> Option<(usize, Option<&Elem>)> {
     }
 }
 
-pub fn root_path(elem: &Elem, root: u32, data: &FxHashMap<u32, Vals>) -> (usize, Option<Vec<u32>>) {
+pub fn root_path(elem: &Elem, root: Sym, data: &FxHashMap<Sym, Vals>) -> (usize, Option<Vec<Sym>>) {
     let (depth, guard) = root_guard(elem, root).unwrap_or((0, Some(elem)));
     (depth, guard.and_then(|inner| kinds(inner, data)))
 }
 
-fn kinds(elem: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
+fn kinds(elem: &Elem, data: &FxHashMap<Sym, Vals>) -> Option<Vec<Sym>> {
     match elem {
         Elem::Capture(_, Some((false, inner)), _) => kinds(inner, data),
         Elem::Alt(alts) => alts
@@ -242,7 +247,7 @@ fn kinds(elem: &Elem, data: &FxHashMap<u32, Vals>) -> Option<Vec<u32>> {
                         .into_iter()
                         .flatten()
                         .filter_map(|val| match val {
-                            Val::Sym(kind) => Some(*kind),
+                            Val::Str(kind) => Some(*kind),
                             _ => None,
                         })
                         .collect(),

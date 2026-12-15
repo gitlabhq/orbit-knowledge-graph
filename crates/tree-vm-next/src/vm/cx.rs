@@ -1,20 +1,63 @@
-use std::borrow::Cow;
+use std::fmt;
 use std::io::Write;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::base::symbols::{LABELLED, NAMED, SymbolTable};
+use crate::base::symbols::{LABELLED, NAMED, Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals};
 use crate::ir::{Call, Env, Outcome, PlanIr};
-use crate::session::{DepKey, Edge, Session, SubtreeSlice};
-use crate::tree::{NONE, Node, SYNTH, Tree};
+use crate::session::{DepKey, Edge, MemoEntry, MemoKey, Session, SubtreeSlice};
+use crate::tree::{ColdData, NONE, SYNTH, Tree};
 
 pub type Native = fn(&mut Cx<'_>, &Call, &mut Env) -> Vals;
-pub type MountFn<'a> =
-    dyn Fn(u32, &str, &str, &str, &SymbolTable) -> Option<(Tree, u32)> + Sync + 'a;
+pub type MountFn<'a> = dyn Fn(u32, &str, &str, &str) -> Option<(Tree, u32)> + Sync + 'a;
+pub type EvalStats = [(u64, u64); 3];
+pub type OutcomeCounts = [u64; 3];
+
+#[derive(Clone, Debug)]
+pub enum TextVal<'a> {
+    Borrowed(&'a str),
+    Resolved(SymStr),
+    Owned(String),
+}
+
+impl TextVal<'_> {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(text) => text,
+            Self::Resolved(sym) => sym.as_str(),
+            Self::Owned(text) => text.as_str(),
+        }
+    }
+
+    #[inline]
+    pub fn into_owned(self) -> String {
+        match self {
+            Self::Owned(text) => text,
+            other => other.as_str().to_owned(),
+        }
+    }
+}
+
+impl Deref for TextVal<'_> {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for TextVal<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 pub struct BoundPlan {
     pub ir: PlanIr,
@@ -28,73 +71,22 @@ impl BoundPlan {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct DepFrame {
     pub dep_keys_mark: usize,
-    pub dep_memos_mark: usize,
     pub prev_dk_floor: usize,
+    pub dep_memos_mark: usize,
     pub prev_dm_floor: usize,
 }
 
-impl DepFrame {
-    pub const ZERO: Self = Self {
-        dep_keys_mark: 0,
-        dep_memos_mark: 0,
-        prev_dk_floor: 0,
-        prev_dm_floor: 0,
-    };
-}
-
 pub struct ActiveCall {
-    pub func: u32,
-    pub key: SmallVec<[Val; 8]>,
+    pub key: MemoKey,
     pub value: Vals,
     pub reentered: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EvalStats(pub [(u64, u64); 3]);
-
-impl EvalStats {
-    pub fn record(&mut self, outcome: Outcome, ns: u64) {
-        let slot = &mut self.0[outcome as usize];
-        slot.0 += 1;
-        slot.1 += ns;
-    }
-
-    pub fn add(&mut self, other: Self) {
-        for (dst, src) in self.0.iter_mut().zip(other.0) {
-            dst.0 += src.0;
-            dst.1 += src.1;
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct OutcomeCounts {
-    pub hits: u64,
-    pub misses: u64,
-    pub cycles: u64,
-}
-
-impl OutcomeCounts {
-    pub fn record(&mut self, outcome: Outcome) {
-        match outcome {
-            Outcome::Hit => self.hits += 1,
-            Outcome::Miss => self.misses += 1,
-            Outcome::Cycle => self.cycles += 1,
-        }
-    }
-
-    pub fn add(&mut self, other: Self) {
-        self.hits += other.hits;
-        self.misses += other.misses;
-        self.cycles += other.cycles;
-    }
-}
-
 pub(crate) enum Stage {
-    Tag(Loc, u32, Val),
+    Tag(Loc, Sym, Val),
     Kid(Loc, u32),
 }
 
@@ -102,7 +94,7 @@ pub(crate) enum Stage {
 pub(crate) struct Scratch {
     pub anchor: Loc,
     pub local_tree_rev: u32,
-    pub local_tag_vers: FxHashMap<u32, u32>,
+    pub local_tag_vers: FxHashMap<Sym, u32>,
     pub local_subtrees: FxHashMap<u64, Arc<SubtreeSlice>>,
     pub wrote: Vec<Edge>,
     pub out: Vec<u8>,
@@ -113,16 +105,15 @@ pub(crate) struct Scratch {
     pub counts: OutcomeCounts,
     pub cut_reason: &'static str,
     pub eval_stats: Vec<EvalStats>,
-    pub verified: FxHashMap<u32, bool>,
     pub busy_hash: Vec<u64>,
     pub busy: Vec<ActiveCall>,
     pub dep_keys: Vec<(DepKey, u32)>,
-    pub dep_memos: Vec<u32>,
     pub dk_floor: usize,
+    pub dep_memos: Vec<Arc<MemoEntry>>,
     pub dm_floor: usize,
+    pub clean_memos: FxHashMap<usize, bool>,
     pub low: usize,
-    pub busy_funcs: SmallVec<[u32; 8]>,
-    pub no_crag: bool,
+    pub busy_funcs: SmallVec<[(u32, bool); 8]>,
     pub staged: Vec<Stage>,
     pub steps: u64,
 }
@@ -133,12 +124,12 @@ impl Scratch {
         &self.tmp_buf[offset as usize..(offset + len) as usize]
     }
 
-    pub(crate) fn str_val(&mut self, symbols: &SymbolTable, text: &str) -> Option<Val> {
+    pub(crate) fn str_val(&mut self, session: &Session, text: &str) -> Option<Val> {
         if text.is_empty() {
             return None;
         }
         if !self.in_emit {
-            return Some(Val::Sym(symbols.intern(text)));
+            return Some(Val::Str(session.intern(text)));
         }
         let offset = self.tmp_buf.len() as u32;
         let id = self.tmp_spans.len() as u32;
@@ -152,6 +143,9 @@ pub struct Cx<'a> {
     pub plan: &'a BoundPlan,
     pub session: &'a Session,
     pub(crate) local_tree: Option<Tree>,
+    pub(crate) cur_tree: Option<Arc<Tree>>,
+    pub(crate) last_tree: Option<(u32, Arc<Tree>)>,
+    pub(crate) last_cold: Option<(u32, Arc<ColdData>)>,
     pub cur_item: u32,
     pub phase_idx: u16,
     pub scope: usize,
@@ -166,16 +160,41 @@ pub(crate) fn push_unique<T: PartialEq>(list: &mut Vec<T>, floor: usize, item: T
     }
 }
 
-pub(crate) fn tree_ref<'a>(
-    local: &'a Option<Tree>,
+pub enum TreeRef<'a> {
+    Borrowed(&'a Tree),
+    Owned(Arc<Tree>),
+}
+
+impl Deref for TreeRef<'_> {
+    type Target = Tree;
+
+    #[inline]
+    fn deref(&self) -> &Tree {
+        match self {
+            Self::Borrowed(tree) => tree,
+            Self::Owned(tree) => tree,
+        }
+    }
+}
+
+#[inline]
+fn cold_node_text<'a>(
     cur_item: u32,
-    session: &'a Session,
-    tree_id: u32,
-) -> &'a Tree {
-    local
-        .as_ref()
-        .filter(|_| tree_id == cur_item)
-        .unwrap_or(&session.items[tree_id as usize].tree)
+    local_tree: &'a Option<Tree>,
+    last_cold: &'a Option<(u32, Arc<ColdData>)>,
+    loc: Loc,
+) -> &'a str {
+    match local_tree.as_ref().filter(|_| loc.tree == cur_item) {
+        Some(local) => local
+            .cold
+            .as_ref()
+            .map_or("", |cold| cold.source_text(loc.node)),
+        None => last_cold
+            .as_ref()
+            .expect("last_cold")
+            .1
+            .source_text(loc.node),
+    }
 }
 
 impl<'a> Cx<'a> {
@@ -195,10 +214,14 @@ impl<'a> Cx<'a> {
         };
         let deadline =
             (cfg.budget_ms > 0).then(|| Instant::now() + Duration::from_millis(cfg.budget_ms));
+        let cur_tree = (cur_item != u32::MAX).then(|| session.tree(cur_item));
         Self {
             plan,
             session,
             local_tree: None,
+            cur_tree,
+            last_tree: None,
+            last_cold: None,
             cur_item,
             phase_idx,
             scope,
@@ -213,18 +236,13 @@ impl<'a> Cx<'a> {
     }
 
     #[inline]
-    pub fn symbols(&self) -> &'a SymbolTable {
-        &self.session.symbols
+    pub fn intern(&self, text: &str) -> Sym {
+        self.session.intern(text)
     }
 
     #[inline]
-    pub fn intern(&self, text: &str) -> u32 {
-        self.session.symbols.intern(text)
-    }
-
-    #[inline]
-    pub fn resolve(&self, sym: u32) -> &'a str {
-        self.session.symbols.resolve(sym)
+    pub fn resolve(&self, sym: Sym) -> SymStr {
+        self.session.resolve(sym)
     }
 
     #[inline]
@@ -253,13 +271,15 @@ impl<'a> Cx<'a> {
 
     pub fn mark_mutated(&mut self) {
         self.s.local_tree_rev = self.s.local_tree_rev.wrapping_add(1);
-        self.s.verified.clear();
+        self.s.clean_memos.clear();
     }
 
     pub(crate) fn record(&mut self, slot: u32, outcome: Outcome, ns: u64) {
-        self.s.counts.record(outcome);
+        let idx = outcome as usize;
+        self.s.counts[idx] += 1;
         if let Some(stats) = self.s.eval_stats.get_mut(slot as usize) {
-            stats.record(outcome, ns);
+            stats[idx].0 += 1;
+            stats[idx].1 += ns;
         }
     }
 
@@ -269,7 +289,7 @@ impl<'a> Cx<'a> {
         for &val in values {
             match val {
                 Val::Node(loc) | Val::Marked(loc) => out.push(loc),
-                Val::Sym(set_sym) => out.extend(
+                Val::Str(set_sym) => out.extend(
                     self.session
                         .set_members(set_sym, sees)
                         .map(|(tree_id, root, _)| Loc::new(tree_id, root)),
@@ -284,11 +304,7 @@ impl<'a> Cx<'a> {
         match key {
             DepKey::Tree(tree_id) if tree_id == self.cur_item => self.s.local_tree_rev,
             DepKey::Tag(tree_id, tag) if tree_id == self.cur_item => {
-                let tag_ver = if self.s.local_tag_vers.is_empty() {
-                    0
-                } else {
-                    self.s.local_tag_vers.get(&tag).copied().unwrap_or(0)
-                };
+                let tag_ver = self.s.local_tag_vers.get(&tag).copied().unwrap_or(0);
                 self.s.local_tree_rev.wrapping_add(tag_ver)
             }
             _ => 0,
@@ -315,110 +331,270 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn push_dep_frame(&mut self) -> DepFrame {
-        let dep_keys_mark = self.s.dep_keys.len();
-        let dep_memos_mark = self.s.dep_memos.len();
-        let prev_dk_floor = std::mem::replace(&mut self.s.dk_floor, dep_keys_mark);
-        let prev_dm_floor = std::mem::replace(&mut self.s.dm_floor, dep_memos_mark);
+        let dk = self.s.dep_keys.len();
+        let dm = self.s.dep_memos.len();
         DepFrame {
-            dep_keys_mark,
-            dep_memos_mark,
-            prev_dk_floor,
-            prev_dm_floor,
+            dep_keys_mark: dk,
+            prev_dk_floor: std::mem::replace(&mut self.s.dk_floor, dk),
+            dep_memos_mark: dm,
+            prev_dm_floor: std::mem::replace(&mut self.s.dm_floor, dm),
         }
     }
 
+    pub(crate) fn push_dep_memo(&mut self, entry: Arc<MemoEntry>) {
+        if !self.track_deps {
+            return;
+        }
+        let list = &mut self.s.dep_memos;
+        if list.len() == self.s.dm_floor
+            || list.last().is_none_or(|last| !Arc::ptr_eq(last, &entry))
+        {
+            list.push(entry);
+        }
+    }
+
+    pub(crate) fn memo_local_clean(&mut self, entry: &Arc<MemoEntry>) -> bool {
+        if self.s.local_tree_rev == 0 && self.s.local_tag_vers.is_empty() {
+            return true;
+        }
+        let key = Arc::as_ptr(entry) as usize;
+        if let Some(&ok) = self.s.clean_memos.get(&key) {
+            return ok;
+        }
+        let ok = entry.deps.iter().all(|&dk| self.local_delta(dk) == 0)
+            && entry.children.iter().all(|child| {
+                stacker::maybe_grow(1 << 16, 1 << 22, || self.memo_local_clean(child))
+            });
+        self.s.clean_memos.insert(key, ok);
+        ok
+    }
+
     pub(crate) fn take_deps(&mut self, frame: DepFrame) -> FxHashMap<DepKey, u32> {
-        let map = self.session.crag.flatten_deps(
-            &self.s.dep_keys[frame.dep_keys_mark..],
-            &self.s.dep_memos[frame.dep_memos_mark..],
-        );
+        let mut map = FxHashMap::default();
+        for &(dep_key, ver) in &self.s.dep_keys[frame.dep_keys_mark..] {
+            map.entry(dep_key).or_insert(ver);
+        }
         self.s.dep_keys.truncate(frame.dep_keys_mark);
-        self.s.dep_memos.truncate(frame.dep_memos_mark);
         self.s.dk_floor = frame.prev_dk_floor;
+        if self.s.dep_memos.len() > frame.dep_memos_mark {
+            let mut visited = FxHashSet::default();
+            let mut stack: Vec<Arc<MemoEntry>> =
+                self.s.dep_memos.drain(frame.dep_memos_mark..).collect();
+            while let Some(entry) = stack.pop() {
+                if !visited.insert(Arc::as_ptr(&entry) as usize) {
+                    continue;
+                }
+                for &dep_key in &entry.deps {
+                    map.entry(dep_key)
+                        .or_insert_with(|| self.dep_version(dep_key));
+                }
+                for child in &entry.children {
+                    if !visited.contains(&(Arc::as_ptr(child) as usize)) {
+                        stack.push(Arc::clone(child));
+                    }
+                }
+            }
+        }
         self.s.dm_floor = frame.prev_dm_floor;
         map
     }
 
-    pub fn tree(&self, tree_id: u32) -> &Tree {
-        tree_ref(&self.local_tree, self.cur_item, self.session, tree_id)
+    #[inline]
+    fn local(&self, tree_id: u32) -> Option<&Tree> {
+        self.local_tree
+            .as_ref()
+            .filter(|_| tree_id == self.cur_item)
     }
 
-    pub fn node(&mut self, at: Loc) -> Node<'_> {
-        self.read_key(DepKey::Tree(at.tree));
-        Node {
-            tree: self.tree(at.tree),
-            symbols: &self.session.symbols,
-            id: at.node,
-            ti: at.tree,
+    #[inline]
+    fn cache_tree(&mut self, tree_id: u32) -> &Arc<Tree> {
+        if !self
+            .last_tree
+            .as_ref()
+            .is_some_and(|&(id, _)| id == tree_id)
+        {
+            self.last_tree = Some((tree_id, self.session.tree(tree_id)));
+        }
+        &self.last_tree.as_ref().expect("last_tree").1
+    }
+
+    #[inline]
+    pub fn tree(&self, tree_id: u32) -> TreeRef<'_> {
+        if let Some(local) = self.local(tree_id) {
+            return TreeRef::Borrowed(local);
+        }
+        if tree_id == self.cur_item
+            && let Some(ref cur) = self.cur_tree
+        {
+            return TreeRef::Borrowed(cur);
+        }
+        match &self.last_tree {
+            Some((id, last)) if *id == tree_id => TreeRef::Borrowed(last),
+            _ => TreeRef::Owned(self.session.tree(tree_id)),
         }
     }
 
-    pub fn local_tree_mut(&mut self, tree_id: u32) -> &mut Tree {
-        debug_assert_eq!(tree_id, self.cur_item);
-        self.local_tree.get_or_insert_with(|| {
-            let mut cloned = self.session.items[tree_id as usize].tree.clone();
-            cloned.born = vec![0; cloned.nodes.len() / 64 + 1];
-            cloned
-        })
+    #[inline]
+    pub(crate) fn tree_arc(&mut self, tree_id: u32) -> Arc<Tree> {
+        if tree_id == self.cur_item
+            && let Some(ref cur) = self.cur_tree
+        {
+            return Arc::clone(cur);
+        }
+        Arc::clone(self.cache_tree(tree_id))
     }
 
-    pub fn node_tag(&mut self, at: Loc, key: u32) -> Option<Val> {
+    #[inline]
+    fn ensure_tree(&mut self, tree_id: u32) -> &Tree {
+        if tree_id == self.cur_item {
+            if let Some(ref local) = self.local_tree {
+                return local;
+            }
+            if let Some(ref cur) = self.cur_tree {
+                return cur;
+            }
+        }
+        self.cache_tree(tree_id)
+    }
+
+    #[inline]
+    fn ensure_cold(&mut self, tree_id: u32) -> &ColdData {
+        if !self
+            .last_cold
+            .as_ref()
+            .is_some_and(|&(id, _)| id == tree_id)
+        {
+            self.last_cold = Some((tree_id, self.session.cold(tree_id)));
+        }
+        &self.last_cold.as_ref().expect("last_cold").1
+    }
+
+    pub fn node_kind(&mut self, at: Loc) -> Sym {
+        self.read_key(DepKey::Tree(at.tree));
+        self.ensure_tree(at.tree).kind(at.node)
+    }
+
+    fn ensure_local_tree(&mut self, tree_id: u32) -> &mut Tree {
+        debug_assert_eq!(tree_id, self.cur_item);
+        let tree = self.local_tree.get_or_insert_with(|| {
+            let mut cloned = match &self.cur_tree {
+                Some(cur) => (**cur).clone(),
+                None => (*self.session.tree(tree_id)).clone(),
+            };
+            cloned.born = vec![0; cloned.nodes.len() / 64 + 1];
+            cloned
+        });
+        if tree.cold.is_none() {
+            tree.cold = Some((*self.session.cold(tree_id)).clone());
+        }
+        tree
+    }
+
+    pub fn local_tree_mut(&mut self, tree_id: u32) -> &mut Tree {
+        let tree = self.ensure_local_tree(tree_id);
+        tree.unfreeze();
+        tree
+    }
+
+    pub fn raw_tag(&self, at: Loc, key: Sym) -> Option<Val> {
+        if let Some(local) = self.local(at.tree) {
+            return local.tag(at.node, key);
+        }
+        if let Some(res) = self.tree(at.tree).tag_bit(at.node, key) {
+            return res;
+        }
+        match &self.last_cold {
+            Some((id, cold)) if *id == at.tree => cold.tag(at.node, key),
+            _ => self.session.cold(at.tree).tag(at.node, key),
+        }
+    }
+
+    pub fn node_tag(&mut self, at: Loc, key: Sym) -> Option<Val> {
         let dep = if key == NAMED || key == LABELLED {
             DepKey::Tree(at.tree)
         } else {
             DepKey::Tag(at.tree, key)
         };
         self.read_key(dep);
-        self.tree(at.tree).tag(at.node, key)
+        self.raw_tag(at, key)
     }
 
-    pub fn set_tag(&mut self, at: Loc, key: u32, val: Val) {
-        let val = if matches!(val, Val::Tmp(_)) {
-            Val::Sym(self.symbol(val))
-        } else {
-            val
-        };
-        let local = self.local_tree_mut(at.tree);
-        if local.tag(at.node, key) != Some(val) {
-            local.set_tag(at.node, key, val);
-            *self.s.local_tag_vers.entry(key).or_default() += 1;
-            self.s.verified.clear();
+    pub fn span(&mut self, at: Loc) -> (u32, u32) {
+        self.read_key(DepKey::Tree(at.tree));
+        match self.local(at.tree) {
+            Some(local) => local.span(at.node),
+            None => self.ensure_cold(at.tree).span(at.node),
         }
     }
 
-    pub fn edges(&mut self, kind: u16, at: Loc, slot: usize) -> SmallVec<[(Loc, &[Val]); 4]> {
+    pub fn position(&mut self, at: Loc, offset: u32, is_end: bool) -> [i64; 2] {
+        self.read_key(DepKey::Tree(at.tree));
+        if let Some(local) = self.local(at.tree) {
+            return local.position(offset, is_end);
+        }
+        let trim = self.ensure_tree(at.tree).trim;
+        self.ensure_cold(at.tree).position(trim, offset, is_end)
+    }
+
+    pub fn line(&mut self, at: Loc) -> i64 {
+        let (start, _) = self.span(at);
+        self.position(at, start, false)[0]
+    }
+
+    pub fn set_tag(&mut self, at: Loc, key: Sym, val: Val) {
+        let val = if matches!(val, Val::Tmp(_)) {
+            Val::Str(self.symbol(val))
+        } else {
+            val
+        };
+        if self.raw_tag(at, key) == Some(val) {
+            return;
+        }
+        self.ensure_local_tree(at.tree).set_tag(at.node, key, val);
+        *self.s.local_tag_vers.entry(key).or_default() += 1;
+        self.s.clean_memos.clear();
+    }
+
+    pub fn edges(
+        &mut self,
+        kind: u16,
+        at: Loc,
+        slot: usize,
+    ) -> SmallVec<[(Loc, SmallVec<[Val; 4]>); 4]> {
         self.read_key(DepKey::edge(self.phase_idx, at, kind, slot as u32));
-        self.session.rel.edges(kind, at, slot, self.phase_idx)
+        self.session
+            .rel
+            .edges(&self.session.store, kind, at, slot, self.phase_idx)
     }
 
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
-        assert!(!self.s.no_crag);
-        let attrs_id = if self.s.in_emit && attrs.iter().any(|val| matches!(val, Val::Tmp(_))) {
-            let resolved: SmallVec<[Val; 4]> = attrs
-                .iter()
-                .map(|&val| {
-                    if matches!(val, Val::Tmp(_)) {
-                        Val::Sym(self.symbol(val))
-                    } else {
-                        val
-                    }
-                })
-                .collect();
-            self.session.crag.vals.push(&resolved)
-        } else {
-            self.session.crag.vals.push(attrs)
-        };
+        let resolved: SmallVec<[Val; 4]> =
+            if self.s.in_emit && attrs.iter().any(|val| matches!(val, Val::Tmp(_))) {
+                attrs
+                    .iter()
+                    .map(|&val| match val {
+                        Val::Tmp(_) => Val::Str(self.symbol(val)),
+                        other => other,
+                    })
+                    .collect()
+            } else {
+                SmallVec::from_slice(attrs)
+            };
         self.s.wrote.push(Edge {
             kind,
             from,
             to,
-            attrs: attrs_id,
+            attrs: resolved,
         });
     }
 
+    #[inline]
     pub fn up(&mut self, at: Loc, depth: usize) -> Option<Loc> {
-        self.node(at)
-            .tree
+        self.read_key(DepKey::Tree(at.tree));
+        if depth == 0 {
+            return Some(at);
+        }
+        self.ensure_tree(at.tree)
             .ancestors(at.node)
             .nth(depth)
             .map(|node_id| Loc::new(at.tree, node_id))
@@ -426,8 +602,8 @@ impl<'a> Cx<'a> {
 
     pub fn owner(&mut self, at: Loc) -> Loc {
         self.read_key(DepKey::Tree(at.tree));
-        let tree = self.tree(at.tree);
         let scope_kinds = &self.plan.ir.scope_kinds;
+        let tree = self.ensure_tree(at.tree);
         let node_id = tree
             .owner
             .get(at.node as usize)
@@ -435,7 +611,7 @@ impl<'a> Cx<'a> {
             .unwrap_or_else(|| {
                 tree.ancestors(at.node)
                     .find(|&anc| {
-                        scope_kinds.contains(&tree.nodes[anc as usize].spec.kind)
+                        scope_kinds.contains(&tree.kind(anc))
                             || tree.nodes[anc as usize].parent == NONE
                     })
                     .unwrap_or(at.node)
@@ -443,15 +619,46 @@ impl<'a> Cx<'a> {
         Loc::new(at.tree, node_id)
     }
 
-    pub fn text(&mut self, val: Val) -> Cow<'_, str> {
+    fn resolve_node_sym(&mut self, loc: Loc) -> Option<Sym> {
+        self.read_key(DepKey::Tree(loc.tree));
+        let tree = self.ensure_tree(loc.tree);
+        let node = &tree.nodes[loc.node as usize];
+        if node.sym != 0 || node.flags & SYNTH != 0 {
+            return Some(tree.sym(loc.node));
+        }
+        if !(loc.tree == self.cur_item && self.local_tree.is_some()) {
+            self.ensure_cold(loc.tree);
+        }
+        None
+    }
+
+    pub(crate) fn node_text_eq(&mut self, loc: Loc, lit_sym: Sym) -> bool {
+        match self.resolve_node_sym(loc) {
+            Some(sym) => sym == lit_sym,
+            None => {
+                let text = cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc);
+                *self.session.resolve(lit_sym) == *text
+            }
+        }
+    }
+
+    pub fn text(&mut self, val: Val) -> TextVal<'_> {
         match val {
-            Val::Sym(sym) => self.session.symbols.resolve(sym).into(),
-            Val::Tmp(tmp_id) => std::str::from_utf8(self.s.tmp_bytes(tmp_id))
-                .unwrap_or("")
-                .into(),
-            Val::Int(num) => num.to_string().into(),
-            Val::Node(loc) | Val::Marked(loc) => self.node(loc).text().into(),
-            Val::Stop => "".into(),
+            Val::Str(sym) => TextVal::Resolved(self.session.resolve(sym)),
+            Val::Tmp(tmp_id) => {
+                TextVal::Borrowed(std::str::from_utf8(self.s.tmp_bytes(tmp_id)).unwrap_or(""))
+            }
+            Val::Int(num) => TextVal::Owned(num.to_string()),
+            Val::Node(loc) | Val::Marked(loc) => match self.resolve_node_sym(loc) {
+                Some(sym) => TextVal::Resolved(self.session.resolve(sym)),
+                None => TextVal::Borrowed(cold_node_text(
+                    self.cur_item,
+                    &self.local_tree,
+                    &self.last_cold,
+                    loc,
+                )),
+            },
+            Val::Stop => TextVal::Borrowed(""),
         }
     }
 
@@ -460,65 +667,68 @@ impl<'a> Cx<'a> {
             Val::Int(num) => {
                 let _ = write!(&mut self.s.out, "{num}");
             }
-            Val::Sym(sym) => self
+            Val::Str(sym) => self
                 .s
                 .out
-                .extend_from_slice(self.session.symbols.resolve(sym).as_bytes()),
+                .extend_from_slice(self.session.resolve(sym).as_bytes()),
             Val::Tmp(tmp_id) => {
                 let (offset, len) = self.s.tmp_spans[tmp_id as usize];
                 self.s
                     .out
                     .extend_from_slice(&self.s.tmp_buf[offset as usize..(offset + len) as usize]);
             }
-            Val::Node(loc) | Val::Marked(loc) => {
-                self.read_key(DepKey::Tree(loc.tree));
-                let tree = tree_ref(&self.local_tree, self.cur_item, self.session, loc.tree);
-                self.s
+            Val::Node(loc) | Val::Marked(loc) => match self.resolve_node_sym(loc) {
+                Some(sym) => self
+                    .s
                     .out
-                    .extend_from_slice(tree.text(loc.node, &self.session.symbols).as_bytes());
-            }
+                    .extend_from_slice(self.session.resolve(sym).as_bytes()),
+                None => {
+                    let text =
+                        cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc);
+                    self.s.out.extend_from_slice(text.as_bytes());
+                }
+            },
             Val::Stop => {}
         }
     }
 
     pub fn str_of(&mut self, val: Val) -> Option<Val> {
         match val {
-            Val::Sym(_) | Val::Tmp(_) => (!self.text(val).is_empty()).then_some(val),
-            Val::Node(loc) | Val::Marked(loc) => {
-                self.read_key(DepKey::Tree(loc.tree));
-                let tree = tree_ref(&self.local_tree, self.cur_item, self.session, loc.tree);
-                let text = tree.text(loc.node, &self.session.symbols);
-                self.s.str_val(&self.session.symbols, text)
-            }
-            Val::Int(num) => self.s.str_val(&self.session.symbols, &num.to_string()),
+            Val::Str(sym) => (!sym.is_empty()).then_some(val),
+            Val::Tmp(tmp_id) => (!self.s.tmp_bytes(tmp_id).is_empty()).then_some(val),
+            Val::Int(num) => self.s.str_val(self.session, &num.to_string()),
+            Val::Node(loc) | Val::Marked(loc) => match self.resolve_node_sym(loc) {
+                Some(sym) if !self.s.in_emit => (!sym.is_empty()).then_some(Val::Str(sym)),
+                Some(sym) => self.s.str_val(self.session, &self.session.resolve(sym)),
+                None => self.s.str_val(
+                    self.session,
+                    cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc),
+                ),
+            },
             Val::Stop => None,
         }
     }
 
     pub fn str_val(&mut self, text: &str) -> Option<Val> {
-        self.s.str_val(&self.session.symbols, text)
+        self.s.str_val(self.session, text)
     }
 
-    pub fn symbol(&mut self, val: Val) -> u32 {
+    pub fn symbol(&mut self, val: Val) -> Sym {
         match val {
-            Val::Sym(sym) => sym,
-            Val::Tmp(tmp_id) => self
-                .session
-                .symbols
-                .intern(std::str::from_utf8(self.s.tmp_bytes(tmp_id)).unwrap_or("")),
-            Val::Int(num) => self.session.symbols.intern(&num.to_string()),
-            Val::Node(loc) | Val::Marked(loc) => {
-                self.read_key(DepKey::Tree(loc.tree));
-                let tree = tree_ref(&self.local_tree, self.cur_item, self.session, loc.tree);
-                let spec = &tree.nodes[loc.node as usize].spec;
-                if spec.sym != 0 || spec.flags & SYNTH != 0 {
-                    spec.sym
-                } else {
-                    let text = tree.text(loc.node, &self.session.symbols);
-                    self.session.symbols.intern(text)
-                }
+            Val::Str(sym) => sym,
+            Val::Node(loc) | Val::Marked(loc) => self.resolve_node_sym(loc).unwrap_or_else(|| {
+                self.session.intern(cold_node_text(
+                    self.cur_item,
+                    &self.local_tree,
+                    &self.last_cold,
+                    loc,
+                ))
+            }),
+            Val::Stop => Sym::EMPTY,
+            other => {
+                let session = self.session;
+                session.intern(&self.text(other))
             }
-            Val::Stop => 0,
         }
     }
 

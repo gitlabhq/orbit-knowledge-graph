@@ -5,7 +5,8 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::base::arena::hash;
+use crate::base::hash;
+use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, dedup, kind_bit};
 use crate::ir::{Env, Outcome, QuerySpec, StoredQuery, root_path};
 use crate::session::{DepKey, LookupSlice, LookupTable, Session, SubtreeSlice, SyncBatch, SyncRow};
@@ -14,14 +15,14 @@ use crate::vm::cx::{BoundPlan, Cx, DepFrame};
 
 const BATCH_CHUNK: usize = 16;
 
-fn query_signature(cx: &Cx<'_>, site: u64, free: &[u32], env: &Env, head: Val) -> u64 {
+fn query_signature(cx: &Cx<'_>, site: u64, free: &[Sym], env: &Env, head: Val) -> u64 {
     let mut parts: SmallVec<[Val; 4]> =
         SmallVec::from_slice(&[Val::Int(site as i64), head, Val::Int(cx.scope as i64)]);
     for (name, vals) in env
         .iter()
         .filter(|entry| entry.0 != cx.plan.ir.root && free.contains(&entry.0))
     {
-        parts.push(Val::Sym(*name));
+        parts.push(Val::Str(*name));
         parts.extend(vals.iter().copied());
         parts.push(Val::Stop);
     }
@@ -30,12 +31,77 @@ fn query_signature(cx: &Cx<'_>, site: u64, free: &[u32], env: &Env, head: Val) -
 
 fn collect_buckets<S: AsRef<[Loc]>>(
     out: &mut Vals,
-    want: Option<&[u32]>,
-    buckets: &FxHashMap<u32, S>,
+    want: Option<&[Sym]>,
+    buckets: &FxHashMap<Sym, S>,
 ) {
-    for key in want.unwrap_or(&[0]) {
+    for key in want.unwrap_or(&[Sym::EMPTY]) {
         if let Some(locs) = buckets.get(key) {
             out.extend(locs.as_ref().iter().copied().map(Val::Node));
+        }
+    }
+}
+
+struct Matcher<'a> {
+    spec: &'a QuerySpec<'a>,
+    root_var: Sym,
+    up_depth: usize,
+    expected_kinds: Option<Vec<Sym>>,
+    keyed: bool,
+    env_base: usize,
+    env: Env,
+    buckets: FxHashMap<Sym, Vec<Loc>>,
+}
+
+impl<'a> Matcher<'a> {
+    fn halted(&mut self, cx: &mut Cx<'_>, loc: Loc, root_loc: Loc, kind: Sym) -> bool {
+        if loc == root_loc {
+            return false;
+        }
+        if self.spec.depth == 1 && cx.plan.ir.scope_kinds.contains(&kind) {
+            return true;
+        }
+        self.env.truncate(self.env_base);
+        self.spec
+            .stop
+            .is_some_and(|stop_pat| cx.matches(stop_pat, loc, &mut self.env))
+    }
+
+    fn collect(&mut self, cx: &mut Cx<'_>, loc: Loc, kind: Sym) {
+        self.env.truncate(self.env_base);
+        if self.up_depth > 0 {
+            self.env.push((self.root_var, Val::Node(loc).one()));
+        }
+        if self
+            .expected_kinds
+            .as_deref()
+            .is_some_and(|kinds| !kinds.contains(&kind))
+            || !cx
+                .up(loc, self.up_depth)
+                .is_some_and(|anc| cx.matches(self.spec.pattern, anc, &mut self.env))
+        {
+            return;
+        }
+        if !self.keyed {
+            self.buckets.entry(Sym::EMPTY).or_default().push(loc);
+            return;
+        }
+        if !self.env.iter().any(|entry| entry.0 == self.root_var) {
+            self.env.push((self.root_var, Val::Node(loc).one()));
+        }
+        let key_vals = match self.spec.by {
+            Some(by_expr) => cx.eval(by_expr, &mut self.env),
+            None => self
+                .env
+                .iter()
+                .rev()
+                .find(|entry| entry.0 != self.root_var && entry.1.len() == 1)
+                .map_or(Val::Node(loc).one(), |entry| entry.1.clone()),
+        };
+        for key_val in key_vals {
+            let bucket = self.buckets.entry(cx.symbol(key_val)).or_default();
+            if bucket.last() != Some(&loc) {
+                bucket.push(loc);
+            }
         }
     }
 }
@@ -46,87 +112,82 @@ fn scan_subtree(
     env: &Env,
     root_loc: Loc,
     keyed: bool,
-) -> FxHashMap<u32, Vec<Loc>> {
+) -> FxHashMap<Sym, Vec<Loc>> {
     let root_var = cx.plan.ir.root;
     let (up_depth, expected_kinds) =
         root_path(spec.pattern, root_var, &cx.plan.ir.scopes[cx.scope].data);
     let kind_mask = expected_kinds.as_ref().map_or(0, |kinds| {
         kinds.iter().fold(0u64, |acc, &k| acc | kind_bit(k))
     });
-    let subtree_might_match = |tree: &Tree, node_id: u32| {
+    let might_match = |tree: &Tree, node_id: u32| {
         kind_mask == 0
             || tree
                 .subtree_mask
                 .get(node_id as usize)
                 .is_none_or(|&mask| mask & kind_mask != 0)
     };
-    let mut buckets = FxHashMap::<u32, Vec<Loc>>::default();
-    if !subtree_might_match(cx.tree(root_loc.tree), root_loc.node) {
-        return buckets;
+    if !might_match(&cx.tree(root_loc.tree), root_loc.node) {
+        return FxHashMap::default();
     }
-    let mut local_env: Env = env
+    let frozen_tree = (!(root_loc.tree == cx.cur_item && cx.local_tree.is_some()))
+        .then(|| cx.tree_arc(root_loc.tree))
+        .filter(|tree| tree.is_frozen());
+
+    let local_env: Env = env
         .iter()
         .filter(|entry| entry.0 != root_var && spec.free.contains(&entry.0))
         .cloned()
         .collect();
-    let env_base = local_env.len();
-    let scoped = spec.depth == 1;
-    let mut stack = vec![root_loc];
+    let mut matcher = Matcher {
+        spec,
+        root_var,
+        up_depth,
+        expected_kinds,
+        keyed,
+        env_base: local_env.len(),
+        env: local_env,
+        buckets: FxHashMap::default(),
+    };
 
+    if let Some(tree) = frozen_tree {
+        cx.read_key(DepKey::Tree(root_loc.tree));
+        let mut cur = root_loc.node;
+        let end = tree.nodes[root_loc.node as usize].end;
+        while cur < end {
+            if !might_match(&tree, cur) {
+                cur = tree.nodes[cur as usize].end;
+                continue;
+            }
+            let loc = Loc::new(root_loc.tree, cur);
+            let kind = tree.kind(cur);
+            let halted = matcher.halted(cx, loc, root_loc, kind);
+            let next = if halted {
+                tree.nodes[cur as usize].end
+            } else {
+                cur + 1
+            };
+            matcher.collect(cx, loc, kind);
+            cur = next;
+        }
+        return matcher.buckets;
+    }
+
+    let mut stack = vec![root_loc];
     while let Some(loc) = stack.pop() {
-        let kind = cx.node(loc).kind();
-        local_env.truncate(env_base);
-        let halted = loc != root_loc
-            && ((scoped && cx.plan.ir.scope_kinds.contains(&kind))
-                || spec
-                    .stop
-                    .is_some_and(|stop_pat| cx.matches(stop_pat, loc, &mut local_env)));
-        if !halted {
+        let kind = cx.node_kind(loc);
+        if !matcher.halted(cx, loc, root_loc, kind) {
             let mark = stack.len();
             let tree = cx.tree(loc.tree);
             stack.extend(
                 tree.kids(loc.node)
-                    .filter(|&kid| subtree_might_match(tree, kid))
+                    .filter(|&kid| might_match(&tree, kid))
                     .map(|kid| Loc::new(loc.tree, kid)),
             );
             stack[mark..].reverse();
         }
-        local_env.truncate(env_base);
-        if up_depth > 0 {
-            local_env.push((root_var, Val::Node(loc).one()));
-        }
-        if expected_kinds
-            .as_ref()
-            .is_some_and(|kinds| !kinds.contains(&kind))
-            || !cx
-                .up(loc, up_depth)
-                .is_some_and(|anc| cx.matches(spec.pattern, anc, &mut local_env))
-        {
-            continue;
-        }
-        if !keyed {
-            buckets.entry(0).or_default().push(loc);
-            continue;
-        }
-        if !local_env.iter().any(|entry| entry.0 == root_var) {
-            local_env.push((root_var, Val::Node(loc).one()));
-        }
-        let key_vals = match spec.by {
-            Some(by_expr) => cx.eval(by_expr, &mut local_env),
-            None => local_env
-                .iter()
-                .rev()
-                .find(|entry| entry.0 != root_var && entry.1.len() == 1)
-                .map_or(Val::Node(loc).one(), |entry| entry.1.clone()),
-        };
-        for key_val in key_vals {
-            let bucket = buckets.entry(cx.symbol(key_val)).or_default();
-            if bucket.last() != Some(&loc) {
-                bucket.push(loc);
-            }
-        }
+        matcher.collect(cx, loc, kind);
     }
-    buckets
+    matcher.buckets
 }
 
 fn is_fresh(table: &LookupTable, rev: u32, phase: u16, set_ver: u32) -> bool {
@@ -139,11 +200,11 @@ impl<'a> Cx<'a> {
     pub fn lookup(&mut self, spec: &QuerySpec<'_>, env: &mut Env) -> Vals {
         let mut out = Vals::new();
         let cached = self.track_deps;
-        let lookup_stat_slot = self.plan.func_count() as u32;
+        let stat_slot = self.plan.func_count() as u32;
         let keyed = spec.key.is_some();
 
         for val in spec.target.iter().copied().filter(|&v| v != Val::Stop) {
-            if cached && let Val::Sym(set_sym) = val {
+            if cached && let Val::Str(set_sym) = val {
                 let table_id = query_signature(self, spec.site, spec.free, env, val);
                 let slot = self.session.rel.lookup_table(table_id, || LookupTable {
                     set_sym,
@@ -168,11 +229,9 @@ impl<'a> Cx<'a> {
                 let (rebuilt, _) = sync_table(self, &slot);
                 match spec.key {
                     None => self.read_key(DepKey::Set(set_sym)),
-                    Some(keys) => {
-                        for &key_sym in keys {
-                            self.read_key(DepKey::lookup_key(table_id, key_sym));
-                        }
-                    }
+                    Some(keys) => keys
+                        .iter()
+                        .for_each(|&k| self.read_key(DepKey::lookup_key(table_id, k))),
                 }
                 collect_buckets(
                     &mut out,
@@ -180,7 +239,7 @@ impl<'a> Cx<'a> {
                     &slot.read().expect("lookup_table").buckets,
                 );
                 self.record(
-                    lookup_stat_slot,
+                    stat_slot,
                     if rebuilt == 0 {
                         Outcome::Hit
                     } else {
@@ -216,8 +275,11 @@ impl<'a> Cx<'a> {
                 .filter(&valid)
                 .or_else(|| self.session.rel.subtrees.get(cache_id).filter(&valid));
 
-            let (slice, was_hit) = match hit {
-                Some(cached_slice) => (cached_slice, true),
+            let slice = match hit {
+                Some(cached_slice) => {
+                    self.record(stat_slot, Outcome::Hit, 0);
+                    cached_slice
+                }
                 None => {
                     let frame = self.push_dep_frame();
                     let buckets = scan_subtree(self, spec, env, root_loc, keyed);
@@ -237,18 +299,14 @@ impl<'a> Cx<'a> {
                     } else {
                         self.session.rel.subtrees.put(cache_id, built.clone());
                     }
-                    (built, false)
+                    self.record(stat_slot, Outcome::Miss, 0);
+                    built
                 }
             };
             self.read_key(DepKey::Tree(root_loc.tree));
             for &(dep_key, _) in &slice.deps {
                 self.read_key(dep_key);
             }
-            self.record(
-                lookup_stat_slot,
-                if was_hit { Outcome::Hit } else { Outcome::Miss },
-                0,
-            );
             collect_buckets(&mut out, spec.key, &slice.buckets);
         }
         dedup(out)
@@ -278,7 +336,7 @@ pub fn sync_stale_lookups(plan: &BoundPlan, phase_idx: usize, session: &mut Sess
     }
 }
 
-fn drop_tree(table: &mut LookupTable, touched: &mut FxHashSet<u32>, tree_id: u32) {
+fn drop_tree(table: &mut LookupTable, touched: &mut FxHashSet<Sym>, tree_id: u32) {
     let Some(old) = table.per_tree.remove(&tree_id) else {
         return;
     };
@@ -301,16 +359,14 @@ fn merge_batch(
     rev: u32,
     phase: u16,
     set_ver: u32,
-) -> (usize, FxHashSet<u32>) {
-    let mut rebuilt = 0usize;
+) -> (usize, FxHashSet<Sym>) {
+    let rebuilt = dead_trees.len() + built.len();
     let mut touched = FxHashSet::default();
-    if !existed || !dead_trees.is_empty() || !built.is_empty() {
+    if !existed || rebuilt > 0 {
         for &tree_id in dead_trees {
-            rebuilt += 1;
             drop_tree(table, &mut touched, tree_id);
         }
         for (tree_id, ver, buckets, deps) in built {
-            rebuilt += 1;
             drop_tree(table, &mut touched, tree_id);
             let mut keys = Vec::with_capacity(buckets.len());
             for (key_sym, locs) in buckets {
@@ -332,12 +388,14 @@ fn merge_batch(
     }
     table.verified_at = rev;
     table.built_phase = phase;
-    let changed_keys = if existed {
-        touched
-    } else {
-        FxHashSet::default()
-    };
-    (rebuilt, changed_keys)
+    (
+        rebuilt,
+        if existed {
+            touched
+        } else {
+            FxHashSet::default()
+        },
+    )
 }
 
 fn scan_one(
@@ -345,10 +403,8 @@ fn scan_one(
     batch: &SyncBatch,
     spec: &QuerySpec<'_>,
     &(tree_id, root, ver): &(u32, u32, u32),
-    no_crag: bool,
 ) -> SyncRow {
-    let mut sub = Cx::new(cx.plan, cx.session, u32::MAX, batch.phase, cx.scope, true);
-    sub.s.no_crag = no_crag;
+    let mut sub = Cx::new(cx.plan, cx.session, tree_id, batch.phase, cx.scope, true);
     let buckets = scan_subtree(
         &mut sub,
         spec,
@@ -356,7 +412,7 @@ fn scan_one(
         Loc::new(tree_id, root),
         batch.keyed,
     );
-    let mut deps = sub.take_deps(DepFrame::ZERO);
+    let mut deps = sub.take_deps(DepFrame::default());
     deps.retain(|key, _| !matches!(*key, DepKey::Tree(t) | DepKey::Tag(t, _) if t == tree_id));
     (tree_id, ver, buckets, deps.drain().collect::<Box<[_]>>())
 }
@@ -366,14 +422,45 @@ struct BatchGuard<'a> {
     completed: bool,
 }
 
+impl BatchGuard<'_> {
+    fn signal_done(&self) {
+        let (lock, cv) = &self.batch.finished;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+            cv.notify_all();
+        }
+    }
+
+    fn finish(
+        mut self,
+        slot: &RwLock<LookupTable>,
+        built: Vec<SyncRow>,
+    ) -> (usize, FxHashSet<Sym>) {
+        let b = self.batch;
+        let res = {
+            let mut table = slot.write().expect("lookup_table");
+            let merged = merge_batch(
+                &mut table,
+                &b.dead_trees,
+                built,
+                b.existed,
+                b.rev,
+                b.phase,
+                b.set_ver,
+            );
+            table.in_flight = None;
+            merged
+        };
+        self.signal_done();
+        self.completed = true;
+        res
+    }
+}
+
 impl Drop for BatchGuard<'_> {
     fn drop(&mut self) {
         if !self.completed && std::thread::panicking() {
-            let (lock, cv) = &self.batch.finished;
-            if let Ok(mut done) = lock.lock() {
-                *done = true;
-                cv.notify_all();
-            }
+            self.signal_done();
         }
     }
 }
@@ -382,7 +469,7 @@ fn run_batch(
     cx: &Cx<'_>,
     slot: &RwLock<LookupTable>,
     batch: &SyncBatch,
-) -> (usize, FxHashSet<u32>) {
+) -> (usize, FxHashSet<Sym>) {
     let mut guard = BatchGuard {
         batch,
         completed: false,
@@ -396,37 +483,17 @@ fn run_batch(
             batch
                 .todo
                 .par_iter()
-                .filter_map(|entry| {
-                    (!session.aborted()).then(|| scan_one(cx, batch, &spec, entry, true))
-                })
+                .filter_map(|entry| (!session.aborted()).then(|| scan_one(cx, batch, &spec, entry)))
                 .collect()
         } else {
             batch
                 .todo
                 .iter()
                 .take_while(|_| !session.aborted() && !cx.is_cut())
-                .map(|entry| scan_one(cx, batch, &spec, entry, false))
+                .map(|entry| scan_one(cx, batch, &spec, entry))
                 .collect()
         };
-        let res = {
-            let mut table = slot.write().expect("lookup_table");
-            let merged = merge_batch(
-                &mut table,
-                &batch.dead_trees,
-                built,
-                batch.existed,
-                batch.rev,
-                batch.phase,
-                batch.set_ver,
-            );
-            table.in_flight = None;
-            merged
-        };
-        let (lock, cv) = &batch.finished;
-        *lock.lock().expect("sync_batch finished") = true;
-        cv.notify_all();
-        guard.completed = true;
-        return res;
+        return guard.finish(slot, built);
     }
 
     let mut local_results = Vec::new();
@@ -439,7 +506,7 @@ fn run_batch(
         let end = (start + BATCH_CHUNK).min(total);
         for entry in &batch.todo[start..end] {
             if !session.aborted() {
-                local_results.push(scan_one(cx, batch, &spec, entry, true));
+                local_results.push(scan_one(cx, batch, &spec, entry));
             }
         }
         local_count += end - start;
@@ -453,28 +520,9 @@ fn run_batch(
                 .expect("sync_batch results")
                 .extend(local_results);
         }
-        let done = batch.done.fetch_add(local_count, Ordering::AcqRel) + local_count;
-        if done == total {
+        if batch.done.fetch_add(local_count, Ordering::AcqRel) + local_count == total {
             let built = std::mem::take(&mut *batch.results.lock().expect("sync_batch results"));
-            let res = {
-                let mut table = slot.write().expect("lookup_table");
-                let merged = merge_batch(
-                    &mut table,
-                    &batch.dead_trees,
-                    built,
-                    batch.existed,
-                    batch.rev,
-                    batch.phase,
-                    batch.set_ver,
-                );
-                table.in_flight = None;
-                merged
-            };
-            let (lock, cv) = &batch.finished;
-            *lock.lock().expect("sync_batch finished") = true;
-            cv.notify_all();
-            guard.completed = true;
-            return res;
+            return guard.finish(slot, built);
         }
     }
 
@@ -487,7 +535,7 @@ fn run_batch(
     (1, FxHashSet::default())
 }
 
-fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<u32>) {
+fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<Sym>) {
     let rev = cx.session.rel.rev;
     let phase = cx.phase_idx;
     let existing = {
@@ -525,8 +573,7 @@ fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<
                 .filter(|tree_id| !live_trees.contains(tree_id))
                 .collect();
             let todo: Vec<_> = members
-                .iter()
-                .copied()
+                .into_iter()
                 .filter(|&(tree_id, _, ver)| {
                     table.per_tree.get(&tree_id).is_none_or(|slice| {
                         slice.ver != ver

@@ -6,12 +6,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
-use cgi_next::Engine;
+use cgi_next::CompiledPlan;
 use cgi_next::backend::tables::Tables;
-use cgi_next::driver::{self, Report};
+use cgi_next::frontend::{SyncReport, mount_for, sync_vfs};
 use cgi_next::language::Language;
+use orbit_utils::vfs::Vfs;
 use rustc_hash::FxHashSet;
-use tree_vm_next::Session;
+use tree_vm_next::vm::run::run_phases;
+use tree_vm_next::{Config, Fingerprint, MemoryBudget, Session, Signals};
 
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};
@@ -58,6 +60,7 @@ impl Project<'_> {
     /// place once the rows are written.
     fn index_all(&self) -> Result<Vec<FamilyOutput>> {
         let repository = input::directory(&self.git.repo_path)?;
+        let print = input::print(&self.git.repo_path, &self.working)?;
         let families = input::split(&repository, None);
         let owner = families.values().next().map(|(family, _)| *family);
         let names: Vec<String> = families.keys().map(|name| name.to_string()).collect();
@@ -66,6 +69,7 @@ impl Project<'_> {
                 .values()
                 .map(|(family, paths)| (family.group(), Some(paths.len()))),
         );
+        let compiled = cgi_next::plan()?;
         std::fs::create_dir_all(&self.state_dir)?;
         let mut staged = Vec::new();
         let written = self.writer.in_transaction(|| {
@@ -77,19 +81,27 @@ impl Project<'_> {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = SystemTime::now();
-                let engine = engine(family)?;
-                let (session, report) =
-                    self.indexing(paths)
-                        .reindex(&engine, family, Session::default())?;
+                let staged_snap =
+                    Staged::prepare(snapshot_dir(&self.state_dir, family), false, read_at)?;
+                let mut session = compiled.open_session(
+                    &staged_snap.staging,
+                    Config::default(),
+                    memory_budget(),
+                )?;
+                let only: FxHashSet<&str> = paths.iter().map(String::as_str).collect();
+                let report = self.indexing(paths.len()).reindex(
+                    compiled,
+                    family,
+                    &mut session,
+                    &repository,
+                    Some(&only),
+                    &print,
+                )?;
                 outputs.push(exporter.write(family, &session, &report)?);
-                staged.push(Staged::write(
-                    &engine,
-                    &session,
-                    self.snapshot_path(family),
-                    read_at,
-                )?);
+                staged_snap.save(&mut session, compiled.program_hash())?;
                 drop(session);
                 drop(report);
+                staged.push(staged_snap);
             }
             Ok(outputs)
         });
@@ -118,11 +130,11 @@ impl Project<'_> {
         let reader = Reader {
             git: self.git,
             ontology: self.ontology,
-            state_dir: &self.state_dir,
             owner,
             families: &families,
             saved_files: &saved_files,
-            indexing: &|paths| self.indexing(paths),
+            working: &self.working,
+            indexing: &|files| self.indexing(files),
         };
         let work = reader.work(changes.changed, changes.removed)?;
         let mut names: Vec<&'static str> = families
@@ -148,7 +160,7 @@ impl Project<'_> {
                     Some(family) => Some(family.output.clone()),
                     None => families.iter().find(|f| f.group() == *name).map(|family| {
                         let files = saved_files.get(name).map_or(0, Vec::len);
-                        output::family_output(*family, files, &Report::default())
+                        output::family_output(*family, files, &SyncReport::default())
                     }),
                 }
             })
@@ -217,17 +229,15 @@ impl Project<'_> {
         let readers = input::readers(path, owner, families);
         readers.is_empty()
             || readers.iter().any(|family| {
-                modified(&self.snapshot_path(*family)).is_none_or(|read| edited >= read)
+                modified(&snapshot_manifest(&self.state_dir, *family))
+                    .is_none_or(|read| edited >= read)
             })
     }
 
-    fn indexing(&self, paths: Vec<String>) -> Indexing {
-        let files = paths.len();
+    fn indexing(&self, files: usize) -> Indexing {
         let cancel = self.cancel.clone();
         let (started, budget) = (Instant::now(), Duration::from_millis(self.budget_ms));
         Indexing {
-            root: self.git.repo_path.clone(),
-            paths,
             cancel: Arc::new(move || cancel.load(Ordering::Relaxed) || started.elapsed() > budget),
             bars: self.progress.map(|bars| bars.family(files)),
         }
@@ -235,10 +245,6 @@ impl Project<'_> {
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
-    }
-
-    fn snapshot_path(&self, family: Language) -> PathBuf {
-        snapshot_file(&self.state_dir, family)
     }
 
     fn save_state(&self, families: &[String], owner: Option<Language>) -> Result<()> {
@@ -267,12 +273,22 @@ impl Project<'_> {
     }
 }
 
-fn engine(family: Language) -> Result<Engine> {
-    Ok(cgi_next::engine(&cgi_next::language::members(family.group())).build()?)
+fn memory_budget() -> MemoryBudget {
+    std::env::var("ORBIT_MEMORY_BUDGET_MB")
+        .ok()
+        .and_then(|val| val.parse::<usize>().ok())
+        .filter(|&mb| mb > 0)
+        .map_or_else(MemoryBudget::default, |mb| {
+            MemoryBudget::from_total_bytes(mb.saturating_mul(1024 * 1024))
+        })
 }
 
-fn snapshot_file(state_dir: &Path, family: Language) -> PathBuf {
-    state_dir.join(format!("graph.{}.bin", family.group()))
+fn snapshot_dir(state_dir: &Path, family: Language) -> PathBuf {
+    state_dir.join(format!("graph.{}", family.group()))
+}
+
+fn snapshot_manifest(state_dir: &Path, family: Language) -> PathBuf {
+    snapshot_dir(state_dir, family).join("MANIFEST")
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -288,7 +304,7 @@ pub(super) fn changed_since_snapshot(repo: &Path, state_dir: &Path, files: &[&st
             let Some(language) = Language::from_path(file) else {
                 return false;
             };
-            let snapshot = modified(&snapshot_file(state_dir, language));
+            let snapshot = modified(&snapshot_manifest(state_dir, language));
             let file = modified(&repo.join(file));
             matches!((file, snapshot), (Some(file), Some(snapshot)) if file > snapshot)
         })
@@ -303,19 +319,39 @@ pub(super) struct Staged {
     committed: bool,
 }
 
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
 impl Staged {
-    fn write(
-        engine: &Engine,
-        session: &Session,
-        target: PathBuf,
-        read_at: SystemTime,
-    ) -> Result<Self> {
-        let mut staging_os = target.as_os_str().to_os_string();
-        staging_os.push(".staging");
-        let staging = PathBuf::from(staging_os);
-        engine
-            .save_session(session, &staging)
-            .with_context(|| format!("failed to stage the snapshot at {}", staging.display()))?;
+    fn prepare(target: PathBuf, clone_existing: bool, read_at: SystemTime) -> Result<Self> {
+        let staging = suffixed(&target, ".staging");
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging).with_context(|| {
+                format!("failed to clear staging snapshot at {}", staging.display())
+            })?;
+        }
+        std::fs::create_dir_all(&staging).with_context(|| {
+            format!("failed to create staging snapshot at {}", staging.display())
+        })?;
+        if clone_existing && target.join("MANIFEST").is_file() {
+            for entry in std::fs::read_dir(&target)? {
+                let src = entry?.path();
+                let Some(name) = src.file_name() else {
+                    continue;
+                };
+                let dst = staging.join(name);
+                if src.extension().and_then(|s| s.to_str()) == Some("sst") {
+                    if std::fs::hard_link(&src, &dst).is_err() {
+                        std::fs::copy(&src, &dst)?;
+                    }
+                } else if name == "MANIFEST" {
+                    std::fs::copy(&src, &dst)?;
+                }
+            }
+        }
         Ok(Self {
             staging,
             target,
@@ -323,12 +359,18 @@ impl Staged {
             committed: false,
         })
     }
+
+    fn save(&self, session: &mut Session, program_hash: u64) -> Result<()> {
+        session
+            .save(program_hash)
+            .with_context(|| format!("failed to stage the snapshot at {}", self.staging.display()))
+    }
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = std::fs::remove_file(&self.staging);
+            let _ = std::fs::remove_dir_all(&self.staging);
         }
     }
 }
@@ -347,13 +389,31 @@ pub(super) struct Refresh {
 
 pub(super) fn commit(staged: impl IntoIterator<Item = Staged>) -> Result<()> {
     for mut staged in staged {
-        std::fs::rename(&staged.staging, &staged.target).with_context(|| {
-            format!("failed to save the snapshot at {}", staged.target.display())
-        })?;
+        let old = suffixed(&staged.target, ".old");
+        if old.exists() {
+            let _ = std::fs::remove_dir_all(&old);
+        }
+        let had_target = staged.target.exists();
+        if had_target {
+            std::fs::rename(&staged.target, &old).with_context(|| {
+                format!("failed to rotate snapshot at {}", staged.target.display())
+            })?;
+        }
+        if let Err(err) = std::fs::rename(&staged.staging, &staged.target) {
+            if had_target {
+                let _ = std::fs::rename(&old, &staged.target);
+            }
+            return Err(err).with_context(|| {
+                format!("failed to save the snapshot at {}", staged.target.display())
+            });
+        }
         staged.committed = true;
+        if had_target {
+            let _ = std::fs::remove_dir_all(&old);
+        }
         std::fs::File::options()
             .write(true)
-            .open(&staged.target)?
+            .open(staged.target.join("MANIFEST"))?
             .set_modified(staged.read_at)?;
     }
     Ok(())
@@ -366,11 +426,11 @@ pub(super) fn refresh_changes(
     repo: &Path,
     state_dir: &Path,
     saved_files: &SavedFiles,
-    working: workspace::GitChanges,
+    working: &workspace::GitChanges,
     files: Vec<String>,
 ) -> (Vec<String>, Vec<String>) {
     let indexed: FxHashSet<&str> = saved_files.values().flatten().map(String::as_str).collect();
-    let mut candidates: Vec<String> = working.changed.into_iter().chain(files).collect();
+    let mut candidates: Vec<String> = working.changed.iter().cloned().chain(files).collect();
     candidates.sort();
     candidates.dedup();
     let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
@@ -386,8 +446,9 @@ pub(super) fn refresh_changes(
     changed.dedup();
     let removed = working
         .removed
-        .into_iter()
+        .iter()
         .filter(|path| indexed.contains(path.as_str()) && !repo.join(path).exists())
+        .cloned()
         .collect();
     (changed, removed)
 }
@@ -395,20 +456,22 @@ pub(super) fn refresh_changes(
 pub(super) type SavedFiles = BTreeMap<&'static str, Vec<String>>;
 
 struct SavedEntry {
-    engine: Engine,
     path: PathBuf,
     exists: bool,
     files: Vec<String>,
 }
 
-pub(super) struct Saved(BTreeMap<&'static str, SavedEntry>);
+pub(super) struct Saved {
+    state_dir: PathBuf,
+    entries: BTreeMap<&'static str, SavedEntry>,
+}
 
 impl Saved {
     pub(super) fn open(state_dir: &Path, families: &[Language]) -> Result<Self> {
+        let compiled = cgi_next::plan()?;
         let open = |family: &Language| -> Result<_> {
-            let engine = engine(*family)?;
-            let path = snapshot_file(state_dir, *family);
-            let (exists, files) = match engine.read_session_files(&path) {
+            let path = snapshot_dir(state_dir, *family);
+            let (exists, files) = match Session::read_file_list(&path, compiled.program_hash()) {
                 Ok(entries) => (true, entries.into_iter().map(|(name, _)| name).collect()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, Vec::new()),
                 Err(error) => {
@@ -419,82 +482,113 @@ impl Saved {
             Ok((
                 family.group(),
                 SavedEntry {
-                    engine,
                     path,
                     exists,
                     files,
                 },
             ))
         };
-        families.iter().map(open).collect::<Result<_>>().map(Self)
+        let entries = families.iter().map(open).collect::<Result<_>>()?;
+        Ok(Self {
+            state_dir: state_dir.to_path_buf(),
+            entries,
+        })
     }
 
     pub(super) fn files(&self) -> SavedFiles {
-        (self.0.iter())
+        (self.entries.iter())
             .map(|(family, entry)| (*family, entry.files.clone()))
             .collect()
     }
 
-    fn open_family(&mut self, family: Language) -> Result<(Engine, Session)> {
-        let Some(entry) = self.0.remove(family.group()) else {
-            return Ok((engine(family)?, Session::default()));
+    fn open_family(
+        &mut self,
+        compiled: &CompiledPlan,
+        family: Language,
+        read_at: SystemTime,
+    ) -> Result<(Staged, Session)> {
+        let (target, exists) = match self.entries.remove(family.group()) {
+            Some(entry) => (entry.path, entry.exists),
+            None => (snapshot_dir(&self.state_dir, family), false),
         };
-        if !entry.exists {
-            return Ok((entry.engine, Session::default()));
-        }
-        let session = match entry.engine.open_session(&entry.path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Session::default(),
-            opened => opened.with_context(|| format!("failed to load {}", entry.path.display()))?,
-        };
-        Ok((entry.engine, session))
+        let staged = Staged::prepare(target, exists, read_at)?;
+        let session = compiled
+            .open_session(&staged.staging, Config::default(), memory_budget())
+            .with_context(|| format!("failed to load {}", staged.target.display()))?;
+        Ok((staged, session))
     }
 }
 
-/// One family's files to read for indexing, the run's meter, and its progress.
+/// One family's run meter and progress.
 pub(super) struct Indexing {
-    pub root: PathBuf,
-    pub paths: Vec<String>,
     pub cancel: Arc<dyn Fn() -> bool + Send + Sync>,
     pub bars: Option<FamilyBars>,
 }
 
 impl Indexing {
-    /// Reindexes `session` over its files that still exist and the paths to read.
+    /// Reindexes `session` over `repository` (optionally limited to `only`).
     fn reindex(
         self,
-        engine: &Engine,
-        _family: Language,
-        session: Session,
-    ) -> Result<(Session, Report)> {
-        let mut current: Vec<String> = driver::names(&session)
-            .map(str::to_string)
-            .chain(self.paths)
-            .collect();
-        current.sort_unstable();
-        current.dedup();
-        let repository = input::paths(&self.root, current)?;
-        let print = input::print(&self.root)?;
-        let indexed = driver::index(engine, session, &repository, &print, self.cancel.as_ref())
-            .map_err(|error| match error {
-                error @ cgi_next::Error::Reindex { .. } => anyhow::Error::new(error)
-                    .context("the saved index is unchanged; run `orbit index` to reindex"),
-                error => error.into(),
-            })?;
+        compiled: &CompiledPlan,
+        family: Language,
+        session: &mut Session,
+        repository: &Vfs<()>,
+        only: Option<&FxHashSet<&str>>,
+        print: &dyn Fn(&Vfs<()>, &str) -> Fingerprint,
+    ) -> Result<SyncReport> {
+        let fresh = session.is_empty();
+        let enabled = cgi_next::language::members(family.group());
+        let mut run = || -> std::result::Result<SyncReport, cgi_next::Error> {
+            let report = sync_vfs(
+                session,
+                compiled,
+                &enabled,
+                repository,
+                only,
+                print,
+                self.cancel.as_ref(),
+            )?;
+            let mount = mount_for(compiled, &enabled, 0);
+            let signals = Signals::noop();
+            for phase_idx in 0..compiled.plan.ir.phases.len() {
+                if (self.cancel)() || session.aborted() {
+                    return Err(cgi_next::Error::Killed("cancelled".to_owned()));
+                }
+                run_phases(
+                    &compiled.plan,
+                    phase_idx..phase_idx + 1,
+                    session,
+                    &mount,
+                    &signals,
+                );
+            }
+            if session.aborted() {
+                return Err(cgi_next::Error::Killed("cancelled".to_owned()));
+            }
+            Ok(report)
+        };
+        let report = run().map_err(|error| match fresh {
+            true => anyhow::Error::new(error),
+            false => anyhow::Error::new(cgi_next::Error::Reindex {
+                cause: Box::new(error),
+            })
+            .context("the saved index is unchanged; run `orbit index` to reindex"),
+        })?;
         self.bars.inspect(FamilyBars::done);
-        Ok(indexed)
+        Ok(report)
     }
 }
 
-type IndexingFor<'a> = dyn Fn(Vec<String>) -> Indexing + 'a;
+type IndexingFor<'a> = dyn Fn(usize) -> Indexing + 'a;
 
 /// How `orbit index` and a refresh read changed files into the saved graph.
 pub(super) struct Reader<'a> {
     pub git: &'a GitInfo,
     pub ontology: &'a ontology::Ontology,
-    pub state_dir: &'a Path,
     pub owner: Option<Language>,
     pub families: &'a [Language],
     pub saved_files: &'a SavedFiles,
+    pub working: &'a workspace::GitChanges,
     pub indexing: &'a IndexingFor<'a>,
 }
 
@@ -536,6 +630,8 @@ impl Reader<'_> {
                 directories: None,
             });
         }
+        let compiled = cgi_next::plan()?;
+        let print = input::print(&self.git.repo_path, self.working)?;
         let tables = Tables::load(self.ontology, &Default::default())?;
         let read_at = SystemTime::now();
         let mut refreshed: Vec<Refreshed> = Vec::new();
@@ -545,9 +641,9 @@ impl Reader<'_> {
             if cancelled() {
                 return Err(tui::cancelled("Indexing cancelled."));
             }
-            let (engine, session) = saved.open_family(family)?;
+            let opened = saved.open_family(compiled, family, read_at)?;
             let (family_refreshed, family_files, changed) =
-                self.read_family(family, engine, session, paths, read_at, &tables)?;
+                self.read_family(compiled, family, opened, paths, &tables, &print)?;
             files_changed |= changed;
             files.insert(family.group(), family_files);
             refreshed.push(family_refreshed);
@@ -564,26 +660,32 @@ impl Reader<'_> {
 
     fn read_family(
         &self,
+        compiled: &CompiledPlan,
         family: Language,
-        engine: Engine,
-        session: Session,
+        (snapshot, mut session): (Staged, Session),
         paths: Vec<String>,
-        read_at: SystemTime,
         tables: &Tables,
+        print: &dyn Fn(&Vfs<()>, &str) -> Fingerprint,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
-        let before: FxHashSet<String> = driver::names(&session).map(str::to_string).collect();
-        let (session, report) = (self.indexing)(paths).reindex(&engine, family, session)?;
-        let now: Vec<String> = driver::names(&session).map(str::to_string).collect();
+        let before: FxHashSet<String> = session.alive_names().map(str::to_string).collect();
+        let files = paths.len();
+        let mut current: Vec<String> = before.iter().cloned().chain(paths).collect();
+        current.sort_unstable();
+        current.dedup();
+        let repository = input::paths(&self.git.repo_path, current)?;
+        let report = (self.indexing)(files).reindex(
+            compiled,
+            family,
+            &mut session,
+            &repository,
+            None,
+            print,
+        )?;
+        let now: Vec<String> = session.alive_names().map(str::to_string).collect();
         let changed = now.len() != before.len() || now.iter().any(|f| !before.contains(f));
         let files: FxHashSet<String> = now.iter().cloned().chain(report.removed.clone()).collect();
-        let replacement =
-            output::replacement(self.git, self.ontology, tables, &session, &report, &files)?;
-        let snapshot = Staged::write(
-            &engine,
-            &session,
-            snapshot_file(self.state_dir, family),
-            read_at,
-        )?;
+        let replacement = output::replacement(self.git, self.ontology, tables, &session, &files)?;
+        snapshot.save(&mut session, compiled.program_hash())?;
         let output = output::family_output(family, now.len(), &report);
         drop(session);
         drop(report);
@@ -661,7 +763,7 @@ mod tests {
 
         assert!(project.run(false).is_err());
 
-        assert!(!snapshot_file(&state_dir, Language::named("python").unwrap()).exists());
+        assert!(!snapshot_dir(&state_dir, Language::named("python").unwrap()).exists());
         assert!(
             manifest::load_incremental_state(&manifest_path, git_info.project_id)
                 .unwrap()

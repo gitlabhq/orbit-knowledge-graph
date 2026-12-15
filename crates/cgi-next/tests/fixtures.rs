@@ -4,13 +4,15 @@ use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use cgi_next::backend::tables::{self, ExportConfig, Scope, Tables};
-use cgi_next::driver::{Content, Input};
+use cgi_next::frontend::{Content, Input, mount_for, sync};
 use cgi_next::language::Language;
 use cgi_next::{Envelope, Fingerprint, Scalar, Session};
 use integration_tests_codegraph::assertions::{FixtureFile, Severity, TestSuite};
 use integration_tests_codegraph::{create_test_db, run_suite};
 use ontology::Ontology;
 use rayon::prelude::*;
+use tree_vm_next::vm::run::run_pipeline;
+use tree_vm_next::{Config, Event, Signals};
 
 static ONTOLOGY: LazyLock<Arc<Ontology>> =
     LazyLock::new(|| Arc::new(Ontology::load_embedded().expect("ontology")));
@@ -95,13 +97,45 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
         .into_iter()
         .map(Language::name)
         .collect();
-    let engine = cgi_next::engine(&members)
-        .budget_ms(5_000)
-        .max_tree_depth(suite.max_tree_depth.unwrap_or(0))
-        .build()
-        .map_err(|e| format!("engine: {e}"))?;
+    let compiled = cgi_next::plan().map_err(|e| format!("plan: {e}"))?;
+    let max_depth = suite.max_tree_depth.unwrap_or(0);
+    let mut session = compiled.new_session(Config {
+        budget_ms: 5_000,
+        ..Config::default()
+    });
 
-    let check_step = |report: &cgi_next::Report,
+    let run_step =
+        |session: &mut Session, inputs: &[Input<'_>], label: &str| -> Result<(), String> {
+            sync(
+                session,
+                compiled,
+                &members,
+                inputs,
+                &|_| None,
+                max_depth,
+                &|| false,
+            )
+            .map_err(|e| format!("{label}: {e}"))?;
+            let mount = mount_for(compiled, &members, max_depth);
+            let (signals, rx) = Signals::channel();
+            run_pipeline(&compiled.plan, session, &mount, &signals);
+            drop(signals);
+            let halted = rx.iter().any(|ev| {
+                matches!(
+                    ev,
+                    Event::Halted {
+                        completed_phase,
+                        aborted: false,
+                    } if completed_phase == compiled.plan.ir.phases.len()
+                )
+            });
+            if !halted {
+                return Err(format!("{label}: pipeline did not halt cleanly"));
+            }
+            Ok(())
+        };
+
+    let check_step = |session: &Session,
                       tests: &[integration_tests_codegraph::assertions::TestCase]|
      -> Result<(), String> {
         if tests.is_empty() {
@@ -112,7 +146,7 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
             ("branch", Scalar::Str("main")),
             ("commit_sha", Scalar::Str("test")),
         ]);
-        let tables = tables::export(report, &TABLES, &envelope, &Scope::all())
+        let tables = tables::export(session, &TABLES, &envelope, &Scope::all())
             .map_err(|e| format!("export: {e}"))?;
         let db = create_test_db().map_err(|e| format!("db: {e}"))?;
         for (name, batch) in tables {
@@ -152,10 +186,8 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
     };
 
     let inputs = make_inputs(&files);
-    let (mut session, report) = engine
-        .run(Session::default(), &inputs, &|_| None, &|| false)
-        .map_err(|e| format!("run: {e}"))?;
-    check_step(&report, &suite.tests)?;
+    run_step(&mut session, &inputs, "run")?;
+    check_step(&session, &suite.tests)?;
 
     for (si, step) in suite.steps.iter().enumerate() {
         for r in &step.remove {
@@ -165,11 +197,8 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
             files.insert(f.path.clone(), fixture_bytes(f));
         }
         let inputs = make_inputs(&files);
-        let (next_session, report) = engine
-            .run(session, &inputs, &|_| None, &|| false)
-            .map_err(|e| format!("step {si} run: {e}"))?;
-        session = next_session;
-        check_step(&report, &step.tests).map_err(|e| format!("step {si}: {e}"))?;
+        run_step(&mut session, &inputs, &format!("step {si} run"))?;
+        check_step(&session, &step.tests).map_err(|e| format!("step {si}: {e}"))?;
     }
     Ok(())
 }

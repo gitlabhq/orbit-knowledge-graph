@@ -1,250 +1,205 @@
-use std::mem::size_of;
-use std::sync::RwLock;
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+use std::sync::Arc;
 
-use hashbrown::HashTable;
+use serde::{Deserialize, Serialize};
+use twox_hash::XxHash3_128;
 
-use crate::base::arena::{Layout, Segs, StrSegs, StrSpan, hash};
+#[derive(
+    Clone, Copy, Default, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub struct Sym(pub [u64; 2]);
 
-const SHARDS: usize = 64;
+pub const EMPTY: Sym = Sym::EMPTY;
+pub const NAMED: Sym = Sym::inline("named");
+pub const LABELLED: Sym = Sym::inline("labelled");
+pub const TRUE: Sym = Sym::inline("true");
+pub const ROOT: Sym = Sym::inline("root");
+pub const MOUNT_ROOT: Sym = Sym::inline("mount_root");
 
-pub const EMPTY: u32 = 0;
-pub const NAMED: u32 = 1;
-pub const LABELLED: u32 = 2;
-pub const TRUE: u32 = 3;
-pub const ROOT: u32 = 4;
-pub const MOUNT_ROOT: u32 = 5;
+impl Sym {
+    pub const EMPTY: Self = Self([0, 0]);
 
-struct SymbolShard {
-    buf: StrSegs,
-    spans: Segs<StrSpan>,
-    table: RwLock<HashTable<u32>>,
-}
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0[0] == 0 && self.0[1] == 0
+    }
 
-impl SymbolShard {
-    fn new() -> Self {
-        let layout = Layout::single();
-        Self {
-            buf: StrSegs::new(layout),
-            spans: Segs::new(layout),
-            table: RwLock::new(HashTable::new()),
+    #[inline]
+    pub const fn is_inline(self) -> bool {
+        self.is_empty() || (self.0[1] >> 63) == 1
+    }
+
+    #[inline]
+    pub const fn inline(text: &str) -> Self {
+        let raw = text.as_bytes();
+        assert!(raw.len() <= 15, "inline Sym exceeds 15 bytes");
+        if raw.is_empty() {
+            return Self::EMPTY;
+        }
+        let mut bytes = [0u8; 16];
+        let mut pos = 0;
+        while pos < raw.len() {
+            bytes[pos] = raw[pos];
+            pos += 1;
+        }
+        bytes[15] = 0x80 | ((raw.len() as u8) << 3);
+        let lo = u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        let hi = u64::from_le_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        Self([lo, hi])
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    #[inline]
+    pub fn from_str(text: &str) -> Self {
+        if text.len() <= 15 {
+            return Self::inline(text);
+        }
+        let hash = XxHash3_128::oneshot(text.as_bytes());
+        let lo = hash as u64;
+        let hi = (hash >> 64) as u64 & !(1u64 << 63);
+        if lo == 0 && hi == 0 {
+            Self([1, 0])
+        } else {
+            Self([lo, hi])
         }
     }
 
     #[inline]
-    fn str_at(&self, slot: u32) -> &str {
-        let span = *self.spans.get_slot(0, slot);
-        self.buf.slice(0, span)
-    }
-
-    fn clone_shard(&self) -> Self {
-        let count = self.spans.seg_len(0);
-        let shard = Self::new();
-        let mut table = shard.table.write().expect("symbols");
-        table.reserve(count as usize, |&existing| hash(shard.str_at(existing)));
-        for slot in 0..count {
-            let text = self.str_at(slot);
-            let span = shard.buf.append(0, text);
-            let new_slot = shard.spans.push_at(0, span);
-            let text_hash = hash(text);
-            table.insert_unique(text_hash, new_slot, |&existing| {
-                hash(shard.str_at(existing))
-            });
+    pub fn decode_inline(self) -> Option<SymStr> {
+        if self.is_empty() {
+            return Some(SymStr::EMPTY);
         }
-        drop(table);
-        shard
-    }
-
-    fn export(&self) -> (Vec<u32>, Vec<u8>) {
-        let count = self.spans.seg_len(0);
-        let mut lengths = Vec::with_capacity(count as usize);
-        let mut bytes = Vec::new();
-        for slot in 0..count {
-            let span = *self.spans.get_slot(0, slot);
-            lengths.push(span.len());
-            bytes.extend_from_slice(self.buf.slice_bytes(0, span));
+        if (self.0[1] >> 63) == 0 {
+            return None;
         }
-        (lengths, bytes)
+        let mut buf = [0u8; 15];
+        buf[0..8].copy_from_slice(&self.0[0].to_le_bytes());
+        let hi = self.0[1].to_le_bytes();
+        buf[8..15].copy_from_slice(&hi[0..7]);
+        let len = (hi[7] >> 3) & 0x0F;
+        Some(SymStr::Inline { buf, len })
     }
 
-    fn import(lengths: &[u32], bytes: &[u8]) -> Result<Self, String> {
-        let shard = Self::new();
-        let mut table = shard.table.write().expect("symbols");
-        table.reserve(lengths.len(), |&existing| hash(shard.str_at(existing)));
-        let mut offset = 0usize;
-        for &len in lengths {
-            let end = offset
-                .checked_add(len as usize)
-                .ok_or_else(|| "symbol length overflow".to_owned())?;
-            let slice = bytes
-                .get(offset..end)
-                .ok_or_else(|| "symbol slice out of bounds".to_owned())?;
-            let text =
-                std::str::from_utf8(slice).map_err(|err| format!("invalid symbol utf8: {err}"))?;
-            let span = shard.buf.append(0, text);
-            let slot = shard.spans.push_at(0, span);
-            let text_hash = hash(text);
-            table.insert_unique(text_hash, slot, |&existing| hash(shard.str_at(existing)));
-            offset = end;
-        }
-        drop(table);
-        Ok(shard)
+    #[inline]
+    pub fn to_be_bytes(self) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        out[0..8].copy_from_slice(&self.0[0].to_be_bytes());
+        out[8..16].copy_from_slice(&self.0[1].to_be_bytes());
+        out
     }
 
-    fn bytes(&self) -> usize {
-        let table = self.table.read().expect("symbols");
-        self.buf.bytes() + self.spans.bytes() + table.capacity() * (size_of::<u32>() + 1)
+    #[inline]
+    pub fn from_be_bytes(bytes: [u8; 16]) -> Self {
+        Self([
+            u64::from_be_bytes(bytes[0..8].try_into().expect("sym lo")),
+            u64::from_be_bytes(bytes[8..16].try_into().expect("sym hi")),
+        ])
     }
 }
 
-pub struct SymbolTable {
-    shards: Box<[SymbolShard; SHARDS]>,
+#[derive(Clone, Debug)]
+pub enum SymStr {
+    Inline { buf: [u8; 15], len: u8 },
+    Shared(Arc<str>),
 }
 
-impl Default for SymbolTable {
+impl SymStr {
+    pub const EMPTY: Self = Self::Inline {
+        buf: [0u8; 15],
+        len: 0,
+    };
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { buf, len } => std::str::from_utf8(&buf[..*len as usize]).unwrap_or(""),
+            Self::Shared(arc) => arc,
+        }
+    }
+}
+
+impl Default for SymStr {
     fn default() -> Self {
-        Self::new()
+        Self::EMPTY
     }
 }
 
-impl Clone for SymbolTable {
-    fn clone(&self) -> Self {
-        Self {
-            shards: Box::new(std::array::from_fn(|i| self.shards[i].clone_shard())),
-        }
-    }
-}
-
-impl std::fmt::Debug for SymbolTable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SymbolTable")
-            .field("len", &self.len())
-            .finish()
-    }
-}
-
-#[inline]
-fn reserved_id(text: &str) -> Option<u32> {
-    match text {
-        "" => Some(EMPTY),
-        "named" => Some(NAMED),
-        "labelled" => Some(LABELLED),
-        "true" => Some(TRUE),
-        "root" => Some(ROOT),
-        "mount_root" => Some(MOUNT_ROOT),
-        _ => None,
-    }
-}
-
-#[inline]
-fn encode_id(slot: u32, shard_idx: usize) -> u32 {
-    ((slot + 1) << 6) | (shard_idx as u32)
-}
-
-impl SymbolTable {
-    pub const SHARDS: usize = SHARDS;
-
-    pub fn new() -> Self {
-        Self {
-            shards: Box::new(std::array::from_fn(|_| SymbolShard::new())),
-        }
-    }
+impl Deref for SymStr {
+    type Target = str;
 
     #[inline]
-    pub fn intern(&self, text: &str) -> u32 {
-        if let Some(id) = reserved_id(text) {
-            return id;
-        }
-        let text_hash = hash(text);
-        let shard_idx = (text_hash as usize) & (SHARDS - 1);
-        let shard = &self.shards[shard_idx];
-        {
-            let table = shard.table.read().expect("symbols");
-            if let Some(&slot) = table.find(text_hash, |&slot| shard.str_at(slot) == text) {
-                return encode_id(slot, shard_idx);
-            }
-        }
-        let mut table = shard.table.write().expect("symbols");
-        if let Some(&slot) = table.find(text_hash, |&slot| shard.str_at(slot) == text) {
-            return encode_id(slot, shard_idx);
-        }
-        let span = shard.buf.append(0, text);
-        let slot = shard.spans.push_at(0, span);
-        table.insert_unique(text_hash, slot, |&existing| hash(shard.str_at(existing)));
-        encode_id(slot, shard_idx)
+    fn deref(&self) -> &str {
+        self.as_str()
     }
+}
 
+impl AsRef<str> for SymStr {
     #[inline]
-    pub fn lookup(&self, text: &str) -> Option<u32> {
-        if let Some(id) = reserved_id(text) {
-            return Some(id);
-        }
-        let text_hash = hash(text);
-        let shard_idx = (text_hash as usize) & (SHARDS - 1);
-        let shard = &self.shards[shard_idx];
-        let table = shard.table.read().expect("symbols");
-        table
-            .find(text_hash, |&slot| shard.str_at(slot) == text)
-            .map(|&slot| encode_id(slot, shard_idx))
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
+}
 
+impl PartialEq for SymStr {
     #[inline]
-    pub fn resolve(&self, id: u32) -> &str {
-        match id {
-            EMPTY => "",
-            NAMED => "named",
-            LABELLED => "labelled",
-            TRUE => "true",
-            ROOT => "root",
-            MOUNT_ROOT => "mount_root",
-            id if id < SHARDS as u32 => "",
-            _ => {
-                let shard = &self.shards[(id as usize) & (SHARDS - 1)];
-                let slot = (id >> 6) - 1;
-                shard.str_at(slot)
-            }
-        }
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
     }
+}
 
-    pub fn len(&self) -> usize {
-        self.shards
-            .iter()
-            .map(|shard| shard.spans.seg_len(0) as usize)
-            .sum()
+impl Eq for SymStr {}
+
+impl PartialEq<str> for SymStr {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
     }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+impl PartialEq<&str> for SymStr {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
     }
+}
 
-    pub fn bytes(&self) -> usize {
-        self.shards.iter().map(SymbolShard::bytes).sum()
+impl PartialEq<String> for SymStr {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
     }
+}
 
-    pub fn shard_count(&self) -> usize {
-        SHARDS
+impl PartialOrd for SymStr {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
+}
 
-    pub fn export_shard(&self, shard_idx: usize) -> (Vec<u32>, Vec<u8>) {
-        self.shards[shard_idx].export()
+impl Ord for SymStr {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
     }
+}
 
-    pub fn from_shards(shards_data: Vec<(Vec<u32>, Vec<u8>)>) -> Result<Self, String> {
-        if shards_data.len() != SHARDS {
-            return Err(format!(
-                "expected {SHARDS} symbol shards, got {}",
-                shards_data.len()
-            ));
-        }
-        let shards: Vec<SymbolShard> = shards_data
-            .iter()
-            .map(|(lengths, bytes)| SymbolShard::import(lengths, bytes))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            shards: shards
-                .into_boxed_slice()
-                .try_into()
-                .ok()
-                .expect("64 shards"),
-        })
+impl Hash for SymStr {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl fmt::Display for SymStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }

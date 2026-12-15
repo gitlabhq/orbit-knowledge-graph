@@ -1,8 +1,9 @@
 use smallvec::SmallVec;
 
-use crate::base::val::{Loc, TRUE, Val, Vals, kind_bit, live};
+use crate::base::symbols::Sym;
+use crate::base::val::{Loc, TRUE, Val, Vals, live};
 use crate::ir::{Elem, Env, Head, Item, Quant, Text, env_get, root_guard};
-use crate::tree::{NAMED_FLAG, NONE, NodeSpec, SYNTH};
+use crate::tree::{NAMED_FLAG, NONE, SYNTH};
 use crate::vm::cx::{Cx, Stage};
 
 fn is_flat(item: &Item) -> bool {
@@ -12,7 +13,11 @@ fn is_flat(item: &Item) -> bool {
 impl<'a> Cx<'a> {
     fn text_ok(&mut self, text_pat: &Text, val: Val, env: &mut Env) -> bool {
         match text_pat {
-            Text::Lit(lit_sym) => self.session.symbols.resolve(*lit_sym) == self.text(val),
+            Text::Lit(lit_sym) => match val {
+                Val::Str(sym) => sym == *lit_sym,
+                Val::Node(loc) | Val::Marked(loc) => self.node_text_eq(loc, *lit_sym),
+                _ => *self.session.resolve(*lit_sym) == *self.text(val),
+            },
             Text::Pred(pred_id) => {
                 let matcher = &self.plan.ir.matchers[*pred_id as usize];
                 let text = self.text(val);
@@ -27,15 +32,15 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn head_ok(&mut self, heads: &[Head], kind: u32, env: &mut Env) -> bool {
+    fn head_ok(&mut self, heads: &[Head], kind: Sym, env: &mut Env) -> bool {
         heads.iter().any(|head| match head {
             Head::Any => true,
             Head::Kind(expected) => kind == *expected,
-            Head::Hole(expr) => self.eval(expr, env).contains(&Val::Sym(kind)),
+            Head::Hole(expr) => self.eval(expr, env).contains(&Val::Str(kind)),
             Head::Data(name) => self.plan.ir.scopes[self.scope]
                 .data
                 .get(name)
-                .is_some_and(|vals| vals.contains(&Val::Sym(kind))),
+                .is_some_and(|vals| vals.contains(&Val::Str(kind))),
             Head::Not(inner) => !self.head_ok(inner, kind, env),
         })
     }
@@ -65,7 +70,7 @@ impl<'a> Cx<'a> {
                 true
             }
             Elem::Node(heads, items) => {
-                let kind = self.node(at).kind();
+                let kind = self.node_kind(at);
                 if !self.head_ok(heads, kind, env) {
                     return false;
                 }
@@ -119,17 +124,17 @@ impl<'a> Cx<'a> {
                 else {
                     return (NONE, Vals::new());
                 };
-                (direct_kid, tree.nodes[direct_kid as usize].next)
+                (direct_kid, tree.next_sibling(direct_kid))
             }
             _ => (from, end),
         };
         let mark = env.len();
         let mut collected = Vals::new();
-        while kid != stop_at {
+        while kid != NONE && kid != stop_at {
             let loc = Loc::new(at.tree, kid);
             let field_ok = item
                 .field
-                .is_none_or(|field| field == self.tree(at.tree).nodes[kid as usize].spec.field);
+                .is_none_or(|field| field == self.tree(at.tree).field(kid));
             let ok = field_ok && self.matches(&item.elem, loc, env);
             if !keep || !ok || item.quant == Quant::Star {
                 env.truncate(mark);
@@ -140,13 +145,13 @@ impl<'a> Cx<'a> {
                 }
                 collected.push(Val::Node(loc));
             }
-            kid = self.tree(at.tree).nodes[kid as usize].next;
+            kid = self.tree(at.tree).next_sibling(kid);
         }
         (NONE, collected)
     }
 
     fn sequence(&mut self, items: &[Item], at: Loc, env: &mut Env) -> bool {
-        let first = self.tree(at.tree).nodes[at.node as usize].first;
+        let first = self.tree(at.tree).first_kid(at.node);
         let mut pos = first;
         for (idx, item) in items.iter().enumerate().filter(|(_, item)| !is_flat(item)) {
             if item.neg {
@@ -175,7 +180,7 @@ impl<'a> Cx<'a> {
                         }
                     }
                     NONE => return false,
-                    matched_kid => pos = self.tree(at.tree).nodes[matched_kid as usize].next,
+                    matched_kid => pos = self.tree(at.tree).next_sibling(matched_kid),
                 }
             }
         }
@@ -191,10 +196,10 @@ impl<'a> Cx<'a> {
                         .eval(expr, env)
                         .first()
                         .copied()
-                        .map_or(0, |val| self.symbol(val)),
-                    _ => 0,
+                        .map_or(Sym::EMPTY, |val| self.symbol(val)),
+                    _ => Sym::EMPTY,
                 };
-                let id = self.synth(anchor, kind, 0, NAMED_FLAG | SYNTH);
+                let id = self.synth(anchor, kind, Sym::EMPTY, NAMED_FLAG | SYNTH);
                 self.fill(anchor, Ok(id), items, env);
                 out.push(id);
             }
@@ -226,22 +231,13 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn synth(&mut self, anchor: Loc, kind: u32, sym: u32, flags: u32) -> u32 {
+    fn synth(&mut self, anchor: Loc, kind: Sym, sym: Sym, flags: u32) -> u32 {
         let tree = self.local_tree_mut(anchor.tree);
-        let base = tree.nodes[anchor.node as usize].spec;
-        tree.add(
-            NONE,
-            NodeSpec {
-                kind,
-                sym,
-                flags,
-                field: 0,
-                ..base
-            },
-        )
+        let span = tree.span(anchor.node);
+        tree.add(NONE, kind, Sym::EMPTY, sym, flags, span)
     }
 
-    fn place(&mut self, anchor: Loc, val: Val, rekind: Option<u32>, out: &mut Vec<u32>) {
+    fn place(&mut self, anchor: Loc, val: Val, rekind: Option<Sym>, out: &mut Vec<u32>) {
         let id = match val {
             Val::Node(loc) if loc.tree == anchor.tree => {
                 let tree = self.local_tree_mut(anchor.tree);
@@ -261,20 +257,16 @@ impl<'a> Cx<'a> {
             Val::Stop => return,
             other => {
                 let sym = self.symbol(other);
-                let named_flag = self.tree(anchor.tree).nodes[anchor.node as usize]
-                    .spec
-                    .flags
-                    & NAMED_FLAG;
+                let named_flag =
+                    self.tree(anchor.tree).nodes[anchor.node as usize].flags & NAMED_FLAG;
                 self.synth(anchor, sym, sym, named_flag | SYNTH)
             }
         };
         if let Some(new_kind) = rekind {
             let sym = self.symbol(Val::Node(Loc::new(anchor.tree, id)));
             let tree = self.local_tree_mut(anchor.tree);
-            tree.invalidate_cache();
-            tree.kind_mask |= kind_bit(new_kind);
-            tree.nodes[id as usize].spec.kind = new_kind;
-            tree.nodes[id as usize].spec.sym = sym;
+            tree.set_kind(id, new_kind);
+            tree.set_sym(id, sym);
             self.mark_mutated();
         }
         out.push(id);
@@ -292,18 +284,18 @@ impl<'a> Cx<'a> {
                             for val in live(self.eval(expr, env)) {
                                 combined.push_str(&self.text(val));
                             }
-                            self.session.symbols.intern(&combined)
+                            self.session.intern(&combined)
                         }
                         Text::Pred(_) => continue,
                     };
-                    let spec = &mut self.local_tree_mut(anchor.tree).nodes[node_id as usize].spec;
-                    spec.sym = sym;
-                    spec.flags |= SYNTH;
+                    let tree = self.local_tree_mut(anchor.tree);
+                    tree.set_sym(node_id, sym);
+                    tree.nodes[node_id as usize].flags |= SYNTH;
                 }
                 Elem::Tag(tag_key, text_pat) => {
                     let tag_val = match text_pat {
                         None => Some(TRUE),
-                        Some(Text::Lit(sym)) => Some(Val::Sym(*sym)),
+                        Some(Text::Lit(sym)) => Some(Val::Str(*sym)),
                         Some(Text::Hole(expr)) => self
                             .eval(expr, env)
                             .first()
@@ -329,16 +321,14 @@ impl<'a> Cx<'a> {
                         && !kids.is_empty()
                         && kids
                             .iter()
-                            .all(|&kid| self.tree(anchor.tree).nodes[kid as usize].first == NONE);
+                            .all(|&kid| !self.tree(anchor.tree).has_kids(kid));
                     if empty_opt {
                         continue;
                     }
                     let self_id = target.unwrap_or(NONE);
                     for kid in kids.into_iter().filter(|&kid| kid != self_id) {
                         if let Some(field) = item.field {
-                            self.local_tree_mut(anchor.tree).nodes[kid as usize]
-                                .spec
-                                .field = field;
+                            self.local_tree_mut(anchor.tree).set_field(kid, field);
                         }
                         match target {
                             Ok(node_id) => {

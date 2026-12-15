@@ -6,7 +6,7 @@ use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use twox_hash::XxHash3_128;
 
-use tree_vm_next::base::symbols::SymbolTable;
+use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals, kind_bit};
 use tree_vm_next::ir::{
     Body, Call, Case, Define, Elem, Expr, Head, Item, Pass, Phase, PlanIr, Quant, Scope, Text,
@@ -18,10 +18,10 @@ use tree_vm_next::ir::{
 struct Rules;
 
 type JsonValue = serde_json::Value;
-type TagFlags = FxHashMap<u32, bool>;
+type TagFlags = FxHashMap<Sym, bool>;
 
 struct ParserCtx {
-    symbols: SymbolTable,
+    long_strings: FxHashMap<Sym, Box<str>>,
     tags: TagFlags,
     matchers: Vec<TextMatcher>,
     regex_ids: FxHashMap<String, u32>,
@@ -31,7 +31,7 @@ struct ParserCtx {
 impl ParserCtx {
     fn new() -> Self {
         Self {
-            symbols: SymbolTable::new(),
+            long_strings: FxHashMap::default(),
             tags: TagFlags::default(),
             matchers: Vec::new(),
             regex_ids: FxHashMap::default(),
@@ -45,16 +45,30 @@ impl ParserCtx {
         id
     }
 
-    fn intern(&self, text: &str) -> u32 {
-        self.symbols.intern(text)
+    fn intern(&mut self, text: &str) -> Sym {
+        let sym = Sym::from_str(text);
+        if !sym.is_inline() {
+            self.long_strings.entry(sym).or_insert_with(|| text.into());
+        }
+        sym
     }
 
-    fn tail_sym(&self, text: &str) -> u32 {
-        self.symbols.intern(&text[1..])
+    fn tail_sym(&mut self, text: &str) -> Sym {
+        self.intern(&text[1..])
     }
 
-    fn val_sym(&self, text: &str) -> Val {
-        Val::Sym(self.symbols.intern(text))
+    fn val_sym(&mut self, text: &str) -> Val {
+        Val::Str(self.intern(text))
+    }
+
+    fn resolve_owned(&self, sym: Sym) -> String {
+        if let Some(inline) = sym.decode_inline() {
+            return inline.as_str().to_owned();
+        }
+        self.long_strings
+            .get(&sym)
+            .map(|s| s.to_string())
+            .unwrap_or_default()
     }
 
     fn compile_regex(&mut self, body: &str) -> u32 {
@@ -267,7 +281,7 @@ impl ParserCtx {
                 let name = self.intern(pair_inner.next().expect("name").as_str());
                 let value = pair_inner.next().expect("val");
                 if name != key_sym {
-                    collect_free_vars(&self.symbols, &value, &mut free);
+                    collect_free_vars(self, &value, &mut free);
                 }
                 let text = value.as_str().trim();
                 let is_bare_ident = text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -281,7 +295,7 @@ impl ParserCtx {
                 named.push((name, expr));
             } else {
                 if !args.is_empty() {
-                    collect_free_vars(&self.symbols, &arg, &mut free);
+                    collect_free_vars(self, &arg, &mut free);
                 }
                 args.push(self.parse_expr(arg));
             }
@@ -311,7 +325,7 @@ impl ParserCtx {
     fn parse_cases(
         &mut self,
         map: &serde_json::Map<String, JsonValue>,
-        root: u32,
+        root: Sym,
     ) -> Result<Vec<Case>, String> {
         map.iter()
             .map(|(pattern, body)| {
@@ -327,12 +341,11 @@ impl ParserCtx {
     }
 }
 
-fn collect_free_vars(symbols: &SymbolTable, pair: &Pair<'_, Rule>, free: &mut Vec<u32>) {
+fn collect_free_vars(ctx: &mut ParserCtx, pair: &Pair<'_, Rule>, free: &mut Vec<Sym>) {
     let all = std::iter::once(pair.clone()).chain(pair.clone().into_inner().flatten());
-    free.extend(
-        all.filter(|node| node.as_rule() == Rule::var)
-            .map(|node| symbols.intern(&node.as_str()[1..])),
-    );
+    for node in all.filter(|node| node.as_rule() == Rule::var) {
+        free.push(ctx.intern(&node.as_str()[1..]));
+    }
 }
 
 fn as_str(val: &JsonValue) -> &str {
@@ -358,10 +371,10 @@ fn as_strings(val: &JsonValue) -> Vec<String> {
         .collect()
 }
 
-fn as_symbols(val: &JsonValue, symbols: &SymbolTable) -> Vec<u32> {
+fn as_symbols(val: &JsonValue, ctx: &mut ParserCtx) -> Vec<Sym> {
     as_list(val)
         .into_iter()
-        .map(|item| symbols.intern(as_str(item)))
+        .map(|item| ctx.intern(as_str(item)))
         .collect()
 }
 
@@ -425,7 +438,7 @@ fn compute_program_hash(
 pub struct LoadedPlan {
     pub plan: PlanIr,
     pub settings: Vec<FxHashMap<String, Vec<Vec<String>>>>,
-    pub sets: FxHashMap<String, u32>,
+    pub sets: FxHashMap<String, Sym>,
 }
 
 struct ParsedModule {
@@ -440,7 +453,7 @@ struct CompileEnv<'a> {
     lists: &'a FxHashMap<&'a str, &'a JsonValue>,
     scope: &'a Scope,
     defines: &'a [Define],
-    root: u32,
+    root: Sym,
 }
 
 enum NamedEntry<'a> {
@@ -463,11 +476,11 @@ pub fn load_plan(
         .map(|phase_val| {
             let walks = phase_val
                 .get("walks")
-                .map(|v| as_symbols(v, &ctx.symbols))
+                .map(|v| as_symbols(v, &mut ctx))
                 .unwrap_or_default();
             let reads = phase_val
                 .get("reads")
-                .map(|v| as_symbols(v, &ctx.symbols))
+                .map(|v| as_symbols(v, &mut ctx))
                 .unwrap_or_default();
             Phase {
                 name: phase_val.get("name").map_or("", as_str).to_owned(),
@@ -704,33 +717,33 @@ pub fn load_plan(
             .collect();
     }
 
-    let mut bits: Vec<u32> = ctx
+    let mut bits: Vec<Sym> = ctx
         .tags
         .iter()
         .filter(|(_, is_bool)| **is_bool)
         .map(|(&sym, _)| sym)
         .collect();
-    bits.sort_by_key(|&sym| ctx.symbols.resolve(sym).to_owned());
+    bits.sort_by_key(|&sym| ctx.resolve_owned(sym));
     bits.truncate(29);
 
     let edges = pipeline_yaml
         .get("edges")
-        .map(|v| as_symbols(v, &ctx.symbols))
+        .map(|v| as_symbols(v, &mut ctx))
         .unwrap_or_default();
     let attrs = pipeline_yaml
         .get("edge_attributes")
-        .map(|v| as_symbols(v, &ctx.symbols))
+        .map(|v| as_symbols(v, &mut ctx))
         .unwrap_or_default();
     let scope_kinds = pipeline_yaml
         .get("scopes")
-        .map(|v| as_symbols(v, &ctx.symbols))
+        .map(|v| as_symbols(v, &mut ctx))
         .unwrap_or_default();
     let mount_kind = ctx.intern(
         pipeline_yaml
             .pointer("/modules/core/kinds/mount")
             .map_or("", as_str),
     );
-    let sets: FxHashMap<String, u32> = pipeline_yaml
+    let sets: FxHashMap<String, Sym> = pipeline_yaml
         .get("tree_sets")
         .into_iter()
         .flat_map(as_map)
@@ -741,7 +754,7 @@ pub fn load_plan(
 
     Ok(LoadedPlan {
         plan: PlanIr {
-            symbols: ctx.symbols,
+            long_strings: ctx.long_strings.into_iter().collect(),
             bits: bits.into(),
             defines,
             scopes: prog_scopes,
@@ -801,12 +814,12 @@ fn module_order(
     order
 }
 
-type KindTable = (FxHashMap<u32, Vec<(usize, usize)>>, Vec<(usize, usize)>);
+type KindTable = (FxHashMap<Sym, Vec<(usize, usize)>>, Vec<(usize, usize)>);
 
 fn build_kind_table(
     groups: &[Arc<Vec<Case>>],
-    root: u32,
-    data: &FxHashMap<u32, Vals>,
+    root: Sym,
+    data: &FxHashMap<Sym, Vals>,
 ) -> KindTable {
     let cases: Vec<_> = groups
         .iter()
@@ -817,7 +830,7 @@ fn build_kind_table(
             })
         })
         .collect();
-    let pick = |wanted: Option<u32>| {
+    let pick = |wanted: Option<Sym>| {
         cases
             .iter()
             .filter(|(_, kinds)| {
@@ -828,7 +841,7 @@ fn build_kind_table(
             .map(|entry| entry.0)
             .collect()
     };
-    let all_kinds: FxHashSet<u32> = cases
+    let all_kinds: FxHashSet<Sym> = cases
         .iter()
         .flat_map(|entry| entry.1.iter().flatten().copied())
         .collect();

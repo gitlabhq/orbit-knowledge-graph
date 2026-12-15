@@ -5,10 +5,11 @@ use arrow::record_batch::RecordBatch;
 use ontology::{DataType, Ontology};
 use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
-use tree_vm_next::{Fingerprint, Session, SinkReader};
+use tree_vm_next::vm::run::run_pipeline;
+use tree_vm_next::{Config, Fingerprint, Session, Signals};
 
-use crate::driver::{Content, Input, Report};
 use crate::error::Error;
+use crate::frontend::{Content, Input, mount_for, sync};
 
 #[derive(Clone, Default)]
 pub struct ExportConfig {
@@ -411,22 +412,13 @@ impl Tables {
 }
 
 pub fn export(
-    report: &Report,
-    tables: &Tables,
-    envelope: &Envelope,
-    scope: &Scope,
-) -> Result<Vec<(String, RecordBatch)>, Error> {
-    export_reader(&report.output, tables, envelope, scope)
-}
-
-pub fn export_reader(
-    reader: &SinkReader,
+    session: &Session,
     tables: &Tables,
     envelope: &Envelope,
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     envelope.check(tables)?;
-    Exporter { tables, envelope }.write(scope, reader)
+    Exporter { tables, envelope }.export_session(scope, session)
 }
 
 pub fn export_directories(
@@ -450,10 +442,21 @@ pub fn export_directories(
             content: Content::Skipped(""),
         })
         .collect();
-    let engine = crate::engine(&["markdown"]).build()?;
+    let compiled = crate::plan()?;
     let tables = Tables::load(ontology, &ExportConfig::default())?;
-    let (_, report) = engine.run(Session::default(), &inputs, &|_: &str| None, &|| false)?;
-    export(&report, &tables, envelope, &scope)
+    let mut session = compiled.new_session(Config::default());
+    sync(
+        &mut session,
+        compiled,
+        &["markdown"],
+        &inputs,
+        &|_: &str| None,
+        0,
+        &|| false,
+    )?;
+    let mount = mount_for(compiled, &["markdown"], 0);
+    run_pipeline(&compiled.plan, &mut session, &mount, &Signals::noop());
+    export(&session, &tables, envelope, &scope)
 }
 
 struct Exporter<'a> {
@@ -484,11 +487,10 @@ fn bad_line(why: String) -> Error {
 impl Exporter<'_> {
     fn lines(
         &self,
-        reader: &SinkReader,
+        session: &Session,
         mut each: impl FnMut(Line<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut inner_err: Option<Error> = None;
-        let mut pending = Vec::new();
         let mut handle_line = |raw: &[u8]| -> Result<(), Error> {
             let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
             let text = std::str::from_utf8(raw).map_err(|err| bad_line(err.to_string()))?;
@@ -497,43 +499,27 @@ impl Exporter<'_> {
             }
             Ok(())
         };
-        reader.for_each_chunk(|chunk| {
+        session.for_each_output(|_phase, _item, chunk| {
             if inner_err.is_some() || chunk.is_empty() {
                 return Ok(());
             }
-            let mut slice = chunk;
-            if !pending.is_empty() {
-                if let Some(nl) = memchr::memchr(b'\n', slice) {
-                    pending.extend_from_slice(&slice[..nl]);
-                    if let Err(err) = handle_line(&pending) {
-                        inner_err = Some(err);
-                        return Ok(());
-                    }
-                    pending.clear();
-                    slice = &slice[nl + 1..];
-                } else {
-                    pending.extend_from_slice(slice);
-                    return Ok(());
-                }
-            }
             let mut start = 0;
-            for nl in memchr::memchr_iter(b'\n', slice) {
-                if let Err(err) = handle_line(&slice[start..nl]) {
+            for nl in memchr::memchr_iter(b'\n', chunk) {
+                if let Err(err) = handle_line(&chunk[start..nl]) {
                     inner_err = Some(err);
                     return Ok(());
                 }
                 start = nl + 1;
             }
-            if start < slice.len() {
-                pending.extend_from_slice(&slice[start..]);
+            if start < chunk.len()
+                && let Err(err) = handle_line(&chunk[start..])
+            {
+                inner_err = Some(err);
             }
             Ok(())
         })?;
         if let Some(err) = inner_err {
             return Err(err);
-        }
-        if !pending.is_empty() {
-            handle_line(&pending)?;
         }
         Ok(())
     }
@@ -581,10 +567,10 @@ impl Exporter<'_> {
         }))
     }
 
-    fn write(
+    fn export_session(
         &self,
         scope: &Scope,
-        reader: &SinkReader,
+        session: &Session,
     ) -> Result<Vec<(String, RecordBatch)>, Error> {
         let tables = &self.tables.tables;
         let shapes = &self.tables.shapes;
@@ -595,7 +581,7 @@ impl Exporter<'_> {
         let mut out = Vec::new();
         let mut ids = Ids::default();
         let mut directories = FxHashSet::default();
-        self.lines(reader, |line| {
+        self.lines(session, |line| {
             let shape = &shapes[line.shape];
             let Some((seed, parts)) = &shape.id else {
                 return Ok(());
@@ -626,7 +612,7 @@ impl Exporter<'_> {
             Ok(())
         })?;
         let mut seen = FxHashSet::default();
-        self.lines(reader, |line| {
+        self.lines(session, |line| {
             let shape = &shapes[line.shape];
             if shape.id.is_some() {
                 return Ok(());

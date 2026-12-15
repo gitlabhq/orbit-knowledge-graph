@@ -5,6 +5,7 @@ use std::sync::Arc;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use tree_vm_next::base::symbols::{Sym, SymStr};
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
 use tree_vm_next::ir::{Call, Elem, Env, Expr, QuerySpec};
 use tree_vm_next::modules::Module;
@@ -85,7 +86,7 @@ fn term_arg(call: &Call, index: usize) -> Option<&Arc<Elem>> {
     }
 }
 
-fn lit_sym(cx: &mut Cx<'_>, expr: Option<&Expr>) -> Option<u32> {
+fn lit_sym(cx: &mut Cx<'_>, expr: Option<&Expr>) -> Option<Sym> {
     match expr {
         Some(Expr::Lit(vals)) => vals.first().map(|&val| cx.symbol(val)),
         _ => None,
@@ -186,15 +187,20 @@ fn group(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
 }
 
 fn pick(cx: &mut Cx<'_>, call: &Call, env: &mut Env, want_max: bool) -> Vals {
-    let symbols = cx.symbols();
     let mut best: Option<(Option<Val>, Val)> = None;
     for val in live(cx.arg(call, 0, env)) {
         let key = cx.apply(call.args.get(1), env, val.one()).first().copied();
         let better = best.is_none_or(|(best_key, _)| {
             let ordering = match (key, best_key) {
                 (Some(Val::Int(a)), Some(Val::Int(b))) => a.cmp(&b),
-                (Some(Val::Sym(a)), Some(b)) => symbols.resolve(a).cmp(&cx.text(b)),
-                (Some(a), Some(Val::Sym(b))) => cx.text(a).as_ref().cmp(symbols.resolve(b)),
+                (Some(Val::Str(a)), Some(b)) => {
+                    let ra = cx.resolve(a);
+                    ra.as_str().cmp(&cx.text(b))
+                }
+                (Some(a), Some(Val::Str(b))) => {
+                    let rb = cx.resolve(b);
+                    cx.text(a).as_str().cmp(rb.as_str())
+                }
                 (Some(a), Some(b)) => cx.text(a).into_owned().as_str().cmp(&cx.text(b)),
                 (a, b) => b.is_some().cmp(&a.is_some()),
             };
@@ -213,12 +219,11 @@ fn pick(cx: &mut Cx<'_>, call: &Call, env: &mut Env, want_max: bool) -> Vals {
 
 fn reach(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     let from = cx.arg(call, 0, env);
-    let symbols = cx.symbols();
     if let Some(pattern) = term_arg(call, 1) {
         cx.add_steps(6);
         let (_, depth, stop) = reach_options(call, usize::MAX);
-        let by = call.named("by", symbols);
-        let wanted = call.named("key", symbols).map(|key_expr| {
+        let by = call.named("by");
+        let wanted = call.named("key").map(|key_expr| {
             cx.eval(key_expr, env)
                 .iter()
                 .map(|&val| cx.symbol(val))
@@ -238,22 +243,26 @@ fn reach(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     }
 
     let field = call
-        .named("field", symbols)
-        .map(|expr| lit_sym(cx, Some(expr)).unwrap_or(0));
+        .named("field")
+        .map(|expr| lit_sym(cx, Some(expr)).unwrap_or(Sym::EMPTY));
     let step_sym = lit_sym(cx, call.args.get(1));
-    let step = step_sym.map_or("", |sym| cx.resolve(sym));
+    let step = step_sym.map_or(SymStr::EMPTY, |sym| cx.resolve(sym));
+    let step_str = step.as_str();
     let (lambda, depth, stop) = reach_options(call, field.map_or(usize::MAX, |_| 1));
-    let (edge_sym, attr_sym) = match step.split_once('.') {
-        Some((edge_name, attr_name)) => (symbols.lookup(edge_name), symbols.lookup(attr_name)),
+    let (edge_sym, attr_sym) = match step_str.split_once('.') {
+        Some((edge_name, attr_name)) => (
+            Some(Sym::from_str(edge_name)),
+            Some(Sym::from_str(attr_name)),
+        ),
         None => (step_sym, None),
     };
     let kind = edge_sym.and_then(|sym| cx.plan.ir.edges.iter().position(|&edge| edge == sym));
-    if kind.is_some() || step == "scope" {
+    if kind.is_some() || step_str == "scope" {
         cx.add_steps(6);
     }
-    let attr_pos = |sym: u32| cx.plan.ir.attrs.iter().position(|&attr| attr == sym);
+    let attr_pos = |sym: Sym| cx.plan.ir.attrs.iter().position(|&attr| attr == sym);
     let slot = attr_sym.and_then(attr_pos).map_or(0, |idx| idx + 1);
-    let without = lit_sym(cx, call.named("without", symbols)).and_then(attr_pos);
+    let without = lit_sym(cx, call.named("without")).and_then(attr_pos);
 
     let mut level = cx.roots(&from);
     let mut seen = FxHashSet::default();
@@ -272,14 +281,12 @@ fn reach(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
             {
                 continue;
             }
-            let reached: Vec<Loc> = match (field, step, kind) {
+            let reached: Vec<Loc> = match (field, step_str, kind) {
                 (Some(_), ..) | (_, "child", _) => {
                     cx.read_key(DepKey::Tree(loc.tree));
                     let tree = cx.tree(loc.tree);
                     tree.kids(loc.node)
-                        .filter(|&kid| {
-                            field.is_none_or(|f| tree.nodes[kid as usize].spec.field == f)
-                        })
+                        .filter(|&kid| field.is_none_or(|f| tree.field(kid) == f))
                         .map(|kid| Loc::new(loc.tree, kid))
                         .collect()
                 }
@@ -287,7 +294,7 @@ fn reach(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
                     .up(loc, 1)
                     .into_iter()
                     .map(|parent| {
-                        if step == "scope" {
+                        if step_str == "scope" {
                             cx.owner(parent)
                         } else {
                             parent
@@ -347,9 +354,12 @@ fn with_regex<R>(pattern: &str, run: impl FnOnce(&Regex) -> R) -> R {
 
 fn text(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     let input = live(cx.arg(call, 0, env));
-    let op = cx.sym(call, 1, env);
-    let arg_a = cx.sym(call, 2, env);
-    let arg_b = cx.sym(call, 3, env);
+    let op_sym = cx.sym(call, 1, env);
+    let arg_a_sym = cx.sym(call, 2, env);
+    let arg_b_sym = cx.sym(call, 3, env);
+    let op = op_sym.as_str();
+    let arg_a = arg_a_sym.as_str();
+    let arg_b = arg_b_sym.as_str();
 
     let pattern = arg_a.trim_matches('"');
     let fast_byte = (op == "regex" && !arg_b.contains('$'))
@@ -434,15 +444,15 @@ fn text(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
 
 fn attr(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     let input = live(cx.arg(call, 0, env));
-    let symbols = cx.symbols();
     let tag = call
-        .named("tag", symbols)
-        .map(|expr| lit_sym(cx, Some(expr)).unwrap_or(0));
-    let name = if tag.is_none() {
+        .named("tag")
+        .map(|expr| lit_sym(cx, Some(expr)).unwrap_or(Sym::EMPTY));
+    let name_sym = if tag.is_none() {
         cx.sym(call, 1, env)
     } else {
-        ""
+        SymStr::EMPTY
     };
+    let name = name_sym.as_str();
     let mut out = Vals::new();
     for loc in input.iter().filter_map(|val| val.loc()) {
         let got = if let Some(tag_key) = tag {
@@ -451,32 +461,47 @@ fn attr(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
             cx.str_of(Val::Node(loc))
         } else {
             cx.read_key(DepKey::Tree(loc.tree));
-            let tree = cx.tree(loc.tree);
-            let data = &tree.nodes[loc.node as usize];
-            let spec = &data.spec;
             match name {
-                "kind" => Some(Val::Sym(spec.kind)),
-                "start_line" => Some(Val::Int(tree.position(spec.start, false)[0])),
-                "end_line" => Some(Val::Int(tree.position(spec.end, true)[0])),
-                "start_col" => Some(Val::Int(tree.position(spec.start, false)[1])),
-                "end_col" => Some(Val::Int(tree.position(spec.end, true)[1])),
-                "start_byte" => Some(Val::Int(spec.start as i64)),
-                "end_byte" => Some(Val::Int(spec.end as i64)),
+                "kind" => Some(Val::Str(cx.tree(loc.tree).kind(loc.node))),
+                "start_line" => {
+                    let (start, _) = cx.span(loc);
+                    Some(Val::Int(cx.position(loc, start, false)[0]))
+                }
+                "end_line" => {
+                    let (_, end) = cx.span(loc);
+                    Some(Val::Int(cx.position(loc, end, true)[0]))
+                }
+                "start_col" => {
+                    let (start, _) = cx.span(loc);
+                    Some(Val::Int(cx.position(loc, start, false)[1]))
+                }
+                "end_col" => {
+                    let (_, end) = cx.span(loc);
+                    Some(Val::Int(cx.position(loc, end, true)[1]))
+                }
+                "start_byte" => Some(Val::Int(cx.span(loc).0 as i64)),
+                "end_byte" => Some(Val::Int(cx.span(loc).1 as i64)),
                 "id" => Some(Val::Int(loc.node as i64)),
                 "ref" => cx.str_val(&format!("{}:{}", loc.tree, loc.node)),
-                "tree" => {
-                    let tree_name = tree.name.clone();
-                    Some(Val::Sym(cx.intern(&tree_name)))
+                "tree" => Some(Val::Str(
+                    cx.session.intern(&cx.session.items[loc.tree as usize].name),
+                )),
+                "span" => {
+                    let (start, end) = cx.span(loc);
+                    cx.str_val(&format!("{start}:{end}"))
                 }
-                "span" => cx.str_val(&format!("{}:{}", spec.start, spec.end)),
-                "sibling" => (data.parent != NONE).then(|| {
-                    let count = tree
-                        .kids(data.parent)
-                        .take_while(|&kid| kid != loc.node)
-                        .filter(|&kid| tree.nodes[kid as usize].spec.flags & NAMED_FLAG != 0)
-                        .count();
-                    Val::Int(count as i64)
-                }),
+                "sibling" => {
+                    let tree = cx.tree(loc.tree);
+                    let parent = tree.nodes[loc.node as usize].parent;
+                    (parent != NONE).then(|| {
+                        let count = tree
+                            .kids(parent)
+                            .take_while(|&kid| kid != loc.node)
+                            .filter(|&kid| tree.nodes[kid as usize].flags & NAMED_FLAG != 0)
+                            .count();
+                        Val::Int(count as i64)
+                    })
+                }
                 _ => None,
             }
         };

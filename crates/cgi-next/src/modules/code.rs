@@ -2,11 +2,12 @@ use std::borrow::Cow;
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
-use tree_vm_next::base::symbols::ROOT;
+use tree_vm_next::base::symbols::{ROOT, Sym};
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
 use tree_vm_next::ir::{Call, Env};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
+use tree_vm_next::tree::NONE;
 use tree_vm_next::vm::{Cx, Native};
 
 use crate::frontend::GRAMMAR_TAG;
@@ -45,8 +46,10 @@ fn edit(
     f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
 ) -> Vals {
     let input = cx.arg(c, 0, env);
-    let opts: Vec<String> = (1..=n).map(|i| cx.sym(c, i, env).to_owned()).collect();
-    let symbols = cx.symbols();
+    let opts: Vec<String> = (1..=n)
+        .map(|i| cx.sym(c, i, env).as_str().to_owned())
+        .collect();
+    let session = cx.session;
     let mut out = Vals::new();
     for v in input {
         if v == Val::Stop {
@@ -55,7 +58,7 @@ fn edit(
         let s = cx.text(v);
         let r = f(&s, &opts);
         if !r.is_empty() {
-            out.push(Val::Sym(symbols.intern(&r)));
+            out.push(Val::Str(session.intern(&r)));
         }
     }
     out
@@ -65,11 +68,11 @@ fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let input = cx.arg(c, 0, env);
     let set = cx.arg(c, 1, env);
     let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
-    let symbols = cx.symbols();
+    let session = cx.session;
     let mut out = Vals::new();
     for v in input {
         let s = cx.text(v);
-        out.push(Val::Sym(symbols.intern(&collapse_index(&s, &opts))));
+        out.push(Val::Str(session.intern(&collapse_index(&s, &opts))));
     }
     out
 }
@@ -101,14 +104,17 @@ fn aligned(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let counterparts: Vec<Loc> = cx.arg(c, 0, env).iter().filter_map(|v| v.loc()).collect();
     let mut out = Vals::new();
     for at in cx.arg(c, 1, env).iter().filter_map(|v| v.loc()) {
-        let node = cx.node(at);
-        let Some(parent) = node.parent() else {
+        cx.read_key(DepKey::Tree(at.tree));
+        let tree = cx.tree(at.tree);
+        let parent = tree.nodes[at.node as usize].parent;
+        if parent == NONE {
             continue;
-        };
-        let ordinal = parent
-            .children()
-            .filter(|sibling| sibling.kind() == node.kind())
-            .position(|sibling| sibling.loc() == at);
+        }
+        let kind = tree.nodes[at.node as usize].kind;
+        let ordinal = tree
+            .kids(parent)
+            .filter(|&sibling| tree.nodes[sibling as usize].kind == kind)
+            .position(|sibling| sibling == at.node);
         let found = ordinal
             .and_then(|n| counterparts.get(n))
             .map(|&l| Val::Node(l));
@@ -123,28 +129,29 @@ fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let Some(v) = cx.arg(c, 0, env).first().copied() else {
         return Vals::new();
     };
-    let symbols = cx.symbols();
+    let session = cx.session;
     let path = cx.text(v);
     let exact = std::iter::once(0)
         .chain(path.match_indices('/').map(|(at, _)| at))
         .chain(std::iter::once(path.len()))
-        .map(|at| symbols.intern(&path[..at]));
+        .map(|at| session.intern(&path[..at]));
     let star = path
         .char_indices()
         .map(|(at, _)| at)
         .chain(std::iter::once(path.len()))
-        .map(|at| symbols.intern(&format!("{}*", &path[..at])));
-    let mut keys: Vec<u32> = exact.chain(star).collect();
+        .map(|at| session.intern(&format!("{}*", &path[..at])));
+    let mut keys: Vec<Sym> = exact.chain(star).collect();
     keys.sort();
     keys.dedup();
-    keys.into_iter().map(Val::Sym).collect()
+    keys.into_iter().map(Val::Str).collect()
 }
 
 fn grammar(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     let grammar_sym = cx.intern(GRAMMAR_TAG);
     let mut out = Vals::new();
     for at in cx.arg(c, 0, env).iter().filter_map(|v| v.loc()) {
-        let root = cx.node(at).tree.root;
+        cx.read_key(DepKey::Tree(at.tree));
+        let root = cx.tree(at.tree).root;
         if let Some(val) = cx.node_tag(Loc::new(at.tree, root), grammar_sym) {
             out.push(val);
         }
@@ -218,7 +225,7 @@ fn file_loc(cx: &mut Cx<'_>, l: Loc) -> Loc {
         t.root
     } else {
         t.ancestors(l.node)
-            .find(|&n| t.tag(n, ROOT).is_some())
+            .find(|&n| cx.raw_tag(Loc::new(l.tree, n), ROOT).is_some())
             .unwrap_or(t.root)
     };
     Loc::new(l.tree, r)

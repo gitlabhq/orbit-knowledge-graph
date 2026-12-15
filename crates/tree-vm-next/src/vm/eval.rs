@@ -1,12 +1,14 @@
+use std::sync::Arc;
 use std::time::Instant;
 
 use smallvec::SmallVec;
 
-use crate::base::arena::{Id, hash};
+use crate::base::hash;
+use crate::base::symbols::{Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals, dedup, dedup_by, hash_vals_128, live};
 use crate::ir::{Body, Call, Case, Define, Elem, Env, Expr, Outcome, env_get};
-use crate::session::BATCH_FUNC_BIT;
-use crate::vm::cx::{ActiveCall, Cx, push_unique};
+use crate::session::{DepKey, MemoEntry, MemoKey};
+use crate::vm::cx::{ActiveCall, Cx};
 
 impl<'a> Cx<'a> {
     pub fn arg(&mut self, call: &Call, pos: usize, env: &mut Env) -> Vals {
@@ -15,10 +17,10 @@ impl<'a> Cx<'a> {
             .map_or_else(Vals::new, |expr| self.eval(expr, env))
     }
 
-    pub fn sym(&mut self, call: &Call, pos: usize, env: &mut Env) -> &'a str {
+    pub fn sym(&mut self, call: &Call, pos: usize, env: &mut Env) -> SymStr {
         let vals = self.arg(call, pos, env);
-        let sym = vals.first().map_or(0, |&val| self.symbol(val));
-        self.session.symbols.resolve(sym)
+        let sym = vals.first().map_or(Sym::EMPTY, |&val| self.symbol(val));
+        self.session.resolve(sym)
     }
 
     pub fn apply(&mut self, expr: Option<&Expr>, env: &mut Env, value: Vals) -> Vals {
@@ -91,116 +93,88 @@ impl<'a> Cx<'a> {
         }
     }
 
-    #[inline]
-    fn verify_memo(&mut self, id: u32) -> bool {
-        let crag = &self.session.crag;
-        let memo = crag.memos.get(Id(id));
-        if self.s.local_tree_rev == 0
-            && self.s.local_tag_vers.is_empty()
-            && memo.rev == self.session.rel.rev
-        {
-            return true;
-        }
-        if let Some(&ok) = self.s.verified.get(&id) {
-            return ok;
-        }
-        let dep_keys = memo.dep_keys;
-        let dep_memos = memo.dep_memos;
-        let ok =
-            crag.dep_keys
-                .get(dep_keys)
-                .iter()
-                .all(|&(key, ver)| self.dep_version(key) == ver)
-                && crag.dep_memos.get(dep_memos).iter().all(|&child| {
-                    stacker::maybe_grow(1 << 16, 1 << 22, || self.verify_memo(child))
-                });
-        self.s.verified.insert(id, ok);
-        ok
-    }
-
     fn memo(
         &mut self,
-        stat_func: u32,
-        memo_func: u32,
+        func: u32,
+        batch: bool,
         args: &[Vals],
         mut body: impl FnMut(&mut Self) -> Vals,
     ) -> Vals {
         if self.s.in_emit {
             return body(self);
         }
-        let cache = self.track_deps && self.session.crag.memoize(memo_func);
-        if !cache && !self.s.busy_funcs.contains(&memo_func) {
-            let started = (memo_func == stat_func
+        let cache = self.track_deps && self.session.memo.enabled();
+        let func_tag = (func, batch);
+        if !cache && !self.s.busy_funcs.contains(&func_tag) {
+            let started = (!batch
                 && self.session.cfg.observe
-                && self.s.counts.misses & 15 == 0)
+                && self.s.counts[Outcome::Miss as usize] & 15 == 0)
                 .then(Instant::now);
-            self.s.busy_funcs.push(memo_func);
+            self.s.busy_funcs.push(func_tag);
             let vals = stacker::maybe_grow(1 << 16, 1 << 22, || body(self));
             self.s.busy_funcs.pop();
-            if memo_func == stat_func {
+            if !batch {
                 let elapsed = started.map_or(0, |t0| (t0.elapsed().as_nanos() as u64) * 16);
-                self.record(stat_func, Outcome::Miss, elapsed);
+                self.record(func, Outcome::Miss, elapsed);
             }
             return vals;
         }
 
-        let mut key: SmallVec<[Val; 8]> = SmallVec::from_elem(Val::Int(self.scope as i64), 1);
+        let mut arg_vals: SmallVec<[Val; 8]> = SmallVec::new();
         for arg in args {
             if arg.len() <= 4 {
-                key.extend_from_slice(arg);
+                arg_vals.extend_from_slice(arg);
             } else {
                 let digest = hash_vals_128(arg);
-                key.extend_from_slice(&[
+                arg_vals.extend_from_slice(&[
                     Val::Node(Loc::new(u32::MAX, arg.len() as u32)),
                     Val::Int(digest as i64),
                     Val::Int((digest >> 64) as i64),
                 ]);
             }
-            key.push(Val::Stop);
+            arg_vals.push(Val::Stop);
         }
-        let call_hash = hash(&(self.phase_idx, memo_func, key.as_slice()));
+        let memo_key = MemoKey {
+            func,
+            scope: self.scope as u32,
+            phase: self.phase_idx,
+            batch,
+            args: arg_vals,
+        };
+        let call_hash = hash(&memo_key);
 
-        if let Some((cycle_depth, _)) =
-            self.s
-                .busy_hash
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|&(idx, &busy_hash)| {
-                    busy_hash == call_hash
-                        && self.s.busy[idx].func == memo_func
-                        && self.s.busy[idx].key == key
-                })
+        if let Some((cycle_depth, _)) = self
+            .s
+            .busy_hash
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|&(pos, &busy_hash)| busy_hash == call_hash && self.s.busy[pos].key == memo_key)
         {
             self.s.busy[cycle_depth].reentered = true;
             self.s.low = self.s.low.min(cycle_depth);
-            self.record(stat_func, Outcome::Cycle, 0);
+            self.record(func, Outcome::Cycle, 0);
             return self.s.busy[cycle_depth].value.clone();
         }
 
-        if cache {
-            for id in self
-                .session
-                .crag
-                .find(call_hash, self.phase_idx, memo_func, &key)
-            {
-                if self.verify_memo(id.0) {
-                    self.session.crag.note(memo_func, true);
-                    self.session.crag.touch(id);
-                    push_unique(&mut self.s.dep_memos, self.s.dm_floor, id.0);
-                    let crag = &self.session.crag;
-                    let memo = crag.memos.get(id);
-                    self.s.wrote.extend_from_slice(crag.edges.get(memo.edges));
-                    self.s.out.extend_from_slice(crag.out.get(memo.out));
-                    self.record(stat_func, Outcome::Hit, 0);
-                    return Vals::from_slice(crag.vals.get(memo.val));
-                }
+        if cache
+            && let Some(entry) = self.session.memo.get(call_hash, &memo_key)
+            && self.memo_local_clean(&entry)
+        {
+            if !entry.wrote.is_empty() {
+                self.s.wrote.extend(entry.wrote.iter().cloned());
             }
-            self.session.crag.note(memo_func, false);
+            if !entry.out.is_empty() {
+                self.s.out.extend_from_slice(&entry.out);
+            }
+            let result = Vals::from_slice(&entry.vals);
+            self.push_dep_memo(entry);
+            self.record(func, Outcome::Hit, 0);
+            return result;
         }
 
         let started =
-            (memo_func == stat_func && self.session.cfg.observe && self.s.counts.misses & 15 == 0)
+            (!batch && self.session.cfg.observe && self.s.counts[Outcome::Miss as usize] & 15 == 0)
                 .then(Instant::now);
         let frame = self.push_dep_frame();
         let wrote_mark = self.s.wrote.len();
@@ -211,8 +185,7 @@ impl<'a> Cx<'a> {
 
         self.s.busy_hash.push(call_hash);
         self.s.busy.push(ActiveCall {
-            func: memo_func,
-            key,
+            key: memo_key,
             value: Vals::new(),
             reentered: false,
         });
@@ -236,58 +209,82 @@ impl<'a> Cx<'a> {
         });
 
         self.s.busy_hash.pop();
-        let key = self.s.busy.pop().expect("active call").key;
+        let memo_key = self.s.busy.pop().expect("active call").key;
         self.s.dk_floor = frame.prev_dk_floor;
         self.s.dm_floor = frame.prev_dm_floor;
 
-        let raw_keys = &self.s.dep_keys[frame.dep_keys_mark..];
         let cost = if had_cycle {
             64
         } else {
             self.s.steps - start_steps
         };
-        let should_store = cache
-            && !self.s.no_crag
+        let keys_ok = cache
             && !self.is_cut()
             && self.s.low >= depth
             && (cost >= 8
                 || !self.s.wrote[wrote_mark..].is_empty()
                 || !self.s.out[out_mark..].is_empty())
-            && raw_keys.iter().all(|&(dep_key, ver)| {
-                self.local_delta(dep_key) == 0 && self.dep_version(dep_key) == ver
-            });
-        if should_store {
-            let dedup_keys: SmallVec<[_; 8]> = dedup_by(raw_keys, |&(dep_key, _)| dep_key);
-            let dedup_memos: SmallVec<[_; 8]> =
-                dedup_by(&self.s.dep_memos[frame.dep_memos_mark..], |&memo_id| {
-                    memo_id
+            && self.s.dep_keys[frame.dep_keys_mark..]
+                .iter()
+                .all(|&(dep_key, ver)| {
+                    self.local_delta(dep_key) == 0 && self.dep_version(dep_key) == ver
                 });
-            self.s.low = usize::MAX;
-            let id = self.session.crag.push(
-                call_hash,
-                self.phase_idx,
-                memo_func,
-                cost.clamp(1, u32::MAX as u64) as u32,
-                self.session.rel.rev,
-                None,
-                &key,
-                &vals,
-                &self.s.wrote[wrote_mark..],
-                &self.s.out[out_mark..],
-                &dedup_keys,
-                &dedup_memos,
-            );
-            if self.s.local_tree_rev != 0 || !self.s.local_tag_vers.is_empty() {
-                self.s.verified.insert(id.0, true);
+        let should_store = if !keys_ok {
+            false
+        } else if self.s.local_tree_rev == 0 && self.s.local_tag_vers.is_empty() {
+            true
+        } else {
+            let child_count = self.s.dep_memos.len() - frame.dep_memos_mark;
+            let mut all_clean = true;
+            for offset in 0..child_count {
+                let child = Arc::clone(&self.s.dep_memos[frame.dep_memos_mark + offset]);
+                if !self.memo_local_clean(&child) {
+                    all_clean = false;
+                    break;
+                }
             }
+            all_clean
+        };
+        if should_store {
+            let dedup_pairs: SmallVec<[(DepKey, u32); 8]> =
+                dedup_by(&self.s.dep_keys[frame.dep_keys_mark..], |&(dep_key, _)| {
+                    dep_key
+                });
+            let deps: Box<[DepKey]> = dedup_pairs.iter().map(|&(dk, _)| dk).collect();
+            let raw_children = &self.s.dep_memos[frame.dep_memos_mark..];
+            let children: Box<[Arc<MemoEntry>]> = if raw_children.len() <= 1 {
+                raw_children.into()
+            } else {
+                let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
+                let mut out: Vec<Arc<MemoEntry>> = Vec::with_capacity(raw_children.len());
+                for child in raw_children {
+                    let ptr = Arc::as_ptr(child) as usize;
+                    if !seen.contains(&ptr) {
+                        seen.push(ptr);
+                        out.push(Arc::clone(child));
+                    }
+                }
+                out.into_boxed_slice()
+            };
             self.s.dep_keys.truncate(frame.dep_keys_mark);
             self.s.dep_memos.truncate(frame.dep_memos_mark);
-            self.s.dep_memos.push(id.0);
+            self.s.low = usize::MAX;
+            let entry = Arc::new(MemoEntry {
+                vals: vals.as_slice().into(),
+                wrote: self.s.wrote[wrote_mark..].into(),
+                out: self.s.out[out_mark..].into(),
+                deps,
+                children,
+            });
+            self.session
+                .memo
+                .insert(call_hash, memo_key, Arc::clone(&entry));
+            self.push_dep_memo(entry);
         }
         self.s.low = self.s.low.min(saved_low);
-        if memo_func == stat_func {
+        if !batch {
             let elapsed = started.map_or(0, |t0| (t0.elapsed().as_nanos() as u64) * 16);
-            self.record(stat_func, Outcome::Miss, elapsed);
+            self.record(func, Outcome::Miss, elapsed);
         }
         vals
     }
@@ -297,7 +294,7 @@ impl<'a> Cx<'a> {
             return vals.clone();
         }
         let eval_single = |cx: &mut Self, single_args: &[Vals]| {
-            cx.memo(func_id, func_id, single_args, |cx| {
+            cx.memo(func_id, false, single_args, |cx| {
                 let mut env: Env = define
                     .params
                     .iter()
@@ -321,11 +318,8 @@ impl<'a> Cx<'a> {
             }
             dedup(out)
         };
-        let batch_func = func_id | BATCH_FUNC_BIT;
-        if args[0].len() > 4 && self.track_deps && self.session.crag.memoize(batch_func) {
-            self.memo(func_id, batch_func, &args, |cx| {
-                eval_batch(cx, args.clone())
-            })
+        if args[0].len() > 4 && self.track_deps && self.session.memo.enabled() {
+            self.memo(func_id, true, &args, |cx| eval_batch(cx, args.clone()))
         } else {
             eval_batch(self, args)
         }

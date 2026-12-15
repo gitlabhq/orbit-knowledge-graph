@@ -2,7 +2,7 @@ use anyhow::Result;
 use arrow::array::{BooleanArray, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use cgi_next::backend::tables::{Scope, Tables};
-use cgi_next::driver::{self, Report};
+use cgi_next::frontend::SyncReport;
 use cgi_next::language::Language;
 use cgi_next::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
@@ -49,16 +49,16 @@ impl<'a> Exporter<'a> {
         &mut self,
         family: Language,
         state: &Session,
-        report: &Report,
+        report: &SyncReport,
     ) -> Result<FamilyOutput> {
         let tables = cgi_next::backend::tables::export(
-            report,
+            state,
             &self.tables,
             &envelope(self.git),
             &Scope::all(),
         )?;
         self.insert(tables)?;
-        Ok(family_output(family, driver::names(state).count(), report))
+        Ok(family_output(family, state.alive_names().count(), report))
     }
 
     fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {
@@ -108,7 +108,7 @@ impl<'a> Exporter<'a> {
     }
 }
 
-pub(super) fn family_output(family: Language, files: usize, report: &Report) -> FamilyOutput {
+pub(super) fn family_output(family: Language, files: usize, report: &SyncReport) -> FamilyOutput {
     FamilyOutput {
         family: family.group().to_string(),
         files,
@@ -138,7 +138,6 @@ pub(super) fn replacement(
     ontology: &ontology::Ontology,
     tables: &Tables,
     state: &Session,
-    report: &Report,
     files: &FxHashSet<String>,
 ) -> Result<Replacement> {
     let envelope = envelope(git);
@@ -150,7 +149,8 @@ pub(super) fn replacement(
         .map(|node| node.destination_table.as_str());
     let mut rows = Vec::new();
     let mut edges = Vec::new();
-    let only: FxHashSet<String> = driver::names(state)
+    let only: FxHashSet<String> = state
+        .alive_names()
         .filter(|label| files.contains(*label))
         .map(str::to_string)
         .collect();
@@ -159,7 +159,7 @@ pub(super) fn replacement(
         owns_file: &|_| true,
         only: Some(&only),
     };
-    for (table, batch) in cgi_next::backend::tables::export(report, tables, &envelope, &scope)? {
+    for (table, batch) in cgi_next::backend::tables::export(state, tables, &envelope, &scope)? {
         if table == edge_table {
             edges.push(batch);
             continue;

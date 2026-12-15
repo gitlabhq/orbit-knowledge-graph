@@ -1,30 +1,21 @@
 use std::hash::{Hash, Hasher};
 
 use rustc_hash::{FxHashSet, FxHasher};
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-pub use crate::base::symbols::{EMPTY, LABELLED, MOUNT_ROOT, NAMED, ROOT, SymbolTable};
+pub use crate::base::symbols::{EMPTY, LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym, SymStr};
 
-pub const TRUE: Val = Val::Sym(crate::base::symbols::TRUE);
+pub const TRUE: Val = Val::Str(crate::base::symbols::TRUE);
 
 #[inline]
-pub fn kind_bit(kind: u32) -> u64 {
-    1u64 << (kind.wrapping_mul(0x9E37_79B9) >> 26)
+pub fn kind_bit(kind: Sym) -> u64 {
+    let mixed = (kind.0[0] ^ kind.0[1].rotate_left(31)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    1u64 << (mixed >> 58)
 }
 
 #[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Default,
-    rkyv::Archive,
-    rkyv::Serialize,
-    rkyv::Deserialize,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
 )]
 pub struct Loc {
     pub tree: u32,
@@ -38,23 +29,11 @@ impl Loc {
     }
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    rkyv::Archive,
-    rkyv::Serialize,
-    rkyv::Deserialize,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Val {
     Node(Loc),
     Marked(Loc),
-    Sym(u32),
+    Str(Sym),
     Tmp(u32),
     Int(i64),
     Stop,
@@ -83,11 +62,6 @@ impl Val {
             Val::Marked(loc) => Val::Marked(map(loc)),
             other => other,
         }
-    }
-
-    #[inline]
-    pub fn sym(symbols: &SymbolTable, text: &str) -> Val {
-        Val::Sym(symbols.intern(text))
     }
 }
 

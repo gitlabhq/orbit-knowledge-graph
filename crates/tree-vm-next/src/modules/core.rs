@@ -1,5 +1,6 @@
 use smallvec::SmallVec;
 
+use crate::base::symbols::Sym;
 use crate::base::val::{Val, Vals, live};
 use crate::ir::{Call, Env};
 use crate::modules::Module;
@@ -43,8 +44,10 @@ fn if_fn(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
 }
 
 fn data_fn(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
-    let key = cx.sym(call, 0, env);
-    let sym = cx.intern(key);
+    let sym = cx
+        .arg(call, 0, env)
+        .first()
+        .map_or(Sym::EMPTY, |&val| cx.symbol(val));
     cx.plan.ir.scopes[cx.scope]
         .data
         .get(&sym)
@@ -56,7 +59,7 @@ fn edge(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     let kind_sym = cx
         .arg(call, 0, env)
         .first()
-        .map_or(0, |&val| cx.symbol(val));
+        .map_or(Sym::EMPTY, |&val| cx.symbol(val));
     let Some(kind_idx) = cx.plan.ir.edges.iter().position(|&sym| sym == kind_sym) else {
         return Val::Stop.one();
     };
@@ -107,7 +110,7 @@ fn emit(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
 
 fn parse(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     let targets = live(cx.arg(call, 0, env));
-    let grammar = cx.sym(call, 1, env).to_owned();
+    let grammar = cx.sym(call, 1, env).as_str().to_owned();
     for val in targets {
         if let Some(loc) = val.loc() {
             let text = cx.text(val).into_owned();

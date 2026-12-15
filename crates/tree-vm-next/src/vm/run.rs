@@ -4,15 +4,16 @@ use std::time::Instant;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, kind_bit};
 use crate::ir::{Env, Pass, Phase};
 use crate::session::{DepKey, Session};
-use crate::sink::{Event, Sink};
-use crate::tree::{NONE, Tree};
+use crate::sink::{Event, Signals};
+use crate::tree::{ColdData, NONE, Tree};
 use crate::vm::cx::{BoundPlan, Cx, DepFrame, EvalStats, MountFn, OutcomeCounts, Scratch};
 use crate::vm::lookup::sync_stale_lookups;
 
-pub const LOOKUP_STAT_SYM: u32 = u32::MAX;
+pub const LOOKUP_STAT_SYM: Sym = Sym::inline("__lookup__");
 
 struct WalkRegion {
     start: u32,
@@ -22,7 +23,7 @@ struct WalkRegion {
 
 struct ItemResult {
     item_id: u32,
-    tree: Option<Tree>,
+    tree: Option<(Tree, ColdData)>,
     deps: FxHashMap<DepKey, u32>,
     scratch: Scratch,
     ms: u64,
@@ -32,17 +33,9 @@ pub fn run_pipeline(
     plan: &BoundPlan,
     session: &mut Session,
     mount: &MountFn<'_>,
-    out_sink: &Sink<Vec<u8>>,
-    events: &Sink<Event>,
+    signals: &Signals,
 ) {
-    run_phases(
-        plan,
-        0..plan.ir.phases.len(),
-        session,
-        mount,
-        out_sink,
-        events,
-    );
+    run_phases(plan, 0..plan.ir.phases.len(), session, mount, signals);
 }
 
 pub fn run_phases(
@@ -50,9 +43,9 @@ pub fn run_phases(
     range: Range<usize>,
     session: &mut Session,
     mount: &MountFn<'_>,
-    out_sink: &Sink<Vec<u8>>,
-    events: &Sink<Event>,
+    signals: &Signals,
 ) {
+    session.scope_kinds = plan.ir.scope_kinds.clone();
     if range.start == 0 {
         resolve_variants(plan, session);
     }
@@ -61,11 +54,20 @@ pub fn run_phases(
         if session.aborted() {
             break;
         }
-        run_phase(plan, phase_idx, session, mount, out_sink, events);
+        run_phase(plan, phase_idx, session, mount, signals);
         if !session.aborted() {
             session.completed_phase = phase_idx + 1;
         }
+        if let Ok(flushed) = session.flush_if_over_budget() {
+            for table in flushed {
+                signals.send(Event::TableFlushed { table });
+            }
+        }
     }
+    signals.send(Event::Halted {
+        completed_phase: session.completed_phase,
+        aborted: session.aborted(),
+    });
 }
 
 fn resolve_variants(plan: &BoundPlan, session: &mut Session) {
@@ -76,11 +78,11 @@ fn resolve_variants(plan: &BoundPlan, session: &mut Session) {
                 entry.alive && entry.base_scope == base_scope
             })
             .collect();
-        let mut cx = Cx::new(plan, session, u32::MAX, 0, base_scope as usize, false);
         let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, terms)| {
-            let matched = items.iter().any(|&item_id| {
-                let root = cx.tree(item_id).root;
-                cx.tree(item_id).order(root).into_iter().any(|node_id| {
+            let matched = items.par_iter().any(|&item_id| {
+                let mut cx = Cx::new(plan, session, u32::MAX, 0, base_scope as usize, false);
+                let tree = cx.tree_arc(item_id);
+                tree.order(tree.root).into_iter().any(|node_id| {
                     terms
                         .iter()
                         .any(|term| cx.matches(term, Loc::new(item_id, node_id), &mut Env::new()))
@@ -88,12 +90,10 @@ fn resolve_variants(plan: &BoundPlan, session: &mut Session) {
             });
             acc | ((matched as u32) << bit)
         });
-        drop(cx);
         for item_id in items {
             let target_scope = base_scope + mask;
             if session.items[item_id as usize].scope != target_scope {
-                let set = session.items[item_id as usize].set;
-                session.invalidate(item_id, set);
+                session.invalidate(item_id);
                 session.items[item_id as usize].scope = target_scope;
             }
         }
@@ -156,22 +156,19 @@ fn run_one(
         }
     }
 
-    let deps = cx.take_deps(DepFrame::ZERO);
-    let mut tree = if cx.is_cut() {
+    let deps = cx.take_deps(DepFrame::default());
+    let tree = if cx.is_cut() {
         cx.s.wrote.clear();
         cx.s.out.clear();
         cx.s.local_tag_vers.clear();
         None
     } else {
-        cx.local_tree
+        cx.local_tree.map(|mut modified_tree| {
+            let allow_remap = cx.s.local_tree_rev > 0 && !session.rel.edge_trees.contains(&item_id);
+            let cold = modified_tree.freeze(item_id, &plan.ir.scope_kinds, allow_remap);
+            (modified_tree, cold)
+        })
     };
-    if let Some(ref mut modified_tree) = tree {
-        if cx.s.local_tree_rev > 0 && !session.rel.edge_trees.contains(&item_id) {
-            modified_tree.compact(item_id, &plan.ir.scope_kinds);
-        } else {
-            modified_tree.freeze(&plan.ir.scope_kinds);
-        }
-    }
     ItemResult {
         item_id,
         tree,
@@ -186,8 +183,7 @@ fn run_phase(
     phase_idx: usize,
     session: &mut Session,
     mount: &MountFn<'_>,
-    out_sink: &Sink<Vec<u8>>,
-    events: &Sink<Event>,
+    signals: &Signals,
 ) {
     let phase = &plan.ir.phases[phase_idx];
     let started = Instant::now();
@@ -196,7 +192,9 @@ fn run_phase(
     let mut total_items = 0usize;
     let mut counts = OutcomeCounts::default();
     let mut phase_evals = vec![EvalStats::default(); plan.func_count() + 1];
-    let memo_cap = session.cfg.max_memos;
+    session.memo.set_max_entries(session.cfg.max_memos);
+    session.memo.clear();
+    let wave_size = session.store.budget().wave_size.max(256);
 
     while !session.aborted() {
         let lap_started = Instant::now();
@@ -208,13 +206,7 @@ fn run_phase(
                 let entry = &session.items[item_id as usize];
                 entry.alive
                     && phase.walks.contains(&entry.set)
-                    && session
-                        .item_deps
-                        .get(&(phase_idx, item_id))
-                        .is_none_or(|deps| {
-                            deps.iter()
-                                .any(|&(dep_key, ver)| session.rel.version(dep_key) != ver)
-                        })
+                    && session.item_is_stale(phase_idx as u16, item_id)
             })
             .collect();
         if stale.is_empty() {
@@ -224,7 +216,8 @@ fn run_phase(
         let mut deltas = Vec::new();
         let parallel = stale.len() >= 16;
 
-        for chunk in stale.chunks(2048) {
+        let mut chunks = stale.chunks(wave_size).peekable();
+        while let Some(chunk) = chunks.next() {
             if session.aborted() {
                 break;
             }
@@ -238,21 +231,22 @@ fn run_phase(
                     .map(exec)
                     .collect()
             };
+            let rev_before = session.rel.rev;
             for mut result in results {
                 let item_id = result.item_id;
-                if let Some(tree) = result.tree {
+                if let Some((tree, cold)) = result.tree {
                     if result.scratch.local_tree_rev > 0 {
                         session.items[item_id as usize].version += 1;
                         let set = session.items[item_id as usize].set;
                         session.rel.bump(DepKey::Tree(item_id));
                         session.rel.bump(DepKey::Set(set));
                     }
-                    session.items[item_id as usize].tree = tree;
+                    session.store_frozen_tree(item_id, tree, cold);
                 }
                 if !result.scratch.cut_reason.is_empty() && result.scratch.cut_reason != "abort" {
-                    events.send(Event::ItemCut {
+                    signals.send(Event::ItemCut {
                         phase: phase.name.clone(),
-                        file: session.items[item_id as usize].tree.name.clone(),
+                        item: session.items[item_id as usize].name.clone(),
                         reason: result.scratch.cut_reason,
                         ms: result.ms,
                     });
@@ -267,34 +261,45 @@ fn run_phase(
                     }
                     _ => true,
                 });
-                counts.add(result.scratch.counts);
+                for (dst, src) in counts.iter_mut().zip(result.scratch.counts) {
+                    *dst += src;
+                }
                 for (dst, src) in phase_evals.iter_mut().zip(result.scratch.eval_stats) {
-                    dst.add(src);
+                    for (d, s) in dst.iter_mut().zip(src) {
+                        d.0 += s.0;
+                        d.1 += s.1;
+                    }
                 }
-                if !result.scratch.out.is_empty()
-                    || session.item_out.contains_key(&(phase_idx, item_id))
-                {
+                session.set_item_out(phase_idx as u16, item_id, &result.scratch.out);
+                deltas.extend(
                     session
-                        .item_out
-                        .insert((phase_idx, item_id), result.scratch.out.into_boxed_slice());
-                }
-                deltas.extend(session.rel.diff_item(
-                    phase_idx as u16,
-                    item_id,
-                    &result.scratch.wrote,
-                    &session.crag.vals,
-                ));
-                session
-                    .item_deps
-                    .insert((phase_idx, item_id), result.deps.into_iter().collect());
+                        .rel
+                        .diff_item(
+                            &mut session.store,
+                            phase_idx as u16,
+                            item_id,
+                            &result.scratch.wrote,
+                        )
+                        .expect("diff edges"),
+                );
+                let deps: Vec<_> = result.deps.into_iter().collect();
+                session.set_item_deps(phase_idx as u16, item_id, &deps);
             }
-            if memo_cap > 0 && session.crag.len() >= memo_cap {
-                session.crag.evict(memo_cap / 8);
+            if chunks.peek().is_some() && session.rel.rev != rev_before {
+                session.memo.clear();
+            }
+            if let Ok(flushed) = session.flush_if_over_budget() {
+                for table in flushed {
+                    signals.send(Event::TableFlushed { table });
+                }
             }
         }
 
-        let flips = session.rel.commit(&deltas);
-        events.send(Event::Lap {
+        let flips = session
+            .rel
+            .commit(&mut session.store, &deltas)
+            .expect("commit edges");
+        signals.send(Event::Lap {
             phase: phase.name.clone(),
             lap: laps,
             stale: stale.len(),
@@ -304,15 +309,7 @@ fn run_phase(
         if flips == 0 {
             break;
         }
-    }
-
-    for item_id in 0..item_count as u32 {
-        if session.items[item_id as usize].alive
-            && let Some(bytes) = session.item_out.get(&(phase_idx, item_id))
-            && !bytes.is_empty()
-        {
-            out_sink.send(bytes.to_vec());
-        }
+        session.memo.clear();
     }
 
     if session.cfg.observe {
@@ -330,7 +327,6 @@ fn run_phase(
             })
             .flat_map(|(sym, stats)| {
                 stats
-                    .0
                     .into_iter()
                     .enumerate()
                     .filter(|&(_, (count, _))| count > 0)
@@ -338,14 +334,17 @@ fn run_phase(
             })
             .collect();
         if !rows.is_empty() {
-            events.send(Event::EvalSummary {
+            signals.send(Event::EvalSummary {
                 phase: phase.name.clone(),
                 rows,
             });
         }
     }
 
-    events.send(Event::PhaseEnd {
+    let phase_memos = session.memo.len();
+    session.memo.clear();
+
+    signals.send(Event::PhaseEnd {
         phase: phase.name.clone(),
         mode: if phase.exclusive {
             "exclusive"
@@ -355,10 +354,10 @@ fn run_phase(
         items: total_items,
         laps,
         edges: session.rel.live_edges,
-        memos: session.crag.len(),
-        hits: counts.hits,
-        misses: counts.misses,
-        cycles: counts.cycles,
+        memos: phase_memos,
+        hits: counts[0],
+        misses: counts[1],
+        cycles: counts[2],
         ns: started.elapsed().as_nanos() as u64,
     });
 }
@@ -373,18 +372,21 @@ fn run_pass(
 ) -> bool {
     let item_id = at.tree;
     let scope = cx.scope;
-    let tree = cx.tree(item_id);
-    if pass.any_kind.is_empty()
-        && ((tree.kind_mask & pass.kind_mask) == 0
-            || !tree
-                .nodes
-                .iter()
-                .any(|node| pass.by_kind.contains_key(&node.spec.kind)))
-    {
-        return false;
-    }
-    let start = if at.node == NONE { tree.root } else { at.node };
-    let mut node_id = tree.begin(start, !phase.bottom_up);
+    let (start, mut node_id) = {
+        let tree = cx.tree(item_id);
+        if pass.any_kind.is_empty()
+            && ((tree.kind_mask & pass.kind_mask) == 0
+                || !tree
+                    .vocab
+                    .iter()
+                    .any(|kind| pass.by_kind.contains_key(kind)))
+        {
+            return false;
+        }
+        let start = if at.node == NONE { tree.root } else { at.node };
+        let first = tree.begin(start, !phase.bottom_up);
+        (start, first)
+    };
     let mut changed = false;
     let root_var = plan.ir.root;
     let mut env = Env::new();
@@ -393,14 +395,17 @@ fn run_pass(
     }
 
     while node_id != NONE && !cx.is_cut() {
-        let tree = cx.tree(item_id);
-        let kind = tree.nodes[node_id as usize].spec.kind;
-        let skip = tree.mounted(node_id)
-            || (cx.local_tree.is_some()
-                && tree
-                    .born
-                    .get(node_id as usize / 64)
-                    .is_none_or(|word| (word >> (node_id % 64)) & 1 == 1));
+        let (kind, skip) = {
+            let tree = cx.tree(item_id);
+            let kind = tree.kind(node_id);
+            let skip = tree.mounted(node_id)
+                || (cx.local_tree.is_some()
+                    && tree
+                        .born
+                        .get(node_id as usize / 64)
+                        .is_none_or(|word| (word >> (node_id % 64)) & 1 == 1));
+            (kind, skip)
+        };
         let mut next_override = None;
         let candidates = if skip {
             &[][..]
@@ -439,10 +444,9 @@ fn run_pass(
         }
         cx.apply_staged();
         for (seat, text, grammar) in std::mem::take(&mut cx.s.mounts) {
-            let name = cx.tree(seat.tree).name.clone();
-            if let Some((sub, sub_scope)) =
-                mount(scope as u32, &grammar, &name, &text, cx.symbols())
-            {
+            let name = cx.session.items[seat.tree as usize].name.clone();
+            if let Some((sub, sub_scope)) = mount(scope as u32, &grammar, &name, &text) {
+                cx.session.register_long_strings(&sub.long_strings);
                 cx.mark_mutated();
                 cx.local_tree_mut(seat.tree)
                     .graft(seat.node, plan.ir.mount_kind, &sub, sub_scope);
