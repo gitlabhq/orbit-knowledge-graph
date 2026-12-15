@@ -145,26 +145,19 @@ body:has(.product-landing) .docs-content .language-plaintext {
 /* The site nudges its external-link icon down for inline text; the button already centers it. */
 .docs-content .product-hero-actions a::after { top: 0 !important; }
 
-/* Value cards: a GitLab icon in a tinted badge above the title. */
+/* Icon cards: a 20px GitLab icon above the title, in the docs accent colour, as in the docs design. */
 .docs-content ul.product-cards-icons > li > span:first-child {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  margin: 0 auto var(--gl-spacing-scale-4);
-  border-radius: var(--gl-border-radius-lg);
-  background-color: color-mix(in srgb, currentColor 12%, transparent);
-  color: var(--gl-color-purple-600);
+  margin-bottom: var(--gl-spacing-scale-3);
+  color: var(--docs-accent-color, var(--gl-color-brand-orange-02p));
 }
-.gl-dark .docs-content ul.product-cards-icons > li > span:first-child { color: var(--gl-color-purple-300); }
 .docs-content ul.product-cards-icons > li > span:first-child svg {
   width: 1.25rem;
   height: 1.25rem;
   fill: currentColor;
 }
 
-/* Video cards: the thumbnail fills the top of the card, edge to edge, clipped to the card's rounded corners. */
+/* Video cards: the thumbnail fills the top of the card, edge to edge. */
 .docs-content ul.product-video-cards > li { overflow: hidden; }
 .docs-content ul.product-video-cards > li > img {
   display: block;
@@ -178,7 +171,7 @@ body:has(.product-landing) .docs-content .language-plaintext {
   object-fit: cover;
 }
 
-/* Cards: same metrics as the cards shortcode (.card-body.card.gl-rounded-lg): 1.25rem padding, 8px radius, neutral-100 border, subtle hover. */
+/* Cards: same metrics as the cards shortcode and the docs homepage tiles: 1.25rem padding, square corners, default border, docs hover background. */
 .docs-content ul.product-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
@@ -193,19 +186,19 @@ body:has(.product-landing) .docs-content .language-plaintext {
   position: relative;
   margin: 0;
   padding: 1.25rem;
-  border: 1px solid var(--gl-color-neutral-100);
-  border-radius: var(--gl-border-radius-lg);
+  border: 1px solid var(--gl-border-color-default);
+  border-radius: 0;
   background-color: var(--gl-background-color-default);
-  color: var(--gl-text-color-default);
+  color: var(--gl-text-color-subtle);
   line-height: 1.5rem;
   transition: all 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
-.docs-content ul.product-cards > li:hover { background-color: var(--gl-background-color-subtle); }
+.docs-content ul.product-cards > li:hover { background-color: var(--docs-hover-background, var(--gl-background-color-subtle)); }
 .docs-content ul.product-cards > li > a {
   display: inline-block;
   padding-bottom: var(--gl-spacing-scale-3);
   font-weight: 600;
-  color: var(--gl-text-color-default) !important;
+  color: var(--gl-text-color-strong) !important;
   text-decoration: none !important;
 }
 .docs-content ul.product-cards > li > a::before {
