@@ -57,6 +57,8 @@ clickhouse-client = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-migrations = { workspace = true }
 orbit-versions = { workspace = true }
+orbit-server-config = { workspace = true }
+query-data-model = { workspace = true }
 query-engine = { workspace = true }
 # Load-test subcommand: gRPC client + JWT auth, reusing the canonical proto
 # and claims from orbit-server (no vendored proto, no hand-rolled JWT).

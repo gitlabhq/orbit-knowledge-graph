@@ -6,20 +6,26 @@ use crate::{
 use std::sync::Arc;
 
 impl ClickHouseDataModel {
-    pub fn derive(ontology: Arc<ontology::Ontology>) -> Result<Self, DataModelError> {
+    pub fn derive(
+        ontology: Arc<ontology::Ontology>,
+        settings: settings::QuerySettings,
+    ) -> Result<Self, DataModelError> {
         let graph = GraphCatalog::derive(&ontology)?;
         let schema = Relational::<clickhouse::layout::ClickHouse>::derive(&ontology)?;
         let authorization = GitLabAuthzCatalog::from_ontology(&ontology, &graph)?;
-        Self::build(graph, schema, authorization)
+        Self::build(graph, schema, authorization, settings)
     }
 }
 
 impl DuckDbDataModel {
-    pub fn derive(ontology: Arc<ontology::Ontology>) -> Result<Self, DataModelError> {
+    pub fn derive(
+        ontology: Arc<ontology::Ontology>,
+        settings: settings::DuckDbSettings,
+    ) -> Result<Self, DataModelError> {
         let graph = GraphCatalog::derive(&ontology)?;
         let schema = Relational::<duckdb::layout::DuckDb>::derive(&ontology);
         let authorization = TrustedLocalCatalog::from_ontology(&ontology, &graph)?;
-        Self::build(graph, schema, authorization)
+        Self::build(graph, schema, authorization, settings)
     }
 }
 
@@ -42,7 +48,11 @@ mod tests {
 
     #[test]
     fn reordered_tables_retain_source_columns_and_dependencies() {
-        let model = ClickHouseDataModel::derive(overlay_ontology("reordered_edges")).unwrap();
+        let model = ClickHouseDataModel::derive(
+            overlay_ontology("reordered_edges"),
+            settings::QuerySettings::default(),
+        )
+        .unwrap();
         let layouts = model.backend().equivalent_layouts("gl_code_edge");
         assert_eq!(layouts, ["gl_code_edge_by_target"]);
         let storage = model.layout().schema();
@@ -59,8 +69,10 @@ mod tests {
     #[test]
     fn catalog_routes_preserve_variant_endpoints_on_each_backend() {
         let ontology = overlay_ontology("variant_routes");
-        let remote = ClickHouseDataModel::derive(ontology.clone()).unwrap();
-        let local = DuckDbDataModel::derive(ontology).unwrap();
+        let remote =
+            ClickHouseDataModel::derive(ontology.clone(), settings::QuerySettings::default())
+                .unwrap();
+        let local = DuckDbDataModel::derive(ontology, settings::DuckDbSettings).unwrap();
         for (source, target, table) in [
             ("Definition", "Definition", "gl_code_edge"),
             ("File", "Definition", "gl_edge"),
@@ -93,7 +105,8 @@ mod tests {
     #[test]
     fn writer_catalog_tracks_exact_node_mapping_routes() {
         let ontology = Arc::new(ontology::Ontology::load_embedded().unwrap());
-        let model = ClickHouseDataModel::derive(ontology).unwrap();
+        let model =
+            ClickHouseDataModel::derive(ontology, settings::QuerySettings::default()).unwrap();
 
         let code_writers = model.layout().schema().writers("gl_code_edge").unwrap();
         assert!(code_writers.contains("Branch"));
@@ -116,7 +129,11 @@ mod tests {
 
     #[test]
     fn materialized_bindings_resolve_graph_identities_and_source_columns() {
-        let model = ClickHouseDataModel::derive(overlay_ontology("denorm_approved")).unwrap();
+        let model = ClickHouseDataModel::derive(
+            overlay_ontology("denorm_approved"),
+            settings::QuerySettings::default(),
+        )
+        .unwrap();
         let storage = model.layout().schema();
         let approved = model
             .backend()
@@ -128,8 +145,11 @@ mod tests {
         assert_eq!(approved.relationships.len(), 1);
         assert_eq!(approved.sources, ["gl_user", "gl_edge", "gl_merge_request"]);
 
-        let approved_project_model =
-            ClickHouseDataModel::derive(overlay_ontology("denorm_approved_project")).unwrap();
+        let approved_project_model = ClickHouseDataModel::derive(
+            overlay_ontology("denorm_approved_project"),
+            settings::QuerySettings::default(),
+        )
+        .unwrap();
         let approved_project = approved_project_model
             .backend()
             .materialized_joins()
@@ -189,9 +209,10 @@ mod tests {
                 &ontology,
             )
             .unwrap();
-        let result = crate::DataModel::<_, crate::implementations::ClickHouseBindings, _>::build(
+        let result = crate::DataModel::<_, crate::implementations::ClickHouseBindings, _, _>::build(
             crate::GraphCatalog::new(),
             schema,
+            (),
             (),
         );
         assert!(matches!(
@@ -224,9 +245,10 @@ mod tests {
             let mut schema = Relational::<ClickHouse>::derive(&ontology).unwrap();
             schema.tables.retain(|table| table.name != name);
             let result =
-                crate::DataModel::<_, crate::implementations::ClickHouseBindings, _>::build(
+                crate::DataModel::<_, crate::implementations::ClickHouseBindings, _, _>::build(
                     GraphCatalog::derive(&ontology).unwrap(),
                     schema,
+                    (),
                     (),
                 );
             assert!(
@@ -246,8 +268,10 @@ mod tests {
     #[test]
     fn derives_remote_and_local_models_from_the_same_ontology() {
         let ontology = Arc::new(ontology::Ontology::load_embedded().unwrap());
-        let remote = ClickHouseDataModel::derive(Arc::clone(&ontology)).unwrap();
-        let local = DuckDbDataModel::derive(ontology).unwrap();
+        let remote =
+            ClickHouseDataModel::derive(Arc::clone(&ontology), settings::QuerySettings::default())
+                .unwrap();
+        let local = DuckDbDataModel::derive(ontology, settings::DuckDbSettings).unwrap();
 
         let definition = remote.graph().entity_id("Definition").unwrap();
         let contains = remote.graph().relationship_id("CONTAINS").unwrap();
@@ -270,8 +294,10 @@ mod tests {
     #[test]
     fn hides_traversal_path_in_remote_and_local_models() {
         let ontology = Arc::new(ontology::Ontology::load_embedded().unwrap());
-        let remote = ClickHouseDataModel::derive(Arc::clone(&ontology)).unwrap();
-        let local = DuckDbDataModel::derive(ontology).unwrap();
+        let remote =
+            ClickHouseDataModel::derive(Arc::clone(&ontology), settings::QuerySettings::default())
+                .unwrap();
+        let local = DuckDbDataModel::derive(ontology, settings::DuckDbSettings).unwrap();
         let property = remote.property("Definition", "traversal_path").unwrap().id;
 
         assert!(remote.property_is_hidden(property));
@@ -280,9 +306,11 @@ mod tests {
 
     #[test]
     fn resolves_relationship_variants_and_foreign_keys_to_ids() {
-        let model =
-            ClickHouseDataModel::derive(Arc::new(ontology::Ontology::load_embedded().unwrap()))
-                .unwrap();
+        let model = ClickHouseDataModel::derive(
+            Arc::new(ontology::Ontology::load_embedded().unwrap()),
+            settings::QuerySettings::default(),
+        )
+        .unwrap();
         let graph = model.graph();
         let relationship = graph.relationship_id("IN_PROJECT").unwrap();
         let source = graph.entity_id("Vulnerability").unwrap();
@@ -298,7 +326,9 @@ mod tests {
     #[test]
     fn keeps_extraction_sources_separate_from_query_columns() {
         let ontology = Arc::new(ontology::Ontology::load_embedded().unwrap());
-        let model = ClickHouseDataModel::derive(ontology.clone()).unwrap();
+        let model =
+            ClickHouseDataModel::derive(ontology.clone(), settings::QuerySettings::default())
+                .unwrap();
         let entity = model.graph().entity_id("MergeRequest").unwrap();
         let property = model.graph().property_id(entity, "project_id").unwrap();
         let table = model
@@ -331,9 +361,11 @@ mod tests {
 
     #[test]
     fn exposes_storage_columns_as_query_identifiers() {
-        let model =
-            ClickHouseDataModel::derive(Arc::new(ontology::Ontology::load_embedded().unwrap()))
-                .unwrap();
+        let model = ClickHouseDataModel::derive(
+            Arc::new(ontology::Ontology::load_embedded().unwrap()),
+            settings::QuerySettings::default(),
+        )
+        .unwrap();
         let entity = model.graph().entity_id("Job").unwrap();
         let property = model.graph().property_id(entity, "when").unwrap();
         let table = model
@@ -350,9 +382,11 @@ mod tests {
     fn foreign_keys_identify_the_endpoint_and_referenced_key() {
         use crate::Endpoint;
 
-        let model =
-            ClickHouseDataModel::derive(Arc::new(ontology::Ontology::load_embedded().unwrap()))
-                .unwrap();
+        let model = ClickHouseDataModel::derive(
+            Arc::new(ontology::Ontology::load_embedded().unwrap()),
+            settings::QuerySettings::default(),
+        )
+        .unwrap();
         for (relationship, source, target, holder, property) in [
             (
                 "AUTHORED",
@@ -406,8 +440,10 @@ mod tests {
     #[test]
     fn property_realization_reports_backend_availability() {
         let ontology = Arc::new(ontology::Ontology::load_embedded().unwrap());
-        let remote = ClickHouseDataModel::derive(ontology.clone()).unwrap();
-        let local = DuckDbDataModel::derive(ontology).unwrap();
+        let remote =
+            ClickHouseDataModel::derive(ontology.clone(), settings::QuerySettings::default())
+                .unwrap();
+        let local = DuckDbDataModel::derive(ontology, settings::DuckDbSettings).unwrap();
         let remote_entity = remote.graph().entity_id("MergeRequest").unwrap();
         let local_entity = local.graph().entity_id("MergeRequest").unwrap();
         let remote_property = remote.graph().property_id(remote_entity, "title").unwrap();

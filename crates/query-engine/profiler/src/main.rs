@@ -273,11 +273,16 @@ fn embedded_schema_version() -> u32 {
 
 fn compile_one(
     query: &str,
-    ontology: &Arc<Ontology>,
+    data_model: &Arc<query_data_model::ClickHouseDataModel>,
     security_ctx: &SecurityContext,
 ) -> Result<compiler::CompiledQueryContext> {
-    compiler::compile(query, compiler::Frontend::Gql, ontology, security_ctx)
-        .map_err(|e| anyhow::anyhow!("compilation failed: {e}"))
+    compiler::compile_model(
+        query,
+        compiler::Frontend::Gql,
+        data_model,
+        Some(security_ctx),
+    )
+    .map_err(|e| anyhow::anyhow!("compilation failed: {e}"))
 }
 
 fn format_hydration(plan: &compiler::HydrationPlan) -> String {
@@ -304,7 +309,7 @@ fn format_hydration(plan: &compiler::HydrationPlan) -> String {
 
 fn run_compile_only(
     query: &str,
-    ontology: &Arc<Ontology>,
+    data_model: &Arc<query_data_model::ClickHouseDataModel>,
     security_ctx: &SecurityContext,
     show: &CompileShow,
     cli: &Cli,
@@ -314,7 +319,7 @@ fn run_compile_only(
     if entries.len() > 1 || cli.output.is_some() {
         let mut report = BTreeMap::new();
         for (name, query) in entries {
-            let value = match compile_one(&query, ontology, security_ctx) {
+            let value = match compile_one(&query, data_model, security_ctx) {
                 Ok(compiled) => {
                     let mut value = serde_json::json!({ "query": query });
                     if matches!(show, CompileShow::Base | CompileShow::Both) {
@@ -334,7 +339,7 @@ fn run_compile_only(
     }
 
     for (name, query) in &entries {
-        let compiled = compile_one(query, ontology, security_ctx)?;
+        let compiled = compile_one(query, data_model, security_ctx)?;
         if entries.len() > 1 {
             eprintln!("--- {} ---", name);
         }
@@ -426,6 +431,10 @@ async fn main() -> Result<()> {
             Arc::new(ont)
         }
     };
+    let data_model = compiler::data_model::clickhouse(
+        Arc::clone(&ontology),
+        orbit_server_config::AppConfig::embedded_defaults().query,
+    )?;
 
     let authorized_paths = cli
         .traversal_paths
@@ -441,7 +450,7 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid security context: {e}"))?;
 
     if let Some(show) = &cli.compile_only {
-        return run_compile_only(&query, &ontology, &security_ctx, show, &cli);
+        return run_compile_only(&query, &data_model, &security_ctx, show, &cli);
     }
 
     let custom_settings: std::collections::HashMap<String, String> = cli
@@ -493,7 +502,7 @@ async fn main() -> Result<()> {
         None
     };
 
-    let service = ProfilerPipelineService::new(ontology, Arc::clone(&client))?;
+    let service = ProfilerPipelineService::new(ontology, data_model, Arc::clone(&client));
     let run_ctx = RunContext {
         service: &service,
         client: &client,

@@ -140,6 +140,36 @@ pub async fn create_unversioned_definitions(
     Ok(())
 }
 
+pub async fn replace_query_dictionaries(
+    graph: &ArrowClickHouseClient,
+    ontology: &ontology::Ontology,
+    credentials: &DictionaryCredentials,
+    version: u32,
+) -> Result<(), MigrationError> {
+    let prefix = table_prefix(version);
+    let schema = GraphSchema::from_ontology(ontology)?;
+    let compatibility = session_compatibility(graph);
+    for dictionary in schema
+        .dictionaries
+        .iter()
+        .filter(|dictionary| dictionary.is_query_backed())
+    {
+        let base_name = ontology::strip_schema_version_prefix(&dictionary.name);
+        let prefixed_name = format!("{prefix}{base_name}");
+        let ddl = dictionary.render_create_sql(
+            ontology,
+            credentials,
+            version,
+            &prefix,
+            compatibility,
+            true,
+        )?;
+        orbit_log_fields::info!(safe(TABLE) = prefixed_name.as_str(), "replacing dictionary");
+        run_ddl(graph, &prefixed_name, ddl).await?;
+    }
+    Ok(())
+}
+
 pub async fn replace_refreshable_views(
     graph: &ArrowClickHouseClient,
     ontology: &ontology::Ontology,
@@ -393,16 +423,20 @@ async fn create_dictionaries_and_views(
     credentials: &DictionaryCredentials,
     version_prefix: &str,
 ) -> Result<(), MigrationError> {
-    for dictionary in &schema.dictionaries {
+    for dictionary in schema
+        .dictionaries
+        .iter()
+        .filter(|dictionary| !dictionary.is_query_backed())
+    {
         let prefixed = dictionary
             .clone()
             .with_schema_version_prefix(version_prefix);
         orbit_log_fields::info!(
             safe(TABLE) = prefixed.name.as_str(),
-            safe(SOURCE_TABLE) = prefixed.source_table.as_str(),
+            safe(SOURCE_TABLE) = prefixed.source_table().unwrap_or(""),
             "creating dictionary"
         );
-        let ddl = prefixed.to_create_sql(credentials, session_compatibility(graph));
+        let ddl = prefixed.to_create_sql(credentials, session_compatibility(graph))?;
         run_ddl(graph, &prefixed.name, ddl).await?;
     }
 

@@ -18,7 +18,6 @@ orbit-server = { workspace = true, features = ["testkit"] }
 orbit-server-config = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-arrow = { workspace = true }
-settings = { workspace = true }
 jsonschema = { workspace = true }
 jsonwebtoken = { workspace = true }
 indexer = { workspace = true, features = ["testkit"] }

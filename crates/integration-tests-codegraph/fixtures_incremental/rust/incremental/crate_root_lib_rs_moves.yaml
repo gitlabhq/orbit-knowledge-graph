@@ -1,0 +1,65 @@
+name: "Rust incremental: crate:: imports follow lib.rs as it is deleted and added"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "tool"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub mod cli;
+
+  - path: src/main.rs
+    content: |
+      mod app {
+          pub fn run() {}
+      }
+      fn main() {}
+
+  - path: src/cli.rs
+    content: |
+      use crate::app::run;
+      pub fn start() { run(); }
+
+tests:
+  - name: "lib.rs owns the module and has no app"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'start'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+steps:
+  - name: "lib.rs is deleted"
+    remove: [src/lib.rs]
+    tests:
+      - name: "the unchanged importer links to main.rs"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'start'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/main.rs } }
+
+  - name: "lib.rs is added with its own app"
+    add:
+      - path: src/lib.rs
+        content: |
+          pub mod cli;
+          pub mod app {
+              pub fn run() {}
+          }
+    tests:
+      - name: "the unchanged importer moves to lib.rs"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'start'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/lib.rs } }
