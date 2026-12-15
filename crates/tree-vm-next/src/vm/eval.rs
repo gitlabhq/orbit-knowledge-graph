@@ -103,7 +103,7 @@ impl<'a> Cx<'a> {
         if self.s.in_emit {
             return body(self);
         }
-        let cache = self.track_deps && self.session.memo.enabled();
+        let cache = self.cache_memos && self.session.memo.enabled() && self.local_clean();
         let func_tag = (func, batch);
         if !cache && !self.s.busy_funcs.contains(&func_tag) {
             let started = (!batch
@@ -157,10 +157,7 @@ impl<'a> Cx<'a> {
             return self.s.busy[cycle_depth].value.clone();
         }
 
-        if cache
-            && let Some(entry) = self.session.memo.get(call_hash, &memo_key)
-            && self.memo_local_clean(&entry)
-        {
+        if cache && let Some(entry) = self.session.memo.get(call_hash, &memo_key) {
             if !entry.wrote.is_empty() {
                 self.s.wrote.extend(entry.wrote.iter().cloned());
             }
@@ -218,33 +215,13 @@ impl<'a> Cx<'a> {
         } else {
             self.s.steps - start_steps
         };
-        let keys_ok = cache
+        let should_store = cache
             && !self.is_cut()
+            && self.local_clean()
             && self.s.low >= depth
             && (cost >= 8
                 || !self.s.wrote[wrote_mark..].is_empty()
-                || !self.s.out[out_mark..].is_empty())
-            && self.s.dep_keys[frame.dep_keys_mark..]
-                .iter()
-                .all(|&(dep_key, ver)| {
-                    self.local_delta(dep_key) == 0 && self.dep_version(dep_key) == ver
-                });
-        let should_store = if !keys_ok {
-            false
-        } else if self.s.local_tree_rev == 0 && self.s.local_tag_vers.is_empty() {
-            true
-        } else {
-            let child_count = self.s.dep_memos.len() - frame.dep_memos_mark;
-            let mut all_clean = true;
-            for offset in 0..child_count {
-                let child = Arc::clone(&self.s.dep_memos[frame.dep_memos_mark + offset]);
-                if !self.memo_local_clean(&child) {
-                    all_clean = false;
-                    break;
-                }
-            }
-            all_clean
-        };
+                || !self.s.out[out_mark..].is_empty());
         if should_store {
             let dedup_pairs: SmallVec<[(DepKey, u32); 8]> =
                 dedup_by(&self.s.dep_keys[frame.dep_keys_mark..], |&(dep_key, _)| {
@@ -318,7 +295,11 @@ impl<'a> Cx<'a> {
             }
             dedup(out)
         };
-        if args[0].len() > 4 && self.track_deps && self.session.memo.enabled() {
+        if args[0].len() > 4
+            && self.cache_memos
+            && self.session.memo.enabled()
+            && self.local_clean()
+        {
             self.memo(func_id, true, &args, |cx| eval_batch(cx, args.clone()))
         } else {
             eval_batch(self, args)

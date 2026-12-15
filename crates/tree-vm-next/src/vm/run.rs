@@ -160,11 +160,11 @@ fn run_one(
     let tree = if cx.is_cut() {
         cx.s.wrote.clear();
         cx.s.out.clear();
-        cx.s.local_tag_vers.clear();
+        cx.s.tagged.clear();
         None
     } else {
         cx.local_tree.map(|mut modified_tree| {
-            let allow_remap = cx.s.local_tree_rev > 0 && !session.rel.edge_trees.contains(&item_id);
+            let allow_remap = cx.s.mutated && !session.rel.edge_trees.contains(&item_id);
             let cold = modified_tree.freeze(item_id, &plan.ir.scope_kinds, allow_remap);
             (modified_tree, cold)
         })
@@ -235,7 +235,7 @@ fn run_phase(
             for mut result in results {
                 let item_id = result.item_id;
                 if let Some((tree, cold)) = result.tree {
-                    if result.scratch.local_tree_rev > 0 {
+                    if result.scratch.mutated {
                         session.items[item_id as usize].version += 1;
                         let set = session.items[item_id as usize].set;
                         session.rel.bump(DepKey::Tree(item_id));
@@ -251,13 +251,13 @@ fn run_phase(
                         ms: result.ms,
                     });
                 }
-                for &tag_key in result.scratch.local_tag_vers.keys() {
+                for &tag_key in &result.scratch.tagged {
                     session.rel.bump(DepKey::Tag(item_id, tag_key));
                 }
                 result.deps.retain(|key, _| match *key {
                     DepKey::Tree(tree_id) if tree_id == item_id => !phase.exclusive,
                     DepKey::Tag(tree_id, tag) if tree_id == item_id => {
-                        !phase.exclusive && !result.scratch.local_tag_vers.contains_key(&tag)
+                        !phase.exclusive && !result.scratch.tagged.contains(&tag)
                     }
                     _ => true,
                 });

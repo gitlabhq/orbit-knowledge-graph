@@ -178,7 +178,7 @@ fn block_cache_budget_and_eviction() {
     noop.insert(1, 0, make_block(7, 64));
     assert_eq!(noop.bytes(), 0);
     assert_eq!(noop.budget(), 0);
-    assert!(noop.get(1, 0).is_none());
+    assert!(noop.get((1, 0)).is_none());
 
     let budget = 16 * 1024;
     let cache = BlockCache::new(budget);
@@ -195,7 +195,7 @@ fn block_cache_budget_and_eviction() {
     assert!(cache.bytes() > 0);
     let mut hits = 0usize;
     for block_no in 0..400u32 {
-        if cache.get(1, block_no).is_some() {
+        if cache.get((1, block_no)).is_some() {
             hits += 1;
         }
     }

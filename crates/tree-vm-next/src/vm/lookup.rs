@@ -260,20 +260,18 @@ impl<'a> Cx<'a> {
 
             let cache_id = query_signature(self, spec.site, spec.free, env, Val::Node(root_loc));
             let tree_ver = self.dep_version(DepKey::Tree(root_loc.tree));
-            let valid = |slice: &Arc<SubtreeSlice>| {
-                slice.ver == tree_ver
-                    && slice
-                        .deps
-                        .iter()
-                        .all(|&(dep_key, ver)| self.dep_version(dep_key) == ver)
-            };
-            let hit = self
-                .s
-                .local_subtrees
-                .get(&cache_id)
-                .cloned()
-                .filter(&valid)
-                .or_else(|| self.session.rel.subtrees.get(cache_id).filter(&valid));
+            let tree_dirty = root_loc.tree == self.cur_item && self.s.mutated;
+            let hit = self.s.local_subtrees.get(&cache_id).cloned().or_else(|| {
+                (!tree_dirty)
+                    .then(|| self.session.rel.subtrees.get(cache_id))
+                    .flatten()
+                    .filter(|slice| {
+                        slice.ver == tree_ver
+                            && slice.deps.iter().all(|&(dep_key, ver)| {
+                                !self.dep_dirty(dep_key) && self.dep_version(dep_key) == ver
+                            })
+                    })
+            });
 
             let slice = match hit {
                 Some(cached_slice) => {
@@ -284,7 +282,7 @@ impl<'a> Cx<'a> {
                     let frame = self.push_dep_frame();
                     let buckets = scan_subtree(self, spec, env, root_loc, keyed);
                     let mut deps = self.take_deps(frame);
-                    let tainted = deps.keys().any(|&dep_key| self.local_delta(dep_key) != 0);
+                    let tainted = tree_dirty || deps.keys().any(|&dep_key| self.dep_dirty(dep_key));
                     deps.remove(&DepKey::Tree(root_loc.tree));
                     let built = Arc::new(SubtreeSlice {
                         ver: tree_ver,

@@ -17,7 +17,7 @@ use crate::base::{cap_bytes, map_spill_bytes};
 use crate::session::memo::{from_bytes, invalid, to_bytes};
 use crate::session::rel::{EDGE_OWNERS_PREFIX, EDGE_OWNERS_TABLE, EDGES_PREFIX, EDGES_TABLE};
 use crate::sst::store::write_atomic_file;
-use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile};
+use crate::sst::{Cache, LsmTable, MemoryBudget, SstStore, TableProfile};
 use crate::tree::{ColdData, Tree};
 
 pub use memo::{DepKey, Edge, MemoEntry, MemoKey, PhaseMemo};
@@ -84,175 +84,23 @@ impl Default for Config {
     }
 }
 
-const CACHE_SHARDS: usize = 16;
-
-struct CacheEntry<V> {
-    val: Arc<V>,
-    bytes: usize,
-    visited: AtomicBool,
-    dirty: bool,
-}
-
-struct CacheShard<V> {
-    entries: FxHashMap<u32, CacheEntry<V>>,
-    bytes: usize,
-    dirty_bytes: usize,
-}
-
-impl<V> CacheShard<V> {
-    fn insert(&mut self, key: u32, val: Arc<V>, bytes: usize, dirty: bool) {
-        let entry = CacheEntry {
-            val,
-            bytes,
-            visited: AtomicBool::new(true),
-            dirty,
-        };
-        if let Some(old) = self.entries.insert(key, entry) {
-            self.bytes -= old.bytes;
-            if old.dirty {
-                self.dirty_bytes -= old.bytes;
-            }
-        }
-        self.bytes += bytes;
-        if dirty {
-            self.dirty_bytes += bytes;
-        }
+fn spill_cache<V: Serialize + Send + Sync>(
+    cache: &mut Cache<u32, V>,
+    store: &mut SstStore,
+    table: &str,
+    all_dirty: bool,
+) {
+    let entries = cache.drain_dirty(all_dirty);
+    if entries.is_empty() {
+        return;
     }
-
-    fn evict_to(&mut self, limit: usize, allow_dirty: bool, spilled: &mut Vec<(u32, Arc<V>)>) {
-        for pass in 0..2 {
-            if self.bytes <= limit {
-                return;
-            }
-            self.entries.retain(|&key, entry| {
-                if self.bytes <= limit || (!allow_dirty && entry.dirty) {
-                    return true;
-                }
-                if pass == 0 && entry.visited.swap(false, Ordering::Relaxed) {
-                    return true;
-                }
-                self.bytes -= entry.bytes;
-                if entry.dirty {
-                    self.dirty_bytes -= entry.bytes;
-                    spilled.push((key, Arc::clone(&entry.val)));
-                }
-                false
-            });
-        }
-    }
-}
-
-struct Cache<V> {
-    shards: [RwLock<CacheShard<V>>; CACHE_SHARDS],
-    shard_budget: usize,
-}
-
-impl<V> Cache<V> {
-    fn new(max_bytes: usize) -> Self {
-        Self {
-            shards: std::array::from_fn(|_| {
-                RwLock::new(CacheShard {
-                    entries: FxHashMap::default(),
-                    bytes: 0,
-                    dirty_bytes: 0,
-                })
-            }),
-            shard_budget: max_bytes / CACHE_SHARDS,
-        }
-    }
-
-    fn shard(&self, key: u32) -> &RwLock<CacheShard<V>> {
-        &self.shards[(key as usize) & (CACHE_SHARDS - 1)]
-    }
-
-    fn shard_mut(&mut self, key: u32) -> &mut CacheShard<V> {
-        self.shards[(key as usize) & (CACHE_SHARDS - 1)]
-            .get_mut()
-            .expect("cache")
-    }
-
-    fn get(&self, key: u32) -> Option<Arc<V>> {
-        let guard = self.shard(key).read().expect("cache");
-        let entry = guard.entries.get(&key)?;
-        if !entry.visited.load(Ordering::Relaxed) {
-            entry.visited.store(true, Ordering::Relaxed);
-        }
-        Some(Arc::clone(&entry.val))
-    }
-
-    fn insert_clean(&self, key: u32, val: V, bytes: usize) -> Arc<V> {
-        let arc = Arc::new(val);
-        if self.shard_budget == 0 || bytes > self.shard_budget {
-            return arc;
-        }
-        let mut guard = self.shard(key).write().expect("cache");
-        if guard.entries.contains_key(&key) {
-            return arc;
-        }
-        if guard.bytes + bytes > self.shard_budget {
-            if guard.dirty_bytes + bytes > self.shard_budget {
-                return arc;
-            }
-            let target = (self.shard_budget * 3 / 4).min(self.shard_budget - bytes);
-            guard.evict_to(target, false, &mut Vec::new());
-        }
-        guard.insert(key, Arc::clone(&arc), bytes, false);
-        arc
-    }
-
-    fn insert_dirty(&mut self, key: u32, val: V, bytes: usize) {
-        self.shard_mut(key).insert(key, Arc::new(val), bytes, true);
-    }
-
-    fn remove(&mut self, key: u32) {
-        let shard = self.shard_mut(key);
-        if let Some(old) = shard.entries.remove(&key) {
-            shard.bytes -= old.bytes;
-            if old.dirty {
-                shard.dirty_bytes -= old.bytes;
-            }
-        }
-    }
-
-    fn spill(&mut self, store: &mut SstStore, table: &str, all_dirty: bool)
-    where
-        V: Serialize + Send + Sync,
-    {
-        let mut entries = Vec::new();
-        for shard in &mut self.shards {
-            let shard = shard.get_mut().expect("cache");
-            let overflow = !all_dirty && shard.bytes > self.shard_budget;
-            if overflow {
-                shard.evict_to(self.shard_budget * 3 / 4, true, &mut entries);
-            }
-            if all_dirty || overflow {
-                for (&key, entry) in &mut shard.entries {
-                    if entry.dirty {
-                        entry.dirty = false;
-                        entries.push((key, Arc::clone(&entry.val)));
-                    }
-                }
-                shard.dirty_bytes = 0;
-            }
-        }
-        if entries.is_empty() {
-            return;
-        }
-        let encoded: Vec<_> = entries
-            .par_iter()
-            .map(|(id, val)| (id.to_be_bytes().to_vec(), to_bytes(&**val)))
-            .collect();
-        let tbl = store.table(table, TableProfile::default()).expect("table");
-        for (key, val) in encoded {
-            tbl.put(key, val);
-        }
-    }
-
-    fn sum(&self, f: impl Fn(&CacheShard<V>) -> usize) -> usize {
-        self.shards
-            .iter()
-            .map(|s| f(&s.read().expect("cache")))
-            .sum()
+    let encoded: Vec<_> = entries
+        .par_iter()
+        .map(|(id, val)| (id.to_be_bytes().to_vec(), to_bytes(&**val)))
+        .collect();
+    let tbl = store.table(table, TableProfile::default()).expect("table");
+    for (key, val) in encoded {
+        tbl.put(key, val);
     }
 }
 
@@ -316,8 +164,8 @@ pub struct Session {
     pub cfg: Config,
     pub scope_kinds: Vec<Sym>,
     strings: RwLock<StringCache>,
-    trees: Cache<Tree>,
-    cold: Cache<ColdData>,
+    trees: Cache<u32, Tree>,
+    cold: Cache<u32, ColdData>,
     pub(crate) name_map: FxHashMap<String, u32>,
     pub(crate) phase_limit: u16,
     pub(crate) has_lookup_deps: bool,
@@ -499,8 +347,8 @@ impl Session {
 
     pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<String>> {
         self.flush_strings()?;
-        self.trees.spill(&mut self.store, TREES_TABLE, false);
-        self.cold.spill(&mut self.store, COLD_TABLE, false);
+        spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, false);
+        spill_cache(&mut self.cold, &mut self.store, COLD_TABLE, false);
         self.store.flush_if_over_budget()
     }
 
@@ -512,8 +360,8 @@ impl Session {
             .expect("lookup_tables")
             .is_empty();
         self.flush_strings()?;
-        self.trees.spill(&mut self.store, TREES_TABLE, true);
-        self.cold.spill(&mut self.store, COLD_TABLE, true);
+        spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, true);
+        spill_cache(&mut self.cold, &mut self.store, COLD_TABLE, true);
         let meta_bytes = to_bytes(&(
             &*self.bits,
             &self.items,
@@ -559,15 +407,15 @@ impl Session {
         tree.bits = self.bits.clone();
         tree.rebuild_cache(&self.scope_kinds);
         let bytes = std::mem::size_of::<Tree>() + tree.hot_bytes();
-        self.trees.insert_clean(id, tree, bytes)
+        self.trees.insert_clean(id, Arc::new(tree), bytes)
     }
 
     pub fn cached_tree_count(&self) -> usize {
-        self.trees.sum(|s| s.entries.len())
+        self.trees.count()
     }
 
     pub fn cached_tree_bytes(&self) -> usize {
-        self.trees.sum(|s| s.bytes)
+        self.trees.bytes()
     }
 
     pub fn cold(&self, tree_id: u32) -> Arc<ColdData> {
@@ -576,7 +424,7 @@ impl Session {
         }
         let data: ColdData = load_row(&self.store, COLD_TABLE, tree_id).unwrap_or_default();
         let bytes = cold_bytes(&data);
-        self.cold.insert_clean(tree_id, data, bytes)
+        self.cold.insert_clean(tree_id, Arc::new(data), bytes)
     }
 
     pub fn store_frozen_tree(&mut self, id: u32, mut tree: Tree, cold: ColdData) {
@@ -590,8 +438,8 @@ impl Session {
         }
         let tree_bytes = std::mem::size_of::<Tree>() + tree.hot_bytes();
         let c_bytes = cold_bytes(&cold);
-        self.trees.insert_dirty(id, tree, tree_bytes);
-        self.cold.insert_dirty(id, cold, c_bytes);
+        self.trees.insert_dirty(id, Arc::new(tree), tree_bytes);
+        self.cold.insert_dirty(id, Arc::new(cold), c_bytes);
     }
 
     fn table(&mut self, name: &str) -> &mut LsmTable {

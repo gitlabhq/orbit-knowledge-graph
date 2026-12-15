@@ -93,8 +93,8 @@ pub(crate) enum Stage {
 #[derive(Default)]
 pub(crate) struct Scratch {
     pub anchor: Loc,
-    pub local_tree_rev: u32,
-    pub local_tag_vers: FxHashMap<Sym, u32>,
+    pub mutated: bool,
+    pub tagged: FxHashSet<Sym>,
     pub local_subtrees: FxHashMap<u64, Arc<SubtreeSlice>>,
     pub wrote: Vec<Edge>,
     pub out: Vec<u8>,
@@ -111,7 +111,6 @@ pub(crate) struct Scratch {
     pub dk_floor: usize,
     pub dep_memos: Vec<Arc<MemoEntry>>,
     pub dm_floor: usize,
-    pub clean_memos: FxHashMap<usize, bool>,
     pub low: usize,
     pub busy_funcs: SmallVec<[(u32, bool); 8]>,
     pub staged: Vec<Stage>,
@@ -150,6 +149,7 @@ pub struct Cx<'a> {
     pub phase_idx: u16,
     pub scope: usize,
     pub track_deps: bool,
+    pub cache_memos: bool,
     pub(crate) deadline: Option<Instant>,
     pub(crate) s: Scratch,
 }
@@ -215,6 +215,12 @@ impl<'a> Cx<'a> {
         let deadline =
             (cfg.budget_ms > 0).then(|| Instant::now() + Duration::from_millis(cfg.budget_ms));
         let cur_tree = (cur_item != u32::MAX).then(|| session.tree(cur_item));
+        let cache_memos = track_deps
+            && !plan
+                .ir
+                .phases
+                .get(phase_idx as usize)
+                .is_some_and(|p| p.exclusive);
         Self {
             plan,
             session,
@@ -226,6 +232,7 @@ impl<'a> Cx<'a> {
             phase_idx,
             scope,
             track_deps,
+            cache_memos,
             deadline,
             s: Scratch {
                 low: usize::MAX,
@@ -270,8 +277,8 @@ impl<'a> Cx<'a> {
     }
 
     pub fn mark_mutated(&mut self) {
-        self.s.local_tree_rev = self.s.local_tree_rev.wrapping_add(1);
-        self.s.clean_memos.clear();
+        self.s.mutated = true;
+        self.s.local_subtrees.clear();
     }
 
     pub(crate) fn record(&mut self, slot: u32, outcome: Outcome, ns: u64) {
@@ -300,25 +307,25 @@ impl<'a> Cx<'a> {
         out
     }
 
-    pub(crate) fn local_delta(&self, key: DepKey) -> u32 {
+    #[inline]
+    pub(crate) fn local_clean(&self) -> bool {
+        self.local_tree.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn dep_dirty(&self, key: DepKey) -> bool {
         match key {
-            DepKey::Tree(tree_id) if tree_id == self.cur_item => self.s.local_tree_rev,
+            DepKey::Tree(tree_id) if tree_id == self.cur_item => self.s.mutated,
             DepKey::Tag(tree_id, tag) if tree_id == self.cur_item => {
-                let tag_ver = self.s.local_tag_vers.get(&tag).copied().unwrap_or(0);
-                self.s.local_tree_rev.wrapping_add(tag_ver)
+                self.s.mutated || self.s.tagged.contains(&tag)
             }
-            _ => 0,
+            _ => false,
         }
     }
 
+    #[inline]
     pub fn dep_version(&self, key: DepKey) -> u32 {
-        let base = self.session.rel.version(key);
-        let delta = self.local_delta(key);
-        if delta > 0 {
-            base.wrapping_add(0x8000_0000).wrapping_add(delta)
-        } else {
-            base
-        }
+        self.session.rel.version(key)
     }
 
     #[inline]
@@ -351,22 +358,6 @@ impl<'a> Cx<'a> {
         {
             list.push(entry);
         }
-    }
-
-    pub(crate) fn memo_local_clean(&mut self, entry: &Arc<MemoEntry>) -> bool {
-        if self.s.local_tree_rev == 0 && self.s.local_tag_vers.is_empty() {
-            return true;
-        }
-        let key = Arc::as_ptr(entry) as usize;
-        if let Some(&ok) = self.s.clean_memos.get(&key) {
-            return ok;
-        }
-        let ok = entry.deps.iter().all(|&dk| self.local_delta(dk) == 0)
-            && entry.children.iter().all(|child| {
-                stacker::maybe_grow(1 << 16, 1 << 22, || self.memo_local_clean(child))
-            });
-        self.s.clean_memos.insert(key, ok);
-        ok
     }
 
     pub(crate) fn take_deps(&mut self, frame: DepFrame) -> FxHashMap<DepKey, u32> {
@@ -551,8 +542,8 @@ impl<'a> Cx<'a> {
             return;
         }
         self.ensure_local_tree(at.tree).set_tag(at.node, key, val);
-        *self.s.local_tag_vers.entry(key).or_default() += 1;
-        self.s.clean_memos.clear();
+        self.s.tagged.insert(key);
+        self.s.local_subtrees.clear();
     }
 
     pub fn edges(

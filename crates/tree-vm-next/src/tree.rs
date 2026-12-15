@@ -26,7 +26,7 @@ pub struct Node {
     pub end: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Links {
     first: u32,
     next: u32,
@@ -132,6 +132,7 @@ pub struct Tree {
     pub owner: Vec<u32>,
     #[serde(skip)]
     sym_map: FxHashMap<Sym, u32>,
+    #[serde(skip)]
     links: Vec<Links>,
     #[serde(skip)]
     free: Vec<u32>,
