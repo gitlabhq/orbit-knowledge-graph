@@ -80,7 +80,6 @@ Each query type fills the same shape:
 
 - A lookup is a traversal with one node and no relationships, formerly the separate search query type, and it returns nodes with no edges.
 - A traversal returns each node once and each edge between two nodes.
-- A variable-length traversal adds a depth to each edge.
 - Path finding adds a path ID and a step to each edge, and it deduplicates nodes across paths.
 - Neighbors returns the center node as one more node in the list, next to neighbors of mixed types, and edge direction follows the ontology.
 - Aggregation keeps computed values in rows, never on graph nodes.

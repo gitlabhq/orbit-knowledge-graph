@@ -105,7 +105,6 @@ Long text comes last, so a truncated description never hides a short identity fi
 
 The edges section groups edges by relationship type and uses arrow notation, as models do when they format graph data.
 Edges have a total order and no duplicates.
-An edge from a variable-length traversal carries its depth.
 A path is one line with a chain of typed nodes and relationships, so the agent does not rebuild it from separate edges.
 The nodes section still carries the full properties of each node in a path.
 An aggregation row is one line with the group columns first, then the metrics.
