@@ -230,7 +230,9 @@ pub fn generate(input: TokenStream) -> TokenStream {
     }
 
     trait_sigs.push(quote! {
-        type Model: query_data_model::OrbitQueryModel + Send + Sync;
+        type Model: query_data_model::OrbitQueryModel<Settings: crate::passes::settings::BackendSettings>
+            + Send
+            + Sync;
         fn data_model(&self) -> &Self::Model;
         fn current_phase(&self) -> &'static str;
         fn set_current_phase(&mut self, phase: &'static str);

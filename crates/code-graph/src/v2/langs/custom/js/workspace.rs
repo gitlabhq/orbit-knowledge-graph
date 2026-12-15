@@ -73,10 +73,6 @@ impl WorkspaceProbe {
                 .is_some_and(|raw| raw.contains("\"@types/bun\""))
     }
 
-    pub fn has_tsconfig(&self) -> bool {
-        self.tsconfig_path.is_some() || self.jsconfig_path.is_some()
-    }
-
     /// Resolver configuration for the tsconfig/jsconfig the repo exposes.
     ///
     /// Always `Manual` and pinned to a file inside the repo, or `None`

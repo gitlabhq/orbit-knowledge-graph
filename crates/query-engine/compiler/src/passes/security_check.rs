@@ -131,14 +131,17 @@ mod tests {
 
     fn model() -> &'static ClickHouseDataModel {
         static MODEL: LazyLock<ClickHouseDataModel> = LazyLock::new(|| {
-            ClickHouseDataModel::derive(Arc::new(ontology::Ontology::load_embedded().unwrap()))
-                .unwrap()
+            ClickHouseDataModel::derive(
+                Arc::new(ontology::Ontology::load_embedded().unwrap()),
+                crate::testkit::query_settings(),
+            )
+            .unwrap()
         });
         &MODEL
     }
 
     fn derive_model(ontology: ontology::Ontology) -> ClickHouseDataModel {
-        ClickHouseDataModel::derive(Arc::new(ontology)).unwrap()
+        ClickHouseDataModel::derive(Arc::new(ontology), crate::testkit::query_settings()).unwrap()
     }
 
     fn apply_security(node: &mut Node, context: &SecurityContext, model: &ClickHouseDataModel) {

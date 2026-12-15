@@ -111,9 +111,18 @@ pub struct AuxiliaryTable {
 }
 
 #[derive(Debug, Clone)]
+pub enum DictionarySource {
+    Table(String),
+    Query {
+        query_template: String,
+        invalidate_query_template: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct Dictionary {
     pub name: String,
-    pub source_table: String,
+    pub source: DictionarySource,
     pub key: String,
     pub attributes: Vec<Column>,
     pub layout: String,
