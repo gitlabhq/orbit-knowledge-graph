@@ -16,6 +16,8 @@ pub struct BillingInputs {
     pub global_user_id: Option<String>,
     pub host_name: Option<String>,
     pub root_namespace_id: Option<i64>,
+    pub billing_entity_type: Option<String>,
+    pub billing_entity_id: Option<i64>,
     pub deployment_type: Option<String>,
     pub is_gitlab_team_member: Option<bool>,
     pub orbit_quota_exempt: Option<bool>,

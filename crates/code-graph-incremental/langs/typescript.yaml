@@ -85,6 +85,25 @@ config:
       - __source_root
 
 stages:
+  - name: casts
+    rules:
+      - match: '(as_expression $V:new_expression)'
+        replace: '$V'
+      - match: '(type_assertion (type_arguments) $V:new_expression)'
+        replace: '$V'
+      - match: '(variable_declarator name: $N type: $A value: (as_expression $V $T:type_identifier))'
+        replace: '(variable_declarator name: $N type: $A value: $V)'
+      - match: '(variable_declarator name: $N type: $A value: (type_assertion (type_arguments $T:type_identifier) $V))'
+        replace: '(variable_declarator name: $N type: $A value: $V)'
+      - match: '(variable_declarator name: $N value: (as_expression $V $T:type_identifier))'
+        replace: '(variable_declarator name: $N value: $V (ts_cast_type $T))'
+      - match: '(variable_declarator name: $N value: (type_assertion (type_arguments $T:type_identifier) $V))'
+        replace: '(variable_declarator name: $N value: $V (ts_cast_type $T))'
+      - match: '(assignment_expression left: $N right: (as_expression $V $T:type_identifier))'
+        replace: '(assignment_expression left: $N right: $V (ts_cast_type $T))'
+      - match: '(assignment_expression left: $N right: (type_assertion (type_arguments $T:type_identifier) $V))'
+        replace: '(assignment_expression left: $N right: $V (ts_cast_type $T))'
+
   - name: normalize
     rules:
       - match: '(await_expression $V:call_expression)'
@@ -97,6 +116,8 @@ stages:
         replace: '$V'
       - match: '(non_null_expression $V:__ivar)'
         replace: '$V'
+      - match: '(non_null_expression $V:member_expression)'
+        replace: '$V'
       - match: '(union_type $T:type_identifier (literal_type (null)))'
         replace: '$T'
       - match: '(union_type $T:type_identifier (literal_type (undefined)))'
@@ -105,6 +126,8 @@ stages:
         replace: '$T'
       - match: '(union_type (literal_type (undefined)) $T:type_identifier)'
         replace: '$T'
+      - match: '(type_annotation (generic_type name: $T:type_identifier))'
+        replace: '(type_annotation $T)'
       - match: '(parenthesized_expression $V:call_expression)'
         replace: '$V'
       - match: '(satisfies_expression $V:call_expression)'
@@ -119,6 +142,18 @@ stages:
       - match: '(required_parameter **/(accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))'
         replace: '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
       - match: '(required_parameter **/(accessibility_modifier) pattern: $N)'
+        replace: '(__def (__defname @$N) (__property))'
+      - match: '(required_parameter ("readonly") pattern: $N type: (type_annotation $T:type_identifier))'
+        replace: '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+      - match: '(required_parameter ("readonly") pattern: $N)'
+        replace: '(__def (__defname @$N) (__property))'
+      - match: '(optional_parameter **/(accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))'
+        replace: '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+      - match: '(optional_parameter **/(accessibility_modifier) pattern: $N)'
+        replace: '(__def (__defname @$N) (__property))'
+      - match: '(optional_parameter ("readonly") pattern: $N type: (type_annotation $T:type_identifier))'
+        replace: '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+      - match: '(optional_parameter ("readonly") pattern: $N)'
         replace: '(__def (__defname @$N) (__property))'
 
       - match: '(required_parameter pattern: $N type: (type_annotation $T:type_identifier))'
@@ -266,16 +301,50 @@ stages:
 
   - name: classify
     rules:
+      - match: '(variable_declarator name: $N value: $V (ts_cast_type $T:type_identifier))'
+        replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__ssa_typed @$T) (__rhs $V))'
       - match: '(variable_declarator name: $N value: $V:arrow_function)'
         replace: '(__def (__defname @$N) (__declaration @$ROOT|ancestor_sym("variable_owner")) (__function) $V)'
-      - match: '(variable_declarator name: $N type: (type_annotation $T:type_identifier) value: $V)'
+      - match: '(variable_declarator name: $N type: (type_annotation $T:type_identifier) value:? $V)'
         replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__ssa_typed @$T) (__rhs $V))'
+      - match: '(variable_declarator name: $N value: (as_expression $V $T:type_identifier))'
+        replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__ssa_typed @$T) (__rhs $V))'
+      - match: '(variable_declarator name: $N value: (type_assertion (type_arguments $T:type_identifier) $V))'
+        replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__ssa_typed @$T) (__rhs $V))'
+      - match: '(variable_declarator name: $N:identifier value: (binary_expression left: $L ("??") right: $R))'
+        replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__rhs (__ssa_branch (__ssa_arm @$L $L) (__ssa_arm $R))))'
+      - match: '(variable_declarator name: $N:identifier value: (binary_expression left: $L ("||") right: $R))'
+        replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__rhs (__ssa_branch (__ssa_arm @$L $L) (__ssa_arm $R))))'
       - match: '(variable_declarator name: $N value: $V:identifier)'
         replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__rhs @$V $V))'
       - match: '(variable_declarator name: $N value: $V)'
         replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__rhs $V))'
       - match: '(variable_declarator name: $N)'
         replace: '(__binding @$N (__declaration @$ROOT|ancestor_sym("variable_owner")))'
+      - match: '(assignment_expression left: $N:__ivar right: $B:(binary_expression ("||") (__call)))'
+        replace: '(__binding $N (__rhs $B))'
+      - match: '(assignment_expression left: $N:__ivar right: $B:(binary_expression ("??") (__call)))'
+        replace: '(__binding $N (__rhs $B))'
+      - match: '(augmented_assignment_expression left: $N:__ivar ("??=") right: $R:identifier)'
+        replace: '(__binding $N (__rhs @$R $R))'
+      - match: '(augmented_assignment_expression left: $N:__ivar ("||=") right: $R:identifier)'
+        replace: '(__binding $N (__rhs @$R $R))'
+      - match: '(augmented_assignment_expression left: $N:__ivar ("??=") right: $R)'
+        replace: '(__binding $N (__rhs $R))'
+      - match: '(augmented_assignment_expression left: $N:__ivar ("||=") right: $R)'
+        replace: '(__binding $N (__rhs $R))'
+      - match: '(augmented_assignment_expression left: $N:__ivar ("&&=") right: $R)'
+        replace: '(__binding $N (__rhs $R))'
+      - match: '(augmented_assignment_expression left: $N:identifier ("&&=") right: $R)'
+        replace: '(__binding @$N (__rhs $R))'
+      - match: '(augmented_assignment_expression left: $N:identifier ("??=") right: $R)'
+        replace: '(__binding @$N (__rhs (__ssa_branch (__ssa_arm @$N $N) (__ssa_arm $R))))'
+      - match: '(augmented_assignment_expression left: $N:identifier ("||=") right: $R)'
+        replace: '(__binding @$N (__rhs (__ssa_branch (__ssa_arm @$N $N) (__ssa_arm $R))))'
+      - match: '(assignment_expression left: $N:__ivar right: $B:(__ssa_branch (__ssa_arm (__call (__callee $F:identifier)))))'
+        replace: '(__binding $N (__ssa_typed @$F $F) (__rhs $B))'
+      - match: '(assignment_expression left: $N right: $R (ts_cast_type $T:type_identifier))'
+        replace: '(__binding @$N $N (__ssa_typed @$T) (__rhs $R))'
       - match: '(assignment_expression left: $N right: $R:__call)'
         replace: '(__binding @$N $N (__rhs $R))'
       - match: '(assignment_expression left: $N right: $R)'
@@ -285,6 +354,8 @@ stages:
       - match: '(public_field_definition name: $N type: (type_annotation (function_type)) value:? $V)'
         replace: '(__def (__defname @$N) (__property) $V)'
         tag: { callable: "true" }
+      - match: '(public_field_definition name: $N value: $V:__call)'
+        replace: '(__def (__defname @$N $N) (__property) (__binding (__ivar @$N) (__rhs $V)))'
       - match: '(public_field_definition name: $N value: $V)'
         replace: '(__def (__defname @$N $N) (__property) $V)'
       - match: '(public_field_definition name: $N)'
@@ -355,6 +426,8 @@ stages:
       - match: '(abstract_class_declaration name: $N body: $B $$$ANN:__supertype)'
         replace: '(__def (__defname @$N) (__class) $$$ANN $B)'
         tag: { flavor: abstract }
+      - match: '(class name: $N body: $B $$$ANN:__supertype)'
+        replace: '(__def (__defname @$N) (__class) $$$ANN $B)'
 
   - name: lexical-scopes
     rules:
@@ -401,7 +474,7 @@ stages:
       - match: '(__def (__enum))'
         tag: { value: "true", declares_type: "true", scoped: "true" }
       - match: '(__def (__interface))'
-        tag: { value: "true", declares_type: "true" }
+        tag: { value: "true", declares_type: "true", scoped: "true" }
       - match: '(__def (__type_alias))'
         tag: { value: "true", declares_type: "true" }
       - match: '(__def (__property))'

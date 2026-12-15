@@ -16,6 +16,7 @@ pub fn meter() -> opentelemetry::metrics::Meter {
 
 pub fn catalog() -> Vec<&'static MetricSpec> {
     let mut v: Vec<&'static MetricSpec> = Vec::new();
+    v.extend(indexer::engine_next::CATALOG);
     v.extend(indexer::etl::CATALOG);
     v.extend(indexer::scheduler::CATALOG);
     v.extend(indexer::code::CATALOG);

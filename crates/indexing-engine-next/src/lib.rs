@@ -14,17 +14,18 @@ pub mod nats;
 mod ports;
 pub mod prelude;
 mod protocol;
+#[cfg(any(test, feature = "testkit"))]
 #[expect(clippy::panic, reason = "testkit fails tests by panicking")]
 pub mod testkit;
 
 pub use api::config::{
-    ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_TASK_AGE, NonZeroDuration,
-    PoolConfig, TimerConfig, read_duration,
+    ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_LANE_AGE, MAX_TASK_AGE,
+    NonZeroDuration, PoolConfig, TimerConfig, read_duration,
 };
 pub use api::lane::{InvalidLane, InvalidLaneId, Lane, LaneId};
 pub use api::payload::{Key, Payload, Tenant};
 pub use api::planner::{PlanContext, PlanError, Planner, Submit};
-pub use api::reconciler::{ReconcileContext, ReconcileError, Reconciler};
+pub use api::reconciler::{JobSummary, ReconcileContext, ReconcileError, Reconciler};
 pub use api::trigger::{DoneTrigger, EventBatch, Fired, Trigger};
 pub use api::worker::{
     Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
@@ -34,16 +35,10 @@ pub use engine::{BuildError, Engine, EngineBuilder, Module, SubmitTask};
 
 pub mod backend {
     pub use crate::ports::{
-        Backend, Clock, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream,
-        InFlight, Revision, StreamEvent, SystemClock, TaskMessage, TaskProgress, TaskQueue,
-        TimerKey, Versioned, VersionedStore, WorkerKey, WriteOutcome,
-    };
-}
-
-pub mod event {
-    pub use crate::ports::observer::{
-        EngineEvent, Failure, LaneEvent, LaneStep, NextStep, Observer, ReconcileEvent,
-        ReconcileStep, TaskEvent, TaskIdentity, TaskStep, TriggerEvent, TriggerStep,
+        Backend, Clock, DeadLetter, DeadLetterQueue, DeleteOutcome, Delivery, EventConsumer,
+        EventDelivery, EventStream, InFlight, KeyValueStore, PoolPermitKey, Revision, StartPolicy,
+        StoreKey, StreamEvent, SystemClock, TaskMessage, TaskProgress, TaskQueue, TimerKey,
+        TypedStore, Versioned, WorkerKey, WriteOutcome,
     };
 }
 

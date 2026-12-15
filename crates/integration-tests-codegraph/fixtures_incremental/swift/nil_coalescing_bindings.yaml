@@ -28,6 +28,21 @@ fixtures:
           c.get()
       }
 
+      func names(a: Client?, b: Other) {
+          let c = a ?? b
+          c.get()
+      }
+
+      func castOperand(x: Any?) {
+          let c = (x as? Client) ?? Other()
+          c.get()
+      }
+
+      func untypedNames(x: Any?, y: Any) {
+          let c = x ?? y
+          c.get()
+      }
+
 tests:
   - name: "a local assigned from ?? is typed from both operands"
     query: |
@@ -40,10 +55,22 @@ tests:
       - { row: { caller: bothArms, owner: Other } }
       - { row: { caller: fallback, owner: Client } }
 
+  - name: "a local assigned from ?? of two names or of a cast is typed from both operands"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["names", "castOperand"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: names, owner: Client } }
+      - { row: { caller: names, owner: Other } }
+      - { row: { caller: castOperand, owner: Client } }
+      - { row: { caller: castOperand, owner: Other } }
+
   - name: "Control: a local assigned from an Any value is not linked"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
-      WHERE caller.name = "plain" AND callee.name = "get"
+      WHERE caller.name IN ["plain", "untypedNames"] AND callee.name = "get"
       RETURN callee.fqn AS target
     assert:
       - { empty: true }

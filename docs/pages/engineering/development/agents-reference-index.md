@@ -24,7 +24,6 @@ Canonical locations for files, schemas, configs, and tools in the knowledge-grap
 | Ontology derived entity definitions | `config/ontology/derived/` |
 | Ontology extraction SQL | Generated from the pipeline (`query: generated`) for nodes and edges; a `.sql.j2` MiniJinja template next to the YAML only for complex nodes (`config/ontology/nodes/`) and derived entities (`config/ontology/derived/`) |
 | Ontology JSON schema | `config/schemas/ontology.schema.json` |
-| Graph query JSON schema | `config/schemas/graph_query.schema.json` |
 | YAML document type configs | `crates/code-graph/src/v2/langs/generic/yaml/document_types/` (one file per document type, embedded via rust-embed, interpreted by `document_types.rs`) |
 | YAML document type JSON schema | `config/schemas/yaml_document_type.schema.json` (configs validated against it when the code-graph YAML pipeline first loads them) |
 | Named query definitions | `config/named_queries/` (parsed/embedded by `crates/named-queries`, compiled against the ontology in `orbit-server` tests, executed via gRPC `QUERY_TYPE_NAMED`, listed via gRPC `ListNamedQueries`) |
@@ -53,7 +52,7 @@ Canonical locations for files, schemas, configs, and tools in the knowledge-grap
 | gRPC service definition | `crates/orbit-server/proto/orbit.proto` |
 | Server config structure | `crates/orbit-server-config/src/app.rs` (`AppConfig`), `config/default.yaml` (embedded; declares every setting, no Rust fallbacks) |
 | Object storage config | `config/default.yaml` (`object_storage:` section), `crates/orbit-server-config/src/object_storage.rs`, client in `crates/object-storage/src/lib.rs` |
-| Query settings (timeouts, cache) | `config/default.yaml` (`query:` section), `crates/orbit-server-config/src/query.rs` |
+| Query settings (timeouts, cache) | `config/default.yaml` (`query:` section), `crates/query-engine/settings/src/lib.rs` |
 | Server configuration reference | `docs/pages/engineering/development/server-configuration.md` |
 | NATS on-call commands (nats-box) | `docs/pages/engineering/runbooks/nats.md` |
 | Local development guide | `docs/pages/engineering/development/local-development.md` |

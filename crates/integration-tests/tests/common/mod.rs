@@ -5,10 +5,10 @@ use std::sync::Arc;
 use ontology::Ontology;
 use orbit_server::pipeline::HydrationStage;
 use orbit_server::redaction::QueryResult;
+pub use query_engine::compiler::compile_model;
 use query_engine::compiler::{
     AccessLevel, AuthorizedPath, CompiledQueryContext, Frontend, SecurityContext,
 };
-pub use query_engine::compiler::{compile, compile_model};
 use query_engine::pipeline::{QueryPipelineContext, TypeMap};
 
 pub use integration_testkit::mock_redaction::MockRedactionService;
@@ -59,6 +59,8 @@ impl DummyClaims for orbit_server::auth::Claims {
             global_user_id: None,
             host_name: None,
             root_namespace_id: None,
+            billing_entity_type: None,
+            billing_entity_id: None,
             deployment_type: None,
             realm: None,
             is_gitlab_team_member: None,
@@ -86,8 +88,8 @@ pub async fn resolve_owners(
     server_extensions.insert(Arc::new(ctx.create_client()));
     server_extensions.insert(derive_clickhouse_data_model(&ontology));
     let mut pipeline_ctx = QueryPipelineContext {
-        frontend: Frontend::JsonDsl,
-        query_json: String::new(),
+        query: String::new(),
+        frontend: Frontend::Gql,
         compiled: Some(Arc::new(compiled.clone())),
         ontology,
         security_context: Some(test_security_context()),

@@ -80,8 +80,8 @@ mod tests {
 
     fn make_ctx(security_context: Option<SecurityContext>) -> QueryPipelineContext {
         QueryPipelineContext {
-            frontend: compiler::Frontend::JsonDsl,
-            query_json: String::new(),
+            frontend: compiler::Frontend::Gql,
+            query: String::new(),
             compiled: None,
             ontology: Arc::new(Ontology::default()),
             security_context,
@@ -108,6 +108,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: realm and is_gitlab_team_member come from the JWT and the scenario harness hardcodes both to None, so no scenario can vary the debug-SQL policy inputs
     fn debug_sql_visibility_follows_realm_admin_and_team_membership() {
         let dedicated = |admin: bool| {
             let sc = SecurityContext::new(1, vec!["1/".into()])

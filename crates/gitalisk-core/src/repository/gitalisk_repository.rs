@@ -2,13 +2,13 @@ use crate::repository::git::commit::{
     CommitInfo, get_commits_info, get_current_commit_hash, reject_option_like_revision,
 };
 use crate::repository::git::current_branch::{get_current_branch, get_current_branch_name};
+use crate::repository::git::git_command;
 use crate::repository::git::path_from_bytes;
 use crate::repository::git::remote::remote_url;
 use crate::repository::git::worktree;
 use ignore::{WalkBuilder, gitignore::GitignoreBuilder};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 
@@ -186,11 +186,13 @@ impl CoreGitaliskRepository {
     fn moved_unstaged(&self, deleted_path: &Path, new_path: &Path) -> bool {
         let mut revision_path = std::ffi::OsString::from("HEAD:");
         revision_path.push(deleted_path);
-        let committed = Command::new("git")
-            .arg("show")
-            .arg(revision_path)
-            .current_dir(&self.path)
-            .output();
+        let committed = git_command().and_then(|mut command| {
+            command
+                .arg("show")
+                .arg(revision_path)
+                .current_dir(&self.path)
+                .output()
+        });
         let on_disk = std::fs::read(self.join_repo_path(new_path));
         matches!((committed, on_disk), (Ok(out), Ok(bytes)) if out.status.success() && out.stdout == bytes)
     }
@@ -240,7 +242,7 @@ impl CoreGitaliskRepository {
 
     pub fn changes_since(&self, base: &str) -> Result<Vec<FileStatusInfo>, std::io::Error> {
         reject_option_like_revision(base)?;
-        let output = Command::new("git")
+        let output = git_command()?
             .args(["diff", "--name-status", "-z", base, "HEAD"])
             .current_dir(&self.path)
             .output()?;
@@ -304,7 +306,7 @@ impl CoreGitaliskRepository {
             return Err(std::io::Error::other("Repository path does not exist"));
         }
 
-        let mut command = Command::new("git");
+        let mut command = git_command()?;
         command
             .arg("--literal-pathspecs")
             .args(["status", "--porcelain", "-z"]);
@@ -448,7 +450,7 @@ impl CoreGitaliskRepository {
         flags: &[&str],
         pathspecs: &[S],
     ) -> Result<Vec<u8>, std::io::Error> {
-        let output = Command::new("git")
+        let output = git_command()?
             .arg("--literal-pathspecs")
             .args(["ls-files", "-z"])
             .args(flags)

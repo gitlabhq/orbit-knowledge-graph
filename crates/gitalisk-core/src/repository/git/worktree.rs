@@ -1,12 +1,12 @@
+use crate::repository::git::git_command;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub fn is_worktree(repo_path: &Path) -> bool {
     repo_path.join(".git").is_file()
 }
 
 pub fn toplevel(path: &Path) -> Result<PathBuf, std::io::Error> {
-    let output = Command::new("git")
+    let output = git_command()?
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(path)
         .output()?;
@@ -24,7 +24,10 @@ pub fn toplevel(path: &Path) -> Result<PathBuf, std::io::Error> {
 }
 
 pub fn is_ignored(repo_path: &Path, path: &Path) -> bool {
-    Command::new("git")
+    let Ok(mut command) = git_command() else {
+        return false;
+    };
+    command
         .args(["check-ignore", "--quiet"])
         .arg(path)
         .current_dir(repo_path)
@@ -34,7 +37,7 @@ pub fn is_ignored(repo_path: &Path, path: &Path) -> bool {
 }
 
 pub fn parent_repo_path(repo_path: &Path) -> Result<PathBuf, std::io::Error> {
-    let output = Command::new("git")
+    let output = git_command()?
         .args(["rev-parse", "--git-common-dir"])
         .current_dir(repo_path)
         .output()?;
@@ -94,6 +97,7 @@ mod tests {
 
     use super::*;
     use crate::repository::testing::local::LocalGitRepository;
+    use std::process::Command;
 
     fn repo_with_commit() -> LocalGitRepository {
         let mut repo = LocalGitRepository::new(None);

@@ -1,0 +1,183 @@
+name: "C# constants and fields — public const, readonly fields, multi-declarators, and reference guards"
+
+fixtures:
+  - path: App/Config.cs
+    content: |
+      namespace App
+      {
+          public class Logger
+          {
+              public void Info(string msg) {}
+          }
+
+          public class Config
+          {
+              public const string ApiVersion = "v2";
+              private const int MaxRetries = 3;
+              internal const double Rate = 0.5;
+              public const int First = 1, Second = 2;
+              public static readonly string Prefix = "app";
+              public static int Counter = 0;
+              public static readonly Logger Shared = new Logger();
+              public static readonly string One = MakeOne(), Two = MakeTwo();
+              private readonly Logger _logger;
+
+              public Config(Logger logger)
+              {
+                  _logger = logger;
+              }
+
+              public Logger CurrentLogger()
+              {
+                  return this._logger;
+              }
+
+              public static string MakeOne() => "one";
+              public static string MakeTwo() => "two";
+          }
+      }
+
+  - path: App/Client.cs
+    content: |
+      namespace App
+      {
+          public class Client
+          {
+              public string Endpoint()
+              {
+                  return Config.ApiVersion;
+              }
+
+              public string Label()
+              {
+                  return Config.Prefix;
+              }
+
+              public string ReadOnRhs()
+              {
+                  string v = "";
+                  v = Config.ApiVersion;
+                  return v;
+              }
+
+              public void MutateCounter()
+              {
+                  Config.Counter = 1;
+                  Config.Counter += 2;
+              }
+
+              public void LogViaChain()
+              {
+                  Config.Shared.Info("hi");
+              }
+          }
+      }
+
+tests:
+  - name: "const declarations are indexed as Constant definitions regardless of visibility"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.definition_type = 'Constant'
+        AND d.fqn IN ['App.Config.ApiVersion', 'App.Config.MaxRetries', 'App.Config.Rate', 'App.Config.First', 'App.Config.Second']
+      RETURN d.fqn AS fqn
+      ORDER BY d.fqn
+    assert:
+      - { row_count: 5 }
+      - { unique: fqn }
+      - { row: { fqn: "App.Config.ApiVersion" } }
+      - { row: { fqn: "App.Config.First" } }
+      - { row: { fqn: "App.Config.MaxRetries" } }
+      - { row: { fqn: "App.Config.Rate" } }
+      - { row: { fqn: "App.Config.Second" } }
+
+  - name: "non-const fields including multi-declarators are indexed as Field definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.definition_type = 'Field'
+        AND d.fqn IN ['App.Config.Prefix', 'App.Config._logger', 'App.Config.One', 'App.Config.Two']
+      RETURN d.fqn AS fqn
+      ORDER BY d.fqn
+    assert:
+      - { row_count: 4 }
+      - { unique: fqn }
+      - { row: { fqn: "App.Config.One" } }
+      - { row: { fqn: "App.Config.Prefix" } }
+      - { row: { fqn: "App.Config.Two" } }
+      - { row: { fqn: "App.Config._logger" } }
+
+  - name: "class defines its Constant and Field members"
+    query: |
+      MATCH (c:Definition)-[:DEFINES]->(m:Definition)
+      WHERE c.fqn = 'App.Config'
+        AND m.fqn IN ['App.Config.ApiVersion', 'App.Config.Second', 'App.Config.Prefix', 'App.Config.Two']
+      RETURN m.fqn AS fqn
+      ORDER BY m.fqn
+    assert:
+      - { row_count: 4 }
+      - { unique: fqn }
+
+  - name: "cross-file read of public const resolves: Client.Endpoint -> Config.ApiVersion"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Client.Endpoint'
+        AND target.fqn = 'App.Config.ApiVersion'
+      RETURN target.definition_type AS type
+    assert:
+      - { row_count: 1 }
+      - { row: { type: "Constant" } }
+
+  - name: "cross-file read of static readonly field resolves: Client.Label -> Config.Prefix"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Client.Label'
+        AND target.fqn = 'App.Config.Prefix'
+      RETURN target.definition_type AS type
+    assert:
+      - { row_count: 1 }
+      - { row: { type: "Field" } }
+
+  - name: "assignment RHS read resolves: Client.ReadOnRhs -> Config.ApiVersion"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Client.ReadOnRhs'
+        AND target.fqn = 'App.Config.ApiVersion'
+      RETURN target.definition_type AS type
+    assert:
+      - { row_count: 1 }
+      - { row: { type: "Constant" } }
+
+  - name: "assignment LHS writes do not emit CALLS edges to the target field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Client.MutateCounter'
+        AND target.fqn = 'App.Config.Counter'
+      RETURN target.fqn AS fqn
+    assert:
+      - { row_count: 0 }
+
+  - name: "chained call resolves to method without emitting CALLS to intermediate field receiver"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Client.LogViaChain'
+      RETURN target.fqn AS fqn
+      ORDER BY target.fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "App.Logger.Info" } }
+
+  - name: "this.Field access does not emit a CALLS edge to the field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.fqn = 'App.Config.CurrentLogger'
+        AND target.fqn = 'App.Config._logger'
+      RETURN target.fqn AS fqn
+    assert:
+      - { row_count: 0 }
+
+  - name: "second declarator initializer call is preserved"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE target.fqn = 'App.Config.MakeTwo'
+      RETURN target.fqn AS fqn
+    assert:
+      - { row_count: 1 }

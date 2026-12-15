@@ -24,21 +24,20 @@ pub struct ProfilerPipelineService {
 impl ProfilerPipelineService {
     pub fn new(
         ontology: Arc<Ontology>,
+        data_model: Arc<query_data_model::ClickHouseDataModel>,
         client: Arc<ArrowClickHouseClient>,
-    ) -> Result<Self, query_data_model::DataModelError> {
-        let data_model = compiler::data_model::clickhouse(Arc::clone(&ontology))?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             ontology,
             data_model,
             client,
-        })
+        }
     }
 
     pub async fn run_query(
         &self,
         security_ctx: SecurityContext,
-        query_json: &str,
-        frontend: compiler::Frontend,
+        query: &str,
     ) -> Result<PipelineOutput, PipelineError> {
         let mut obs = NoOpObserver;
 
@@ -47,8 +46,8 @@ impl ProfilerPipelineService {
         server_extensions.insert(Arc::clone(&self.data_model));
 
         let mut ctx = QueryPipelineContext {
-            frontend,
-            query_json: query_json.to_string(),
+            frontend: compiler::Frontend::Gql,
+            query: query.to_string(),
             compiled: None,
             ontology: Arc::clone(&self.ontology),
             security_context: Some(security_ctx),

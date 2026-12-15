@@ -5,14 +5,12 @@ edition = "2024"
 
 [dependencies]
 chrono = { workspace = true }
-orbit-observability = { workspace = true }
-orbit-server-config = { workspace = true }
+settings = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-versions = { workspace = true }
 ontology = { workspace = true }
 query-data-model = { workspace = true }
 compiler-pipeline-macros = { workspace = true }
-opentelemetry = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -21,10 +19,6 @@ pest_derive = { workspace = true }
 pest_consume = { workspace = true }
 strum = { workspace = true }
 thiserror = { workspace = true }
-jsonschema = { workspace = true }
-
-[build-dependencies]
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

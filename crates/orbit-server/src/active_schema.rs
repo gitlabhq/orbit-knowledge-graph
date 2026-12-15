@@ -15,10 +15,13 @@ use orbit_migrations::catalog::OntologyCatalog;
 use orbit_migrations::schema::GraphSchema;
 use orbit_migrations::version::{read_active_version, table_prefix, version_tables_complete};
 use orbit_server_config::AppConfig;
-use query_engine::compiler::{validate_normalize, validate_normalize_gql};
+use query_engine::compiler::{Frontend, validate_normalize};
+use settings::QuerySettings;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
+
+use crate::pipeline::metrics::count_compiler_rejection;
 
 #[derive(Default)]
 pub struct ActiveSchema {
@@ -39,6 +42,7 @@ impl ActiveSchema {
             graph,
             embedded,
             catalog,
+            settings: config.query.clone(),
         };
         let retry_backoff = Duration::from_secs(config.schema.version_poll_interval_secs);
         tokio::spawn(active.clone().follow(loader, retry_backoff, shutdown));
@@ -51,8 +55,12 @@ impl ActiveSchema {
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn pinned(ontology: Arc<Ontology>) -> Arc<Self> {
-        let snapshot = SchemaSnapshot::new(*orbit_migrations::version::SCHEMA_VERSION, ontology)
-            .expect("pinned schema snapshot must load");
+        let snapshot = SchemaSnapshot::new(
+            *orbit_migrations::version::SCHEMA_VERSION,
+            ontology,
+            orbit_server_config::AppConfig::embedded_defaults().query,
+        )
+        .expect("pinned schema snapshot must load");
         Arc::new(Self {
             installed: RwLock::new(Some(Arc::new(snapshot))),
         })
@@ -175,10 +183,15 @@ pub struct SchemaSnapshot {
 }
 
 impl SchemaSnapshot {
-    fn new(migration_version: u32, ontology: Arc<Ontology>) -> anyhow::Result<Self> {
-        let data_model = query_engine::compiler::data_model::clickhouse(Arc::clone(&ontology))?;
+    fn new(
+        migration_version: u32,
+        ontology: Arc<Ontology>,
+        settings: QuerySettings,
+    ) -> anyhow::Result<Self> {
+        let data_model =
+            query_engine::compiler::data_model::clickhouse(Arc::clone(&ontology), settings)?;
         let mut named_queries = NamedQueries::load_embedded()?;
-        named_queries.retain(|query| match fits_ontology(query, &ontology) {
+        named_queries.retain(|query| match fits_ontology(query, &data_model) {
             Ok(()) => true,
             Err(error) => {
                 warn!(
@@ -207,6 +220,7 @@ struct SnapshotLoader {
     graph: Arc<ArrowClickHouseClient>,
     embedded: OntologyArchive,
     catalog: OntologyCatalog,
+    settings: QuerySettings,
 }
 
 impl SnapshotLoader {
@@ -232,19 +246,25 @@ impl SnapshotLoader {
         if !version_tables_complete(&self.graph, version, &expected_tables).await? {
             return Err(anyhow!("v{version} tables are incomplete"));
         }
-        SchemaSnapshot::new(version, ontology).map(Arc::new)
+        SchemaSnapshot::new(version, ontology, self.settings.clone()).map(Arc::new)
     }
 }
 
-fn fits_ontology(query: &NamedQuery, ontology: &Arc<Ontology>) -> Result<(), String> {
-    let json = query
-        .render_example_language(Language::Json)
-        .map_err(|error| error.to_string())?;
-    validate_normalize(&json, ontology).map_err(|error| error.to_string())?;
-    let gql = query
-        .render_example_language(Language::Gql)
-        .map_err(|error| error.to_string())?;
-    validate_normalize_gql(&gql, ontology).map_err(|error| error.to_string())?;
+fn fits_ontology(
+    query: &NamedQuery,
+    data_model: &Arc<query_data_model::ClickHouseDataModel>,
+) -> Result<(), String> {
+    for language in Language::ALL {
+        let frontend = match language {
+            Language::Gql => Frontend::Gql,
+        };
+        let rendered = query
+            .render_example(language)
+            .map_err(|error| error.to_string())?;
+        validate_normalize(&rendered, frontend, data_model)
+            .inspect_err(count_compiler_rejection)
+            .map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 
@@ -263,4 +283,26 @@ fn register_state_gauge(active: &Arc<ActiveSchema>) {
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::metrics::testkit::Recorder;
+
+    #[test]
+    fn a_named_query_that_misses_the_ontology_is_counted_as_a_compiler_rejection() {
+        let recorder = Recorder::install();
+        let data_model = query_engine::compiler::data_model::clickhouse(
+            Arc::new(Ontology::new().with_nodes(["User"])),
+            orbit_server_config::AppConfig::embedded_defaults().query,
+        )
+        .unwrap();
+        let queries = NamedQueries::load_embedded().unwrap();
+        let query = queries.iter().next().unwrap();
+
+        assert!(fits_ontology(query, &data_model).is_err());
+
+        assert_eq!(recorder.compiler_rejections(), ["ontology"]);
+    }
 }

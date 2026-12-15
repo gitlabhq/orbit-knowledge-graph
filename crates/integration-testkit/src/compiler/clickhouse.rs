@@ -84,7 +84,7 @@ fn compile(
     let security = crate::query_scenario::build_security(&scenario.security);
     match &scenario.hydration {
         Some(setup) => {
-            let (input, options) = hydration_input(setup, language, raw, model)?;
+            let (input, options) = hydration_input(setup, raw, model)?;
             compiler::compile_input_model(input, options, model, &security)
         }
         None => {
@@ -174,7 +174,6 @@ async fn check_indexes(
             sql,
             params,
             result_context: compiled.base.result_context.clone(),
-            query_config: compiled.base.query_config.clone(),
             dialect: compiled.base.dialect,
         }))
         .collect();

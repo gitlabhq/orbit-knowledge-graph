@@ -531,23 +531,21 @@ async fn indexes_calls_and_extends_edges() {
         "expected at least one EXTENDS edge for Dog extends Animal, got {extends}"
     );
 
-    let json = format!(
-        r#"{{
-        "query_type": "traversal",
-        "nodes": [
-            {{"id": "caller", "entity": "Definition", "filters": {{"project_id": {project_id}}}, "columns": ["name", "fqn"]}},
-            {{"id": "callee", "entity": "Definition", "columns": ["name", "fqn"]}}
-        ],
-        "relationships": [{{"type": "CALLS", "from": "caller", "to": "callee"}}],
-        "limit": 25
-    }}"#
+    let query = format!(
+        "MATCH (caller:Definition {{project_id: {project_id}}})-[:CALLS]->(callee:Definition) \
+         RETURN caller{{.name, .fqn}}, callee{{.name, .fqn}} LIMIT 25"
     );
-    let json = json.as_str();
     let security_ctx = compiler::SecurityContext::new(1, vec!["1/".into()])
         .expect("security context")
         .with_role(true, None);
-    let compiled = compiler::compile(json, compiler::Frontend::JsonDsl, &ontology, &security_ctx)
-        .expect("CALLS query compiles");
+    let data_model = integration_testkit::derive_clickhouse_data_model(&ontology);
+    let compiled = compiler::compile_model(
+        &query,
+        compiler::Frontend::Gql,
+        &data_model,
+        Some(&security_ctx),
+    )
+    .expect("CALLS query compiles");
     let sql = compiled.base.render();
     assert!(
         sql.contains("gl_code_edge"),
@@ -1927,6 +1925,62 @@ async fn an_empty_archive_on_the_last_delivery_is_checkpointed_empty() {
 
     mock.replace_archive(project_id, &[("src/Main.java", "public class Main {}")]);
     let envelope = code_indexing_task_envelope(project_id, "abc123", 12, traversal_path);
+    handler
+        .handle(handler_context(), envelope)
+        .await
+        .expect("the next task indexes the project");
+
+    assert_eq!(
+        latest_checkpoint_task_id(&clickhouse, traversal_path, project_id, "main").await,
+        Some(12)
+    );
+    assert_eq!(attempts(&clickhouse, traversal_path, project_id).await, [0]);
+    assert_file_is_active(&clickhouse, project_id, "src/Main.java").await;
+}
+
+#[tokio::test]
+async fn archive_not_found_on_the_last_delivery_is_checkpointed_empty() {
+    let project_id: i64 = 71;
+    let traversal_path = "1/71/";
+
+    let clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project_id,
+        "main",
+        &[("src/Main.java", "public class Main {}")],
+    );
+    mock.set_archive_status(project_id, Some(axum::http::StatusCode::NOT_FOUND));
+    let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+    let handler = deps.code_indexing_task_handler();
+
+    let envelope = code_indexing_task_envelope(project_id, "abc123", 11, traversal_path);
+    handler
+        .handle(handler_context_redelivered(true), envelope)
+        .await
+        .expect_err("earlier deliveries keep the redelivery window open");
+
+    let mut envelope = code_indexing_task_envelope(project_id, "abc123", 11, traversal_path);
+    envelope.attempt = 5;
+    handler
+        .handle(handler_context_redelivered(false), envelope)
+        .await
+        .expect(
+            "the last delivery checkpoints the project as indexed-empty instead of dead-lettering",
+        );
+    assert_eq!(
+        latest_checkpoint_task_id(&clickhouse, traversal_path, project_id, "main").await,
+        Some(11)
+    );
+    assert_eq!(attempts(&clickhouse, traversal_path, project_id).await, [0]);
+
+    mock.set_archive_status(project_id, None);
+    let envelope = code_indexing_task_envelope(project_id, "def456", 12, traversal_path);
     handler
         .handle(handler_context(), envelope)
         .await

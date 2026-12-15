@@ -5,14 +5,24 @@
     - .sccache-template
   needs: []
 
+.indexing-engine-nats:
+  extends: .indexing-engine-spec
+  tags:
+    - ${RUNNER_LARGE}
+  services:
+    - name: docker:dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+    TESTCONTAINERS_HOST_OVERRIDE: docker
+
 .indexing-engine-spec-changes: &indexing-engine-spec-changes
   - specs/indexing-engine-next/**/*
 
 .indexing-engine-code-changes: &indexing-engine-code-changes
   - specs/indexing-engine-next/**/*
-  - crates/indexing-engine-next/src/lease/**/*
-  - crates/indexing-engine-next/src/task.rs
-  - crates/indexing-engine-next/src/testkit/simulation/**/*
+  - crates/indexing-engine-next/src/protocol/**/*
   - crates/indexing-engine-next/tests/protocol/**/*
 
 engine-spec-model-check:
@@ -77,16 +87,7 @@ engine-spec-code-graph:
     - mise run spec:engine:code
 
 engine-nats:
-  extends: .indexing-engine-spec
-  tags:
-    - ${RUNNER_LARGE}
-  services:
-    - name: docker:dind
-      alias: docker
-  variables:
-    DOCKER_HOST: tcp://docker:2375
-    DOCKER_TLS_CERTDIR: ""
-    TESTCONTAINERS_HOST_OVERRIDE: docker
+  extends: .indexing-engine-nats
   rules:
     - !reference [.skip-on-solo-schedule, rules]
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

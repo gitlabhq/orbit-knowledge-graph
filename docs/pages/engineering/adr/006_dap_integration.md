@@ -156,7 +156,7 @@ When Orbit is on for the user, Duo Developer runs an Orbit variant of its flow.
 That variant is a single agent with shell access, and its system prompt includes a shared Orbit skill.
 The skill teaches the agent to reach Orbit through the GitLab CLI, which is already signed in.
 The agent reads the schema and the query language first, then runs queries against the same REST API as the other channels.
-The CLI also serves a local graph for code structure questions about the current branch, which the remote graph does not cover.
+The CLI also serves a local graph for code structure questions about the current branch, which the GitLab Orbit API does not cover.
 Flows that already give the agent a shell get Orbit this way with no extra integration work.
 The MCP path exists for the surfaces that have no shell.
 

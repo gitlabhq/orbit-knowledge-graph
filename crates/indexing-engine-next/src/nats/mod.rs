@@ -1,19 +1,25 @@
+mod dead_letter;
+mod events;
+mod pull;
 mod queue;
 mod resources;
 mod store;
 
-use async_nats::jetstream;
-use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
+
+use async_nats::jetstream;
+use serde::Deserialize;
 
 use crate::api::config::NonZeroDuration;
 use crate::ports::Backend;
 use crate::ports::clock::SystemClock;
 use crate::protocol::lease::LeaseRules;
+use dead_letter::NatsDeadLetterQueue;
+use events::NatsEventStream;
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
-use store::NatsVersionedStore;
+use store::NatsKeyValueStore;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,12 +58,16 @@ pub async fn open_backend(
     } = open_resources(&jetstream, &settings).await?;
     Ok(Backend {
         clock: Arc::new(SystemClock),
-        queue: Arc::new(NatsTaskQueue::new(jetstream, stream, opened, &settings)),
-        leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
-        timers: Arc::new(NatsVersionedStore::new(bucket.clone(), "timer")),
-        pending: Arc::new(NatsVersionedStore::new(bucket, "pending")),
-        progress: Arc::new(NatsVersionedStore::new(progress_bucket, "progress")),
-        events: None,
+        queue: Arc::new(NatsTaskQueue::new(
+            jetstream.clone(),
+            stream,
+            opened,
+            &settings,
+        )),
+        dead_letters: Arc::new(NatsDeadLetterQueue::new(jetstream.clone())),
+        state: Arc::new(NatsKeyValueStore::new(bucket)),
+        expiring: Arc::new(NatsKeyValueStore::new(progress_bucket)),
+        events: Arc::new(NatsEventStream::new(jetstream, &settings)),
         lease_rules: renew_before_ack_wait(&settings),
     })
 }

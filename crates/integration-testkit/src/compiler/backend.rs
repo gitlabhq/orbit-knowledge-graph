@@ -84,12 +84,11 @@ impl Backend {
             language.parse::<Frontend>(),
             scenario.hydration.as_ref(),
         ) {
-            (Self::ClickHouse, _, Some(setup)) => {
-                let (input, options) =
-                    match hydration_input(setup, language, raw, models.remote.as_ref()) {
-                        Ok(prepared) => prepared,
-                        Err(error) => return (vec![format!("{label}: {error}")], None),
-                    };
+            (Self::ClickHouse, Ok(Frontend::Gql), Some(setup)) => {
+                let (input, options) = match hydration_input(setup, raw, models.remote.as_ref()) {
+                    Ok(prepared) => prepared,
+                    Err(error) => return (vec![format!("{label}: {error}")], None),
+                };
                 observe(expectations, config::ChHydrationCtx::PHASES, |observer| {
                     let mut ctx =
                         config::ChHydrationCtx::new(security(scenario), Arc::clone(&models.remote));
@@ -129,18 +128,6 @@ impl Backend {
                 vec![format!("{label}: no {self} pipeline for this fixture")],
                 None,
             ),
-        }
-    }
-
-    pub(super) fn settings(
-        self,
-        config: &orbit_server_config::QueryConfig,
-    ) -> Result<Vec<(String, String)>, String> {
-        match self {
-            Self::ClickHouse => config
-                .to_clickhouse_settings()
-                .map_err(|error| error.to_string()),
-            Self::DuckDb => Err("DuckDB has no query settings".into()),
         }
     }
 

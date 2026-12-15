@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::watch;
 
@@ -57,8 +57,23 @@ impl Schedule {
     }
 }
 
-pub(super) async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
+pub(crate) async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
+}
+
+pub(crate) fn elapsed_since(started: SystemTime, now: SystemTime) -> Duration {
+    now.duration_since(started).unwrap_or_default()
+}
+
+pub(crate) fn time_until(target: SystemTime, now: SystemTime) -> Duration {
+    target.duration_since(now).unwrap_or_default()
+}
+
+pub(crate) fn remaining_until(deadline: SystemTime, now: SystemTime) -> Option<Duration> {
+    deadline
+        .duration_since(now)
+        .ok()
+        .filter(|duration| !duration.is_zero())
 }
 
 async fn claim_tick(
@@ -66,13 +81,11 @@ async fn claim_tick(
     key: &TimerKey,
     tick_at_millis: u64,
 ) -> anyhow::Result<bool> {
-    let stored = backend.timers.read(key).await?;
+    let timers = backend.timers();
+    let stored = timers.read(key).await?;
     if stored.value.is_some_and(|last| last >= tick_at_millis) {
         return Ok(false);
     }
-    let written = backend
-        .timers
-        .write(key, stored.revision, &tick_at_millis)
-        .await?;
+    let written = timers.write(key, stored.revision, &tick_at_millis).await?;
     Ok(matches!(written, WriteOutcome::Written(_)))
 }

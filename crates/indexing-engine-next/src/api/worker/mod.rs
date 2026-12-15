@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use tokio::sync::OwnedSemaphorePermit;
 
 use super::Fence;
 use super::payload::{Key, Payload, TaskInput};
@@ -17,7 +16,7 @@ pub use access::{Access, Exclusive, Shared};
 pub use error::TaskError;
 pub use outcome::Outcome;
 
-pub(crate) use access::{Sealed, WorkerVisitor};
+pub(crate) use access::Sealed;
 pub(crate) use error::TaskErrorKind;
 pub(crate) use outcome::{Completion, EncodedOutcome};
 
@@ -39,7 +38,7 @@ pub trait Worker: Send + Sync + 'static {
 pub struct TaskContext<A: Access> {
     pools: Arc<dyn PoolAccess>,
     access: A,
-    slot: Mutex<Option<OwnedSemaphorePermit>>,
+    slot: Arc<Mutex<Option<Permit>>>,
 }
 
 pub struct PoolRequest<'a> {
@@ -49,7 +48,15 @@ pub struct PoolRequest<'a> {
 }
 
 pub struct Permit {
-    _held: OwnedSemaphorePermit,
+    on_release: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Some(release) = self.on_release.take() {
+            release();
+        }
+    }
 }
 
 #[async_trait]
@@ -58,17 +65,23 @@ pub(crate) trait PoolAccess: Send + Sync {
 }
 
 impl Permit {
-    pub(crate) fn new(held: OwnedSemaphorePermit) -> Self {
-        Self { _held: held }
+    pub(crate) fn from_release(on_release: impl FnOnce() + Send + Sync + 'static) -> Self {
+        Self {
+            on_release: Some(Box::new(on_release)),
+        }
     }
 }
 
 impl<A: Access> TaskContext<A> {
-    pub(crate) fn new(pools: Arc<dyn PoolAccess>, access: A, slot: OwnedSemaphorePermit) -> Self {
+    pub(crate) fn new(
+        pools: Arc<dyn PoolAccess>,
+        access: A,
+        slot: Arc<Mutex<Option<Permit>>>,
+    ) -> Self {
         Self {
             pools,
             access,
-            slot: Mutex::new(Some(slot)),
+            slot,
         }
     }
 

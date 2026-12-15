@@ -41,6 +41,65 @@ fixtures:
           c.get();
       }
 
+      pub struct Wrap<T>(pub T);
+
+      impl<T> Wrap<T> {
+          pub fn get(&self) {}
+      }
+
+      fn any<T>() -> T {
+          unimplemented!()
+      }
+
+      pub fn from_reference() {
+          let c: &Client = any();
+          c.get();
+      }
+
+      pub fn from_mut_reference() {
+          let c: &mut Client = any();
+          c.get();
+      }
+
+      pub fn from_box() {
+          let c: Box<Client> = any();
+          c.get();
+      }
+
+      pub fn from_option() {
+          let c: Option<Client> = any();
+          c.unwrap().get();
+      }
+
+      pub fn from_generic() {
+          let w: Wrap<Client> = any();
+          w.get();
+      }
+
+      pub fn from_generic_reference() {
+          let w: &Wrap<Client> = any();
+          w.get();
+      }
+
+      pub fn from_list() {
+          let v: Vec<Client> = any();
+          v.get(0);
+      }
+
+      pub fn from_result_call() {
+          let r: Result<Client, String> = load();
+          r.unwrap().get();
+      }
+
+      pub fn from_unit_result() {
+          let r: Result<(), Client> = any();
+          r.unwrap().get();
+      }
+
+      fn load() -> Result<Client, String> {
+          Ok(Client)
+      }
+
       pub fn untyped_default() {
           let c = Default::default();
           let _: &Client = &c;
@@ -75,3 +134,27 @@ tests:
       RETURN callee.fqn AS target
     assert:
       - { empty: true }
+
+  - name: "A let annotated with a reference, a wrapper or a generic type takes the annotated type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'get'
+        AND caller.name IN ['from_reference', 'from_mut_reference', 'from_box', 'from_option', 'from_generic', 'from_generic_reference']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: from_reference, target: "Client::get" } }
+      - { row: { caller: from_mut_reference, target: "Client::get" } }
+      - { row: { caller: from_box, target: "Client::get" } }
+      - { row: { caller: from_option, target: "Client::get" } }
+      - { row: { caller: from_generic, target: "Wrap::get" } }
+      - { row: { caller: from_generic_reference, target: "Wrap::get" } }
+
+  - name: "Control: a Vec or Result annotation does not type the let as an argument type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'get' AND caller.name IN ['from_list', 'from_result_call', 'from_unit_result']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: from_result_call, target: "Client::get" } }

@@ -212,7 +212,7 @@ impl engine::Engine for ClickhouseEngine<'_> {
         server_extensions.insert(resolvers);
         let mut ctx = QueryPipelineContext {
             frontend,
-            query_json: query.to_owned(),
+            query: query.to_owned(),
             compiled: None,
             ontology: Arc::clone(&self.ontology),
             security_context: Some(self.security.clone()),
@@ -779,37 +779,17 @@ fn build_redaction(config: &Option<RedactionConfig>) -> MockRedactionService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use query_engine::compiler::compile;
+    use query_engine::compiler::compile_model;
 
     #[test]
-    fn json_and_gql_keys_map_to_their_frontends() {
-        assert_eq!("json".parse(), Ok(Frontend::JsonDsl));
+    fn query_keys_map_to_their_frontends() {
         assert_eq!("gql".parse(), Ok(Frontend::Gql));
-        assert!("sql".parse::<Frontend>().is_err());
-    }
-
-    #[test]
-    fn both_frontends_compile_the_same_query_identically() {
-        let ontology = load_ontology();
-        let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
-        let json = compile(r#"{"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1],"columns":["username"]}],"limit":5}"#, Frontend::JsonDsl, &ontology, &security)
-        .unwrap();
-        let gql = compile(
-            "MATCH (u:User {id: 1}) RETURN u.username LIMIT 5",
-            Frontend::Gql,
-            &ontology,
-            &security,
-        )
-        .unwrap();
-        assert_eq!(json.base.sql, gql.base.sql);
-        assert_eq!(json.base.params, gql.base.params);
-        assert_eq!(json.query_type, gql.query_type);
-        assert_eq!(json.hydration, gql.hydration);
+        assert!("json".parse::<Frontend>().is_err());
     }
 
     #[test]
     fn gql_syntax_errors_report_position_without_echoing_source() {
-        let ontology = load_ontology();
+        let data_model = crate::derive_clickhouse_data_model(&load_ontology());
         let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         for (raw, position) in [
             ("CREATE (u:User)", "line 1, column 1"),
@@ -818,7 +798,8 @@ mod tests {
                 "line 2, column",
             ),
         ] {
-            let error = compile(raw, Frontend::Gql, &ontology, &security).unwrap_err();
+            let error =
+                compile_model(raw, Frontend::Gql, &data_model, Some(&security)).unwrap_err();
             let message = error.to_string();
             assert!(error.is_client_safe(), "{message}");
             assert!(message.contains("Orbit query syntax"), "{message}");

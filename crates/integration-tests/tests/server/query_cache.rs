@@ -1,13 +1,14 @@
 use clickhouse_client::FromArrowColumn;
 
-use super::status::fixtures::{query_cache_usage, use_production_query_settings};
+use super::status::fixtures::query_cache_usage;
 use crate::common::{GRAPH_SCHEMA_SQL, TestContext};
 
 #[tokio::test]
 async fn uncacheable_queries_run_uncached() {
-    use_production_query_settings();
     let ctx = TestContext::new(&[*GRAPH_SCHEMA_SQL]).await;
-    let settings = orbit_server_config::query::default_config()
+    let settings = orbit_server_config::AppConfig::embedded_defaults()
+        .query
+        .default
         .to_http_settings()
         .expect("default settings render");
 

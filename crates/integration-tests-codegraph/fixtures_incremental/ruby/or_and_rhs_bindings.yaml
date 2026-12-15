@@ -1,0 +1,261 @@
+name: "Ruby: || and && on the right of an assignment"
+
+fixtures:
+  - path: lib/client.rb
+    content: |
+      class Client
+        def get; end
+      end
+
+  - path: lib/other.rb
+    content: |
+      class Other
+        def get; end
+      end
+
+  - path: or_rhs.rb
+    content: |
+      class OrRhs
+        def run(cached)
+          c = cached || Client.new
+          c.get
+        end
+      end
+
+  - path: and_rhs.rb
+    content: |
+      class AndRhs
+        def run(ready)
+          c = ready && Client.new
+          c.get
+        end
+      end
+
+  - path: both_arms.rb
+    content: |
+      class BothArms
+        def run
+          c = Other.new || Client.new
+          c.get
+        end
+      end
+
+  - path: and_left.rb
+    content: |
+      class AndLeft
+        def run
+          c = Other.new && Client.new
+          c.get
+        end
+      end
+
+  - path: and_call.rb
+    content: |
+      class AndCall
+        def check; end
+
+        def run
+          c = check() && Client.new
+          c.get
+        end
+      end
+
+  - path: local_left.rb
+    content: |
+      class LocalLeft
+        def run
+          o = Other.new
+          c = o || Client.new
+          c.get
+        end
+      end
+
+  - path: local_right.rb
+    content: |
+      class LocalRight
+        def run(cached)
+          fallback = Client.new
+          c = cached || fallback
+          c.get
+        end
+      end
+
+  - path: plus_rhs.rb
+    content: |
+      class PlusRhs
+        def run(base)
+          c = base + Client.new
+          c.get
+        end
+      end
+
+  - path: lib/base_controller.rb
+    content: |
+      class BaseController
+        def current_client
+          Client.new
+        end
+      end
+
+  - path: operator_operand.rb
+    content: |
+      class OperatorOperand
+        def params
+          Other.new
+        end
+
+        def or_plus(x, base)
+          c = x || base + Client.new
+          c.get
+        end
+
+        def and_plus(x, base)
+          c = x && base + Client.new
+          c.get
+        end
+
+        def index_left
+          c = params[:client] || nil
+          c.get
+        end
+      end
+
+  - path: local_right_more.rb
+    content: |
+      class LocalRightMore
+        def find; end
+
+        def with_and(ready)
+          fallback = Client.new
+          c = ready && fallback
+          c.get
+        end
+
+        def with_call
+          fallback = Client.new
+          c = find() || fallback
+          c.get
+        end
+      end
+
+  - path: inherited_left.rb
+    content: |
+      class InheritedLeft < BaseController
+        def own_client
+          Client.new
+        end
+
+        def run
+          c = current_client || Other.new
+          c.get
+        end
+
+        def run_own
+          c = own_client || Other.new
+          c.get
+        end
+      end
+
+tests:
+  - name: "A local assigned x || Client.new can be a Client"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'or_rhs.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }
+
+  - name: "A local assigned x && Client.new can be a Client"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'and_rhs.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }
+
+  - name: "Both operands of || type the local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'both_arms.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { target: Other::get } }
+      - { row: { target: Client::get } }
+
+  - name: "The left operand of && does not type the local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'and_left.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }
+
+  - name: "A call in the left operand of && keeps its edge"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'and_call.rb' AND callee.name IN ['check', 'get']
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { target: AndCall::check } }
+      - { row: { target: Client::get } }
+
+  - name: "A local operand of || types the local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path IN ['local_left.rb', 'local_right.rb'] AND callee.name = 'get'
+      RETURN caller.file_path AS file, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { file: local_left.rb, target: Other::get } }
+      - { row: { file: local_left.rb, target: Client::get } }
+      - { row: { file: local_right.rb, target: Client::get } }
+
+  - name: "Control: the result of + is not typed by its operand"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'plus_rhs.rb' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "An operator or an index on either side of || or && does not type the local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'operator_operand.rb' AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "A local on the right of || or && types the local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'local_right_more.rb' AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: with_and, target: Client::get } }
+      - { row: { caller: with_call, target: Client::get } }
+
+  - name: "A parent class method on the left of || keeps its edge"
+    known_gap: "an untagged call reads the local but resolve_name does not search parent classes, and an implicit_self call does not read the local"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'InheritedLeft::run' AND callee.name = 'current_client'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: BaseController::current_client } }
+
+  - name: "Control: a method of the same class on the left of || has one edge"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'InheritedLeft::run_own' AND callee.name = 'own_client'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: InheritedLeft::own_client } }

@@ -168,6 +168,14 @@ impl BillingObserver {
         if let Some(ns_id) = self.inputs.root_namespace_id {
             builder = builder.root_namespace_id(ns_id);
         }
+        if realm == REALM_SAAS {
+            if let Some(ref entity_type) = self.inputs.billing_entity_type {
+                builder = builder.billing_entity_type(entity_type.as_str());
+            }
+            if let Some(entity_id) = self.inputs.billing_entity_id {
+                builder = builder.billing_entity_id(entity_id);
+            }
+        }
         if let Some(ref dt) = self.inputs.deployment_type {
             builder = builder.deployment_type(dt.as_str());
         }
@@ -302,6 +310,8 @@ mod tests {
             global_user_id: Some("guser-456".into()),
             host_name: Some("gitlab.com".into()),
             root_namespace_id: Some(9970),
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(42),
             deployment_type: Some(".com".into()),
             realm: Some("SaaS".into()),
             is_gitlab_team_member: Some(true),
@@ -529,6 +539,8 @@ mod tests {
             instance_version: None,
             global_user_id: None,
             host_name: None,
+            billing_entity_type: None,
+            billing_entity_id: None,
             deployment_type: None,
             ..test_inputs()
         };
@@ -537,6 +549,48 @@ mod tests {
         obs.finish(1, 0);
 
         assert_eq!(tracker.count(), 1);
+    }
+
+    #[test]
+    fn billing_observer_drops_saas_event_with_invalid_billing_entity_pair() {
+        for (entity_type, entity_id) in [
+            (Some("top_level_group".into()), None),
+            (None, Some(42)),
+            (Some(String::new()), Some(42)),
+            (Some("organization".into()), Some(42)),
+            (Some("top_level_group".into()), Some(0)),
+        ] {
+            let tracker = Arc::new(InMemoryBillingTracker::default());
+            let inputs = BillingInputs {
+                billing_entity_type: entity_type.clone(),
+                billing_entity_id: entity_id,
+                ..test_inputs()
+            };
+            let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);
+            obs.set_query_type("traversal");
+            obs.finish(1, 0);
+
+            assert_eq!(tracker.count(), 0, "pair ({entity_type:?}, {entity_id:?})");
+        }
+    }
+
+    #[test]
+    fn billing_observer_ignores_billing_entity_pair_off_saas() {
+        for realm in ["SM", "self-managed"] {
+            let tracker = Arc::new(InMemoryBillingTracker::default());
+            let inputs = BillingInputs {
+                realm: Some(realm.into()),
+                has_license_checksum: true,
+                billing_entity_type: Some("top_level_group".into()),
+                billing_entity_id: None,
+                ..test_inputs()
+            };
+            let mut obs = BillingObserver::new(Some(tracker.clone()), inputs);
+            obs.set_query_type("traversal");
+            obs.finish(1, 0);
+
+            assert_eq!(tracker.count(), 1, "realm {realm}");
+        }
     }
 
     #[test]

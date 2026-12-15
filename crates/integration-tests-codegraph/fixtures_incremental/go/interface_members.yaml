@@ -1,0 +1,21 @@
+name: "Go: an interface defines its methods"
+
+fixtures:
+  - path: store.go
+    content: |
+      package p
+
+      type Store interface {
+      	get()
+      	put()
+      }
+
+tests:
+  - name: "the interface has a DEFINES edge to each method"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(method:Definition)
+      RETURN owner.name AS owner, method.name AS method
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Store, method: get } }
+      - { row: { owner: Store, method: put } }

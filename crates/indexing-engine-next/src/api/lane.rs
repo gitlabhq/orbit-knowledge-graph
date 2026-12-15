@@ -34,6 +34,10 @@ impl Lane {
         );
         Self(Cow::Borrowed(name))
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl LaneId {

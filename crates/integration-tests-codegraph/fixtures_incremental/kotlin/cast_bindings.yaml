@@ -1,0 +1,137 @@
+name: "Kotlin: a local assigned from a cast takes the cast type"
+
+fixtures:
+  - path: com/example/App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      class Other {
+          fun get() {}
+      }
+
+      class Outer {
+          fun get() {}
+
+          class Inner {
+              fun run() {}
+          }
+      }
+
+      fun make(): Any? = null
+
+      fun other(): Any? = null
+
+      fun castCall() {
+          val c = make() as Client
+          c.get()
+      }
+
+      fun castName(x: Any) {
+          val c = x as Client
+          c.get()
+      }
+
+      fun safeCast() {
+          val c = make() as? Client
+          c?.get()
+      }
+
+      fun noCast() {
+          val c = make()
+          c.get()
+      }
+
+      fun castOfElvis() {
+          val c = (make() ?: other()) as Client
+          c.get()
+      }
+
+      fun castReassigned(x: Any) {
+          var c: Other = Other()
+          c = x as Client
+          c.get()
+      }
+
+      fun castCalled(x: Any) {
+          (x as Client).get()
+      }
+
+      fun safeCastCalled(x: Any) {
+          (x as? Client)?.get()
+      }
+
+      fun nestedCast() {
+          val c = make() as Outer.Inner
+          c.run()
+          c.get()
+      }
+
+      fun reassignedAfterCast(x: Any) {
+          var c = x as Client
+          c = Other()
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from as or as? is typed from the cast type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["castCall", "castName", "safeCast"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: castCall, owner: Client } }
+      - { row: { caller: castName, owner: Client } }
+      - { row: { caller: safeCast, owner: Client } }
+
+  - name: "the cast expression's own call still links"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["castCall", "safeCast"] AND callee.name = "make"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+
+  - name: "a reassignment from a cast, a call on a cast or a nested cast type is typed from the cast"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["castOfElvis", "castReassigned", "castCalled", "safeCastCalled", "nestedCast"] AND callee.name IN ["get", "run"]
+      RETURN caller.name AS caller, owner.name AS owner, callee.name AS callee
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: castOfElvis, owner: Client, callee: get } }
+      - { row: { caller: castReassigned, owner: Client, callee: get } }
+      - { row: { caller: castCalled, owner: Client, callee: get } }
+      - { row: { caller: safeCastCalled, owner: Client, callee: get } }
+      - { row: { caller: nestedCast, owner: Inner, callee: run } }
+
+  - name: "the calls inside a cast that is not a call still link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "castOfElvis" AND callee.name IN ["make", "other"]
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { callee: make } }
+      - { row: { callee: other } }
+
+  - name: "Control: a var reassigned after a cast takes the new value's type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "reassignedAfterCast" AND callee.name = "get"
+      RETURN owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { owner: Other } }
+
+  - name: "Control: a local with no cast is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "noCast" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

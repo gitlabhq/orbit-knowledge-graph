@@ -1,0 +1,169 @@
+name: "Java: a try-with-resources variable is bound like a local"
+
+fixtures:
+  - path: src/app/Probe.java
+    content: |
+      package app;
+
+      class Client implements AutoCloseable {
+          void get() {}
+          public void close() {}
+      }
+
+      class Other implements AutoCloseable {
+          void get() {}
+          void other() {}
+          public void close() {}
+      }
+
+      class Outer {
+          static class Res implements AutoCloseable {
+              void use() {}
+              public void close() {}
+          }
+      }
+
+      class Pool {
+          Client lease() { return null; }
+      }
+
+      class Probe {
+          Other c;
+          Pool pool;
+
+          Object make() { return null; }
+          <T> T lease() { return null; }
+
+          void varNew() throws Exception {
+              try (var c = new Client()) {
+                  c.get();
+              }
+          }
+
+          void typedCall() throws Exception {
+              try (Client c = lease()) {
+                  c.get();
+              }
+          }
+
+          void varName(Client existing) throws Exception {
+              try (var c = existing) {
+                  c.get();
+              }
+          }
+
+          void typedName(Client existing) throws Exception {
+              try (Client c = existing) {
+                  c.get();
+              }
+          }
+
+          void untyped() throws Exception {
+              try (var c = (AutoCloseable) make()) {
+                  c.close();
+              }
+          }
+
+          void leakVar() throws Exception {
+              try (var c = new Client()) {
+                  c.close();
+              }
+              c.get();
+          }
+
+          void leakTyped() throws Exception {
+              try (Client c = new Client()) {
+                  c.close();
+              }
+              c.get();
+          }
+
+          void nestedType() throws Exception {
+              try (Outer.Res r = new Outer.Res()) {
+                  r.use();
+              }
+          }
+
+          void nestedTypeLocal() {
+              Outer.Res r = new Outer.Res();
+              r.use();
+          }
+
+          void multiple() throws Exception {
+              try (Client a = new Client(); Other b = new Other()) {
+                  a.get();
+                  b.other();
+              }
+          }
+
+          void existing(Client held) throws Exception {
+              try (held) {
+                  held.get();
+              }
+          }
+
+          void varCall() throws Exception {
+              try (var x = pool.lease()) {
+                  x.get();
+              }
+          }
+      }
+
+tests:
+  - name: "a resource variable is typed like a local"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["varNew", "typedCall", "varName", "typedName"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: varNew, owner: Client } }
+      - { row: { caller: typedCall, owner: Client } }
+      - { row: { caller: varName, owner: Client } }
+      - { row: { caller: typedName, owner: Client } }
+
+  - name: "Control: a resource cast to an interface is not linked to Client"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "untyped" AND owner.name = "Client"
+      RETURN callee.name AS callee
+    assert:
+      - { empty: true }
+
+  - name: "Control: a resource variable is not visible after the try"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["leakVar", "leakTyped"] AND owner.name = "Client" AND callee.name = "get"
+      RETURN caller.name AS caller
+    assert:
+      - { empty: true }
+
+  - name: "a resource with a nested type is typed like a local"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["nestedType", "nestedTypeLocal"] AND callee.name = "use"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: nestedType, owner: Res } }
+      - { row: { caller: nestedTypeLocal, owner: Res } }
+
+  - name: "each of several resources is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "multiple" AND callee.name IN ["get", "other"]
+      RETURN owner.name AS owner, callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Client, callee: get } }
+      - { row: { owner: Other, callee: other } }
+
+  - name: "a resource that names an existing variable or a method call is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["existing", "varCall"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: existing, owner: Client } }
+      - { row: { caller: varCall, owner: Client } }

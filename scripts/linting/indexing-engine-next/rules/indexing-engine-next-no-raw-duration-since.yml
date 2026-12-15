@@ -1,0 +1,18 @@
+id: indexing-engine-next-no-raw-duration-since
+language: rust
+severity: error
+message: Do not call .duration_since(...) directly in src/engine; use elapsed_since, time_until, or remaining_until from crate::engine::schedule.
+note: Inline SystemTime arithmetic clutters control loops. Keep duration math in src/engine/schedule.rs. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/engine/**
+ignores:
+  - crates/indexing-engine-next/src/engine/schedule.rs
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: field_expression
+    has:
+      field: field
+      kind: field_identifier
+      regex: '^duration_since$'

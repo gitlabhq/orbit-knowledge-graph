@@ -26,7 +26,7 @@ const RULES: LeaseRules = LeaseRules {
 };
 const SETTINGS: NatsSettings = NatsSettings {
     replicas: 1,
-    ack_wait: NonZeroDuration::from_millis(1500),
+    ack_wait: NonZeroDuration::from_secs(1),
     idle_poll: NonZeroDuration::from_millis(50),
     fetch_expires: NonZeroDuration::from_millis(200),
     stream_check: NonZeroDuration::from_millis(200),
@@ -52,7 +52,7 @@ struct Cluster {
 
 struct Pod {
     serving: JoinHandle<anyhow::Result<()>>,
-    engine: Engine,
+    backend: Backend,
 }
 
 #[async_trait]
@@ -89,33 +89,44 @@ impl Cluster {
         }
     }
 
-    async fn start_pod(&self, name: &str) -> Pod {
+    async fn start_pod(&self, name: &'static str) -> Pod {
         let backend = open_backend(self.client.clone(), SETTINGS)
             .await
             .expect("the pod creates or joins the NATS resources");
-        let backend = (self.faults)(Backend {
-            lease_rules: RULES,
-            ..backend
-        });
-        let engine = build_engine(&self.worker, &self.ledger, HolderId::new(name), backend);
-        let serving = tokio::spawn({
-            let engine = engine.clone();
-            async move { engine.serve(std::future::pending()).await }
-        });
-        Pod { serving, engine }
+        let backend = (self.faults)(backend.with_lease_rules(RULES));
+        let engine = build_engine(
+            &self.worker,
+            &self.ledger,
+            HolderId::new(name),
+            backend.clone(),
+        );
+        let serving = tokio::spawn(async move { engine.serve(std::future::pending()).await });
+        Pod { serving, backend }
     }
 
     async fn submit_every_key(&self, pod: &Pod) {
+        let planner = build_engine(
+            &self.worker,
+            &self.ledger,
+            HolderId::new("planner"),
+            pod.backend.clone(),
+        );
         for key in 0..KEYS {
             let input = WriteInput { key };
-            let submitted = pod.engine.submit::<SlowWrite>(tenant(), input);
+            let submitted = planner.submit::<SlowWrite>(tenant(), input);
             submitted.await.expect("the submit reaches NATS");
         }
     }
 
-    async fn wait_until_every_job_is_done(&self) {
+    async fn wait_until_every_job_is_done(&self, min_jobs: usize) {
         for _ in 0..300 {
-            if (0..KEYS).all(|key| self.is_done(key)) {
+            let done_tasks = self
+                .ledger
+                .find_tasks(SlowWrite::NAME)
+                .into_iter()
+                .filter(|task| task.error_class.is_none())
+                .count();
+            if done_tasks >= min_jobs && (0..KEYS).all(|key| self.is_done(key)) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -149,12 +160,13 @@ async fn every_job_ends_done_after_a_pod_crash_and_after_a_nats_wipe() {
     let (client, _container) = connect_to_empty_nats().await;
     let cluster = Cluster::new(client.clone(), SlowWrite::default(), |backend| backend);
 
+    let keys = usize::try_from(KEYS).unwrap_or(usize::MAX);
     let first = cluster.start_pod("p1").await;
     let second = cluster.start_pod("p2").await;
     cluster.submit_every_key(&first).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     first.crash();
-    cluster.wait_until_every_job_is_done().await;
+    cluster.wait_until_every_job_is_done(keys).await;
 
     delete_every_stream(&client).await;
     let third = cluster.start_pod("p3").await;
@@ -165,7 +177,7 @@ async fn every_job_ends_done_after_a_pod_crash_and_after_a_nats_wipe() {
     );
 
     cluster.submit_every_key(&third).await;
-    cluster.wait_until_every_job_is_done().await;
+    cluster.wait_until_every_job_is_done(keys * 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -187,7 +199,8 @@ async fn every_job_ends_done_after_failed_runs_a_pod_crash_and_unreadable_progre
     first.crash();
     let _fourth = cluster.start_pod("p4").await;
 
-    cluster.wait_until_every_job_is_done().await;
+    let keys = usize::try_from(KEYS).unwrap_or(usize::MAX);
+    cluster.wait_until_every_job_is_done(keys).await;
 }
 
 fn tenant() -> Tenant {

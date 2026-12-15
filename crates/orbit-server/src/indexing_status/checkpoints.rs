@@ -92,7 +92,7 @@ pub async fn read_plan_checkpoints(
     }
 
     let table = prefixed_table_name(CHECKPOINT_TABLE, schema.migration_version);
-    let config = uncached_query_config();
+    let config = uncached_query_config(schema.data_model.settings());
     let batches = fetch_status_query_batches(
         client,
         PLAN_CHECKPOINTS_SQL,

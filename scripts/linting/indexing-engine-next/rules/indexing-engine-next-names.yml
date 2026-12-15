@@ -2,7 +2,7 @@ id: indexing-engine-next-names
 language: rust
 severity: error
 message: Use a concrete name that states what the function or type does or proves.
-note: Avoid vague verbs (validate, process, handle, manage, do, execute, perform) and vague suffixes (Manager, Helper, Util, Data, Info, Handler, Processor, Wrapper, Impl). See crates/indexing-engine-next/AGENTS.md.
+note: Avoid vague verbs (validate, process, handle, manage, do, execute, perform, track, wrap, setup, init, monitor) and vague suffixes (Manager, Helper, Util, Data, Info, Handler, Processor, Wrapper, Impl, Tracker, Monitor). See crates/indexing-engine-next/AGENTS.md.
 files:
   - crates/indexing-engine-next/src/**
 ignores:
@@ -15,7 +15,7 @@ rule:
             - kind: function_signature_item
         - has:
             field: name
-            regex: '^(validate|process|handle|manage|do|execute|perform)(_|$)'
+            regex: '^(validate|process|handle|manage|do|execute|perform|track|wrap|setup|init|monitor)(_|$)'
     - all:
         - any:
             - kind: struct_item
@@ -24,4 +24,4 @@ rule:
             - kind: type_item
         - has:
             field: name
-            regex: '(Manager|Helper|Util|Utils|Data|Info|Handler|Processor|Wrapper|Impl)$'
+            regex: '(Manager|Helper|Util|Utils|Data|Info|Handler|Processor|Wrapper|Impl|Tracker|Monitor)$'

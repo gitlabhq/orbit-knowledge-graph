@@ -1,4 +1,4 @@
-use orbit_server_config::QueryConfig;
+use settings::QueryConfig;
 
 use crate::ast::{Cte, Expr, Function, Node, Op, Query, SqlType, TableRef, TextMatch};
 use crate::error::Result;
@@ -33,7 +33,6 @@ pub fn codegen(
         sql,
         params: ctx.params.into_map(),
         result_context,
-        query_config,
         dialect: SqlDialect::ClickHouse,
     })
 }
@@ -451,6 +450,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: pins that equal values share one placeholder and that numbering follows first use; param_count shows the total but no YAML assertion exposes placeholder numbering order
     fn param_interning() {
         let mut ctx = Context::new();
         let array = Value::Array(vec![Value::from("1/2/"), Value::from("1/3/")]);

@@ -16,12 +16,15 @@ use crate::constants::{QUOTA_MAX_CACHE_ENTRIES, REALM_SAAS, normalize_realm};
 use cache::{CacheOutcome, QuotaCache, QuotaGateDecision};
 use client::{FailureReason, QuotaAuth, QuotaClient};
 pub use inputs::QuotaCheckInputs;
-use key::CdotRequest;
+use key::{CdotRequest, RequestBuildError};
 
 const ERROR_DOMAIN: &str = "BILLING";
 const REASON_GITLAB_CREDITS_EXHAUSTED: &str = "GITLAB_CREDITS_EXHAUSTED";
 const CREDITS_EXHAUSTED_MESSAGE: &str = "GitLab credits exhausted";
 const CHECK_FAILED_MESSAGE: &str = "Unable to verify GitLab credits";
+const ORBIT_SEAT_LIMIT_REACHED_REASON: &str = "orbit_seat_limit_reached";
+const ORBIT_SEAT_LIMIT_REACHED_MESSAGE: &str =
+    "No GitLab Orbit seats are available. Ask your administrator.";
 
 pub use metrics::register as register_metrics;
 
@@ -157,21 +160,40 @@ impl QuotaService {
             return Ok(());
         }
 
-        let Some(request) = CdotRequest::from_inputs(inputs, &correlation_id) else {
-            warn!(
-                safe(GL_USER_ID) = inputs.user_id,
-                safe(REALM) = realm,
-                safe(GL_GOVERNING_NAMESPACE_ID) = inputs.root_namespace_id,
-                expanded(GLOBAL_USER_ID) = inputs.global_user_id.as_deref(),
-                safe(INSTANCE_ID) = inputs.instance_id.as_deref(),
-                safe(UNIQUE_INSTANCE_ID) = inputs.unique_instance_id.as_deref(),
-                safe(SOURCE_TYPE) = inputs.source_type.as_str(),
-                safe(CORRELATION_ID) = correlation_id.as_str(),
-                "quota check failed: required claim fields missing"
-            );
-            return Err(Status::internal(
-                "quota check failed: required fields missing from token claims",
-            ));
+        let request = match CdotRequest::from_inputs(inputs, &correlation_id) {
+            Ok(request) => request,
+            Err(RequestBuildError::MissingRequiredFields) => {
+                warn!(
+                    safe(GL_USER_ID) = inputs.user_id,
+                    safe(REALM) = realm,
+                    safe(GL_GOVERNING_NAMESPACE_ID) = inputs.root_namespace_id,
+                    expanded(GLOBAL_USER_ID) = inputs.global_user_id.as_deref(),
+                    safe(INSTANCE_ID) = inputs.instance_id.as_deref(),
+                    safe(UNIQUE_INSTANCE_ID) = inputs.unique_instance_id.as_deref(),
+                    safe(SOURCE_TYPE) = inputs.source_type.as_str(),
+                    safe(CORRELATION_ID) = correlation_id.as_str(),
+                    "quota check failed: required claim fields missing"
+                );
+                return Err(Status::internal(
+                    "quota check failed: required fields missing from token claims",
+                ));
+            }
+            Err(RequestBuildError::InvalidBillingEntityPair) => {
+                record_fail_closed(&inputs.source_type);
+                warn!(
+                    safe(GL_USER_ID) = inputs.user_id,
+                    safe(REALM) = realm,
+                    safe(GL_GOVERNING_NAMESPACE_ID) = inputs.root_namespace_id,
+                    expanded(GLOBAL_USER_ID) = inputs.global_user_id.as_deref(),
+                    safe(SOURCE_TYPE) = inputs.source_type.as_str(),
+                    safe(REASON) = "invalid_billing_entity_pair",
+                    safe(CORRELATION_ID) = correlation_id.as_str(),
+                    "quota check failed: invalid billing entity pair in token claims"
+                );
+                return Err(Status::internal(
+                    "quota check failed: invalid billing entity pair in token claims",
+                ));
+            }
         };
 
         let (gate_decision, cache_outcome) = inner.cache.check(request).await;
@@ -232,7 +254,7 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: fail_closed"
                 );
-                Err(credits_exhausted_status(CHECK_FAILED_MESSAGE))
+                Err(quota_denied_status(CHECK_FAILED_MESSAGE, None))
             }
             QuotaGateDecision::Deny(block_reason) => {
                 info!(
@@ -248,24 +270,39 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: denied"
                 );
-                Err(credits_exhausted_status(CREDITS_EXHAUSTED_MESSAGE))
+                Err(deny_status(block_reason.as_deref()))
             }
         }
     }
 }
 
-fn credits_exhausted_status(message: &str) -> Status {
-    let details = ErrorDetails::with_error_info(
-        REASON_GITLAB_CREDITS_EXHAUSTED,
-        ERROR_DOMAIN,
-        std::collections::HashMap::new(),
-    );
+fn deny_status(block_reason: Option<&str>) -> Status {
+    match block_reason {
+        Some(ORBIT_SEAT_LIMIT_REACHED_REASON) => quota_denied_status(
+            ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
+            Some(ORBIT_SEAT_LIMIT_REACHED_REASON),
+        ),
+        _ => quota_denied_status(CREDITS_EXHAUSTED_MESSAGE, None),
+    }
+}
+
+fn quota_denied_status(message: &str, block_reason: Option<&str>) -> Status {
+    let metadata: std::collections::HashMap<String, String> = block_reason
+        .map(|reason| [("block_reason".to_owned(), reason.to_owned())].into())
+        .unwrap_or_default();
+    let details =
+        ErrorDetails::with_error_info(REASON_GITLAB_CREDITS_EXHAUSTED, ERROR_DOMAIN, metadata);
     Status::with_error_details(Code::ResourceExhausted, message, details)
 }
 
 fn record_skipped(source_type: &str) {
     use orbit_observability::billing::quota::values::{MISS, SKIPPED};
     record(SKIPPED, MISS, source_type);
+}
+
+fn record_fail_closed(source_type: &str) {
+    use orbit_observability::billing::quota::values::{FAIL_CLOSED, MISS};
+    record(FAIL_CLOSED, MISS, source_type);
 }
 
 fn record_decision(
@@ -341,6 +378,8 @@ mod tests {
             realm: Some("SaaS".into()),
             global_user_id: Some("g".into()),
             root_namespace_id: Some(1),
+            billing_entity_type: None,
+            billing_entity_id: None,
             instance_id: None,
             unique_instance_id: Some("u".into()),
             instance_version: Some("19.5.0".into()),
@@ -499,6 +538,96 @@ mod tests {
             after > before,
             "record_decision must fire on deny (before={before}, after={after})"
         );
+    }
+
+    async fn body_server(status: AxumStatus, body: &'static str) -> String {
+        install_crypto();
+        let app = Router::new().route(
+            crate::constants::CDOT_QUOTA_PATH,
+            get(move || async move { (status, body) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn seat_limit_reached_returns_orbit_message_and_block_reason_metadata() {
+        assert_block_message(
+            ORBIT_SEAT_LIMIT_REACHED_REASON,
+            ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn other_block_reasons_keep_default_message_without_metadata() {
+        for reason in [
+            "unknown_reason",
+            "usage_not_allowed",
+            "orbit_user_deactivated",
+            "orbit_user_limit_reached",
+        ] {
+            assert_block_message(reason, CREDITS_EXHAUSTED_MESSAGE).await;
+        }
+    }
+
+    async fn assert_block_message(reason: &'static str, expected: &str) {
+        install_crypto();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = counter.clone();
+        let body = format!(r#"{{"block_reason":"{reason}"}}"#);
+        let app = Router::new().route(
+            crate::constants::CDOT_QUOTA_PATH,
+            get(move || {
+                let c = c.clone();
+                let body = body.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (
+                        AxumStatus::PAYMENT_REQUIRED,
+                        [(axum::http::header::CACHE_CONTROL, "max-age=300")],
+                        body,
+                    )
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let svc = service_for(format!("http://{addr}"));
+        let expected_metadata = (reason == ORBIT_SEAT_LIMIT_REACHED_REASON).then_some(reason);
+
+        for source in ["mcp", "rest"] {
+            for _ in 0..2 {
+                let err = svc.check(&inputs_with_source(source)).await.unwrap_err();
+                assert_eq!(err.code(), tonic::Code::ResourceExhausted);
+                assert_eq!(err.message(), expected);
+                let error_info = err.get_error_details().error_info().cloned().unwrap();
+                assert_eq!(error_info.reason, REASON_GITLAB_CREDITS_EXHAUSTED);
+                assert_eq!(error_info.domain, ERROR_DOMAIN);
+                assert_eq!(
+                    error_info.metadata.get("block_reason").map(String::as_str),
+                    expected_metadata
+                );
+            }
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn fail_closed_omits_block_reason_metadata() {
+        let url = body_server(
+            AxumStatus::FORBIDDEN,
+            r#"{"block_reason":"resolution_error"}"#,
+        )
+        .await;
+        let svc = service_for(url);
+        let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
+        assert_eq!(err.message(), CHECK_FAILED_MESSAGE);
+        let error_info = err.get_error_details().error_info().cloned().unwrap();
+        assert!(!error_info.metadata.contains_key("block_reason"));
     }
 
     #[tokio::test]
@@ -780,5 +909,60 @@ mod tests {
         let err = svc.check(&inputs).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::ResourceExhausted);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cache_separates_billing_entity_ids_for_same_root_namespace() {
+        let (url, counter) = counting_server(AxumStatus::OK).await;
+        let svc = service_for(url);
+        let first = QuotaCheckInputs {
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(10),
+            ..inputs_with_source("mcp")
+        };
+        let second = QuotaCheckInputs {
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(20),
+            ..inputs_with_source("mcp")
+        };
+
+        assert!(svc.check(&first).await.is_ok());
+        assert!(svc.check(&first).await.is_ok());
+        assert!(svc.check(&second).await.is_ok());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn malformed_billing_entity_pair_on_saas_fails_closed() {
+        let (url, counter) = counting_server(AxumStatus::OK).await;
+        let svc = service_for(url);
+        for (entity_type, entity_id) in [
+            (Some("top_level_group".into()), None),
+            (Some("organization".into()), Some(42)),
+            (
+                Some("top_level_group".into()),
+                Some(i64::from(i32::MAX) + 1),
+            ),
+        ] {
+            let before = DECISION_RECORD_HITS.load(Ordering::Relaxed);
+            let inputs = QuotaCheckInputs {
+                billing_entity_type: entity_type.clone(),
+                billing_entity_id: entity_id,
+                ..inputs_with_source("mcp")
+            };
+
+            let err = svc.check(&inputs).await.unwrap_err();
+            assert_eq!(err.code(), tonic::Code::Internal);
+            assert!(
+                err.message().contains("invalid billing entity pair"),
+                "unexpected message: {}",
+                err.message()
+            );
+            assert!(
+                DECISION_RECORD_HITS.load(Ordering::Relaxed) > before,
+                "metric should be recorded for ({entity_type:?}, {entity_id:?})"
+            );
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
 }

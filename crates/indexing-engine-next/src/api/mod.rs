@@ -44,6 +44,10 @@ impl JobId {
         Self(id)
     }
 
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+
     pub(crate) fn open() -> Self {
         Self(Uuid::now_v7())
     }

@@ -224,7 +224,11 @@ mod tests {
     use ontology::DataType;
 
     fn apply(input: &Input, ontology: &Ontology, context: &SecurityContext) -> Result<()> {
-        let model = crate::data_model::clickhouse(std::sync::Arc::new(ontology.clone())).unwrap();
+        let model = crate::data_model::clickhouse(
+            std::sync::Arc::new(ontology.clone()),
+            crate::testkit::query_settings(),
+        )
+        .unwrap();
         restrict(input, model.as_ref(), context)
     }
 
@@ -250,6 +254,7 @@ mod tests {
     use crate::testkit::non_admin_ctx;
 
     #[test]
+    // unit-test: normalize always expands * before restrict runs, so the PipelineInvariant error for an unexpanded wildcard is reachable only from a hand-built Input
     fn unexpanded_wildcard_fails_closed() {
         let input = Input {
             query_type: QueryType::Traversal,
@@ -266,6 +271,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: GQL neighbors rejects a filtered or projected unlabeled endpoint at parse and the JSON schema requires entity, so only a hand-built Input reaches this fail-closed branch
     fn non_admin_fields_on_entityless_node_fail_closed() {
         let input = Input {
             query_type: QueryType::Traversal,

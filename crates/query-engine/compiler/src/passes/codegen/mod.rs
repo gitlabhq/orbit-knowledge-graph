@@ -2,8 +2,6 @@ pub mod clickhouse;
 pub mod ddl;
 pub mod duckdb;
 
-use orbit_server_config::QueryConfig;
-
 use crate::ast::Node;
 use crate::input::{Input, QueryType};
 use crate::passes::hydrate::HydrationPlan;
@@ -38,7 +36,6 @@ pub struct ParameterizedQuery {
     pub sql: String,
     pub params: HashMap<String, ParamValue>,
     pub result_context: ResultContext,
-    pub query_config: QueryConfig,
     pub dialect: SqlDialect,
 }
 
@@ -97,6 +94,7 @@ mod tests {
     use crate::ast::{Expr, Node, Query, SelectExpr, TableRef};
 
     #[test]
+    // unit-test: GQL and the JSON schema reject sum/avg/min/max without an argument before codegen, so the emitters' fail-closed error for an argument-less aggregate is reachable only from a hand-built AST
     fn aggregate_codegen_rejects_missing_arguments_except_row_count() {
         use crate::input::AggFunction;
 
@@ -123,7 +121,8 @@ mod tests {
                         from: TableRef::scan("nodes", "n"),
                         ..Default::default()
                     }));
-                    let remote = codegen(&ast, ResultContext::new(), QueryConfig::default());
+                    let remote =
+                        codegen(&ast, ResultContext::new(), settings::QueryConfig::default());
                     let local = duckdb::codegen(&ast, ResultContext::new());
                     let simple = clickhouse::emit_simple_query(&ast);
                     if function == AggFunction::Count && !distinct {
