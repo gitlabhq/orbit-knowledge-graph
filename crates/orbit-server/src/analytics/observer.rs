@@ -250,7 +250,6 @@ mod tests {
                 sql: String::new(),
                 params: Default::default(),
                 result_context: query_engine::compiler::ResultContext::new(),
-                query_config: Default::default(),
                 dialect: query_engine::compiler::passes::codegen::SqlDialect::ClickHouse,
             },
             hydration: query_engine::compiler::HydrationPlan::None,

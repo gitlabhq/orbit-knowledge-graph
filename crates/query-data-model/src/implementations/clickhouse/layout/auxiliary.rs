@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    AuxiliaryTable, Column, ColumnOptions, Dictionary, Engine, MaterializedView, Table,
-    TableOptions, derive, system_columns,
+    AuxiliaryTable, Column, ColumnOptions, Dictionary, DictionarySource, Engine, MaterializedView,
+    Table, TableOptions, derive, system_columns,
 };
 
 pub(super) fn table(source: &ontology::AuxiliaryTable) -> AuxiliaryTable {
@@ -24,6 +24,18 @@ pub(super) fn table(source: &ontology::AuxiliaryTable) -> AuxiliaryTable {
         );
         column_types.insert(ontology::DELETED_COLUMN.into(), ontology::DataType::Bool);
     }
+    let settings = if source.version_only_engine && !source.include_system_columns {
+        if source.projections.is_empty() {
+            vec![]
+        } else {
+            vec![(
+                "deduplicate_merge_projection_mode".into(),
+                "'rebuild'".into(),
+            )]
+        }
+    } else {
+        derive::settings(None, !source.projections.is_empty(), &BTreeMap::new())
+    };
     AuxiliaryTable {
         versioned: source.versioned,
         table: Table {
@@ -43,7 +55,7 @@ pub(super) fn table(source: &ontology::AuxiliaryTable) -> AuxiliaryTable {
                         arguments: vec![],
                     })
                     .unwrap_or_else(|| Engine::replacing(source.version_only_engine)),
-                settings: derive::settings(None, !source.projections.is_empty(), &BTreeMap::new()),
+                settings,
                 ttl: source.ttl.clone(),
             },
         },
@@ -61,9 +73,19 @@ pub(super) fn dictionary(source: &ontology::AuxiliaryDictionary) -> Dictionary {
         options: ColumnOptions::default(),
     }];
     attributes.extend(source.attributes.iter().map(column));
+    let dict_source = match &source.source {
+        ontology::DictionarySource::Table(table) => DictionarySource::Table(table.clone()),
+        ontology::DictionarySource::Query {
+            query_template,
+            invalidate_query_template,
+        } => DictionarySource::Query {
+            query_template: query_template.clone(),
+            invalidate_query_template: invalidate_query_template.clone(),
+        },
+    };
     Dictionary {
         name: source.name.clone(),
-        source_table: source.source_table.clone(),
+        source: dict_source,
         key: source.key.clone(),
         attributes,
         layout: source.layout.kind.clone(),

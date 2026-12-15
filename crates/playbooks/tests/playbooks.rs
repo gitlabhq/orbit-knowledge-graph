@@ -1,11 +1,9 @@
-use std::sync::Arc;
-
 use named_queries::NamedQueries;
-use ontology::Ontology;
 use playbooks::dsl::{BaseType, eval_when, parse_type_expr};
 use playbooks::{
-    Playbook, PlaybookSource, RenderedQuery, check_playbook, discover_playbooks, extract_step_vars,
-    load_embedded, parse_cli_inputs, render_playbook, render_step_live, resolve_playbook,
+    CheckEnv, Playbook, PlaybookSource, RenderedQuery, check_playbook, discover_playbooks,
+    extract_step_vars, load_embedded, parse_cli_inputs, render_playbook, render_step_live,
+    resolve_playbook,
 };
 use serde_json::{Map, Value, json};
 
@@ -29,9 +27,9 @@ fn embedded_playbooks_all_pass_check() {
         ]
     );
     let named = NamedQueries::load_embedded().unwrap();
-    let ontology = Arc::new(Ontology::load_embedded().unwrap());
+    let data_model = CheckEnv::load_default().unwrap().data_model;
     for pb in &embedded {
-        let report = check_playbook(pb, &named, &ontology);
+        let report = check_playbook(pb, &named, &data_model);
         assert!(report.ok, "`{}` failed: {:?}", pb.name, report.errors);
         assert!(!report.steps.is_empty());
     }
@@ -182,13 +180,13 @@ fn render_conditional_steps_casts_and_escaping() {
 #[test]
 fn check_and_validation_catch_errors_and_malformed_templates() {
     let named = NamedQueries::load_embedded().unwrap();
-    let ontology = Arc::new(Ontology::load_embedded().unwrap());
+    let data_model = CheckEnv::load_default().unwrap().data_model;
     let bad = Playbook::from_yaml(
         "broken.yaml",
         &pb_yaml("broken", "inputs:\n  flag:\n    type: bool = false\n    example: false\n  project_id: 1\nqueries:\n  - id: bad_named\n    when: flag\n    named: does_not_exist\n  - id: bad_params\n    named: file_definitions\n    parameters:\n      project_id: not-an-int\n      file_path: a.rs\n  - id: bad_gql\n    when: flag\n    gql: MATCH (x:FakeNode) WHERE x.id = $project_id RETURN x LIMIT 1\n"),
     )
     .unwrap();
-    let report = check_playbook(&bad, &named, &ontology);
+    let report = check_playbook(&bad, &named, &data_model);
     assert!(!report.ok && report.errors.len() == 3);
     for id in ["bad_named", "bad_params", "bad_gql"] {
         assert!(report.errors.iter().any(|e| e.contains(id)));
