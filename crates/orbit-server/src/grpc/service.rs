@@ -723,7 +723,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let schema = self.active_schema.snapshot()?;
         let counts = self
             .item_counts
-            .count_items(&schema.ontology, &security_context, &paths)
+            .count_items(&schema, &security_context, &paths)
             .await?;
         Ok(Response::new(build_item_counts_response(
             &schema.ontology,
@@ -1310,7 +1310,11 @@ mod tests {
     #[test]
     fn test_structured_schema_text_searchable_matches_the_query_validator() {
         let ontology = test_ontology();
-        let model = compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap();
+        let model = compiler::data_model::clickhouse(
+            Arc::clone(&ontology),
+            orbit_server_config::AppConfig::embedded_defaults().query,
+        )
+        .unwrap();
         let ctx = compiler::SecurityContext::new_with_roles(
             1,
             vec![compiler::AuthorizedPath::new(

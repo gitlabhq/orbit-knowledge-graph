@@ -54,11 +54,21 @@ pub fn load_ontology() -> std::sync::Arc<ontology::Ontology> {
     std::sync::Arc::clone(&ONTOLOGY)
 }
 
+pub fn derive_duckdb_data_model(
+    ontology: &ontology::Ontology,
+) -> std::sync::Arc<query_data_model::DuckDbDataModel> {
+    query_engine::compiler::data_model::duckdb(ontology, settings::DuckDbSettings)
+        .expect("test ontology should produce a DuckDB data model")
+}
+
 pub fn derive_clickhouse_data_model(
     ontology: &std::sync::Arc<ontology::Ontology>,
 ) -> std::sync::Arc<query_data_model::ClickHouseDataModel> {
-    query_engine::compiler::data_model::clickhouse(std::sync::Arc::clone(ontology))
-        .expect("test ontology should produce a ClickHouse data model")
+    query_engine::compiler::data_model::clickhouse(
+        std::sync::Arc::clone(ontology),
+        orbit_server_config::AppConfig::embedded_defaults().query,
+    )
+    .expect("test ontology should produce a ClickHouse data model")
 }
 
 pub const SIPHON_SCHEMA_SQL: &str = include_str!(concat!(env!("SEEDS_DIR"), "/siphon.sql"));

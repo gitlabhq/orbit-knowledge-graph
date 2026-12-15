@@ -954,81 +954,36 @@
         },
         "auxiliary_dictionaries": {
           "type": "array",
-          "description": "ClickHouse dictionaries over node tables (e.g. traversal_path resolution). ClickHouse-only; skipped for DuckDB local.",
           "items": {
             "type": "object",
             "properties": {
-              "name": {
-                "type": "string"
-              },
-              "source_table": {
-                "type": "string"
-              },
-              "key": {
-                "type": "string"
-              },
-              "key_type": {
-                "$ref": "#/definitions/propertyType"
-              },
-              "attributes": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "name": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "$ref": "#/definitions/propertyType"
-                    }
-                  },
-                  "required": [
-                    "name",
-                    "type"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "layout": {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string"
-                  },
-                  "size_in_cells": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "additionalProperties": false
-              },
-              "lifetime": {
-                "type": "object",
-                "properties": {
-                  "min": {
-                    "type": "integer"
-                  },
-                  "max": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "min",
-                  "max"
-                ],
-                "additionalProperties": false
-              }
+              "name": {"type": "string"},
+              "source_table": {"type": "string"},
+              "key": {"type": "string"},
+              "key_type": {"$ref": "#/definitions/propertyType"},
+              "attributes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"$ref": "#/definitions/propertyType"}}, "required": ["name", "type"], "additionalProperties": false}},
+              "layout": {"type": "object", "properties": {"kind": {"type": "string"}, "size_in_cells": {"type": "integer"}}, "required": ["kind"], "additionalProperties": false},
+              "lifetime": {"type": "object", "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}, "required": ["min", "max"], "additionalProperties": false}
             },
-            "required": [
-              "name",
-              "source_table",
-              "key",
-              "attributes",
-              "layout",
-              "lifetime"
-            ],
+            "required": ["name", "source_table", "key", "attributes", "layout", "lifetime"],
+            "additionalProperties": false
+          }
+        },
+        "query_dictionaries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string"},
+              "query_file": {"type": "string", "pattern": "^.+\\.sql\\.j2$"},
+              "invalidate_query_file": {"type": "string", "pattern": "^.+\\.sql\\.j2$"},
+              "key": {"type": "string"},
+              "key_type": {"$ref": "#/definitions/propertyType"},
+              "attributes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"$ref": "#/definitions/propertyType"}}, "required": ["name", "type"], "additionalProperties": false}},
+              "layout": {"type": "object", "properties": {"kind": {"type": "string"}, "size_in_cells": {"type": "integer"}}, "required": ["kind"], "additionalProperties": false},
+              "lifetime": {"type": "object", "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}, "required": ["min", "max"], "additionalProperties": false}
+            },
+            "required": ["name", "query_file", "key", "attributes", "layout", "lifetime"],
             "additionalProperties": false
           }
         },

@@ -1,0 +1,89 @@
+name: "Rust incremental: an unresolved crate:: import links when main.rs changes its mod declarations"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "tool"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub mod app {
+          pub fn run() {}
+      }
+
+  - path: src/main.rs
+    content: |
+      mod cli;
+      fn main() {}
+
+  - path: src/cli.rs
+    content: |
+      use crate::app::run;
+      pub fn start() { run(); }
+
+tests:
+  - name: "main.rs owns the module and has no app"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'start'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+steps:
+  - name: "main.rs drops the module"
+    modify:
+      - path: src/main.rs
+        content: |
+          fn main() {}
+    tests:
+      - name: "the unchanged importer links to lib.rs"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'start'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/lib.rs } }
+
+  - name: "app moves from lib.rs to main.rs"
+    modify:
+      - path: src/lib.rs
+        content: |
+          pub fn version() {}
+      - path: src/main.rs
+        content: |
+          mod app {
+              pub fn run() {}
+          }
+          fn main() {}
+    tests:
+      - name: "the importer is unresolved"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'start'
+          RETURN callee.file_path AS target
+        assert:
+          - { empty: true }
+
+  - name: "main.rs declares the module again"
+    modify:
+      - path: src/main.rs
+        content: |
+          mod app {
+              pub fn run() {}
+          }
+          mod cli;
+          fn main() {}
+    tests:
+      - name: "the unchanged importer links to main.rs"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'start'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/main.rs } }

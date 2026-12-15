@@ -5,7 +5,6 @@ use clickhouse_client::FromArrowColumn;
 use integration_testkit::{load_ontology, t};
 use orbit_server::active_schema::{ActiveSchema, SchemaSnapshot};
 use orbit_server::item_counts::{ItemCountService, ScopeItemCounts};
-use orbit_server_config::AppConfig;
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{AuthorizedPath, SecurityContext};
 
@@ -63,10 +62,6 @@ pub const STALE_FIRST_PASS: CheckpointRow = CheckpointRow {
     written_at: "now64(6) - INTERVAL 3 HOUR",
     ..PAGING_FIRST_PASS
 };
-
-pub fn use_production_query_settings() {
-    settings::init(AppConfig::embedded_defaults().query);
-}
 
 pub async fn query_cache_usage(ctx: &TestContext) -> Vec<String> {
     read_cached_query_log(ctx, "QueryFinish", "toString(query_cache_usage)").await
@@ -128,7 +123,7 @@ pub async fn count_items(
         .map(|scope| TraversalPath::new_unchecked(*scope))
         .collect();
     ItemCountService::new(Arc::new(ctx.create_client()))
-        .count_items(&load_ontology(), security_context, &scopes)
+        .count_items(&pinned_schema(), security_context, &scopes)
         .await
         .expect("item counts")
 }

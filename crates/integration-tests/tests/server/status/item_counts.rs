@@ -2,20 +2,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use clickhouse_client::ArrowClickHouseClient;
-use integration_testkit::{load_ontology, run_subtests_shared, t};
+use integration_testkit::{run_subtests_shared, t};
 use orbit_server::item_counts::{ItemCountService, ScopeItemCounts};
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{AuthorizedPath, SecurityContext};
 
 use super::fixtures::{
-    admin_context, count_items, query_cache_ttls, query_cache_usage, read_cached_query_log,
-    seed_namespaces, use_production_query_settings,
+    admin_context, count_items, pinned_schema, query_cache_ttls, query_cache_usage,
+    read_cached_query_log, seed_namespaces,
 };
 use crate::common::{GRAPH_SCHEMA_SQL, TestContext};
 
 #[tokio::test]
 async fn item_counts() {
-    use_production_query_settings();
     let ctx = TestContext::new(&[*GRAPH_SCHEMA_SQL]).await;
     seed_namespaces(&ctx).await;
 
@@ -124,10 +123,10 @@ async fn missing_table_fails_the_count_and_zeroes_the_graph_status(ctx: &TestCon
     let scopes = [TraversalPath::new_unchecked("1/100/")];
 
     let failed = service
-        .count_items(&load_ontology(), &admin_context(), &scopes)
+        .count_items(&pinned_schema(), &admin_context(), &scopes)
         .await;
     let zeros = service
-        .count_items_or_zeros(&load_ontology(), &admin_context(), &scopes)
+        .count_items_or_zeros(&pinned_schema(), &admin_context(), &scopes)
         .await
         .remove(0)
         .counts;
@@ -186,7 +185,7 @@ async fn a_parallel_replica_cluster_turns_on_parallel_reads(ctx: &TestContext) {
 
     ItemCountService::new(Arc::new(client))
         .count_items(
-            &load_ontology(),
+            &pinned_schema(),
             &admin_context(),
             &[TraversalPath::new_unchecked("1/100/")],
         )
@@ -249,7 +248,7 @@ async fn count_with_dropped_table(
         TraversalPath::new_unchecked("1/101/"),
     ];
     ItemCountService::new(Arc::new(db.create_client()))
-        .count_items(&load_ontology(), security_context, &scopes)
+        .count_items(&pinned_schema(), security_context, &scopes)
         .await
 }
 
