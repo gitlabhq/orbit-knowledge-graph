@@ -6,13 +6,12 @@ use orbit_utils::traversal_path::TraversalPath;
 
 use super::fixtures::{
     FAILED_FIRST_PASS, PAGING_FIRST_PASS, STALE_FIRST_PASS, pinned_schema, seed_namespaces,
-    seed_plans, seed_project_gap, use_production_query_settings,
+    seed_plans, seed_project_gap,
 };
 use crate::common::{GRAPH_SCHEMA_SQL, TestContext};
 
 #[tokio::test]
 async fn indexing_status() {
-    use_production_query_settings();
     let ctx = TestContext::new(&[*GRAPH_SCHEMA_SQL]).await;
     seed_namespaces(&ctx).await;
     seed_gaps(&ctx).await;

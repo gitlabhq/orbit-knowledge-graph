@@ -1512,16 +1512,22 @@ impl<'t> Fold<'t> {
         let mut ivars = self.ivars.borrow_mut();
         let index = ivars.entry(class).or_insert_with(|| {
             let mut m = FxHashMap::default();
-            let bindings = || {
+            let owner = self.tree.cursor(class);
+            let nodes = || {
                 let nested = |n: Cursor<'t>| n.is_class() && !n.has(C::ImplBlock);
-                let nodes = self.tree.cursor(class).descendants_pruned(nested);
-                nodes
+                owner.descendants_pruned(nested)
+            };
+            let ivars = || {
+                nodes()
                     .filter(|n| n.is(C::Binding))
                     .filter_map(|n| Some((n.child_sym(C::Ivar)?, n)))
             };
-            let typed = bindings().filter(|(_, n)| n.typed().is_some());
-            let stored = bindings().filter_map(|(iv, n)| Some((iv, n.stored_param()?)));
-            for (iv, n) in typed.chain(stored) {
+            let typed = ivars().filter(|(_, n)| n.typed().is_some());
+            let declared = nodes()
+                .filter(|d| d.is(C::Def) && d.is_member_of(owner))
+                .filter_map(|d| Some((d.child_sym(C::DefName)?, d.annotation()?)));
+            let stored = ivars().filter_map(|(iv, n)| Some((iv, n.stored_param()?)));
+            for (iv, n) in typed.chain(declared).chain(stored) {
                 m.entry(iv).or_insert(n.index());
             }
             m

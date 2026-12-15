@@ -2,8 +2,6 @@ pub mod clickhouse;
 pub mod ddl;
 pub mod duckdb;
 
-use settings::QueryConfig;
-
 use crate::ast::Node;
 use crate::input::{Input, QueryType};
 use crate::passes::hydrate::HydrationPlan;
@@ -38,7 +36,6 @@ pub struct ParameterizedQuery {
     pub sql: String,
     pub params: HashMap<String, ParamValue>,
     pub result_context: ResultContext,
-    pub query_config: QueryConfig,
     pub dialect: SqlDialect,
 }
 
@@ -124,7 +121,8 @@ mod tests {
                         from: TableRef::scan("nodes", "n"),
                         ..Default::default()
                     }));
-                    let remote = codegen(&ast, ResultContext::new(), QueryConfig::default());
+                    let remote =
+                        codegen(&ast, ResultContext::new(), settings::QueryConfig::default());
                     let local = duckdb::codegen(&ast, ResultContext::new());
                     let simple = clickhouse::emit_simple_query(&ast);
                     if function == AggFunction::Count && !distinct {

@@ -224,7 +224,11 @@ mod tests {
     use ontology::DataType;
 
     fn apply(input: &Input, ontology: &Ontology, context: &SecurityContext) -> Result<()> {
-        let model = crate::data_model::clickhouse(std::sync::Arc::new(ontology.clone())).unwrap();
+        let model = crate::data_model::clickhouse(
+            std::sync::Arc::new(ontology.clone()),
+            crate::testkit::query_settings(),
+        )
+        .unwrap();
         restrict(input, model.as_ref(), context)
     }
 

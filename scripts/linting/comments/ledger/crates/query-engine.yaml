@@ -10,12 +10,6 @@
   preview: "/// Internal-only: consolidated hydration for multiple entity types."
   hash: 626fe13c80004ea0
   lines: 3
-"crates/query-engine/compiler/src/lib.rs":
-- category: security
-  reason: "Security boundary: local compile skips security and hydration phases, so server paths must never call it."
-  preview: "/// Compile a graph query into DuckDB SQL for local execution."
-  hash: ddd5fa4ca6426be9
-  lines: 4
 "crates/query-engine/compiler/src/passes/codegen/clickhouse.rs":
 - category: security
   reason: "This path bypasses the security passes, so it must never take user-supplied query input."

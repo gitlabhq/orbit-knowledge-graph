@@ -559,7 +559,6 @@ fn base_resolve_options(
     alias: Vec<(String, Vec<oxc_resolver::AliasValue>)>,
 ) -> ResolveOptions {
     let tsconfig = probe.tsconfig_discovery();
-    let has_tsconfig = probe.has_tsconfig();
 
     let preferred = if probe.is_bun() {
         super::super::constants::RESOLVER_EXTENSIONS_BUN
@@ -567,25 +566,13 @@ fn base_resolve_options(
         super::super::constants::RESOLVER_EXTENSIONS
     };
     let extensions: Vec<String> = preferred.iter().map(|ext| format!(".{ext}")).collect();
-
-    let extension_alias = if has_tsconfig {
-        vec![
-            (
-                ".js".to_string(),
-                vec![".js".to_string(), ".ts".to_string()],
-            ),
-            (
-                ".mjs".to_string(),
-                vec![".mjs".to_string(), ".mts".to_string()],
-            ),
-            (
-                ".cjs".to_string(),
-                vec![".cjs".to_string(), ".cts".to_string()],
-            ),
-        ]
-    } else {
-        vec![]
-    };
+    let extension_alias = super::super::constants::EMITTED_TO_SOURCE_EXTENSIONS
+        .iter()
+        .map(|(from, to)| {
+            let to = to.iter().map(|ext| format!(".{ext}")).collect();
+            (format!(".{from}"), to)
+        })
+        .collect();
 
     let condition_names = match resolution_mode {
         JsResolutionMode::Import => vec!["node".to_string(), "import".to_string()],

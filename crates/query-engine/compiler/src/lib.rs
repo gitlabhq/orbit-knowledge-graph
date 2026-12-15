@@ -38,7 +38,6 @@ pub use passes::hydrate::{
     DynamicEntityColumns, HydrationKind, HydrationPlan, HydrationTemplate, VirtualColumnRequest,
     generate_hydration_plan,
 };
-pub use passes::normalize::build_entity_auth;
 pub use passes::plan::HydrationCompileOptions;
 pub use passes::result_contract::{EdgeMeta, RedactionNode, ResultContext};
 pub use types::{AccessLevel, AuthorizedPath, DEFAULT_PATH_ACCESS_LEVEL, Realm, SecurityContext};
@@ -56,18 +55,6 @@ pub(crate) fn finish<C: config::Pipeline>(
             error::QueryError::PipelineInvariant("pipeline did not produce output".into())
         })
     })
-}
-
-#[must_use = "the compiled query context should be used"]
-pub fn compile(
-    raw: &str,
-    fe: Frontend,
-    ontology: &Arc<Ontology>,
-    ctx: &SecurityContext,
-) -> Result<CompiledQueryContext> {
-    let data_model = data_model::clickhouse(Arc::clone(ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    compile_model(raw, fe, &data_model, Some(ctx))
 }
 
 pub enum CompileSource<'a> {
@@ -119,34 +106,14 @@ pub fn compile_model<M: CompileTarget>(
     M::compile(CompileSource::Raw(raw, fe), model, security)
 }
 
-pub fn local_data_model(
-    ontology: &Arc<Ontology>,
-) -> Result<Arc<query_data_model::DuckDbDataModel>> {
-    let mut ontology = ontology.as_ref().clone();
-    ontology.remove_data_model_optimizations();
-    data_model::duckdb(Arc::new(ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))
-}
-
-/// Compile a graph query into DuckDB SQL for local execution.
-///
-/// Collapses edge tables to the local single-table layout before compiling.
-/// No security or hydration phases — local mode trusts all data.
-#[must_use = "the compiled query context should be used"]
-pub fn compile_local(
+pub fn validate_normalize(
     raw: &str,
     fe: Frontend,
-    ontology: &Arc<Ontology>,
-) -> Result<CompiledQueryContext> {
-    compile_model(raw, fe, &local_data_model(ontology)?, None)
-}
-
-pub fn validate_normalize(raw: &str, fe: Frontend, ontology: &Arc<Ontology>) -> Result<Input> {
-    let data_model = data_model::clickhouse(Arc::clone(ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
+    data_model: &Arc<query_data_model::ClickHouseDataModel>,
+) -> Result<Input> {
     let (result, input) = match fe {
         Frontend::Gql => {
-            let mut ctx = config::ValidateNormalizeGqlCtx::new(data_model);
+            let mut ctx = config::ValidateNormalizeGqlCtx::new(Arc::clone(data_model));
             ctx.set_raw(raw.to_string());
             (
                 config::run_observed(&mut ctx, &mut config::NoObserver),
@@ -159,17 +126,6 @@ pub fn validate_normalize(raw: &str, fe: Frontend, ontology: &Arc<Ontology>) -> 
             error::QueryError::PipelineInvariant("validate_normalize produced no input".into())
         })
     })
-}
-
-pub fn compile_input(
-    input: Input,
-    options: HydrationCompileOptions,
-    ontology: &Arc<Ontology>,
-    ctx: &SecurityContext,
-) -> Result<CompiledQueryContext> {
-    let data_model = data_model::clickhouse(Arc::clone(ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    compile_input_model(input, options, &data_model, ctx)
 }
 
 pub fn compile_input_model(
@@ -195,6 +151,10 @@ pub(crate) mod testkit {
     pub fn non_admin_ctx() -> SecurityContext {
         SecurityContext::new(1, vec!["1/".into()]).unwrap()
     }
+
+    pub fn query_settings() -> settings::QuerySettings {
+        settings::QuerySettings::default()
+    }
 }
 
 #[cfg(test)]
@@ -209,8 +169,9 @@ mod tests {
     // unit-test: the fixture harness always supplies a security context, so compile_model with None on a ClickHouse model returning Error::Security is unreachable from YAML
     fn compile_targets_select_the_pipeline_by_data_model() {
         let query = "MATCH (d:Definition {id: 1}) RETURN d.name";
-        let clickhouse = data_model::clickhouse(Arc::clone(&ONTOLOGY)).unwrap();
-        let duckdb = data_model::duckdb(Arc::clone(&ONTOLOGY)).unwrap();
+        let clickhouse =
+            data_model::clickhouse(Arc::clone(&ONTOLOGY), testkit::query_settings()).unwrap();
+        let duckdb = data_model::duckdb(&ONTOLOGY, ::settings::DuckDbSettings).unwrap();
 
         let error = compile_model(query, Frontend::Gql, &clickhouse, None).unwrap_err();
         assert!(error.to_string().contains("security context is required"));

@@ -131,18 +131,6 @@ impl Backend {
         }
     }
 
-    pub(super) fn settings(
-        self,
-        config: &settings::QueryConfig,
-    ) -> Result<Vec<(String, String)>, String> {
-        match self {
-            Self::ClickHouse => config
-                .to_clickhouse_settings()
-                .map_err(|error| error.to_string()),
-            Self::DuckDb => Err("DuckDB has no query settings".into()),
-        }
-    }
-
     pub(super) fn check_output(
         self,
         models: &Models,
