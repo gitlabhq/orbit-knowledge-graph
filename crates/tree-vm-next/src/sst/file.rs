@@ -232,10 +232,12 @@ impl<K: Copy + Eq + Hash, V: ?Sized> Cache<K, V> {
             return val;
         }
         let mut guard = self.shard(&key).write().expect("cache");
-        if guard.entries.contains_key(&key) {
-            return val;
-        }
-        if guard.bytes + bytes > self.shard_budget {
+        let old_bytes = match guard.entries.get(&key) {
+            Some(old) if old.dirty => return val,
+            Some(old) => old.bytes,
+            None => 0,
+        };
+        if guard.bytes - old_bytes + bytes > self.shard_budget {
             if guard.dirty_bytes + bytes > self.shard_budget {
                 return val;
             }

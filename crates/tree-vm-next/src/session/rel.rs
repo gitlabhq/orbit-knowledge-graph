@@ -6,15 +6,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::base::hash;
+use crate::base::map_bytes;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
 use crate::ir::{Env, StoredQuery};
 use crate::session::memo::{DepKey, Edge, from_bytes, to_bytes};
 use crate::session::phase_item_key;
-use crate::sst::{LsmTable, SstStore, TableProfile};
+use crate::sst::{Cache, LsmTable, SstStore, TableProfile};
 
-const CACHE_SHARDS: usize = 64;
+const SUBTREE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const BACKPTR_PHASE: u16 = u16::MAX;
 
 pub(crate) const EDGES_TABLE: &str = "edges";
@@ -22,27 +22,39 @@ pub(crate) const EDGE_OWNERS_TABLE: &str = "edge_owners";
 pub(crate) const EDGES_PREFIX: usize = 10;
 pub(crate) const EDGE_OWNERS_PREFIX: usize = 6;
 
-pub struct LookupSlice {
+pub(crate) struct LookupSlice {
     pub ver: u32,
     pub keys: Box<[Sym]>,
     pub deps: Box<[(DepKey, u32)]>,
 }
 
-pub struct SubtreeSlice {
+pub(crate) struct SubtreeSlice {
     pub ver: u32,
     pub buckets: FxHashMap<Sym, Box<[Loc]>>,
     pub deps: Box<[(DepKey, u32)]>,
 }
 
-pub type SyncRow = (u32, u32, FxHashMap<Sym, Vec<Loc>>, Box<[(DepKey, u32)]>);
+impl SubtreeSlice {
+    pub fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + map_bytes(&self.buckets)
+            + self
+                .buckets
+                .values()
+                .map(|locs| std::mem::size_of_val(&**locs))
+                .sum::<usize>()
+            + std::mem::size_of_val(&*self.deps)
+    }
+}
 
-pub struct SyncBatch {
+pub(crate) type SyncRow = (u32, u32, FxHashMap<Sym, Vec<Loc>>, Box<[(DepKey, u32)]>);
+
+pub(crate) struct SyncBatch {
     pub todo: Vec<(u32, u32, u32)>,
     pub dead_trees: Vec<u32>,
     pub query: StoredQuery,
     pub env: Env,
     pub keyed: bool,
-    pub existed: bool,
     pub rev: u32,
     pub phase: u16,
     pub set_ver: u32,
@@ -52,13 +64,23 @@ pub struct SyncBatch {
     pub finished: (Mutex<bool>, Condvar),
 }
 
-pub struct LookupTable {
+impl SyncBatch {
+    pub fn signal_done(&self) {
+        let (lock, cv) = &self.finished;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+            cv.notify_all();
+        }
+    }
+}
+
+pub(crate) struct LookupTable {
     pub set_sym: Sym,
     pub scope: usize,
     pub query: StoredQuery,
     pub env: Env,
     pub verified_at: u32,
-    pub built_phase: u16,
+    pub built_phase: Option<u16>,
     pub set_ver: u32,
     pub keyed: bool,
     pub has_extra: bool,
@@ -67,37 +89,8 @@ pub struct LookupTable {
     pub in_flight: Option<Arc<SyncBatch>>,
 }
 
-type SubtreeMap = FxHashMap<u64, Arc<SubtreeSlice>>;
-
-pub struct SubtreeCache {
-    shards: Box<[RwLock<(SubtreeMap, SubtreeMap)>; CACHE_SHARDS]>,
-}
-
-impl Default for SubtreeCache {
-    fn default() -> Self {
-        Self {
-            shards: Box::new(std::array::from_fn(|_| RwLock::default())),
-        }
-    }
-}
-
-impl SubtreeCache {
-    fn shard(&self, key: u64) -> &RwLock<(SubtreeMap, SubtreeMap)> {
-        &self.shards[(hash(&key) as usize) & (CACHE_SHARDS - 1)]
-    }
-
-    pub fn get(&self, key: u64) -> Option<Arc<SubtreeSlice>> {
-        let guard = self.shard(key).read().expect("subtree cache");
-        guard.0.get(&key).or_else(|| guard.1.get(&key)).cloned()
-    }
-
-    pub fn put(&self, key: u64, slice: Arc<SubtreeSlice>) {
-        let mut guard = self.shard(key).write().expect("subtree cache");
-        if guard.0.len() >= 4_000 {
-            guard.1 = std::mem::take(&mut guard.0);
-        }
-        guard.0.insert(key, slice);
-    }
+fn default_subtrees() -> Cache<u64, SubtreeSlice> {
+    Cache::new(SUBTREE_CACHE_BYTES)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -191,7 +184,7 @@ pub struct PhaseVersion {
     pub count: u32,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Rel {
     pub rev: u32,
     pub(crate) versions: FxHashMap<DepKey, u32>,
@@ -199,11 +192,26 @@ pub struct Rel {
     pub live_edges: usize,
     pub edge_trees: FxHashSet<u32>,
     #[serde(skip)]
-    pub lookup_tables: RwLock<FxHashMap<u64, Arc<RwLock<LookupTable>>>>,
-    #[serde(skip)]
-    pub subtrees: SubtreeCache,
+    pub(crate) lookup_tables: RwLock<FxHashMap<u64, Arc<RwLock<LookupTable>>>>,
+    #[serde(skip, default = "default_subtrees")]
+    pub(crate) subtrees: Cache<u64, SubtreeSlice>,
     #[serde(skip)]
     pub(crate) has_unbacked_lookups: bool,
+}
+
+impl Default for Rel {
+    fn default() -> Self {
+        Self {
+            rev: 0,
+            versions: FxHashMap::default(),
+            edge_vers: FxHashMap::default(),
+            live_edges: 0,
+            edge_trees: FxHashSet::default(),
+            lookup_tables: RwLock::default(),
+            subtrees: default_subtrees(),
+            has_unbacked_lookups: false,
+        }
+    }
 }
 
 impl Rel {
@@ -239,7 +247,7 @@ impl Rel {
         self.rev += 1;
     }
 
-    pub fn lookup_table(
+    pub(crate) fn lookup_table(
         &self,
         id: u64,
         init: impl FnOnce() -> LookupTable,

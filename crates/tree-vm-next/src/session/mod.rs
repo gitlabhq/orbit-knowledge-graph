@@ -21,10 +21,8 @@ use crate::sst::{Cache, LsmTable, MemoryBudget, SstStore, TableProfile};
 use crate::tree::{ColdData, Tree};
 
 pub use memo::{DepKey, Edge, MemoEntry, MemoKey, PhaseMemo};
-pub use rel::{
-    EdgeSlotKey, LookupSlice, LookupTable, OwnedEdge, PhaseVersion, Rel, SubtreeCache,
-    SubtreeSlice, SyncBatch, SyncRow,
-};
+pub use rel::{EdgeSlotKey, OwnedEdge, PhaseVersion, Rel};
+pub(crate) use rel::{LookupSlice, LookupTable, SubtreeSlice, SyncBatch, SyncRow};
 
 const DEPS_TABLE: &str = "deps";
 const OUTPUT_TABLE: &str = "output";

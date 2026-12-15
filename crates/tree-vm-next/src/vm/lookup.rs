@@ -9,7 +9,9 @@ use crate::base::hash;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, dedup, kind_bit};
 use crate::ir::{Env, Outcome, QuerySpec, StoredQuery, root_path};
-use crate::session::{DepKey, LookupSlice, LookupTable, Session, SubtreeSlice, SyncBatch, SyncRow};
+use crate::session::{
+    DepKey, LookupSlice, LookupTable, Rel, Session, SubtreeSlice, SyncBatch, SyncRow,
+};
 use crate::tree::Tree;
 use crate::vm::cx::{BoundPlan, Cx, DepFrame};
 
@@ -160,14 +162,12 @@ fn scan_subtree(
             }
             let loc = Loc::new(root_loc.tree, cur);
             let kind = tree.kind(cur);
-            let halted = matcher.halted(cx, loc, root_loc, kind);
-            let next = if halted {
+            cur = if matcher.halted(cx, loc, root_loc, kind) {
                 tree.nodes[cur as usize].end
             } else {
                 cur + 1
             };
             matcher.collect(cx, loc, kind);
-            cur = next;
         }
         return matcher.buckets;
     }
@@ -190,10 +190,12 @@ fn scan_subtree(
     matcher.buckets
 }
 
-fn is_fresh(table: &LookupTable, rev: u32, phase: u16, set_ver: u32) -> bool {
-    table.built_phase != u16::MAX
-        && !(table.has_extra && table.built_phase != phase)
-        && (table.verified_at == rev || (table.set_ver == set_ver && !table.has_extra))
+fn is_fresh(table: &LookupTable, rel: &Rel, phase: u16) -> bool {
+    table.built_phase.is_some_and(|built| {
+        !(table.has_extra && built != phase)
+            && (table.verified_at == rel.rev
+                || (!table.has_extra && table.set_ver == rel.version(DepKey::Set(table.set_sym))))
+    })
 }
 
 impl<'a> Cx<'a> {
@@ -218,7 +220,7 @@ impl<'a> Cx<'a> {
                     },
                     env: env.clone(),
                     verified_at: 0,
-                    built_phase: u16::MAX,
+                    built_phase: None,
                     set_ver: 0,
                     keyed,
                     has_extra: false,
@@ -238,15 +240,12 @@ impl<'a> Cx<'a> {
                     spec.key,
                     &slot.read().expect("lookup_table").buckets,
                 );
-                self.record(
-                    stat_slot,
-                    if rebuilt == 0 {
-                        Outcome::Hit
-                    } else {
-                        Outcome::Miss
-                    },
-                    0,
-                );
+                let outcome = if rebuilt == 0 {
+                    Outcome::Hit
+                } else {
+                    Outcome::Miss
+                };
+                self.record(stat_slot, outcome, 0);
                 continue;
             }
 
@@ -273,11 +272,8 @@ impl<'a> Cx<'a> {
                     })
             });
 
-            let slice = match hit {
-                Some(cached_slice) => {
-                    self.record(stat_slot, Outcome::Hit, 0);
-                    cached_slice
-                }
+            let (slice, outcome) = match hit {
+                Some(cached_slice) => (cached_slice, Outcome::Hit),
                 None => {
                     let frame = self.push_dep_frame();
                     let buckets = scan_subtree(self, spec, env, root_loc, keyed);
@@ -290,17 +286,22 @@ impl<'a> Cx<'a> {
                             .into_iter()
                             .map(|(k, locs)| (k, locs.into_boxed_slice()))
                             .collect(),
-                        deps: deps.drain().collect(),
+                        deps: deps.into_iter().collect(),
                     });
-                    if tainted {
-                        self.s.local_subtrees.insert(cache_id, built.clone());
+                    let stored = if tainted {
+                        self.s.local_subtrees.insert(cache_id, Arc::clone(&built));
+                        built
                     } else {
-                        self.session.rel.subtrees.put(cache_id, built.clone());
-                    }
-                    self.record(stat_slot, Outcome::Miss, 0);
-                    built
+                        let bytes = built.approx_bytes();
+                        self.session
+                            .rel
+                            .subtrees
+                            .insert_clean(cache_id, built, bytes)
+                    };
+                    (stored, Outcome::Miss)
                 }
             };
+            self.record(stat_slot, outcome, 0);
             self.read_key(DepKey::Tree(root_loc.tree));
             for &(dep_key, _) in &slice.deps {
                 self.read_key(dep_key);
@@ -312,6 +313,7 @@ impl<'a> Cx<'a> {
 }
 
 pub fn sync_stale_lookups(plan: &BoundPlan, phase_idx: usize, session: &mut Session) {
+    let phase = phase_idx as u16;
     let stale_slots: Vec<_> = session
         .rel
         .lookup_tables
@@ -320,13 +322,11 @@ pub fn sync_stale_lookups(plan: &BoundPlan, phase_idx: usize, session: &mut Sess
         .iter()
         .filter_map(|(&table_id, slot)| {
             let table = slot.read().expect("lookup_table");
-            let set_ver = session.rel.version(DepKey::Set(table.set_sym));
-            (!is_fresh(&table, session.rel.rev, phase_idx as u16, set_ver))
-                .then(|| (table_id, slot.clone(), table.scope))
+            (!is_fresh(&table, &session.rel, phase)).then(|| (table_id, slot.clone(), table.scope))
         })
         .collect();
     for (table_id, slot, scope) in stale_slots {
-        let mut cx = Cx::new(plan, session, u32::MAX, phase_idx as u16, scope, true);
+        let mut cx = Cx::new(plan, session, u32::MAX, phase, scope, true);
         let (_, touched_keys) = sync_table(&mut cx, &slot);
         for key_sym in touched_keys {
             session.rel.bump(DepKey::lookup_key(table_id, key_sym));
@@ -353,11 +353,11 @@ fn merge_batch(
     table: &mut LookupTable,
     dead_trees: &[u32],
     built: Vec<SyncRow>,
-    existed: bool,
     rev: u32,
     phase: u16,
     set_ver: u32,
 ) -> (usize, FxHashSet<Sym>) {
+    let existed = table.built_phase.is_some();
     let rebuilt = dead_trees.len() + built.len();
     let mut touched = FxHashSet::default();
     if !existed || rebuilt > 0 {
@@ -366,26 +366,20 @@ fn merge_batch(
         }
         for (tree_id, ver, buckets, deps) in built {
             drop_tree(table, &mut touched, tree_id);
-            let mut keys = Vec::with_capacity(buckets.len());
+            let keys: Box<[Sym]> = buckets.keys().copied().collect();
             for (key_sym, locs) in buckets {
                 touched.insert(key_sym);
-                keys.push(key_sym);
                 table.buckets.entry(key_sym).or_default().extend(locs);
             }
-            table.per_tree.insert(
-                tree_id,
-                LookupSlice {
-                    ver,
-                    keys: keys.into_boxed_slice(),
-                    deps,
-                },
-            );
+            table
+                .per_tree
+                .insert(tree_id, LookupSlice { ver, keys, deps });
         }
         table.has_extra = table.per_tree.values().any(|slice| !slice.deps.is_empty());
         table.set_ver = set_ver;
     }
     table.verified_at = rev;
-    table.built_phase = phase;
+    table.built_phase = Some(phase);
     (
         rebuilt,
         if existed {
@@ -412,55 +406,39 @@ fn scan_one(
     );
     let mut deps = sub.take_deps(DepFrame::default());
     deps.retain(|key, _| !matches!(*key, DepKey::Tree(t) | DepKey::Tag(t, _) if t == tree_id));
-    (tree_id, ver, buckets, deps.drain().collect::<Box<[_]>>())
+    (tree_id, ver, buckets, deps.into_iter().collect())
 }
 
-struct BatchGuard<'a> {
-    batch: &'a SyncBatch,
-    completed: bool,
-}
+struct PanicWake<'a>(&'a SyncBatch);
 
-impl BatchGuard<'_> {
-    fn signal_done(&self) {
-        let (lock, cv) = &self.batch.finished;
-        if let Ok(mut done) = lock.lock() {
-            *done = true;
-            cv.notify_all();
-        }
-    }
-
-    fn finish(
-        mut self,
-        slot: &RwLock<LookupTable>,
-        built: Vec<SyncRow>,
-    ) -> (usize, FxHashSet<Sym>) {
-        let b = self.batch;
-        let res = {
-            let mut table = slot.write().expect("lookup_table");
-            let merged = merge_batch(
-                &mut table,
-                &b.dead_trees,
-                built,
-                b.existed,
-                b.rev,
-                b.phase,
-                b.set_ver,
-            );
-            table.in_flight = None;
-            merged
-        };
-        self.signal_done();
-        self.completed = true;
-        res
-    }
-}
-
-impl Drop for BatchGuard<'_> {
+impl Drop for PanicWake<'_> {
     fn drop(&mut self) {
-        if !self.completed && std::thread::panicking() {
-            self.signal_done();
+        if std::thread::panicking() {
+            self.0.signal_done();
         }
     }
+}
+
+fn finish_batch(
+    slot: &RwLock<LookupTable>,
+    batch: &SyncBatch,
+    built: Vec<SyncRow>,
+) -> (usize, FxHashSet<Sym>) {
+    let res = {
+        let mut table = slot.write().expect("lookup_table");
+        let merged = merge_batch(
+            &mut table,
+            &batch.dead_trees,
+            built,
+            batch.rev,
+            batch.phase,
+            batch.set_ver,
+        );
+        table.in_flight = None;
+        merged
+    };
+    batch.signal_done();
+    res
 }
 
 fn run_batch(
@@ -468,10 +446,7 @@ fn run_batch(
     slot: &RwLock<LookupTable>,
     batch: &SyncBatch,
 ) -> (usize, FxHashSet<Sym>) {
-    let mut guard = BatchGuard {
-        batch,
-        completed: false,
-    };
+    let _wake = PanicWake(batch);
     let spec = batch.query.as_spec();
     let total = batch.todo.len();
     let session = cx.session;
@@ -491,7 +466,7 @@ fn run_batch(
                 .map(|entry| scan_one(cx, batch, &spec, entry))
                 .collect()
         };
-        return guard.finish(slot, built);
+        return finish_batch(slot, batch, built);
     }
 
     let mut local_results = Vec::new();
@@ -520,7 +495,7 @@ fn run_batch(
         }
         if batch.done.fetch_add(local_count, Ordering::AcqRel) + local_count == total {
             let built = std::mem::take(&mut *batch.results.lock().expect("sync_batch results"));
-            return guard.finish(slot, built);
+            return finish_batch(slot, batch, built);
         }
     }
 
@@ -529,17 +504,15 @@ fn run_batch(
     while !*done {
         done = cv.wait(done).expect("sync_batch finished");
     }
-    guard.completed = true;
     (1, FxHashSet::default())
 }
 
 fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<Sym>) {
-    let rev = cx.session.rel.rev;
+    let rel = &cx.session.rel;
     let phase = cx.phase_idx;
     let existing = {
         let table = slot.read().expect("lookup_table");
-        let set_ver = cx.session.rel.version(DepKey::Set(table.set_sym));
-        if is_fresh(&table, rev, phase, set_ver) {
+        if is_fresh(&table, rel, phase) {
             return (0, FxHashSet::default());
         }
         table.in_flight.clone()
@@ -550,48 +523,39 @@ fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<
 
     let batch = {
         let mut table = slot.write().expect("lookup_table");
-        let set_ver = cx.session.rel.version(DepKey::Set(table.set_sym));
-        if is_fresh(&table, rev, phase, set_ver) {
+        if is_fresh(&table, rel, phase) {
             return (0, FxHashSet::default());
         }
         if let Some(batch) = table.in_flight.clone() {
             batch
         } else {
-            let members: Vec<_> = cx
+            let set_ver = rel.version(DepKey::Set(table.set_sym));
+            let mut live_trees = FxHashSet::default();
+            let mut todo = Vec::new();
+            for (tree_id, root, ver) in cx
                 .session
                 .set_members(table.set_sym, &cx.plan.ir.scopes[cx.scope].sees)
-                .collect();
-            let existed = table.built_phase != u16::MAX;
-            let live_trees: FxHashSet<u32> =
-                members.iter().map(|&(tree_id, _, _)| tree_id).collect();
+            {
+                live_trees.insert(tree_id);
+                let stale = table.per_tree.get(&tree_id).is_none_or(|slice| {
+                    slice.ver != ver
+                        || slice
+                            .deps
+                            .iter()
+                            .any(|&(dep_key, dep_ver)| cx.dep_version(dep_key) != dep_ver)
+                });
+                if stale {
+                    todo.push((tree_id, root, ver));
+                }
+            }
             let dead_trees: Vec<u32> = table
                 .per_tree
                 .keys()
                 .copied()
                 .filter(|tree_id| !live_trees.contains(tree_id))
                 .collect();
-            let todo: Vec<_> = members
-                .into_iter()
-                .filter(|&(tree_id, _, ver)| {
-                    table.per_tree.get(&tree_id).is_none_or(|slice| {
-                        slice.ver != ver
-                            || slice
-                                .deps
-                                .iter()
-                                .any(|&(dep_key, dep_ver)| cx.dep_version(dep_key) != dep_ver)
-                    })
-                })
-                .collect();
             if todo.is_empty() {
-                return merge_batch(
-                    &mut table,
-                    &dead_trees,
-                    Vec::new(),
-                    existed,
-                    rev,
-                    phase,
-                    set_ver,
-                );
+                return merge_batch(&mut table, &dead_trees, Vec::new(), rel.rev, phase, set_ver);
             }
             let batch = Arc::new(SyncBatch {
                 todo,
@@ -599,8 +563,7 @@ fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<
                 query: table.query.clone(),
                 env: table.env.clone(),
                 keyed: table.keyed,
-                existed,
-                rev,
+                rev: rel.rev,
                 phase,
                 set_ver,
                 next: AtomicUsize::new(0),
