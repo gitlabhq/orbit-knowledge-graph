@@ -1,0 +1,58 @@
+name: "Rust incremental: a crate:: import follows its module when main.rs takes it over"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "tool"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub mod app {
+          pub fn run() {}
+      }
+      pub mod cli;
+
+  - path: src/main.rs
+    content: |
+      mod app {
+          pub fn run() {}
+      }
+      fn main() {}
+
+  - path: src/cli.rs
+    content: |
+      use crate::app::run;
+      pub fn start() { run(); }
+
+tests:
+  - name: "the module starts in the library crate"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'start'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: src/lib.rs } }
+
+steps:
+  - name: "main.rs declares the module"
+    modify:
+      - path: src/main.rs
+        content: |
+          mod app {
+              pub fn run() {}
+          }
+          mod cli;
+          fn main() {}
+    tests:
+      - name: "the unchanged importer moves to main.rs"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'start'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/main.rs } }

@@ -1,0 +1,79 @@
+name: "Rust incremental: a crate:: import links once its own crate gains the module"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [workspace]
+      members = ["crates/a", "crates/b"]
+
+  - path: crates/a/Cargo.toml
+    content: |
+      [package]
+      name = "a"
+
+  - path: crates/a/src/lib.rs
+    content: |
+      pub mod observer;
+
+  - path: crates/a/src/observer.rs
+    content: |
+      pub fn make() {}
+
+  - path: crates/b/Cargo.toml
+    content: |
+      [package]
+      name = "b"
+
+  - path: crates/b/src/lib.rs
+    content: |
+      pub mod user;
+
+  - path: crates/b/src/user.rs
+    content: |
+      use crate::observer::make;
+      pub fn watch() { make(); }
+
+tests:
+  - name: "no edge into the other crate's module"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'watch'
+      RETURN callee.file_path AS target
+    assert:
+      - { empty: true }
+
+steps:
+  - name: "the importing crate gains the module"
+    add:
+      - path: crates/b/src/observer.rs
+        content: |
+          pub fn make() {}
+    modify:
+      - path: crates/b/src/lib.rs
+        content: |
+          pub mod observer;
+          pub mod user;
+    tests:
+      - name: "the unchanged importer links to its own crate"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'watch'
+          RETURN callee.file_path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: crates/b/src/observer.rs } }
+
+  - name: "the module is removed again"
+    remove: [crates/b/src/observer.rs]
+    modify:
+      - path: crates/b/src/lib.rs
+        content: |
+          pub mod user;
+    tests:
+      - name: "the edge is gone"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.name = 'watch'
+          RETURN callee.file_path AS target
+        assert:
+          - { empty: true }
