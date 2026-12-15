@@ -185,13 +185,13 @@ impl<K: Copy + Eq + Hash, V: ?Sized> CacheShard<K, V> {
     }
 }
 
-pub struct Cache<K, V: ?Sized> {
-    shards: [RwLock<CacheShard<K, V>>; CACHE_SHARDS],
+pub struct Cache<K, V: ?Sized, const SHARDS: usize = CACHE_SHARDS> {
+    shards: [RwLock<CacheShard<K, V>>; SHARDS],
     budget: usize,
     shard_budget: usize,
 }
 
-impl<K: Copy + Eq + Hash, V: ?Sized> Cache<K, V> {
+impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
     pub fn new(budget: usize) -> Self {
         Self {
             shards: std::array::from_fn(|_| {
@@ -202,12 +202,12 @@ impl<K: Copy + Eq + Hash, V: ?Sized> Cache<K, V> {
                 })
             }),
             budget,
-            shard_budget: budget / CACHE_SHARDS,
+            shard_budget: budget / SHARDS,
         }
     }
 
     fn shard_slot(key: &K) -> usize {
-        (FxBuildHasher.hash_one(key) as usize) & (CACHE_SHARDS - 1)
+        (FxBuildHasher.hash_one(key) as usize) & (SHARDS - 1)
     }
 
     fn shard(&self, key: &K) -> &RwLock<CacheShard<K, V>> {

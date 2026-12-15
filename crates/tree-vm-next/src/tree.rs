@@ -129,8 +129,6 @@ pub struct Tree {
     #[serde(skip)]
     pub subtree_mask: Vec<u64>,
     #[serde(skip)]
-    pub owner: Vec<u32>,
-    #[serde(skip)]
     sym_map: FxHashMap<Sym, u32>,
     #[serde(skip)]
     links: Vec<Links>,
@@ -308,7 +306,6 @@ impl Tree {
 
     pub fn invalidate_cache(&mut self) {
         self.subtree_mask.clear();
-        self.owner.clear();
     }
 
     #[inline]
@@ -646,31 +643,20 @@ impl Tree {
         self.mounts.push((mount_node, scope));
     }
 
-    fn ensure_cache(&mut self, scope_kinds: &[Sym]) {
-        if self.subtree_mask.is_empty() || (!scope_kinds.is_empty() && self.owner.is_empty()) {
-            self.rebuild_cache(scope_kinds);
+    fn ensure_cache(&mut self) {
+        if self.subtree_mask.is_empty() {
+            self.rebuild_cache();
         }
     }
 
-    pub fn rebuild_cache(&mut self, scope_kinds: &[Sym]) {
+    pub fn rebuild_cache(&mut self) {
         if self.nodes.is_empty() {
             self.invalidate_cache();
             return;
         }
         let len = self.nodes.len();
-        let want_owner = !scope_kinds.is_empty();
         let kind_bits: Vec<u64> = self.vocab.iter().map(|&k| kind_bit(k)).collect();
-        let is_scope: Vec<bool> = if want_owner {
-            self.vocab.iter().map(|k| scope_kinds.contains(k)).collect()
-        } else {
-            Vec::new()
-        };
         let mut mask = vec![0u64; len];
-        let mut owner = if want_owner {
-            vec![self.root; len]
-        } else {
-            Vec::new()
-        };
         let order: Vec<u32> = if self.links.is_empty() {
             (0..len as u32).collect()
         } else {
@@ -680,16 +666,6 @@ impl Tree {
             let idx = node as usize;
             let kind_slot = self.nodes[idx].kind as usize;
             mask[idx] = kind_bits.get(kind_slot).copied().unwrap_or(0);
-            if want_owner {
-                let parent = self.nodes[idx].parent;
-                owner[idx] = if is_scope.get(kind_slot).copied().unwrap_or(false) {
-                    node
-                } else if parent != NONE {
-                    owner[parent as usize]
-                } else {
-                    self.root
-                };
-            }
         }
         for &node in order.iter().rev() {
             let parent = self.nodes[node as usize].parent;
@@ -699,7 +675,6 @@ impl Tree {
         }
         self.kind_mask = mask[self.root as usize];
         self.subtree_mask = mask;
-        self.owner = owner;
     }
 
     pub fn unfreeze(&mut self) {
@@ -733,7 +708,7 @@ impl Tree {
         self.links = links;
     }
 
-    pub fn freeze(&mut self, tree_id: u32, scope_kinds: &[Sym], allow_remap: bool) -> ColdData {
+    pub fn freeze(&mut self, tree_id: u32, allow_remap: bool) -> ColdData {
         self.born = Vec::new();
         self.sym_map = FxHashMap::default();
         let mut cold = self.cold.take().unwrap_or_default();
@@ -749,7 +724,7 @@ impl Tree {
             self.compact_frozen(tree_id, &mut cold);
         }
         if !self.nodes.is_empty() {
-            self.ensure_cache(scope_kinds);
+            self.ensure_cache();
         }
         cold
     }
@@ -849,7 +824,6 @@ impl Tree {
             + cap_bytes(&self.free)
             + cap_bytes(&self.born)
             + cap_bytes(&self.subtree_mask)
-            + cap_bytes(&self.owner)
             + map_bytes(&self.sym_map)
             + self.name.capacity()
     }

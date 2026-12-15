@@ -2,15 +2,17 @@ use std::sync::Arc;
 
 use pest::Parser;
 use pest::iterators::Pair;
-use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use twox_hash::XxHash3_128;
 
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals, kind_bit};
-use tree_vm_next::ir::{
-    Body, Call, Case, Define, Elem, Expr, Head, Item, Pass, Phase, PlanIr, Quant, Scope, Text,
-    TextMatcher, root_path,
+use tree_vm_next::program::{Phase, Program, Quant};
+
+use crate::compile::{CompiledVariants, compile};
+use crate::ir::{
+    Body, Call, Case, Define, Elem, Expr, FrontendPlan, Head, Item, RawPass, Scope, Text,
+    collect_captures, root_path,
 };
 
 #[derive(pest_derive::Parser)]
@@ -23,20 +25,28 @@ type TagFlags = FxHashMap<Sym, bool>;
 struct ParserCtx {
     long_strings: FxHashMap<Sym, Box<str>>,
     tags: TagFlags,
-    matchers: Vec<TextMatcher>,
-    regex_ids: FxHashMap<String, u32>,
     next_call_id: u32,
+    root: Sym,
+    edges: Vec<Sym>,
+    attrs: Vec<Sym>,
+    scope_kinds: Vals,
+    mount_kind: Sym,
 }
 
 impl ParserCtx {
     fn new() -> Self {
-        Self {
+        let mut ctx = Self {
             long_strings: FxHashMap::default(),
             tags: TagFlags::default(),
-            matchers: Vec::new(),
-            regex_ids: FxHashMap::default(),
             next_call_id: 1,
-        }
+            root: Sym::EMPTY,
+            edges: Vec::new(),
+            attrs: Vec::new(),
+            scope_kinds: Vals::new(),
+            mount_kind: Sym::EMPTY,
+        };
+        ctx.root = ctx.intern("ROOT");
+        ctx
     }
 
     fn alloc_call_id(&mut self) -> u32 {
@@ -69,18 +79,6 @@ impl ParserCtx {
             .get(&sym)
             .map(|s| s.to_string())
             .unwrap_or_default()
-    }
-
-    fn compile_regex(&mut self, body: &str) -> u32 {
-        if let Some(&id) = self.regex_ids.get(body) {
-            return id;
-        }
-        let re = Regex::new(body).unwrap_or_else(|_| Regex::new("$^").expect("fallback regex"));
-        let id = self.matchers.len() as u32;
-        self.matchers
-            .push(Arc::new(move |text: &str| re.is_match(text)));
-        self.regex_ids.insert(body.to_owned(), id);
-        id
     }
 
     fn parse_rule<'s>(&mut self, rule: Rule, src: &'s str) -> Result<Pair<'s, Rule>, String> {
@@ -184,7 +182,7 @@ impl ParserCtx {
             Rule::string => Text::Lit(self.intern(unquote(pair.as_str()))),
             Rule::regex => {
                 let body = unquote(pair.as_str()).replace("\\/", "/");
-                Text::Pred(self.compile_regex(&body))
+                Text::Regex(self.intern(&body))
             }
             Rule::data | Rule::var => Text::Hole(self.sigil(pair.as_str())),
             Rule::splice => self.parse_text(next_pair(pair)),
@@ -238,12 +236,7 @@ impl ParserCtx {
 
     fn sigil(&mut self, text: &str) -> Expr {
         match text.split_at(1) {
-            ("%", name) => Expr::Call(Arc::new(Call {
-                id: self.alloc_call_id(),
-                f: self.intern("data"),
-                args: vec![Expr::Lit(self.val_sym(name).one())],
-                ..Default::default()
-            })),
+            ("%", name) => Expr::Data(self.intern(name)),
             (_, name) => Expr::Var(self.intern(name)),
         }
     }
@@ -254,7 +247,7 @@ impl ParserCtx {
                 let mut inner = pair.into_inner();
                 let param = self.tail_sym(inner.next().expect("var").as_str());
                 let body = self.parse_expr(inner.next().expect("body"));
-                Expr::Lambda(param, Arc::new(body))
+                Expr::Lambda(vec![param], Arc::new(body))
             }
             Rule::call => self.parse_call(pair, None),
             Rule::term | Rule::hole | Rule::extend => Expr::Term(Arc::new(self.parse_elem(pair))),
@@ -269,20 +262,16 @@ impl ParserCtx {
 
     fn parse_call(&mut self, pair: Pair<'_, Rule>, first: Option<Expr>) -> Expr {
         let mut inner = pair.into_inner();
-        let func_sym = self.intern(inner.next().expect("path").as_str());
-        let key_sym = self.intern("key");
+        let func_name = inner.next().expect("path").as_str();
+        let func_sym = self.intern(func_name);
         let mut args: Vec<Expr> = first.into_iter().collect();
         let mut named = Vec::new();
-        let mut free = Vec::new();
 
         for arg in inner.next().into_iter().flat_map(|list| list.into_inner()) {
             if arg.as_rule() == Rule::named {
                 let mut pair_inner = arg.into_inner();
                 let name = self.intern(pair_inner.next().expect("name").as_str());
                 let value = pair_inner.next().expect("val");
-                if name != key_sym {
-                    collect_free_vars(self, &value, &mut free);
-                }
                 let text = value.as_str().trim();
                 let is_bare_ident = text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     && !matches!(text, "none" | "true" | "false" | "opaque")
@@ -294,19 +283,175 @@ impl ParserCtx {
                 };
                 named.push((name, expr));
             } else {
-                if !args.is_empty() {
-                    collect_free_vars(self, &arg, &mut free);
-                }
                 args.push(self.parse_expr(arg));
             }
         }
-        Expr::Call(Arc::new(Call {
-            id: self.alloc_call_id(),
-            f: func_sym,
-            args,
-            named,
-            free,
-        }))
+        self.desugar_call(func_name, func_sym, args, named)
+    }
+
+    fn desugar_call(
+        &mut self,
+        name: &str,
+        f: Sym,
+        mut args: Vec<Expr>,
+        mut named: Vec<(Sym, Expr)>,
+    ) -> Expr {
+        let empty = || Expr::Lit(Vals::new());
+        match name {
+            "if" => {
+                let mut it = args.into_iter();
+                return Expr::If(
+                    Box::new(it.next().unwrap_or_else(empty)),
+                    Box::new(it.next().unwrap_or_else(empty)),
+                    Box::new(it.next().unwrap_or_else(empty)),
+                );
+            }
+            "with" => {
+                let mut it = args.into_iter();
+                let val_e = it.next().unwrap_or_else(empty);
+                return match it.next().unwrap_or_else(empty) {
+                    Expr::Lambda(ps, b) => {
+                        Expr::With(Box::new(val_e), ps.first().copied(), Box::new((*b).clone()))
+                    }
+                    other => Expr::With(Box::new(val_e), None, Box::new(other)),
+                };
+            }
+            "emit" => {
+                if let Some(e) = args.pop() {
+                    args.push(Expr::Lambda(Vec::new(), Arc::new(e)));
+                }
+            }
+            "edge" => {
+                if let Some(Expr::Lit(vs)) = args.first()
+                    && let Some(&Val::Str(ks)) = vs.first()
+                {
+                    args[0] = self
+                        .edges
+                        .iter()
+                        .position(|&e| e == ks)
+                        .map_or_else(empty, |i| Expr::Lit(Val::Int(i as i64).one()));
+                }
+                args.resize_with(args.len().max(3), empty);
+                for attr_sym in self.attrs.clone() {
+                    let expr = named
+                        .iter()
+                        .position(|(k, _)| *k == attr_sym)
+                        .map_or_else(|| Expr::Lit(Val::Stop.one()), |p| named.remove(p).1);
+                    args.push(expr);
+                }
+                named.clear();
+            }
+            "group" if args.len() >= 3 => {
+                let g = self.intern("__grp");
+                let call = match &args[2] {
+                    Expr::Call(n) => Some(Call {
+                        f: n.f,
+                        args: std::iter::once(Expr::Var(g))
+                            .chain(n.args.iter().cloned())
+                            .collect(),
+                        named: n.named.clone(),
+                    }),
+                    Expr::Lit(vs) if let Some(&Val::Str(rf)) = vs.first() => Some(Call {
+                        f: rf,
+                        args: vec![Expr::Var(g)],
+                        named: Vec::new(),
+                    }),
+                    _ => None,
+                };
+                if let Some(c) = call {
+                    args[2] = Expr::Lambda(vec![g], Arc::new(Expr::Call(Arc::new(c))));
+                }
+            }
+            "intersect" | "difference" => {
+                for a in args.iter_mut().skip(1) {
+                    if let Expr::Term(e) = a {
+                        *a = Expr::Pat {
+                            elem: Arc::clone(e),
+                            bind_root: false,
+                        };
+                    }
+                }
+            }
+            "reach" => self.desugar_reach(&mut args, &mut named),
+            "parse" => named.push((
+                Sym::inline("mount_kind"),
+                Expr::Lit(Val::Str(self.mount_kind).one()),
+            )),
+            _ => {}
+        }
+        Expr::Call(Arc::new(Call { f, args, named }))
+    }
+
+    fn desugar_reach(&mut self, args: &mut [Expr], named: &mut Vec<(Sym, Expr)>) {
+        let call_id = self.alloc_call_id();
+        for a in args.iter_mut().skip(2) {
+            if let Expr::Term(e) = a {
+                *a = Expr::Pat {
+                    elem: Arc::clone(e),
+                    bind_root: false,
+                };
+            }
+        }
+        if let Some(Expr::Term(pat)) = args.get(1).cloned() {
+            let mut by_params = vec![self.root];
+            collect_captures(&pat, &mut by_params);
+            args[1] = Expr::Pat {
+                elem: pat,
+                bind_root: true,
+            };
+            if args
+                .iter()
+                .skip(2)
+                .any(|a| matches!(a, Expr::Lit(v) if v.first() == Some(&Val::Int(1))))
+            {
+                named.push((
+                    Sym::inline("stop_kinds"),
+                    Expr::Lit(self.scope_kinds.clone()),
+                ));
+            }
+            if let Some(e) = named.iter_mut().find(|(k, _)| *k == Sym::inline("by")) {
+                let inner = std::mem::replace(&mut e.1, Expr::Lit(Vals::new()));
+                e.1 = Expr::Lambda(by_params, Arc::new(inner));
+            }
+            named.push((
+                Sym::inline("site"),
+                Expr::Lit(Val::Int(call_id as i64).one()),
+            ));
+            return;
+        }
+        if let Some(Expr::Lit(vs)) = args.get(1)
+            && let Some(&Val::Str(sym)) = vs.first()
+        {
+            let s = self.resolve_owned(sym);
+            if s == "scope" {
+                named.push((
+                    Sym::inline("scope_kinds"),
+                    Expr::Lit(self.scope_kinds.clone()),
+                ));
+            } else {
+                let (en, an) = s.split_once('.').unwrap_or((&s, ""));
+                let es = self.intern(en);
+                if let Some(ki) = self.edges.iter().position(|&e| e == es) {
+                    let slot = if an.is_empty() {
+                        0
+                    } else {
+                        let as_ = self.intern(an);
+                        self.attrs
+                            .iter()
+                            .position(|&a| a == as_)
+                            .map_or(0, |i| i + 1)
+                    };
+                    args[1] = Expr::Lit(Val::Int(((ki as i64) << 8) | slot as i64).one());
+                }
+            }
+        }
+        if let Some(e) = named.iter_mut().find(|(k, _)| *k == Sym::inline("without"))
+            && let Expr::Lit(vs) = &e.1
+            && let Some(&Val::Str(ws)) = vs.first()
+            && let Some(pos) = self.attrs.iter().position(|&a| a == ws)
+        {
+            e.1 = Expr::Lit(Val::Int(pos as i64).one());
+        }
     }
 
     fn parse_expr(&mut self, pair: Pair<'_, Rule>) -> Expr {
@@ -325,26 +470,15 @@ impl ParserCtx {
     fn parse_cases(
         &mut self,
         map: &serde_json::Map<String, JsonValue>,
-        root: Sym,
     ) -> Result<Vec<Case>, String> {
         map.iter()
             .map(|(pattern, body)| {
-                let term = self.parse_pattern(pattern)?;
-                let depth = root_path(&term, root, &FxHashMap::default()).0;
                 Ok(Case {
-                    term,
-                    depth,
+                    term: self.parse_pattern(pattern)?,
                     body: self.parse_value(as_str(body))?,
                 })
             })
             .collect()
-    }
-}
-
-fn collect_free_vars(ctx: &mut ParserCtx, pair: &Pair<'_, Rule>, free: &mut Vec<Sym>) {
-    let all = std::iter::once(pair.clone()).chain(pair.clone().into_inner().flatten());
-    for node in all.filter(|node| node.as_rule() == Rule::var) {
-        free.push(ctx.intern(&node.as_str()[1..]));
     }
 }
 
@@ -436,7 +570,8 @@ fn compute_program_hash(
 }
 
 pub struct LoadedPlan {
-    pub plan: PlanIr,
+    pub program: Program,
+    pub variants: CompiledVariants,
     pub settings: Vec<FxHashMap<String, Vec<Vec<String>>>>,
     pub sets: FxHashMap<String, Sym>,
 }
@@ -453,7 +588,6 @@ struct CompileEnv<'a> {
     lists: &'a FxHashMap<&'a str, &'a JsonValue>,
     scope: &'a Scope,
     defines: &'a [Define],
-    root: Sym,
 }
 
 enum NamedEntry<'a> {
@@ -468,6 +602,26 @@ pub fn load_plan(
 ) -> Result<LoadedPlan, String> {
     let mut ctx = ParserCtx::new();
     let pipeline_yaml = parse_yaml("pipeline.yaml", pipeline)?;
+    ctx.edges = pipeline_yaml
+        .get("edges")
+        .map(|v| as_symbols(v, &mut ctx))
+        .unwrap_or_default();
+    ctx.attrs = pipeline_yaml
+        .get("edge_attributes")
+        .map(|v| as_symbols(v, &mut ctx))
+        .unwrap_or_default();
+    ctx.scope_kinds = pipeline_yaml
+        .get("scopes")
+        .map(|v| as_symbols(v, &mut ctx))
+        .unwrap_or_default()
+        .into_iter()
+        .map(Val::Str)
+        .collect();
+    ctx.mount_kind = ctx.intern(
+        pipeline_yaml
+            .pointer("/modules/core/kinds/mount")
+            .map_or("", as_str),
+    );
     let phases: Vec<Phase> = pipeline_yaml
         .get("phases")
         .map(as_list)
@@ -520,7 +674,7 @@ pub fn load_plan(
         });
     }
 
-    let root = ctx.intern("ROOT");
+    let root = ctx.root;
     let mut defines = Vec::new();
     let mut named_by_mod: Vec<Vec<(String, NamedEntry<'_>)>> = Vec::new();
     for module in &mods {
@@ -541,7 +695,7 @@ pub fn load_plan(
                 entries.push((name, NamedEntry::RuleList(body_val)));
             } else {
                 let body = match body_val {
-                    JsonValue::Object(case_map) => ctx.parse_cases(case_map, root).map(Body::Cases),
+                    JsonValue::Object(case_map) => ctx.parse_cases(case_map).map(Body::Cases),
                     _ => ctx.parse_value(as_str(body_val)).map(Body::Expr),
                 }
                 .map_err(|err| format!("{}: {name}: {err}", module.name))?;
@@ -651,7 +805,6 @@ pub fn load_plan(
                 lists: &lists,
                 scope: &scope,
                 defines: &defines,
-                root,
             };
             let mut per_phase = Vec::new();
             for phase in &phases {
@@ -686,7 +839,7 @@ pub fn load_plan(
                         let kind_mask =
                             by_kind.keys().fold(0u64, |acc, &kind| acc | kind_bit(kind));
                         scheduled.push((
-                            Pass {
+                            RawPass {
                                 name: field("name").unwrap_or_default(),
                                 repeat: field("repeat").is_some_and(|v| v == "true"),
                                 mounted: field("mounted").is_some_and(|v| v == "true"),
@@ -726,23 +879,6 @@ pub fn load_plan(
     bits.sort_by_key(|&sym| ctx.resolve_owned(sym));
     bits.truncate(29);
 
-    let edges = pipeline_yaml
-        .get("edges")
-        .map(|v| as_symbols(v, &mut ctx))
-        .unwrap_or_default();
-    let attrs = pipeline_yaml
-        .get("edge_attributes")
-        .map(|v| as_symbols(v, &mut ctx))
-        .unwrap_or_default();
-    let scope_kinds = pipeline_yaml
-        .get("scopes")
-        .map(|v| as_symbols(v, &mut ctx))
-        .unwrap_or_default();
-    let mount_kind = ctx.intern(
-        pipeline_yaml
-            .pointer("/modules/core/kinds/mount")
-            .map_or("", as_str),
-    );
     let sets: FxHashMap<String, Sym> = pipeline_yaml
         .get("tree_sets")
         .into_iter()
@@ -751,25 +887,23 @@ pub fn load_plan(
         .collect();
 
     let program_hash = compute_program_hash(pipeline, modules, scopes);
+    let fe = FrontendPlan {
+        long_strings: ctx.long_strings.into_iter().collect(),
+        bits: bits.into(),
+        defines,
+        scopes: prog_scopes,
+        root,
+        phases,
+        passes,
+        scope_names,
+        variants,
+        program_hash,
+    };
+    let (program, compiled_variants) = compile(&fe);
 
     Ok(LoadedPlan {
-        plan: PlanIr {
-            long_strings: ctx.long_strings.into_iter().collect(),
-            bits: bits.into(),
-            defines,
-            scopes: prog_scopes,
-            edges,
-            attrs,
-            scope_kinds,
-            root,
-            phases,
-            passes,
-            scope_names,
-            variants,
-            mount_kind,
-            matchers: ctx.matchers,
-            program_hash,
-        },
+        program,
+        variants: compiled_variants,
         settings,
         sets,
     })
@@ -814,7 +948,7 @@ fn module_order(
     order
 }
 
-type KindTable = (FxHashMap<Sym, Vec<(usize, usize)>>, Vec<(usize, usize)>);
+type KindTable = (FxHashMap<Sym, Vec<(u16, u16)>>, Vec<(u16, u16)>);
 
 fn build_kind_table(
     groups: &[Arc<Vec<Case>>],
@@ -826,7 +960,10 @@ fn build_kind_table(
         .enumerate()
         .flat_map(|(group_idx, list)| {
             list.iter().enumerate().map(move |(case_idx, case)| {
-                ((group_idx, case_idx), root_path(&case.term, root, data).1)
+                (
+                    (group_idx as u16, case_idx as u16),
+                    root_path(&case.term, root, data).1,
+                )
             })
         })
         .collect();
@@ -881,7 +1018,7 @@ fn collect_rules(
             let cases = if let Some(existing) = compiled.get(&key) {
                 existing.clone()
             } else {
-                let parsed = Arc::new(ctx.parse_cases(map, env.root)?);
+                let parsed = Arc::new(ctx.parse_cases(map)?);
                 compiled.insert(key, parsed.clone());
                 parsed
             };
@@ -906,7 +1043,7 @@ fn collect_rules(
     Ok(())
 }
 
-fn arrange_passes(mut list: Vec<(Pass, Option<String>, Option<String>)>) -> Vec<Pass> {
+fn arrange_passes(mut list: Vec<(RawPass, Option<String>, Option<String>)>) -> Vec<RawPass> {
     for idx in 0..list.len() {
         let name = list[idx].0.name.clone();
         let before = list[idx].1.clone();

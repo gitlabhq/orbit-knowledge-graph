@@ -1,10 +1,10 @@
 pub mod graphql;
 pub mod markdown;
 pub mod project;
-mod sync;
+pub(crate) mod sync;
 pub mod treesitter;
 
-pub use sync::{Content, Failure, Input, SyncReport, content_print, mount_for, sync, sync_vfs};
+pub use sync::{Content, Failure, Input, SyncReport, content_print, sync, sync_vfs};
 
 use std::sync::{Arc, LazyLock};
 

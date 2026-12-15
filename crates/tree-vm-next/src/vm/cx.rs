@@ -9,12 +9,30 @@ use smallvec::SmallVec;
 
 use crate::base::symbols::{LABELLED, NAMED, Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals};
-use crate::ir::{Call, Env, Outcome, PlanIr};
+use crate::program::{Outcome, Program};
 use crate::session::{DepKey, Edge, MemoEntry, MemoKey, Session, SubtreeSlice};
 use crate::tree::{ColdData, NONE, SYNTH, Tree};
 
-pub type Native = fn(&mut Cx<'_>, &Call, &mut Env) -> Vals;
-pub type MountFn<'a> = dyn Fn(u32, &str, &str, &str) -> Option<(Tree, u32)> + Sync + 'a;
+pub const MAX_REENTRY_DEPTH: u32 = 32;
+
+pub struct Args<'a> {
+    pub pos: &'a [Vals],
+    pub named: &'a [(Sym, Vals)],
+}
+
+impl<'a> Args<'a> {
+    #[inline]
+    pub fn arg(&self, pos: usize) -> Vals {
+        self.pos.get(pos).cloned().unwrap_or_default()
+    }
+
+    #[inline]
+    pub fn named(&self, sym: Sym) -> Option<&'a Vals> {
+        self.named.iter().find(|e| e.0 == sym).map(|e| &e.1)
+    }
+}
+
+pub type Native = fn(&mut Cx<'_>, &Args<'_>) -> Vals;
 pub type EvalStats = [(u64, u64); 3];
 pub type OutcomeCounts = [u64; 3];
 
@@ -60,15 +78,62 @@ impl fmt::Display for TextVal<'_> {
 }
 
 pub struct BoundPlan {
-    pub ir: PlanIr,
+    pub program: Program,
     pub natives: Vec<Native>,
 }
 
 impl BoundPlan {
     #[inline]
     pub fn func_count(&self) -> usize {
-        self.ir.defines.len() + self.natives.len()
+        self.program.funcs.len()
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct Closure {
+    pub func: u32,
+    pub caps: SmallVec<[Vals; 2]>,
+}
+
+#[derive(Clone)]
+pub(crate) struct BoundPat {
+    pub pat: u32,
+    pub caps: SmallVec<[Vals; 2]>,
+}
+
+pub(crate) struct Memo {
+    pub func: u32,
+    pub batch: bool,
+    pub call_hash: u64,
+    pub depth: usize,
+    pub dep: DepFrame,
+    pub wrote_mark: usize,
+    pub out_mark: usize,
+    pub saved_low: usize,
+    pub start_steps: u64,
+    pub started: Option<Instant>,
+    pub had_cycle: bool,
+    pub cache: bool,
+}
+
+pub(crate) struct Batch {
+    pub func: u32,
+    pub items: Vals,
+    pub next: usize,
+    pub rest: SmallVec<[Vals; 3]>,
+    pub out: Vals,
+}
+
+pub(crate) struct Frame {
+    pub bp: usize,
+    pub pc: usize,
+    pub entry: usize,
+    pub arity: usize,
+    pub locals: usize,
+    pub closure_mark: usize,
+    pub pat_mark: usize,
+    pub memo: Option<Memo>,
+    pub batch: Option<Batch>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -101,10 +166,14 @@ pub(crate) struct Scratch {
     pub in_emit: bool,
     pub tmp_buf: Vec<u8>,
     pub tmp_spans: Vec<(u32, u32)>,
-    pub mounts: Vec<(Loc, String, String)>,
     pub counts: OutcomeCounts,
     pub cut_reason: &'static str,
     pub eval_stats: Vec<EvalStats>,
+    pub stack: Vec<Vals>,
+    pub frames: Vec<Frame>,
+    pub closures: Vec<Closure>,
+    pub pats: Vec<BoundPat>,
+    pub reentry_depth: u32,
     pub busy_hash: Vec<u64>,
     pub busy: Vec<ActiveCall>,
     pub dep_keys: Vec<(DepKey, u32)>,
@@ -217,7 +286,7 @@ impl<'a> Cx<'a> {
         let cur_tree = (cur_item != u32::MAX).then(|| session.tree(cur_item));
         let cache_memos = track_deps
             && !plan
-                .ir
+                .program
                 .phases
                 .get(phase_idx as usize)
                 .is_some_and(|p| p.exclusive);
@@ -253,8 +322,49 @@ impl<'a> Cx<'a> {
     }
 
     #[inline]
-    pub fn add_steps(&mut self, delta: u64) {
-        self.s.steps += delta;
+    pub fn tick(&mut self, cost: u64) -> bool {
+        let prev = self.s.steps;
+        self.s.steps = prev.saturating_add(cost);
+        if self.is_cut() {
+            return false;
+        }
+        if self.session.cfg.max_steps > 0 && self.s.steps > self.session.cfg.max_steps {
+            self.s.cut_reason = "steps";
+            return false;
+        }
+        if (prev >> 12) != (self.s.steps >> 12) {
+            self.s.cut_reason = if self.session.aborted() {
+                "abort"
+            } else if self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                "timeout"
+            } else if self.session.cfg.max_edges > 0
+                && self.s.wrote.len() > self.session.cfg.max_edges
+            {
+                "edges"
+            } else {
+                self.s.cut_reason
+            };
+        }
+        !self.is_cut()
+    }
+
+    pub fn cached<T: Send + Sync + 'static>(
+        &self,
+        key: u64,
+        approx_bytes: impl FnOnce(&T) -> usize,
+        init: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        self.session.cached(key, approx_bytes, init)
+    }
+
+    pub fn graft(&mut self, seat: Loc, mount_kind: Sym, sub: &Tree, scope: u32) {
+        self.session.register_long_strings(&sub.long_strings);
+        self.mark_mutated();
+        self.local_tree_mut(seat.tree)
+            .graft(seat.node, mount_kind, sub, scope);
     }
 
     pub fn with_transient_strings<R>(&mut self, body: impl FnOnce(&mut Self) -> R) -> R {
@@ -266,10 +376,6 @@ impl<'a> Cx<'a> {
         self.s.tmp_spans.truncate(spans_mark);
         self.s.in_emit = prev_in_emit;
         result
-    }
-
-    pub fn queue_mount(&mut self, seat: Loc, text: String, grammar: String) {
-        self.s.mounts.push((seat, text, grammar));
     }
 
     pub fn is_cut(&self) -> bool {
@@ -291,7 +397,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn roots(&self, values: &[Val]) -> Vec<Loc> {
-        let sees = &self.plan.ir.scopes[self.scope].sees;
+        let sees = &self.plan.program.scope_sees[self.scope];
         let mut out = Vec::new();
         for &val in values {
             match val {
@@ -308,7 +414,7 @@ impl<'a> Cx<'a> {
     }
 
     #[inline]
-    pub(crate) fn local_clean(&self) -> bool {
+    pub fn local_clean(&self) -> bool {
         self.local_tree.is_none()
     }
 
@@ -591,25 +697,6 @@ impl<'a> Cx<'a> {
             .map(|node_id| Loc::new(at.tree, node_id))
     }
 
-    pub fn owner(&mut self, at: Loc) -> Loc {
-        self.read_key(DepKey::Tree(at.tree));
-        let scope_kinds = &self.plan.ir.scope_kinds;
-        let tree = self.ensure_tree(at.tree);
-        let node_id = tree
-            .owner
-            .get(at.node as usize)
-            .copied()
-            .unwrap_or_else(|| {
-                tree.ancestors(at.node)
-                    .find(|&anc| {
-                        scope_kinds.contains(&tree.kind(anc))
-                            || tree.nodes[anc as usize].parent == NONE
-                    })
-                    .unwrap_or(at.node)
-            });
-        Loc::new(at.tree, node_id)
-    }
-
     fn resolve_node_sym(&mut self, loc: Loc) -> Option<Sym> {
         self.read_key(DepKey::Tree(loc.tree));
         let tree = self.ensure_tree(loc.tree);
@@ -649,7 +736,7 @@ impl<'a> Cx<'a> {
                     loc,
                 )),
             },
-            Val::Stop => TextVal::Borrowed(""),
+            Val::Stop | Val::Code(_) | Val::Pat(_) => TextVal::Borrowed(""),
         }
     }
 
@@ -663,10 +750,10 @@ impl<'a> Cx<'a> {
                 .out
                 .extend_from_slice(self.session.resolve(sym).as_bytes()),
             Val::Tmp(tmp_id) => {
-                let (offset, len) = self.s.tmp_spans[tmp_id as usize];
+                let (o, l) = self.s.tmp_spans[tmp_id as usize];
                 self.s
                     .out
-                    .extend_from_slice(&self.s.tmp_buf[offset as usize..(offset + len) as usize]);
+                    .extend_from_slice(&self.s.tmp_buf[o as usize..(o + l) as usize]);
             }
             Val::Node(loc) | Val::Marked(loc) => match self.resolve_node_sym(loc) {
                 Some(sym) => self
@@ -674,12 +761,11 @@ impl<'a> Cx<'a> {
                     .out
                     .extend_from_slice(self.session.resolve(sym).as_bytes()),
                 None => {
-                    let text =
-                        cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc);
-                    self.s.out.extend_from_slice(text.as_bytes());
+                    let t = cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc);
+                    self.s.out.extend_from_slice(t.as_bytes());
                 }
             },
-            Val::Stop => {}
+            Val::Stop | Val::Code(_) | Val::Pat(_) => {}
         }
     }
 
@@ -696,7 +782,7 @@ impl<'a> Cx<'a> {
                     cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc),
                 ),
             },
-            Val::Stop => None,
+            Val::Stop | Val::Code(_) | Val::Pat(_) => None,
         }
     }
 
@@ -715,7 +801,7 @@ impl<'a> Cx<'a> {
                     loc,
                 ))
             }),
-            Val::Stop => Sym::EMPTY,
+            Val::Stop | Val::Code(_) | Val::Pat(_) => Sym::EMPTY,
             other => {
                 let session = self.session;
                 session.intern(&self.text(other))

@@ -3,18 +3,20 @@ use std::sync::Arc;
 use std::thread;
 
 use rustc_hash::FxHashMap;
+use smallvec::smallvec;
 use tree_vm_next::base::symbols::{EMPTY, LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym, TRUE};
-use tree_vm_next::base::val::{Loc, Val};
-use tree_vm_next::ir::{
-    Call, Case, Elem, Expr, Head, Item, Pass, Phase, PlanIr, Quant, Scope, Text,
+use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, live};
+use tree_vm_next::modules::{Module, bind};
+use tree_vm_next::program::{
+    FuncMeta, Hole, Op, Pass, PassCase, Pat, PatElem, PatHead, PatItem, PatText, Phase, Program,
+    Quant,
 };
-use tree_vm_next::modules::bind;
-use tree_vm_next::modules::core::Core;
-use tree_vm_next::session::{Fingerprint, Session};
+use tree_vm_next::session::{Config, Fingerprint, Session};
 use tree_vm_next::sink::{Event, Signals};
 use tree_vm_next::sst::MemoryBudget;
 use tree_vm_next::tree::{NAMED_FLAG, Node, Tree};
 use tree_vm_next::vm::run::{run_phases, run_pipeline};
+use tree_vm_next::vm::{Args, Cx, LookupSpec, Native};
 
 fn collect_output_text(session: &Session) -> String {
     let mut bytes = Vec::new();
@@ -25,6 +27,94 @@ fn collect_output_text(session: &Session) -> String {
         })
         .unwrap();
     String::from_utf8(bytes).unwrap()
+}
+
+struct TestMod;
+
+impl Module for TestMod {
+    fn name(&self) -> &'static str {
+        "test"
+    }
+
+    fn functions(&self) -> Vec<(&'static str, Native)> {
+        vec![
+            ("emit", test_emit),
+            ("edge", test_edge),
+            ("starts_keep", test_starts_keep),
+            ("test_lookup", test_lookup),
+            ("inspect_cold", inspect_cold),
+            ("reenter", test_reenter),
+        ]
+    }
+}
+
+fn test_emit(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    cx.with_transient_strings(|cx| {
+        for v in live(args.arg(0)) {
+            cx.write_out(v);
+        }
+    });
+    Val::Stop.one()
+}
+
+fn test_edge(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let Some(Val::Int(kind)) = args.arg(0).first().copied() else {
+        return Val::Stop.one();
+    };
+    for from in live(args.arg(1)).into_iter().filter_map(Val::loc) {
+        for to in live(args.arg(2)).into_iter().filter_map(Val::loc) {
+            cx.link(kind as u16, from, to, &[]);
+        }
+    }
+    Val::Stop.one()
+}
+
+fn test_starts_keep(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    match args.arg(0).first().copied() {
+        Some(v) if cx.text(v).starts_with("keep_") => v.one(),
+        _ => Vals::new(),
+    }
+}
+
+fn test_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let target = args.arg(0);
+    let Some(pat) = args.arg(1).first().copied() else {
+        return Vals::new();
+    };
+    let keys: Vec<Sym> = args.arg(2).iter().map(|&v| cx.symbol(v)).collect();
+    let found = cx.lookup(&LookupSpec {
+        site: 1,
+        target: &target,
+        pat,
+        by: None,
+        key: Some(&keys),
+        stop: None,
+        stop_kinds: &[],
+    });
+    Val::Int(found.len() as i64).one()
+}
+
+fn inspect_cold(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let Some(loc) = args.arg(0).first().and_then(|v| v.loc()) else {
+        return Vals::new();
+    };
+    let tag_key = cx.intern("meta_tag");
+    let text = cx.text(Val::Node(loc)).into_owned();
+    let (start, end) = cx.span(loc);
+    let line = cx.line(loc);
+    let tag_val = cx
+        .node_tag(loc, tag_key)
+        .map(|v| cx.text(v).into_owned())
+        .unwrap_or_default();
+    let summary = format!("{text}@{start}:{end}:L{line}:{tag_val}|");
+    cx.str_val(&summary).map(Val::one).unwrap_or_default()
+}
+
+fn test_reenter(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let Some(&code) = args.arg(0).first() else {
+        return Vals::new();
+    };
+    cx.call_code(code, &[code.one()])
 }
 
 #[test]
@@ -61,7 +151,6 @@ fn symbols_inline_sso_and_lazy_strings_sst_roundtrip() {
             Arc::default(),
             &[],
             prog_hash,
-            &[],
             MemoryBudget::default(),
         )
         .unwrap(),
@@ -103,7 +192,6 @@ fn symbols_inline_sso_and_lazy_strings_sst_roundtrip() {
         Arc::default(),
         &[],
         prog_hash,
-        &[],
         MemoryBudget::default(),
     )
     .unwrap();
@@ -152,50 +240,158 @@ fn signals_noop_and_channel_roundtrip() {
     ));
 }
 
-fn build_pure_ir_plan() -> (tree_vm_next::vm::BoundPlan, Sym) {
+fn build_pure_program() -> (tree_vm_next::vm::BoundPlan, Sym) {
     let set_files = Sym::from_str("files");
     let root_var = Sym::from_str("ROOT");
-    let kind_file = Sym::from_str("file");
     let kind_item = Sym::from_str("item");
     let kind_tagged = Sym::from_str("tagged");
-    let emit_sym = Sym::from_str("emit");
-    let edge_sym = Sym::from_str("edge");
-    let edge_kind_sym = Sym::from_str("refs");
     let tag_ok = Sym::from_str("ok");
 
-    let matcher_idx = 0u32;
-    let matchers: Vec<tree_vm_next::ir::TextMatcher> =
-        vec![Arc::new(|text: &str| text.starts_with("keep_"))];
-
-    let case_p0 = Case {
-        term: Elem::Node(
-            vec![Head::Kind(kind_item)],
-            vec![Item {
-                neg: false,
-                field: None,
-                elem: Elem::Text(Text::Pred(matcher_idx)),
-                quant: Quant::One,
-            }],
-        ),
-        depth: 0,
-        body: Expr::Term(Arc::new(Elem::Node(
-            vec![Head::Kind(kind_tagged)],
-            vec![
-                Item {
+    let native_names = vec![
+        Sym::from_str("starts_keep"),
+        Sym::from_str("edge"),
+        Sym::from_str("emit"),
+    ];
+    let consts = vec![Vals::new(), Val::Int(0).one()];
+    let code = vec![
+        Op::Load(0),
+        Op::Native {
+            id: 0,
+            pos: 1,
+            named: 0,
+            names: 0,
+        },
+        Op::Ret,
+        Op::Load(0),
+        Op::Ret,
+        Op::Build(1),
+        Op::Ret,
+        Op::Const(1),
+        Op::Load(0),
+        Op::Load(0),
+        Op::Native {
+            id: 1,
+            pos: 3,
+            named: 0,
+            names: 0,
+        },
+        Op::Ret,
+        Op::Load(0),
+        Op::Native {
+            id: 2,
+            pos: 1,
+            named: 0,
+            names: 0,
+        },
+        Op::Ret,
+    ];
+    let funcs = vec![
+        FuncMeta {
+            name: Sym::EMPTY,
+            entry: 0,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
+        },
+        FuncMeta {
+            name: Sym::EMPTY,
+            entry: 3,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
+        },
+        FuncMeta {
+            name: Sym::EMPTY,
+            entry: 5,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
+        },
+        FuncMeta {
+            name: Sym::EMPTY,
+            entry: 7,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
+        },
+        FuncMeta {
+            name: Sym::EMPTY,
+            entry: 12,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
+        },
+    ];
+    let pats = vec![
+        Pat {
+            elem: PatElem::Node(
+                vec![PatHead::Kind(kind_item)],
+                vec![PatItem {
                     neg: false,
                     field: None,
-                    elem: Elem::Tag(tag_ok, None),
+                    elem: PatElem::Text(PatText::Native(0, Sym::EMPTY, Sym::EMPTY)),
                     quant: Quant::One,
-                },
-                Item {
+                    has_root: false,
+                }],
+            ),
+            locals: 1,
+            caps: 1,
+            root_slot: 0,
+            up_depth: 0,
+            expected_kinds: Some(vec![kind_item].into_boxed_slice()),
+        },
+        Pat {
+            elem: PatElem::Node(
+                vec![PatHead::Kind(kind_tagged)],
+                vec![
+                    PatItem {
+                        neg: false,
+                        field: None,
+                        elem: PatElem::Tag(tag_ok, None),
+                        quant: Quant::One,
+                        has_root: false,
+                    },
+                    PatItem {
+                        neg: false,
+                        field: None,
+                        elem: PatElem::Text(PatText::Hole(Hole {
+                            func: 1,
+                            slots: smallvec![0],
+                        })),
+                        quant: Quant::One,
+                        has_root: false,
+                    },
+                ],
+            ),
+            locals: 1,
+            caps: 1,
+            root_slot: 0,
+            up_depth: 0,
+            expected_kinds: Some(vec![kind_tagged].into_boxed_slice()),
+        },
+        Pat {
+            elem: PatElem::Node(
+                vec![PatHead::Kind(kind_tagged)],
+                vec![PatItem {
                     neg: false,
                     field: None,
-                    elem: Elem::Text(Text::Hole(Expr::Var(root_var))),
+                    elem: PatElem::Tag(tag_ok, None),
                     quant: Quant::One,
-                },
-            ],
-        ))),
-    };
+                    has_root: false,
+                }],
+            ),
+            locals: 1,
+            caps: 1,
+            root_slot: 0,
+            up_depth: 0,
+            expected_kinds: Some(vec![kind_tagged].into_boxed_slice()),
+        },
+    ];
 
     let mut by_kind_p0 = FxHashMap::default();
     by_kind_p0.insert(kind_item, vec![(0, 0)]);
@@ -203,49 +399,10 @@ fn build_pure_ir_plan() -> (tree_vm_next::vm::BoundPlan, Sym) {
         name: "mark_items".to_owned(),
         repeat: false,
         mounted: false,
-        groups: vec![Arc::new(vec![case_p0])],
+        groups: vec![vec![PassCase { pat: 0, body: 2 }]],
         by_kind: by_kind_p0,
         any_kind: Vec::new(),
-        kind_mask: tree_vm_next::base::val::kind_bit(kind_item),
-    };
-
-    let case_p1_edge = Case {
-        term: Elem::Node(
-            vec![Head::Kind(kind_tagged)],
-            vec![Item {
-                neg: false,
-                field: None,
-                elem: Elem::Tag(tag_ok, None),
-                quant: Quant::One,
-            }],
-        ),
-        depth: 0,
-        body: Expr::Call(Arc::new(Call {
-            f: edge_sym,
-            args: vec![
-                Expr::Lit(Val::Str(edge_kind_sym).one()),
-                Expr::Var(root_var),
-                Expr::Var(root_var),
-            ],
-            ..Default::default()
-        })),
-    };
-    let case_p1_emit = Case {
-        term: Elem::Node(
-            vec![Head::Kind(kind_tagged)],
-            vec![Item {
-                neg: false,
-                field: None,
-                elem: Elem::Tag(tag_ok, None),
-                quant: Quant::One,
-            }],
-        ),
-        depth: 0,
-        body: Expr::Call(Arc::new(Call {
-            f: emit_sym,
-            args: vec![Expr::Var(root_var)],
-            ..Default::default()
-        })),
+        kind_mask: kind_bit(kind_item),
     };
 
     let mut by_kind_p1 = FxHashMap::default();
@@ -254,27 +411,22 @@ fn build_pure_ir_plan() -> (tree_vm_next::vm::BoundPlan, Sym) {
         name: "emit_items".to_owned(),
         repeat: false,
         mounted: false,
-        groups: vec![Arc::new(vec![case_p1_edge]), Arc::new(vec![case_p1_emit])],
+        groups: vec![
+            vec![PassCase { pat: 2, body: 3 }],
+            vec![PassCase { pat: 2, body: 4 }],
+        ],
         by_kind: by_kind_p1,
         any_kind: Vec::new(),
-        kind_mask: tree_vm_next::base::val::kind_bit(kind_tagged),
+        kind_mask: kind_bit(kind_tagged),
     };
 
-    let scope = Scope {
-        names: FxHashMap::default(),
-        data: FxHashMap::default(),
-        sees: vec![0],
-    };
-
-    let plan_ir = PlanIr {
-        long_strings: Vec::new(),
-        bits: vec![tag_ok].into(),
-        defines: Vec::new(),
-        scopes: vec![scope],
-        edges: vec![edge_kind_sym],
-        attrs: Vec::new(),
-        scope_kinds: vec![kind_file],
-        root: root_var,
+    let prog = Program {
+        code,
+        funcs,
+        pats,
+        consts,
+        syms: Vec::new(),
+        native_names,
         phases: vec![
             Phase {
                 name: "rewrite".to_owned(),
@@ -290,14 +442,16 @@ fn build_pure_ir_plan() -> (tree_vm_next::vm::BoundPlan, Sym) {
             },
         ],
         passes: vec![vec![vec![pass_p0], vec![pass_p1]]],
+        scope_sees: vec![vec![0]],
         scope_names: vec![String::new()],
-        variants: FxHashMap::default(),
-        mount_kind: Sym::EMPTY,
-        matchers,
+        long_strings: Vec::new(),
+        bits: vec![tag_ok].into(),
+        root: root_var,
         program_hash: [0xAB; 16],
     };
-    let bound = bind(plan_ir, &[&Core]);
-    (bound, set_files)
+    let encoded = postcard::to_stdvec(&prog).expect("serialize program");
+    let decoded: Program = postcard::from_bytes(&encoded).expect("deserialize program");
+    (bind(decoded, &[&TestMod]), set_files)
 }
 
 fn make_item_tree(name: &str, items: &[&str]) -> Tree {
@@ -320,19 +474,17 @@ fn make_item_tree(name: &str, items: &[&str]) -> Tree {
 }
 
 #[test]
-fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
-    let (plan, set_files) = build_pure_ir_plan();
-    let mount = |_: u32, _: &str, _: &str, _: &str| None;
+fn pure_program_execution_and_persist_roundtrip_resume_and_edit() {
+    let (plan, set_files) = build_pure_program();
     let dir = tempfile::tempdir().unwrap();
-    let prog_hash = plan.ir.program_hash_u64();
+    let prog_hash = plan.program.program_hash_u64();
     let budget = MemoryBudget::default();
 
     let mut session = Session::open_or_create(
         dir.path(),
-        plan.ir.bits.clone(),
-        &plan.ir.long_strings,
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
         prog_hash,
-        &plan.ir.scope_kinds,
         budget,
     )
     .unwrap();
@@ -342,7 +494,7 @@ fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
     let id_b = session.add_tree_with_print(tree_b, set_files, 0, Fingerprint::of(b"b1"));
 
     let (signals0, rx0) = Signals::channel();
-    run_phases(&plan, 0..1, &mut session, &mount, &signals0);
+    run_phases(&plan, 0..1, &mut session, &signals0);
     drop(signals0);
     let events0: Vec<_> = rx0.iter().collect();
     assert!(matches!(
@@ -372,20 +524,18 @@ fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
 
     let mut resumed = Session::open_or_create(
         dir.path(),
-        plan.ir.bits.clone(),
-        &plan.ir.long_strings,
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
         prog_hash,
-        &plan.ir.scope_kinds,
         budget,
     )
     .unwrap();
-    assert_ne!(resumed.id, session.id);
     assert_eq!(resumed.completed_phase, 1);
     assert!(!resumed.stale("a.txt", Fingerprint::of(b"a1")));
     assert!(resumed.stale("a.txt", Fingerprint::of(b"a2")));
 
     let (signals1, rx1) = Signals::channel();
-    run_phases(&plan, 1..2, &mut resumed, &mount, &signals1);
+    run_phases(&plan, 1..2, &mut resumed, &signals1);
     drop(signals1);
     let events1: Vec<_> = rx1.iter().collect();
     assert!(matches!(
@@ -402,10 +552,9 @@ fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
     resumed.save(prog_hash).unwrap();
     let mut reloaded = Session::open_or_create(
         dir.path(),
-        plan.ir.bits.clone(),
-        &plan.ir.long_strings,
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
         prog_hash,
-        &plan.ir.scope_kinds,
         budget,
     )
     .unwrap();
@@ -423,7 +572,7 @@ fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
     reloaded.replace_tree_full(id_a, updated_a, set_files, 0, Fingerprint::of(b"a2"));
     assert_eq!(reloaded.completed_phase, 0);
 
-    run_pipeline(&plan, &mut reloaded, &mount, &Signals::noop());
+    run_pipeline(&plan, &mut reloaded, &Signals::noop());
     assert_eq!(collect_output_text(&reloaded), "keep_deltakeep_gamma");
     assert_eq!(reloaded.rel.live_edges, 2);
 
@@ -440,10 +589,9 @@ fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
     );
     let after_rm = Session::open_or_create(
         dir.path(),
-        plan.ir.bits.clone(),
-        &plan.ir.long_strings,
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
         prog_hash,
-        &plan.ir.scope_kinds,
         budget,
     )
     .unwrap();
@@ -452,10 +600,9 @@ fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
 
     let reset_session = Session::open_or_create(
         dir.path(),
-        plan.ir.bits.clone(),
-        &plan.ir.long_strings,
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
         prog_hash ^ 0x1234,
-        &plan.ir.scope_kinds,
         budget,
     )
     .unwrap();
@@ -466,112 +613,88 @@ fn pure_ir_execution_and_persist_roundtrip_resume_and_edit() {
 
 #[test]
 fn parallel_sync_table_over_300_trees_never_deadlocks() {
-    use tree_vm_next::ir::{Env, QuerySpec};
-    use tree_vm_next::modules::Module;
-    use tree_vm_next::vm::{Cx, Native};
-
-    fn test_lookup(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> tree_vm_next::base::val::Vals {
-        let target = cx.arg(call, 0, env);
-        let Expr::Term(pattern) = &call.args[1] else {
-            return Default::default();
-        };
-        let key_vals: Vec<Sym> = cx.arg(call, 2, env).iter().map(|&v| cx.symbol(v)).collect();
-        let spec = QuerySpec {
-            site: call.id as u64,
-            target: &target,
-            pattern,
-            by: None,
-            key: Some(&key_vals),
-            depth: usize::MAX,
-            stop: None,
-            free: &call.free,
-        };
-        let found = cx.lookup(&spec, env);
-        Val::Int(found.len() as i64).one()
-    }
-
-    struct LookupMod;
-    impl Module for LookupMod {
-        fn name(&self) -> &'static str {
-            "test_lookup"
-        }
-        fn functions(&self) -> Vec<(&'static str, Native)> {
-            vec![("test_lookup", test_lookup)]
-        }
-    }
-
     let set_files = Sym::from_str("files");
     let root_var = Sym::from_str("ROOT");
     let kind_file = Sym::from_str("file");
     let kind_item = Sym::from_str("item");
-    let emit_sym = Sym::from_str("emit");
-    let lookup_sym = Sym::from_str("test_lookup");
     let target_sym = Sym::from_str("shared_sym");
 
-    let case = Case {
-        term: Elem::Node(vec![Head::Kind(kind_file)], Vec::new()),
-        depth: 0,
-        body: Expr::Call(Arc::new(Call {
-            id: 1,
-            f: emit_sym,
-            args: vec![Expr::Call(Arc::new(Call {
-                id: 2,
-                f: lookup_sym,
-                args: vec![
-                    Expr::Lit(Val::Str(set_files).one()),
-                    Expr::Term(Arc::new(Elem::Node(
-                        vec![Head::Kind(kind_item)],
-                        Vec::new(),
-                    ))),
-                    Expr::Lit(Val::Str(target_sym).one()),
-                ],
-                ..Default::default()
-            }))],
-            ..Default::default()
-        })),
-    };
-
-    let mut by_kind = FxHashMap::default();
-    by_kind.insert(kind_file, vec![(0, 0)]);
-    let pass = Pass {
-        name: "lookup_all".to_owned(),
-        repeat: false,
-        mounted: false,
-        groups: vec![Arc::new(vec![case])],
-        by_kind,
-        any_kind: Vec::new(),
-        kind_mask: tree_vm_next::base::val::kind_bit(kind_file),
-    };
-    let plan_ir = PlanIr {
-        long_strings: Vec::new(),
-        bits: Vec::new().into(),
-        defines: Vec::new(),
-        scopes: vec![Scope {
-            names: FxHashMap::default(),
-            data: FxHashMap::default(),
-            sees: vec![0],
+    let prog = Program {
+        code: vec![
+            Op::Const(1),
+            Op::BindPat { pat: 1, caps: 0 },
+            Op::Const(2),
+            Op::Native {
+                id: 0,
+                pos: 3,
+                named: 0,
+                names: 0,
+            },
+            Op::Native {
+                id: 1,
+                pos: 1,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+        ],
+        funcs: vec![FuncMeta {
+            name: Sym::EMPTY,
+            entry: 0,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
         }],
-        edges: Vec::new(),
-        attrs: Vec::new(),
-        scope_kinds: vec![kind_file],
-        root: root_var,
+        pats: vec![
+            Pat {
+                elem: PatElem::Node(vec![PatHead::Kind(kind_file)], Vec::new()),
+                locals: 1,
+                caps: 1,
+                root_slot: 0,
+                up_depth: 0,
+                expected_kinds: Some(vec![kind_file].into_boxed_slice()),
+            },
+            Pat {
+                elem: PatElem::Node(vec![PatHead::Kind(kind_item)], Vec::new()),
+                locals: 1,
+                caps: 0,
+                root_slot: 0,
+                up_depth: 0,
+                expected_kinds: Some(vec![kind_item].into_boxed_slice()),
+            },
+        ],
+        consts: vec![
+            Vals::new(),
+            Val::Str(set_files).one(),
+            Val::Str(target_sym).one(),
+        ],
+        syms: Vec::new(),
+        native_names: vec![Sym::from_str("test_lookup"), Sym::from_str("emit")],
         phases: vec![Phase {
             name: "resolve".to_owned(),
             walks: vec![set_files],
             bottom_up: false,
             exclusive: false,
         }],
-        passes: vec![vec![vec![pass]]],
+        passes: vec![vec![vec![Pass {
+            name: "lookup_all".to_owned(),
+            repeat: false,
+            mounted: false,
+            groups: vec![vec![PassCase { pat: 0, body: 0 }]],
+            by_kind: FxHashMap::from_iter([(kind_file, vec![(0, 0)])]),
+            any_kind: Vec::new(),
+            kind_mask: kind_bit(kind_file),
+        }]]],
+        scope_sees: vec![vec![0]],
         scope_names: vec![String::new()],
-        variants: FxHashMap::default(),
-        mount_kind: Sym::EMPTY,
-        matchers: Vec::new(),
+        long_strings: Vec::new(),
+        bits: Vec::new().into(),
+        root: root_var,
         program_hash: [0x11; 16],
     };
-    let plan = bind(plan_ir, &[&Core, &LookupMod]);
-    let mount = |_: u32, _: &str, _: &str, _: &str| None;
-
-    let mut session = Session::new(plan.ir.bits.clone(), &plan.ir.long_strings);
+    let plan = bind(prog, &[&TestMod]);
+    let mut session = Session::new(plan.program.bits.clone(), &plan.program.long_strings);
     let tree_count = 350usize;
     for i in 0..tree_count {
         let name = format!("f_{i}.txt");
@@ -579,120 +702,97 @@ fn parallel_sync_table_over_300_trees_never_deadlocks() {
         session.add_tree_with_print(tree, set_files, 0, Fingerprint::of(name.as_bytes()));
     }
 
-    run_pipeline(&plan, &mut session, &mount, &Signals::noop());
-    let expected = format!("{tree_count}").repeat(tree_count);
-    assert_eq!(collect_output_text(&session), expected);
+    run_pipeline(&plan, &mut session, &Signals::noop());
+    assert_eq!(
+        collect_output_text(&session),
+        format!("{tree_count}").repeat(tree_count)
+    );
 
     let updated = make_item_tree("f_0.txt", &["other_sym"]);
     session.replace_tree_full(0, updated, set_files, 0, Fingerprint::of(b"updated"));
-    run_pipeline(&plan, &mut session, &mount, &Signals::noop());
-    let expected2 = format!("{}", tree_count - 1).repeat(tree_count);
-    assert_eq!(collect_output_text(&session), expected2);
+    run_pipeline(&plan, &mut session, &Signals::noop());
+    assert_eq!(
+        collect_output_text(&session),
+        format!("{}", tree_count - 1).repeat(tree_count)
+    );
 }
 
 #[test]
 fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
-    use tree_vm_next::ir::Env;
-    use tree_vm_next::modules::Module;
-    use tree_vm_next::vm::{Cx, Native};
-
     assert_eq!(std::mem::size_of::<Node>(), 20);
-
-    fn inspect_cold(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> tree_vm_next::base::val::Vals {
-        let Some(loc) = cx.arg(call, 0, env).first().and_then(|v| v.loc()) else {
-            return Default::default();
-        };
-        let tag_key = cx.intern("meta_tag");
-        let text = cx.text(Val::Node(loc)).into_owned();
-        let (start, end) = cx.span(loc);
-        let line = cx.line(loc);
-        let tag_val = cx
-            .node_tag(loc, tag_key)
-            .map(|v| cx.text(v).into_owned())
-            .unwrap_or_default();
-        let summary = format!("{text}@{start}:{end}:L{line}:{tag_val}|");
-        cx.str_val(&summary).map(Val::one).unwrap_or_default()
-    }
-
-    struct InspectMod;
-    impl Module for InspectMod {
-        fn name(&self) -> &'static str {
-            "inspect"
-        }
-        fn functions(&self) -> Vec<(&'static str, Native)> {
-            vec![("inspect_cold", inspect_cold)]
-        }
-    }
-
     let set_files = Sym::from_str("files");
     let root_var = Sym::from_str("ROOT");
     let kind_file = Sym::from_str("file");
     let kind_tok = Sym::from_str("tok");
-    let emit_sym = Sym::from_str("emit");
-    let inspect_sym = Sym::from_str("inspect_cold");
     let meta_tag = Sym::from_str("meta_tag");
 
-    let case = Case {
-        term: Elem::Node(vec![Head::Kind(kind_tok)], Vec::new()),
-        depth: 0,
-        body: Expr::Call(Arc::new(Call {
-            f: emit_sym,
-            args: vec![Expr::Call(Arc::new(Call {
-                f: inspect_sym,
-                args: vec![Expr::Var(root_var)],
-                ..Default::default()
-            }))],
-            ..Default::default()
-        })),
-    };
-    let mut by_kind = FxHashMap::default();
-    by_kind.insert(kind_tok, vec![(0, 0)]);
-    let pass = Pass {
-        name: "inspect".to_owned(),
-        repeat: false,
-        mounted: false,
-        groups: vec![Arc::new(vec![case])],
-        by_kind,
-        any_kind: Vec::new(),
-        kind_mask: tree_vm_next::base::val::kind_bit(kind_tok),
-    };
-    let plan_ir = PlanIr {
-        long_strings: Vec::new(),
-        bits: Vec::new().into(),
-        defines: Vec::new(),
-        scopes: vec![Scope {
-            names: FxHashMap::default(),
-            data: FxHashMap::default(),
-            sees: vec![0],
+    let prog = Program {
+        code: vec![
+            Op::Load(0),
+            Op::Native {
+                id: 0,
+                pos: 1,
+                named: 0,
+                names: 0,
+            },
+            Op::Native {
+                id: 1,
+                pos: 1,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+        ],
+        funcs: vec![FuncMeta {
+            name: Sym::EMPTY,
+            entry: 0,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
         }],
-        edges: Vec::new(),
-        attrs: Vec::new(),
-        scope_kinds: vec![kind_file],
-        root: root_var,
+        pats: vec![Pat {
+            elem: PatElem::Node(vec![PatHead::Kind(kind_tok)], Vec::new()),
+            locals: 1,
+            caps: 1,
+            root_slot: 0,
+            up_depth: 0,
+            expected_kinds: Some(vec![kind_tok].into_boxed_slice()),
+        }],
+        consts: vec![Vals::new()],
+        syms: Vec::new(),
+        native_names: vec![Sym::from_str("inspect_cold"), Sym::from_str("emit")],
         phases: vec![Phase {
             name: "read".to_owned(),
             walks: vec![set_files],
             bottom_up: false,
             exclusive: false,
         }],
-        passes: vec![vec![vec![pass]]],
+        passes: vec![vec![vec![Pass {
+            name: "inspect".to_owned(),
+            repeat: false,
+            mounted: false,
+            groups: vec![vec![PassCase { pat: 0, body: 0 }]],
+            by_kind: FxHashMap::from_iter([(kind_tok, vec![(0, 0)])]),
+            any_kind: Vec::new(),
+            kind_mask: kind_bit(kind_tok),
+        }]]],
+        scope_sees: vec![vec![0]],
         scope_names: vec![String::new()],
-        variants: FxHashMap::default(),
-        mount_kind: Sym::EMPTY,
-        matchers: Vec::new(),
+        long_strings: Vec::new(),
+        bits: Vec::new().into(),
+        root: root_var,
         program_hash: [0x22; 16],
     };
-    let plan = bind(plan_ir, &[&Core, &InspectMod]);
-    let mount = |_: u32, _: &str, _: &str, _: &str| None;
+    let plan = bind(prog, &[&TestMod]);
     let dir = tempfile::tempdir().unwrap();
-    let prog_hash = plan.ir.program_hash_u64();
+    let prog_hash = plan.program.program_hash_u64();
 
     let mut session = Session::open_or_create(
         dir.path(),
-        plan.ir.bits.clone(),
-        &plan.ir.long_strings,
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
         prog_hash,
-        &plan.ir.scope_kinds,
         MemoryBudget::default(),
     )
     .unwrap();
@@ -750,10 +850,9 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
     };
     let mut reopened = Session::open_or_create(
         dir.path(),
-        plan.ir.bits.clone(),
-        &plan.ir.long_strings,
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
         prog_hash,
-        &plan.ir.scope_kinds,
         tiny_budget,
     )
     .unwrap();
@@ -782,11 +881,176 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
         Some(extra_val)
     );
 
-    run_pipeline(&plan, &mut reopened, &mount, &Signals::noop());
+    run_pipeline(&plan, &mut reopened, &Signals::noop());
     let out = collect_output_text(&reopened);
     for i in 0..16u32 {
         let tok = format!("tok_{i}");
         let expected = format!("{tok}@6:{}:L2:v{i}|", 6 + tok.len());
         assert!(out.contains(&expected), "missing {expected} in {out}");
     }
+}
+
+#[test]
+fn reentry_depth_and_max_steps_cut_deterministically() {
+    let set_files = Sym::from_str("files");
+    let root_var = Sym::from_str("ROOT");
+    let kind_file = Sym::from_str("file");
+
+    let reentry_prog = Program {
+        code: vec![
+            Op::Closure { func: 1, caps: 0 },
+            Op::Native {
+                id: 0,
+                pos: 1,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+            Op::Load(0),
+            Op::Native {
+                id: 0,
+                pos: 1,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+        ],
+        funcs: vec![
+            FuncMeta {
+                name: Sym::EMPTY,
+                entry: 0,
+                arity: 1,
+                locals: 1,
+                const_lit: None,
+                memo: false,
+            },
+            FuncMeta {
+                name: Sym::EMPTY,
+                entry: 3,
+                arity: 1,
+                locals: 1,
+                const_lit: None,
+                memo: false,
+            },
+        ],
+        pats: vec![Pat {
+            elem: PatElem::Node(vec![PatHead::Kind(kind_file)], Vec::new()),
+            locals: 1,
+            caps: 1,
+            root_slot: 0,
+            up_depth: 0,
+            expected_kinds: Some(vec![kind_file].into_boxed_slice()),
+        }],
+        consts: vec![Vals::new()],
+        syms: Vec::new(),
+        native_names: vec![Sym::from_str("reenter")],
+        phases: vec![Phase {
+            name: "p".to_owned(),
+            walks: vec![set_files],
+            bottom_up: false,
+            exclusive: false,
+        }],
+        passes: vec![vec![vec![Pass {
+            name: "re".to_owned(),
+            repeat: false,
+            mounted: false,
+            groups: vec![vec![PassCase { pat: 0, body: 0 }]],
+            by_kind: FxHashMap::from_iter([(kind_file, vec![(0, 0)])]),
+            any_kind: Vec::new(),
+            kind_mask: kind_bit(kind_file),
+        }]]],
+        scope_sees: vec![vec![0]],
+        scope_names: vec![String::new()],
+        long_strings: Vec::new(),
+        bits: Vec::new().into(),
+        root: root_var,
+        program_hash: [0x33; 16],
+    };
+    let plan = bind(reentry_prog, &[&TestMod]);
+    let mut session = Session::new(plan.program.bits.clone(), &plan.program.long_strings);
+    session.add_tree_with_print(
+        make_item_tree("r.txt", &[]),
+        set_files,
+        0,
+        Fingerprint::of(b"r"),
+    );
+    let (signals, rx) = Signals::channel();
+    run_pipeline(&plan, &mut session, &signals);
+    drop(signals);
+    assert!(rx.iter().any(|ev| matches!(
+        ev,
+        Event::ItemCut {
+            reason: "stack",
+            ..
+        }
+    )));
+
+    let spin_prog = Program {
+        code: vec![Op::Jump(0)],
+        funcs: vec![FuncMeta {
+            name: Sym::EMPTY,
+            entry: 0,
+            arity: 1,
+            locals: 1,
+            const_lit: None,
+            memo: false,
+        }],
+        pats: vec![Pat {
+            elem: PatElem::Node(vec![PatHead::Kind(kind_file)], Vec::new()),
+            locals: 1,
+            caps: 1,
+            root_slot: 0,
+            up_depth: 0,
+            expected_kinds: Some(vec![kind_file].into_boxed_slice()),
+        }],
+        consts: vec![Vals::new()],
+        syms: Vec::new(),
+        native_names: Vec::new(),
+        phases: vec![Phase {
+            name: "spin".to_owned(),
+            walks: vec![set_files],
+            bottom_up: false,
+            exclusive: false,
+        }],
+        passes: vec![vec![vec![Pass {
+            name: "s".to_owned(),
+            repeat: false,
+            mounted: false,
+            groups: vec![vec![PassCase { pat: 0, body: 0 }]],
+            by_kind: FxHashMap::from_iter([(kind_file, vec![(0, 0)])]),
+            any_kind: Vec::new(),
+            kind_mask: kind_bit(kind_file),
+        }]]],
+        scope_sees: vec![vec![0]],
+        scope_names: vec![String::new()],
+        long_strings: Vec::new(),
+        bits: Vec::new().into(),
+        root: root_var,
+        program_hash: [0x44; 16],
+    };
+    let spin_plan = bind(spin_prog, &[&TestMod]);
+    let mut spin_session = Session::new(
+        spin_plan.program.bits.clone(),
+        &spin_plan.program.long_strings,
+    );
+    spin_session.cfg = Config {
+        max_steps: 500,
+        ..Config::default()
+    };
+    spin_session.add_tree_with_print(
+        make_item_tree("s.txt", &[]),
+        set_files,
+        0,
+        Fingerprint::of(b"s"),
+    );
+    let (signals2, rx2) = Signals::channel();
+    run_pipeline(&spin_plan, &mut spin_session, &signals2);
+    drop(signals2);
+    assert!(rx2.iter().any(|ev| matches!(
+        ev,
+        Event::ItemCut {
+            reason: "steps",
+            ..
+        }
+    )));
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 const TOP_LAYERS: &[&[&str]] = &[
     &["base", "sst"],
     &["tree"],
-    &["ir", "sink"],
+    &["program", "sink"],
     &["session"],
     &["vm"],
     &["modules"],
@@ -19,13 +19,13 @@ const SUB_LAYERS: &[(&str, &[&[&str]])] = &[
         "vm",
         &[
             &["cx"],
-            &["eval", "pattern"],
+            &["exec", "pattern"],
             &["lookup"],
             &["run"],
             &["mod"],
         ],
     ),
-    ("modules", &[&["mod"], &["core"]]),
+    ("modules", &[&["mod"]]),
 ];
 
 fn src_dir() -> PathBuf {

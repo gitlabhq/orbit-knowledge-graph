@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
 use cgi_next::CompiledPlan;
 use cgi_next::backend::tables::Tables;
-use cgi_next::frontend::{SyncReport, mount_for, sync_vfs};
+use cgi_next::frontend::{SyncReport, sync_vfs};
 use cgi_next::language::Language;
 use orbit_utils::vfs::Vfs;
 use rustc_hash::FxHashSet;
@@ -548,19 +548,12 @@ impl Indexing {
                 print,
                 self.cancel.as_ref(),
             )?;
-            let mount = mount_for(compiled, &enabled, 0);
             let signals = Signals::noop();
-            for phase_idx in 0..compiled.plan.ir.phases.len() {
+            for phase_idx in 0..compiled.plan.program.phases.len() {
                 if (self.cancel)() || session.aborted() {
                     return Err(cgi_next::Error::Killed("cancelled".to_owned()));
                 }
-                run_phases(
-                    &compiled.plan,
-                    phase_idx..phase_idx + 1,
-                    session,
-                    &mount,
-                    &signals,
-                );
+                run_phases(&compiled.plan, phase_idx..phase_idx + 1, session, &signals);
             }
             if session.aborted() {
                 return Err(cgi_next::Error::Killed("cancelled".to_owned()));

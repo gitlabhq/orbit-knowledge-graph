@@ -5,12 +5,12 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::symbols::Sym;
-use crate::base::val::{Loc, Val, kind_bit};
-use crate::ir::{Env, Pass, Phase};
+use crate::base::val::{Loc, Val, Vals, kind_bit, live};
+use crate::program::{Pass, PassCase, Phase};
 use crate::session::{DepKey, Session};
 use crate::sink::{Event, Signals};
 use crate::tree::{ColdData, NONE, Tree};
-use crate::vm::cx::{BoundPlan, Cx, DepFrame, EvalStats, MountFn, OutcomeCounts, Scratch};
+use crate::vm::cx::{BoundPlan, Cx, DepFrame, EvalStats, OutcomeCounts, Scratch};
 use crate::vm::lookup::sync_stale_lookups;
 
 pub const LOOKUP_STAT_SYM: Sym = Sym::inline("__lookup__");
@@ -29,32 +29,31 @@ struct ItemResult {
     ms: u64,
 }
 
-pub fn run_pipeline(
+pub fn any_match(
     plan: &BoundPlan,
-    session: &mut Session,
-    mount: &MountFn<'_>,
-    signals: &Signals,
-) {
-    run_phases(plan, 0..plan.ir.phases.len(), session, mount, signals);
+    session: &Session,
+    item_id: u32,
+    scope: usize,
+    pat_id: u32,
+) -> bool {
+    let mut cx = Cx::new(plan, session, u32::MAX, 0, scope, false);
+    let tree = cx.tree_arc(item_id);
+    tree.order(tree.root)
+        .into_iter()
+        .any(|node_id| cx.match_pat_direct(pat_id, &[], Loc::new(item_id, node_id)))
 }
 
-pub fn run_phases(
-    plan: &BoundPlan,
-    range: Range<usize>,
-    session: &mut Session,
-    mount: &MountFn<'_>,
-    signals: &Signals,
-) {
-    session.scope_kinds = plan.ir.scope_kinds.clone();
-    if range.start == 0 {
-        resolve_variants(plan, session);
-    }
-    let end = range.end.min(plan.ir.phases.len());
+pub fn run_pipeline(plan: &BoundPlan, session: &mut Session, signals: &Signals) {
+    run_phases(plan, 0..plan.program.phases.len(), session, signals);
+}
+
+pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, signals: &Signals) {
+    let end = range.end.min(plan.program.phases.len());
     for phase_idx in range.start..end {
         if session.aborted() {
             break;
         }
-        run_phase(plan, phase_idx, session, mount, signals);
+        run_phase(plan, phase_idx, session, signals);
         if !session.aborted() {
             session.completed_phase = phase_idx + 1;
         }
@@ -70,46 +69,10 @@ pub fn run_phases(
     });
 }
 
-fn resolve_variants(plan: &BoundPlan, session: &mut Session) {
-    for (&base_scope, conds) in &plan.ir.variants {
-        let items: Vec<u32> = (0..session.items.len() as u32)
-            .filter(|&item_id| {
-                let entry = &session.items[item_id as usize];
-                entry.alive && entry.base_scope == base_scope
-            })
-            .collect();
-        let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, terms)| {
-            let matched = items.par_iter().any(|&item_id| {
-                let mut cx = Cx::new(plan, session, u32::MAX, 0, base_scope as usize, false);
-                let tree = cx.tree_arc(item_id);
-                tree.order(tree.root).into_iter().any(|node_id| {
-                    terms
-                        .iter()
-                        .any(|term| cx.matches(term, Loc::new(item_id, node_id), &mut Env::new()))
-                })
-            });
-            acc | ((matched as u32) << bit)
-        });
-        for item_id in items {
-            let target_scope = base_scope + mask;
-            if session.items[item_id as usize].scope != target_scope {
-                session.invalidate(item_id);
-                session.items[item_id as usize].scope = target_scope;
-            }
-        }
-    }
-}
-
-fn run_one(
-    plan: &BoundPlan,
-    phase_idx: usize,
-    session: &Session,
-    item_id: u32,
-    mount: &MountFn<'_>,
-) -> ItemResult {
+fn run_one(plan: &BoundPlan, phase_idx: usize, session: &Session, item_id: u32) -> ItemResult {
     let started = Instant::now();
     let host_scope = session.items[item_id as usize].scope as usize;
-    let phase = &plan.ir.phases[phase_idx];
+    let phase = &plan.program.phases[phase_idx];
     let mut cx = Cx::new(plan, session, item_id, phase_idx as u16, host_scope, true);
     cx.read_key(DepKey::Source(item_id));
     if cx.session.aborted() {
@@ -132,14 +95,14 @@ fn run_one(
                 .into_iter()
                 .chain([(scope, false)])
             {
-                for pass in plan.ir.passes[pass_scope][phase_idx].iter().filter(|pass| {
-                    pass.mounted == is_mounted && executed.insert((start, &pass.name))
-                }) {
+                for pass in plan.program.passes[pass_scope][phase_idx]
+                    .iter()
+                    .filter(|pass| {
+                        pass.mounted == is_mounted && executed.insert((start, &pass.name))
+                    })
+                {
                     cx.scope = pass_scope;
-                    while !cx.is_cut()
-                        && run_pass(&mut cx, plan, mount, at, pass, phase)
-                        && pass.repeat
-                    {}
+                    while !cx.is_cut() && run_pass(&mut cx, at, pass, phase) && pass.repeat {}
                 }
             }
             if region_idx == 0 {
@@ -165,7 +128,7 @@ fn run_one(
     } else {
         cx.local_tree.map(|mut modified_tree| {
             let allow_remap = cx.s.mutated && !session.rel.edge_trees.contains(&item_id);
-            let cold = modified_tree.freeze(item_id, &plan.ir.scope_kinds, allow_remap);
+            let cold = modified_tree.freeze(item_id, allow_remap);
             (modified_tree, cold)
         })
     };
@@ -178,14 +141,8 @@ fn run_one(
     }
 }
 
-fn run_phase(
-    plan: &BoundPlan,
-    phase_idx: usize,
-    session: &mut Session,
-    mount: &MountFn<'_>,
-    signals: &Signals,
-) {
-    let phase = &plan.ir.phases[phase_idx];
+fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals: &Signals) {
+    let phase = &plan.program.phases[phase_idx];
     let started = Instant::now();
     let item_count = session.items.len();
     let mut laps = 0usize;
@@ -221,7 +178,7 @@ fn run_phase(
             if session.aborted() {
                 break;
             }
-            let exec = |&item_id| run_one(plan, phase_idx, session, item_id, mount);
+            let exec = |&item_id| run_one(plan, phase_idx, session, item_id);
             let results: Vec<ItemResult> = if parallel {
                 chunk.par_iter().map(exec).collect()
             } else {
@@ -314,17 +271,23 @@ fn run_phase(
 
     if session.cfg.observe {
         let lookup_slot = plan.func_count();
-        let rows: Vec<_> = phase_evals
-            .iter()
-            .enumerate()
-            .filter_map(|(func_idx, stats)| {
-                let sym = if func_idx == lookup_slot {
-                    LOOKUP_STAT_SYM
-                } else {
-                    plan.ir.defines.get(func_idx)?.name_sym
-                };
-                Some((sym, *stats))
-            })
+        let mut by_sym: FxHashMap<Sym, EvalStats> = FxHashMap::default();
+        for (func_idx, stats) in phase_evals.iter().enumerate() {
+            let Some(sym) = (if func_idx == lookup_slot {
+                Some(LOOKUP_STAT_SYM)
+            } else {
+                plan.program.funcs.get(func_idx).map(|f| f.name)
+            }) else {
+                continue;
+            };
+            let acc = by_sym.entry(sym).or_default();
+            for (d, s) in acc.iter_mut().zip(*stats) {
+                d.0 += s.0;
+                d.1 += s.1;
+            }
+        }
+        let rows: Vec<_> = by_sym
+            .into_iter()
             .flat_map(|(sym, stats)| {
                 stats
                     .into_iter()
@@ -362,16 +325,30 @@ fn run_phase(
     });
 }
 
-fn run_pass(
-    cx: &mut Cx<'_>,
-    plan: &BoundPlan,
-    mount: &MountFn<'_>,
-    at: Loc,
-    pass: &Pass,
-    phase: &Phase,
-) -> bool {
+fn run_pass_group(cx: &mut Cx<'_>, group: &[PassCase], run: &[(u16, u16)], loc: Loc) -> Vals {
+    let bp = cx.s.stack.len();
+    for &(_, case_idx) in run {
+        let case = &group[case_idx as usize];
+        let pat = &cx.plan.program.pats[case.pat as usize];
+        let locals = pat.locals as usize;
+        cx.s.stack.truncate(bp);
+        cx.s.stack.resize(bp + locals, Vals::new());
+        if pat.root_slot != u16::MAX {
+            cx.s.stack[bp + pat.root_slot as usize] = Val::Node(loc).one();
+        }
+        if cx.match_pat_in_frame(case.pat, Some(Val::Node(loc)), bp) {
+            let vals = cx.run_in_place(case.body, bp, locals);
+            if !vals.is_empty() {
+                return live(vals);
+            }
+        }
+    }
+    cx.s.stack.truncate(bp);
+    Vals::new()
+}
+
+fn run_pass(cx: &mut Cx<'_>, at: Loc, pass: &Pass, phase: &Phase) -> bool {
     let item_id = at.tree;
-    let scope = cx.scope;
     let (start, mut node_id) = {
         let tree = cx.tree(item_id);
         if pass.any_kind.is_empty()
@@ -388,8 +365,6 @@ fn run_pass(
         (start, first)
     };
     let mut changed = false;
-    let root_var = plan.ir.root;
-    let mut env = Env::new();
     if let Some(ref mut local_tree) = cx.local_tree {
         local_tree.born = vec![0; local_tree.nodes.len() / 64 + 1];
     }
@@ -417,16 +392,10 @@ fn run_pass(
             pass.any_kind.as_slice()
         };
         for group_run in candidates.chunk_by(|a, b| a.0 == b.0) {
-            let group = &pass.groups[group_run[0].0];
+            let group = &pass.groups[group_run[0].0 as usize];
             let loc = Loc::new(item_id, node_id);
             cx.s.anchor = loc;
-            env.clear();
-            env.push((root_var, Val::Node(loc).one()));
-            let replacement: Vec<u32> = cx
-                .cases(
-                    group_run.iter().map(|&(_, case_idx)| &group[case_idx]),
-                    &mut env,
-                )
+            let replacement: Vec<u32> = run_pass_group(cx, group, group_run, loc)
                 .iter()
                 .filter_map(|val| val.loc())
                 .filter(|loc| loc.tree == item_id)
@@ -443,15 +412,6 @@ fn run_pass(
             break;
         }
         cx.apply_staged();
-        for (seat, text, grammar) in std::mem::take(&mut cx.s.mounts) {
-            let name = cx.session.items[seat.tree as usize].name.clone();
-            if let Some((sub, sub_scope)) = mount(scope as u32, &grammar, &name, &text) {
-                cx.session.register_long_strings(&sub.long_strings);
-                cx.mark_mutated();
-                cx.local_tree_mut(seat.tree)
-                    .graft(seat.node, plan.ir.mount_kind, &sub, sub_scope);
-            }
-        }
         let tree = cx.tree(item_id);
         node_id = match next_override {
             Some(first_new) if phase.bottom_up => tree.step(first_new, start, false),

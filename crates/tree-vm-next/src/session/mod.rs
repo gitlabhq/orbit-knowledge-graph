@@ -1,10 +1,11 @@
 pub mod memo;
 pub mod rel;
 
+use std::any::{Any, TypeId};
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rayon::prelude::*;
@@ -22,7 +23,7 @@ use crate::tree::{ColdData, Tree};
 
 pub use memo::{DepKey, Edge, MemoEntry, MemoKey, PhaseMemo};
 pub use rel::{EdgeSlotKey, OwnedEdge, PhaseVersion, Rel};
-pub(crate) use rel::{LookupSlice, LookupTable, SubtreeSlice, SyncBatch, SyncRow};
+pub(crate) use rel::{LookupQuery, LookupSlice, LookupTable, SubtreeSlice, SyncBatch, SyncRow};
 
 const DEPS_TABLE: &str = "deps";
 const OUTPUT_TABLE: &str = "output";
@@ -53,7 +54,6 @@ pub struct TreeMeta {
     pub name: String,
     pub set: Sym,
     pub scope: u32,
-    pub base_scope: u32,
     pub version: u32,
     pub root: u32,
     pub alive: bool,
@@ -67,6 +67,7 @@ pub struct Config {
     pub max_memos: usize,
     pub budget_ms: u64,
     pub max_edges: usize,
+    pub max_steps: u64,
     pub abort: Option<Arc<AtomicBool>>,
 }
 
@@ -77,6 +78,7 @@ impl Default for Config {
             max_memos: 1_500_000,
             budget_ms: 0,
             max_edges: 0,
+            max_steps: 0,
             abort: None,
         }
     }
@@ -110,8 +112,6 @@ struct StringCache {
 }
 
 type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, bool, Rel);
-
-static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 fn preopen_tables(store: &mut SstStore) -> io::Result<()> {
     store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
@@ -152,7 +152,6 @@ fn cold_bytes(cold: &ColdData) -> usize {
 }
 
 pub struct Session {
-    pub id: u64,
     pub items: Vec<TreeMeta>,
     pub rel: Rel,
     pub memo: PhaseMemo,
@@ -160,10 +159,10 @@ pub struct Session {
     pub store: SstStore,
     pub completed_phase: usize,
     pub cfg: Config,
-    pub scope_kinds: Vec<Sym>,
     strings: RwLock<StringCache>,
     trees: Cache<u32, Tree>,
     cold: Cache<u32, ColdData>,
+    ephemeral: Cache<(TypeId, u64), dyn Any + Send + Sync, 4>,
     pub(crate) name_map: FxHashMap<String, u32>,
     pub(crate) phase_limit: u16,
     pub(crate) has_lookup_deps: bool,
@@ -171,25 +170,17 @@ pub struct Session {
 
 impl Default for Session {
     fn default() -> Self {
-        Self::from_store(
-            SstStore::in_memory(MemoryBudget::default()),
-            Arc::default(),
-            Vec::new(),
-        )
-        .expect("in-memory tables")
+        Self::from_store(SstStore::in_memory(MemoryBudget::default()), Arc::default())
+            .expect("in-memory tables")
     }
 }
 
 impl Session {
-    fn from_store(
-        mut store: SstStore,
-        bits: Arc<[Sym]>,
-        scope_kinds: Vec<Sym>,
-    ) -> io::Result<Self> {
+    fn from_store(mut store: SstStore, bits: Arc<[Sym]>) -> io::Result<Self> {
         preopen_tables(&mut store)?;
         let budget = *store.budget();
+        let ephemeral_bytes = (budget.total_bytes * 10 / 100).max(64 * 1024 * 1024);
         Ok(Self {
-            id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             items: Vec::new(),
             rel: Rel::default(),
             memo: PhaseMemo::new(budget.memo_bytes(), Config::default().max_memos),
@@ -197,14 +188,40 @@ impl Session {
             store,
             completed_phase: 0,
             cfg: Config::default(),
-            scope_kinds,
             strings: RwLock::default(),
             trees: Cache::new(budget.tree_cache_bytes()),
             cold: Cache::new(budget.total_bytes * 15 / 100),
+            ephemeral: Cache::new(ephemeral_bytes),
             name_map: FxHashMap::default(),
             phase_limit: 0,
             has_lookup_deps: false,
         })
+    }
+
+    pub fn cached<T: Send + Sync + 'static>(
+        &self,
+        key: u64,
+        approx_bytes: impl FnOnce(&T) -> usize,
+        init: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        let full_key = (TypeId::of::<T>(), key);
+        if let Some(hit) = self.ephemeral.get(full_key)
+            && let Ok(typed) = hit.downcast::<T>()
+        {
+            return typed;
+        }
+        let val = Arc::new(init());
+        let bytes = approx_bytes(&val);
+        let any: Arc<dyn Any + Send + Sync> = val.clone();
+        let _ = self.ephemeral.insert_clean(full_key, any, bytes);
+        val
+    }
+
+    pub fn set_item_scope(&mut self, id: u32, scope: u32) {
+        if self.items[id as usize].scope != scope {
+            self.invalidate(id);
+            self.items[id as usize].scope = scope;
+        }
     }
 
     pub fn new(bits: Arc<[Sym]>, long_strings: &[(Sym, Box<str>)]) -> Self {
@@ -221,7 +238,6 @@ impl Session {
         bits: Arc<[Sym]>,
         long_strings: &[(Sym, Box<str>)],
         program_hash: u64,
-        scope_kinds: &[Sym],
         budget: MemoryBudget,
     ) -> io::Result<Self> {
         if dir.join("MANIFEST").exists() && dir.join(FILES_FILE).exists() {
@@ -240,7 +256,7 @@ impl Session {
                         .keys()
                         .any(|key| matches!(key, DepKey::LookupKey(..)));
                 let completed_phase = store.manifest().completed_phase as usize;
-                let mut session = Self::from_store(store, loaded_bits, scope_kinds.to_vec())?;
+                let mut session = Self::from_store(store, loaded_bits)?;
                 session.name_map = items
                     .iter()
                     .enumerate()
@@ -258,7 +274,7 @@ impl Session {
         let mut store = SstStore::create_fresh(dir, budget)?;
         let _ = fs::remove_file(dir.join(FILES_FILE));
         store.manifest_mut().program_hash = program_hash;
-        let session = Self::from_store(store, bits, scope_kinds.to_vec())?;
+        let session = Self::from_store(store, bits)?;
         session.register_long_strings(long_strings);
         Ok(session)
     }
@@ -403,7 +419,7 @@ impl Session {
             empty
         });
         tree.bits = self.bits.clone();
-        tree.rebuild_cache(&self.scope_kinds);
+        tree.rebuild_cache();
         let bytes = std::mem::size_of::<Tree>() + tree.hot_bytes();
         self.trees.insert_clean(id, Arc::new(tree), bytes)
     }
@@ -657,14 +673,13 @@ impl Session {
             name,
             set,
             scope,
-            base_scope: scope,
             version: item.version + 1,
             root: tree.root,
             alive: true,
             frozen: false,
             fingerprint,
         };
-        let cold = tree.freeze(id, &self.scope_kinds, true);
+        let cold = tree.freeze(id, true);
         self.store_frozen_tree(id, tree, cold);
     }
 

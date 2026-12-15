@@ -2,142 +2,200 @@ use smallvec::SmallVec;
 
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, TRUE, Val, Vals, live};
-use crate::ir::{Elem, Env, Head, Item, Quant, Text, env_get, root_guard};
+use crate::program::{Hole, PatElem, PatHead, PatItem, PatText, Quant};
 use crate::tree::{NAMED_FLAG, NONE, SYNTH};
-use crate::vm::cx::{Cx, Stage};
+use crate::vm::cx::{Args, Cx, Stage};
 
-fn is_flat(item: &Item) -> bool {
-    matches!(item.elem, Elem::Tag(..) | Elem::Text(_))
+#[derive(Clone, Copy)]
+pub(crate) struct PatState {
+    pub bp: usize,
+    pub root: u16,
+    pub bound: u128,
+}
+
+impl PatState {
+    #[inline]
+    pub fn new(bp: usize, root: u16, caps: usize) -> Self {
+        let bound = if caps >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << caps) - 1
+        };
+        Self { bp, root, bound }
+    }
+
+    #[inline]
+    fn has(self, slot: u16) -> bool {
+        (self.bound >> slot) & 1 != 0
+    }
+
+    #[inline]
+    fn set(&mut self, slots: &mut [Vals], slot: u16, val: Vals) {
+        slots[self.bp + slot as usize] = val;
+        self.bound |= 1u128 << slot;
+    }
+
+    #[inline]
+    fn rollback(&mut self, slots: &mut [Vals], saved: u128) {
+        let mut diff = self.bound & !saved;
+        while diff != 0 {
+            let s = diff.trailing_zeros() as usize;
+            slots[self.bp + s].clear();
+            diff &= diff - 1;
+        }
+        self.bound = saved;
+    }
+}
+
+fn is_flat(item: &PatItem) -> bool {
+    matches!(item.elem, PatElem::Tag(..) | PatElem::Text(_))
 }
 
 impl<'a> Cx<'a> {
-    fn text_ok(&mut self, text_pat: &Text, val: Val, env: &mut Env) -> bool {
-        match text_pat {
-            Text::Lit(lit_sym) => match val {
-                Val::Str(sym) => sym == *lit_sym,
-                Val::Node(loc) | Val::Marked(loc) => self.node_text_eq(loc, *lit_sym),
-                _ => *self.session.resolve(*lit_sym) == *self.text(val),
+    fn eval_hole(&mut self, hole: &Hole, bp: usize) -> Vals {
+        let args: SmallVec<[Vals; 4]> = hole
+            .slots
+            .iter()
+            .map(|&s| self.s.stack[bp + s as usize].clone())
+            .collect();
+        self.call_func(hole.func, &args)
+    }
+
+    fn text_ok(&mut self, pat: &PatText, val: Val, bp: usize) -> bool {
+        match pat {
+            PatText::Lit(lit) => match val {
+                Val::Str(sym) => sym == *lit,
+                Val::Node(loc) | Val::Marked(loc) => self.node_text_eq(loc, *lit),
+                _ => *self.session.resolve(*lit) == *self.text(val),
             },
-            Text::Pred(pred_id) => {
-                let matcher = &self.plan.ir.matchers[*pred_id as usize];
-                let text = self.text(val);
-                matcher(&text)
+            PatText::Native(id, a, b) => {
+                let pos = [val.one(), Val::Str(*a).one(), Val::Str(*b).one()];
+                let native = self.plan.natives[*id as usize];
+                !native(
+                    self,
+                    &Args {
+                        pos: &pos,
+                        named: &[],
+                    },
+                )
+                .is_empty()
             }
-            Text::Hole(expr) => {
-                let target_sym = self.symbol(val);
-                self.eval(expr, env)
+            PatText::Hole(h) => {
+                let target = self.symbol(val);
+                self.eval_hole(h, bp)
                     .iter()
-                    .any(|&cand| self.symbol(cand) == target_sym)
+                    .any(|&c| self.symbol(c) == target)
             }
         }
     }
 
-    fn head_ok(&mut self, heads: &[Head], kind: Sym, env: &mut Env) -> bool {
-        heads.iter().any(|head| match head {
-            Head::Any => true,
-            Head::Kind(expected) => kind == *expected,
-            Head::Hole(expr) => self.eval(expr, env).contains(&Val::Str(kind)),
-            Head::Data(name) => self.plan.ir.scopes[self.scope]
-                .data
-                .get(name)
-                .is_some_and(|vals| vals.contains(&Val::Str(kind))),
-            Head::Not(inner) => !self.head_ok(inner, kind, env),
+    fn head_ok(&mut self, heads: &[PatHead], kind: Sym, bp: usize) -> bool {
+        heads.iter().any(|h| match h {
+            PatHead::Any => true,
+            PatHead::Kind(k) => kind == *k,
+            PatHead::Hole(hole) => self.eval_hole(hole, bp).contains(&Val::Str(kind)),
+            PatHead::Not(inner) => !self.head_ok(inner, kind, bp),
         })
     }
 
-    pub fn matches(&mut self, elem: &Elem, at: Loc, env: &mut Env) -> bool {
+    pub(crate) fn match_elem(&mut self, elem: &PatElem, at: Loc, st: &mut PatState) -> bool {
         match elem {
-            Elem::Any => true,
-            Elem::Alt(alts) => alts.iter().any(|alt| self.matches(alt, at, env)),
-            Elem::Capture(name, test, _) => {
-                let bound = env_get(env, *name).map(|vals| vals.contains(&Val::Node(at)));
-                if bound == Some(false) {
+            PatElem::Any => true,
+            PatElem::Alt(alts) => alts.iter().any(|a| self.match_elem(a, at, st)),
+            PatElem::Capture { slot, test, .. } => {
+                let bound = st.has(*slot);
+                if bound && !self.s.stack[st.bp + *slot as usize].contains(&Val::Node(at)) {
                     return false;
                 }
                 if let Some((neg, inner)) = test {
-                    let mark = env.len();
-                    let ok = self.matches(inner, at, env);
-                    if *neg {
-                        env.truncate(mark);
+                    let saved = st.bound;
+                    let ok = self.match_elem(inner, at, st);
+                    if *neg || !ok {
+                        st.rollback(&mut self.s.stack, saved);
                     }
                     if ok == *neg {
                         return false;
                     }
                 }
-                if bound.is_none() {
-                    env.push((*name, Val::Node(at).one()));
+                if !bound {
+                    st.set(&mut self.s.stack, *slot, Val::Node(at).one());
                 }
                 true
             }
-            Elem::Node(heads, items) => {
+            PatElem::Node(heads, items) => {
                 let kind = self.node_kind(at);
-                if !self.head_ok(heads, kind, env) {
+                if !self.head_ok(heads, kind, st.bp) {
                     return false;
                 }
-                let mark = env.len();
+                let saved = st.bound;
                 let ok = items
                     .iter()
-                    .filter(|item| is_flat(item))
-                    .all(|item| self.matches(&item.elem, at, env) != item.neg)
-                    && self.sequence(items, at, env);
+                    .filter(|i| is_flat(i))
+                    .all(|i| self.match_elem(&i.elem, at, st) != i.neg)
+                    && self.sequence(items, at, st);
                 if !ok {
-                    env.truncate(mark);
+                    st.rollback(&mut self.s.stack, saved);
                 }
                 ok
             }
-            Elem::Text(text_pat) => self.text_ok(text_pat, Val::Node(at), env),
-            Elem::Tag(tag_key, text_pat) => match (self.node_tag(at, *tag_key), text_pat) {
+            PatElem::Text(p) => self.text_ok(p, Val::Node(at), st.bp),
+            PatElem::Tag(k, p) => match (self.node_tag(at, *k), p) {
                 (None, _) => false,
                 (Some(_), None) => true,
-                (Some(val), Some(pat)) => self.text_ok(pat, val, env),
+                (Some(v), Some(pat)) => self.text_ok(pat, v, st.bp),
             },
-            Elem::Hole(expr, _) => self.eval(expr, env).contains(&Val::Node(at)),
-            Elem::Extend(..) => false,
+            PatElem::Hole(h, _) => self.eval_hole(h, st.bp).contains(&Val::Node(at)),
+            PatElem::Extend(..) => false,
         }
     }
 
     fn scan_kid(
         &mut self,
-        item: &Item,
+        item: &PatItem,
         at: Loc,
         from: u32,
         end: u32,
-        env: &mut Env,
+        st: &mut PatState,
         keep: bool,
     ) -> (u32, Vals) {
-        let root = self.plan.ir.root;
-        let (mut kid, stop_at) = match env_get(env, root).map(SmallVec::as_slice) {
-            Some([Val::Node(loc)])
-                if item.quant != Quant::Star
-                    && loc.tree == at.tree
-                    && root_guard(&item.elem, root).is_some() =>
-            {
-                let tree = self.tree(at.tree);
-                let Some(direct_kid) = tree
-                    .ancestors(loc.node)
-                    .find(|&anc| tree.nodes[anc as usize].parent == at.node)
-                    .filter(|&cur| {
-                        tree.kids(at.node)
-                            .skip_while(|&sibling| sibling != from)
-                            .any(|sibling| sibling == cur)
-                    })
-                else {
-                    return (NONE, Vals::new());
-                };
-                (direct_kid, tree.next_sibling(direct_kid))
-            }
-            _ => (from, end),
+        let (mut kid, stop_at) = if item.quant != Quant::Star
+            && item.has_root
+            && st.root != u16::MAX
+            && st.has(st.root)
+            && let [Val::Node(loc)] = self.s.stack[st.bp + st.root as usize].as_slice()
+            && loc.tree == at.tree
+        {
+            let target = loc.node;
+            let tree = self.tree(at.tree);
+            let Some(direct) = tree
+                .ancestors(target)
+                .find(|&a| tree.nodes[a as usize].parent == at.node)
+                .filter(|&c| {
+                    tree.kids(at.node)
+                        .skip_while(|&s| s != from)
+                        .any(|s| s == c)
+                })
+            else {
+                return (NONE, Vals::new());
+            };
+            (direct, tree.next_sibling(direct))
+        } else {
+            (from, end)
         };
-        let mark = env.len();
+        let saved = st.bound;
         let mut collected = Vals::new();
         while kid != NONE && kid != stop_at {
+            if !self.tick(1) {
+                st.rollback(&mut self.s.stack, saved);
+                return (NONE, Vals::new());
+            }
             let loc = Loc::new(at.tree, kid);
-            let field_ok = item
+            let ok = item
                 .field
-                .is_none_or(|field| field == self.tree(at.tree).field(kid));
-            let ok = field_ok && self.matches(&item.elem, loc, env);
+                .is_none_or(|f| f == self.tree(at.tree).field(kid))
+                && self.match_elem(&item.elem, loc, st);
             if !keep || !ok || item.quant == Quant::Star {
-                env.truncate(mark);
+                st.rollback(&mut self.s.stack, saved);
             }
             if ok {
                 if item.quant != Quant::Star {
@@ -150,83 +208,123 @@ impl<'a> Cx<'a> {
         (NONE, collected)
     }
 
-    fn sequence(&mut self, items: &[Item], at: Loc, env: &mut Env) -> bool {
+    fn sequence(&mut self, items: &[PatItem], at: Loc, st: &mut PatState) -> bool {
         let first = self.tree(at.tree).first_kid(at.node);
         let mut pos = first;
-        for (idx, item) in items.iter().enumerate().filter(|(_, item)| !is_flat(item)) {
+        for (idx, item) in items.iter().enumerate().filter(|(_, i)| !is_flat(i)) {
+            if !self.tick(1) {
+                return false;
+            }
             if item.neg {
-                if self.scan_kid(item, at, first, NONE, env, false).0 != NONE {
+                if self.scan_kid(item, at, first, NONE, st, false).0 != NONE {
                     return false;
                 }
             } else if item.quant == Quant::Star {
                 let end = items[idx + 1..]
                     .iter()
-                    .find(|next_item| {
-                        !is_flat(next_item) && !next_item.neg && next_item.quant != Quant::Star
-                    })
-                    .map_or(NONE, |next_item| {
-                        self.scan_kid(next_item, at, pos, NONE, env, false).0
-                    });
-                let got = self.scan_kid(item, at, pos, end, env, false).1;
-                if let Elem::Capture(name, ..) = item.elem {
-                    env.push((name, got));
+                    .find(|n| !is_flat(n) && !n.neg && n.quant != Quant::Star)
+                    .map_or(NONE, |n| self.scan_kid(n, at, pos, NONE, st, false).0);
+                let got = self.scan_kid(item, at, pos, end, st, false).1;
+                if let PatElem::Capture { slot, .. } = item.elem {
+                    st.set(&mut self.s.stack, slot, got);
                 }
                 pos = end;
             } else {
-                match self.scan_kid(item, at, pos, NONE, env, true).0 {
+                match self.scan_kid(item, at, pos, NONE, st, true).0 {
                     NONE if item.quant == Quant::Opt => {
-                        if let Elem::Capture(name, ..) = item.elem {
-                            env.push((name, Vals::new()));
+                        if let PatElem::Capture { slot, .. } = item.elem {
+                            st.set(&mut self.s.stack, slot, Vals::new());
                         }
                     }
                     NONE => return false,
-                    matched_kid => pos = self.tree(at.tree).next_sibling(matched_kid),
+                    matched => pos = self.tree(at.tree).next_sibling(matched),
                 }
             }
         }
         true
     }
 
-    pub fn build(&mut self, anchor: Loc, elem: &Elem, env: &mut Env, out: &mut Vec<u32>) {
+    pub(crate) fn match_pat_direct(&mut self, pat_id: u32, caps: &[Vals], at: Loc) -> bool {
+        let pat = &self.plan.program.pats[pat_id as usize];
+        let bp = self.s.stack.len();
+        self.s.stack.extend_from_slice(caps);
+        self.s.stack.resize(bp + pat.locals as usize, Vals::new());
+        let mut st = PatState::new(bp, pat.root_slot, caps.len());
+        let ok = self.match_elem(&pat.elem, at, &mut st);
+        self.s.stack.truncate(bp);
+        ok
+    }
+
+    pub(crate) fn match_pat_in_frame(&mut self, pat_id: u32, cand: Option<Val>, bp: usize) -> bool {
+        let pat = &self.plan.program.pats[pat_id as usize];
+        let caps = pat.caps as usize;
+        self.s.stack[bp + caps..bp + pat.locals as usize]
+            .iter_mut()
+            .for_each(Vals::clear);
+        let mut st = PatState::new(bp, pat.root_slot, caps);
+        match cand.and_then(Val::loc) {
+            Some(loc) => self
+                .up(loc, pat.up_depth as usize)
+                .is_some_and(|anc| self.match_elem(&pat.elem, anc, &mut st)),
+            None => matches!(pat.elem, PatElem::Any),
+        }
+    }
+
+    pub(crate) fn build_pat_in_frame(&mut self, pat_id: u32, bp: usize) -> Vals {
+        let anchor = self.s.anchor;
+        let mut built = Vec::new();
+        self.build_elem(
+            anchor,
+            &self.plan.program.pats[pat_id as usize].elem,
+            bp,
+            &mut built,
+        );
+        built
+            .into_iter()
+            .map(|id| Val::Node(Loc::new(anchor.tree, id)))
+            .collect()
+    }
+
+    fn build_elem(&mut self, anchor: Loc, elem: &PatElem, bp: usize, out: &mut Vec<u32>) {
         match elem {
-            Elem::Node(heads, items) => {
+            PatElem::Node(heads, items) => {
                 let kind = match heads.first() {
-                    Some(Head::Kind(kind)) => *kind,
-                    Some(Head::Hole(expr)) => self
-                        .eval(expr, env)
+                    Some(PatHead::Kind(k)) => *k,
+                    Some(PatHead::Hole(h)) => self
+                        .eval_hole(h, bp)
                         .first()
                         .copied()
-                        .map_or(Sym::EMPTY, |val| self.symbol(val)),
+                        .map_or(Sym::EMPTY, |v| self.symbol(v)),
                     _ => Sym::EMPTY,
                 };
                 let id = self.synth(anchor, kind, Sym::EMPTY, NAMED_FLAG | SYNTH);
-                self.fill(anchor, Ok(id), items, env);
+                self.fill(anchor, Ok(id), items, bp);
                 out.push(id);
             }
-            Elem::Alt(alts) => {
+            PatElem::Alt(alts) => {
                 if let Some(first) = alts.first() {
-                    self.build(anchor, first, env, out);
+                    self.build_elem(anchor, first, bp, out);
                 }
             }
-            Elem::Capture(name, _, rekind) => {
-                for val in env_get(env, *name).cloned().unwrap_or_default() {
-                    self.place(anchor, val, *rekind, out);
+            PatElem::Capture { slot, rekind, .. } => {
+                for v in self.s.stack[bp + *slot as usize].clone() {
+                    self.place(anchor, v, *rekind, out);
                 }
             }
-            Elem::Hole(expr, rekind) => {
-                for val in self.eval(expr, env) {
-                    self.place(anchor, val, *rekind, out);
+            PatElem::Hole(h, rekind) => {
+                for v in self.eval_hole(h, bp) {
+                    self.place(anchor, v, *rekind, out);
                 }
             }
-            Elem::Extend(name, items) => {
-                for val in env_get(env, *name).cloned().unwrap_or_default() {
-                    if let Some(loc) = val.loc().filter(|loc| loc.tree == anchor.tree) {
-                        self.fill(anchor, Err(loc), items, env);
+            PatElem::Extend(slot, items) => {
+                for v in self.s.stack[bp + *slot as usize].clone() {
+                    if let Some(loc) = v.loc().filter(|l| l.tree == anchor.tree) {
+                        self.fill(anchor, Err(loc), items, bp);
                         out.push(loc.node);
                     }
                 }
             }
-            Elem::Text(Text::Lit(sym)) => out.push(self.synth(anchor, *sym, *sym, SYNTH)),
+            PatElem::Text(PatText::Lit(s)) => out.push(self.synth(anchor, *s, *s, SYNTH)),
             _ => {}
         }
     }
@@ -241,99 +339,86 @@ impl<'a> Cx<'a> {
         let id = match val {
             Val::Node(loc) if loc.tree == anchor.tree => {
                 let tree = self.local_tree_mut(anchor.tree);
-                let is_detached =
+                let detached =
                     tree.nodes[loc.node as usize].parent == NONE && loc.node != tree.root;
-                if is_detached
-                    || tree
-                        .ancestors(loc.node)
-                        .skip(1)
-                        .any(|anc| anc == anchor.node)
-                {
+                if detached || tree.ancestors(loc.node).skip(1).any(|a| a == anchor.node) {
                     loc.node
                 } else {
                     tree.copy(None, loc.node, NONE, 0)
                 }
             }
-            Val::Stop => return,
+            Val::Stop | Val::Code(_) | Val::Pat(_) => return,
             other => {
                 let sym = self.symbol(other);
-                let named_flag =
-                    self.tree(anchor.tree).nodes[anchor.node as usize].flags & NAMED_FLAG;
-                self.synth(anchor, sym, sym, named_flag | SYNTH)
+                let flag = self.tree(anchor.tree).nodes[anchor.node as usize].flags & NAMED_FLAG;
+                self.synth(anchor, sym, sym, flag | SYNTH)
             }
         };
-        if let Some(new_kind) = rekind {
+        if let Some(nk) = rekind {
             let sym = self.symbol(Val::Node(Loc::new(anchor.tree, id)));
             let tree = self.local_tree_mut(anchor.tree);
-            tree.set_kind(id, new_kind);
+            tree.set_kind(id, nk);
             tree.set_sym(id, sym);
             self.mark_mutated();
         }
         out.push(id);
     }
 
-    fn fill(&mut self, anchor: Loc, target: Result<u32, Loc>, items: &[Item], env: &mut Env) {
+    fn fill(&mut self, anchor: Loc, target: Result<u32, Loc>, items: &[PatItem], bp: usize) {
         for item in items {
             match &item.elem {
-                Elem::Text(text_pat) => {
-                    let Ok(node_id) = target else { continue };
-                    let sym = match text_pat {
-                        Text::Lit(sym) => *sym,
-                        Text::Hole(expr) => {
-                            let mut combined = String::new();
-                            for val in live(self.eval(expr, env)) {
-                                combined.push_str(&self.text(val));
+                PatElem::Text(pat) => {
+                    let Ok(id) = target else { continue };
+                    let sym = match pat {
+                        PatText::Lit(s) => *s,
+                        PatText::Hole(h) => {
+                            let mut buf = String::new();
+                            for v in live(self.eval_hole(h, bp)) {
+                                buf.push_str(&self.text(v));
                             }
-                            self.session.intern(&combined)
+                            self.session.intern(&buf)
                         }
-                        Text::Pred(_) => continue,
+                        PatText::Native(..) => continue,
                     };
                     let tree = self.local_tree_mut(anchor.tree);
-                    tree.set_sym(node_id, sym);
-                    tree.nodes[node_id as usize].flags |= SYNTH;
+                    tree.set_sym(id, sym);
+                    tree.nodes[id as usize].flags |= SYNTH;
                 }
-                Elem::Tag(tag_key, text_pat) => {
-                    let tag_val = match text_pat {
+                PatElem::Tag(key, pat) => {
+                    let val = match pat {
                         None => Some(TRUE),
-                        Some(Text::Lit(sym)) => Some(Val::Str(*sym)),
-                        Some(Text::Hole(expr)) => self
-                            .eval(expr, env)
+                        Some(PatText::Lit(s)) => Some(Val::Str(*s)),
+                        Some(PatText::Hole(h)) => self
+                            .eval_hole(h, bp)
                             .first()
                             .copied()
-                            .filter(|&val| val != Val::Stop),
-                        Some(Text::Pred(_)) => None,
+                            .filter(|&v| v != Val::Stop),
+                        Some(PatText::Native(..)) => None,
                     };
-                    if let Some(val) = tag_val {
+                    if let Some(v) = val {
                         match target {
-                            Ok(node_id) => {
-                                self.local_tree_mut(anchor.tree)
-                                    .set_tag(node_id, *tag_key, val);
-                            }
-                            Err(at) => self.s.staged.push(Stage::Tag(at, *tag_key, val)),
+                            Ok(id) => self.local_tree_mut(anchor.tree).set_tag(id, *key, v),
+                            Err(at) => self.s.staged.push(Stage::Tag(at, *key, v)),
                         }
                     }
                 }
                 elem => {
                     let mut kids = Vec::new();
-                    self.build(anchor, elem, env, &mut kids);
-                    let empty_opt = item.quant == Quant::Opt
-                        && matches!(elem, Elem::Node(_, inner) if inner.iter().any(|inner_item| !is_flat(inner_item)))
+                    self.build_elem(anchor, elem, bp, &mut kids);
+                    if item.quant == Quant::Opt
+                        && matches!(elem, PatElem::Node(_, inner) if inner.iter().any(|i| !is_flat(i)))
                         && !kids.is_empty()
-                        && kids
-                            .iter()
-                            .all(|&kid| !self.tree(anchor.tree).has_kids(kid));
-                    if empty_opt {
+                        && kids.iter().all(|&k| !self.tree(anchor.tree).has_kids(k))
+                    {
                         continue;
                     }
                     let self_id = target.unwrap_or(NONE);
-                    for kid in kids.into_iter().filter(|&kid| kid != self_id) {
-                        if let Some(field) = item.field {
-                            self.local_tree_mut(anchor.tree).set_field(kid, field);
+                    for kid in kids.into_iter().filter(|&k| k != self_id) {
+                        if let Some(f) = item.field {
+                            self.local_tree_mut(anchor.tree).set_field(kid, f);
                         }
                         match target {
-                            Ok(node_id) => {
-                                self.local_tree_mut(anchor.tree).splice(kid, node_id, NONE);
-                            }
+                            Ok(id) => self.local_tree_mut(anchor.tree).splice(kid, id, NONE),
                             Err(at) => self.s.staged.push(Stage::Kid(at, kid)),
                         }
                     }

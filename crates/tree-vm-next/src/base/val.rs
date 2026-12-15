@@ -36,6 +36,8 @@ pub enum Val {
     Str(Sym),
     Tmp(u32),
     Int(i64),
+    Code(u32),
+    Pat(u32),
     Stop,
 }
 

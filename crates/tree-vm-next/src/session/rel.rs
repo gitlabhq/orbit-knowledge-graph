@@ -8,8 +8,7 @@ use smallvec::SmallVec;
 
 use crate::base::map_bytes;
 use crate::base::symbols::Sym;
-use crate::base::val::{Loc, Val};
-use crate::ir::{Env, StoredQuery};
+use crate::base::val::{Loc, Val, Vals};
 use crate::session::memo::{DepKey, Edge, from_bytes, to_bytes};
 use crate::session::phase_item_key;
 use crate::sst::{Cache, LsmTable, SstStore, TableProfile};
@@ -47,13 +46,21 @@ impl SubtreeSlice {
     }
 }
 
+#[derive(Clone, Debug, Hash)]
+pub(crate) struct LookupQuery {
+    pub pat: u32,
+    pub pat_caps: SmallVec<[Vals; 2]>,
+    pub by: Option<(u32, SmallVec<[Vals; 2]>)>,
+    pub stop: Option<(u32, SmallVec<[Vals; 2]>)>,
+    pub stop_kinds: SmallVec<[Sym; 2]>,
+}
+
 pub(crate) type SyncRow = (u32, u32, FxHashMap<Sym, Vec<Loc>>, Box<[(DepKey, u32)]>);
 
 pub(crate) struct SyncBatch {
     pub todo: Vec<(u32, u32, u32)>,
     pub dead_trees: Vec<u32>,
-    pub query: StoredQuery,
-    pub env: Env,
+    pub query: LookupQuery,
     pub keyed: bool,
     pub rev: u32,
     pub phase: u16,
@@ -77,8 +84,7 @@ impl SyncBatch {
 pub(crate) struct LookupTable {
     pub set_sym: Sym,
     pub scope: usize,
-    pub query: StoredQuery,
-    pub env: Env,
+    pub query: LookupQuery,
     pub verified_at: u32,
     pub built_phase: Option<u16>,
     pub set_ver: u32,

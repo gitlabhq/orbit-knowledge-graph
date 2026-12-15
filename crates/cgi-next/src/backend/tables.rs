@@ -9,7 +9,7 @@ use tree_vm_next::vm::run::run_pipeline;
 use tree_vm_next::{Config, Fingerprint, Session, Signals};
 
 use crate::error::Error;
-use crate::frontend::{Content, Input, mount_for, sync};
+use crate::frontend::{Content, Input, sync};
 
 #[derive(Clone, Default)]
 pub struct ExportConfig {
@@ -454,8 +454,7 @@ pub fn export_directories(
         0,
         &|| false,
     )?;
-    let mount = mount_for(compiled, &["markdown"], 0);
-    run_pipeline(&compiled.plan, &mut session, &mount, &Signals::noop());
+    run_pipeline(&compiled.plan, &mut session, &Signals::noop());
     export(&session, &tables, envelope, &scope)
 }
 

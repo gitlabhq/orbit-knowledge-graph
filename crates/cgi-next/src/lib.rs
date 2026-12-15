@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use rustc_hash::FxHashMap;
 use tree_vm_next::{BoundPlan, Config, MemoryBudget, Sym};
-use tree_vm_utils::load_plan;
+use tree_vm_utils::{CompiledVariants, load_plan};
 
 pub use backend::tables::{Envelope, Scalar, export};
 pub use error::Error;
@@ -22,6 +22,7 @@ pub use tree_vm_next::{Fingerprint, Session};
 
 pub struct CompiledPlan {
     pub plan: BoundPlan,
+    pub variants: CompiledVariants,
     pub settings: Vec<FxHashMap<String, Vec<Vec<String>>>>,
     pub sets: FxHashMap<String, Sym>,
 }
@@ -44,7 +45,8 @@ static COMPILED_PLAN: LazyLock<Result<CompiledPlan, String>> = LazyLock::new(|| 
         .collect();
     let loaded = load_plan(pipeline, &modules, &scopes)?;
     Ok(CompiledPlan {
-        plan: modules::bind_all(loaded.plan),
+        plan: modules::bind_all(loaded.program),
+        variants: loaded.variants,
         settings: loaded.settings,
         sets: loaded.sets,
     })
@@ -58,11 +60,11 @@ pub fn plan() -> Result<&'static CompiledPlan, Error> {
 
 impl CompiledPlan {
     pub fn program_hash(&self) -> u64 {
-        self.plan.ir.program_hash_u64()
+        self.plan.program.program_hash_u64()
     }
 
     pub fn scope_idx(&self, name: &str) -> Option<usize> {
-        self.plan.ir.scope_names.iter().position(|s| s == name)
+        self.plan.program.scope_names.iter().position(|s| s == name)
     }
 
     pub fn setting(&self, set_name: &str, key: &str) -> Vec<Vec<String>> {
@@ -80,8 +82,10 @@ impl CompiledPlan {
     }
 
     pub fn new_session(&self, cfg: Config) -> Session {
-        let mut session = Session::new(self.plan.ir.bits.clone(), &self.plan.ir.long_strings);
-        session.scope_kinds = self.plan.ir.scope_kinds.clone();
+        let mut session = Session::new(
+            self.plan.program.bits.clone(),
+            &self.plan.program.long_strings,
+        );
         session.cfg = cfg;
         session
     }
@@ -94,10 +98,9 @@ impl CompiledPlan {
     ) -> io::Result<Session> {
         let mut session = Session::open_or_create(
             dir,
-            self.plan.ir.bits.clone(),
-            &self.plan.ir.long_strings,
+            self.plan.program.bits.clone(),
+            &self.plan.program.long_strings,
             self.program_hash(),
-            &self.plan.ir.scope_kinds,
             budget,
         )?;
         session.cfg = cfg;

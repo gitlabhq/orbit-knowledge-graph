@@ -49,7 +49,12 @@ fn find_lang(name: &str) -> Option<Language> {
     Language::named(name).or_else(|| Language::from_alias(name))
 }
 
-fn parse_with(lang: Language, bytes: Arc<[u8]>, name: &str, max_depth: usize) -> Option<Tree> {
+pub(crate) fn parse_with(
+    lang: Language,
+    bytes: Arc<[u8]>,
+    name: &str,
+    max_depth: usize,
+) -> Option<Tree> {
     match prepared_grammar(lang.name()) {
         Some(grammar) => grammar.parse(bytes, name, max_depth),
         None => lang.grammar().parse(bytes, name, lang.name(), max_depth),
@@ -130,10 +135,19 @@ fn sync_projects(
     for set in &route_table.sets {
         let group_scopes: Vec<u32> = set.scopes.iter().map(|s| scope_id(compiled, s)).collect();
         let host = group_scopes.first().copied().unwrap_or(0);
+        let host_name = &compiled.plan.program.scope_names[host as usize];
         let existing = session
             .items
             .iter()
-            .position(|e| e.set == project_set && e.base_scope == host)
+            .position(|e| {
+                e.set == project_set
+                    && compiled
+                        .plan
+                        .program
+                        .scope_names
+                        .get(e.scope as usize)
+                        .is_some_and(|s| s == host_name)
+            })
             .map(|i| i as u32);
         let in_group = |route: &str| set.scopes.iter().any(|s| s == route);
         if !routed.iter().flatten().any(|r| in_group(r)) {
@@ -206,9 +220,9 @@ pub fn sync(
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<SyncReport, Error> {
     check_cancel(cancel)?;
-    if session.bits.is_empty() && !compiled.plan.ir.bits.is_empty() {
-        session.bits = compiled.plan.ir.bits.clone();
-        session.register_long_strings(&compiled.plan.ir.long_strings);
+    if session.bits.is_empty() && !compiled.plan.program.bits.is_empty() {
+        session.bits = compiled.plan.program.bits.clone();
+        session.register_long_strings(&compiled.plan.program.long_strings);
     }
 
     let route_table = routing(enabled);
@@ -321,7 +335,41 @@ pub fn sync(
         project_set,
         source,
     )?;
+    resolve_variants(session, compiled, project_set);
     Ok(report)
+}
+
+fn resolve_variants(session: &mut Session, compiled: &CompiledPlan, project_set: Sym) {
+    for (&base_scope, conds) in &compiled.variants {
+        let limit = base_scope + (1u32 << conds.len());
+        let mut items: Vec<u32> = (0..session.items.len() as u32)
+            .filter(|&id| {
+                let e = &session.items[id as usize];
+                e.alive && e.scope >= base_scope && e.scope < limit
+            })
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        items.sort_by_key(|&id| u8::from(session.items[id as usize].set != project_set));
+        let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, pats)| {
+            let matched = items.iter().any(|&item_id| {
+                pats.iter().any(|&pat_id| {
+                    tree_vm_next::vm::run::any_match(
+                        &compiled.plan,
+                        session,
+                        item_id,
+                        base_scope as usize,
+                        pat_id,
+                    )
+                })
+            });
+            acc | ((matched as u32) << bit)
+        });
+        for item_id in items {
+            session.set_item_scope(item_id, base_scope + mask);
+        }
+    }
 }
 
 pub fn content_print(repository: &Vfs<()>, path: &str) -> Fingerprint {
@@ -363,23 +411,4 @@ pub fn sync_vfs(
         .collect();
     let source = |name: &str| repository.read(name).ok();
     sync(session, compiled, enabled, &inputs, &source, 0, cancel)
-}
-
-pub fn mount_for<'a>(
-    compiled: &'a CompiledPlan,
-    enabled: &[&str],
-    max_tree_depth: usize,
-) -> impl Fn(u32, &str, &str, &str) -> Option<(Tree, u32)> + Sync + 'a {
-    let routes = routing(enabled).routes;
-    move |host: u32, grammar_name: &str, name: &str, text: &str| {
-        let host_name = &compiled.plan.ir.scope_names[host as usize];
-        let route = routes.iter().find(|r| r.name == *host_name)?;
-        let target = find_lang(grammar_name)?;
-        if !route.embeds.iter().any(|e| e == target.name()) {
-            return None;
-        }
-        let scope = compiled.scope_idx(target.name())? as u32;
-        let tree = parse_with(target, Arc::from(text.as_bytes()), name, max_tree_depth)?;
-        Some((tree, scope))
-    }
 }

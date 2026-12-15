@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use cgi_next::backend::tables::{self, ExportConfig, Scope, Tables};
-use cgi_next::frontend::{Content, Input, mount_for, sync};
+use cgi_next::frontend::{Content, Input, sync};
 use cgi_next::language::Language;
 use cgi_next::{Envelope, Fingerprint, Scalar, Session};
 use integration_tests_codegraph::assertions::{FixtureFile, Severity, TestSuite};
@@ -116,9 +116,8 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
                 &|| false,
             )
             .map_err(|e| format!("{label}: {e}"))?;
-            let mount = mount_for(compiled, &members, max_depth);
             let (signals, rx) = Signals::channel();
-            run_pipeline(&compiled.plan, session, &mount, &signals);
+            run_pipeline(&compiled.plan, session, &signals);
             drop(signals);
             let halted = rx.iter().any(|ev| {
                 matches!(
@@ -126,7 +125,7 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
                     Event::Halted {
                         completed_phase,
                         aborted: false,
-                    } if completed_phase == compiled.plan.ir.phases.len()
+                    } if completed_phase == compiled.plan.program.phases.len()
                 )
             });
             if !halted {

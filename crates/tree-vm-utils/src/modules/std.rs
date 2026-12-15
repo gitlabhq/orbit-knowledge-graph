@@ -1,17 +1,17 @@
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::sync::Arc;
 
-use regex::Regex;
-use rustc_hash::{FxHashMap, FxHashSet};
+use regex::{Regex, RegexBuilder};
+use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
+use tree_vm_next::base::hash;
 use tree_vm_next::base::symbols::{Sym, SymStr};
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
-use tree_vm_next::ir::{Call, Elem, Env, Expr, QuerySpec};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::{NAMED_FLAG, NONE};
-use tree_vm_next::vm::{Cx, Native};
+use tree_vm_next::vm::{Args, Cx, LookupSpec, Native};
 
 pub struct Std;
 
@@ -22,21 +22,21 @@ impl Module for Std {
 
     fn functions(&self) -> Vec<(&'static str, Native)> {
         vec![
+            ("edge", edge),
+            ("emit", emit),
             ("union", union_fn),
-            ("intersect", |cx, call, env| filter(cx, call, env, true)),
-            ("difference", |cx, call, env| filter(cx, call, env, false)),
+            ("intersect", |cx, a| filter(cx, a, true)),
+            ("difference", |cx, a| filter(cx, a, false)),
             ("map", map_fn),
             ("find", find_fn),
             ("group", group),
-            ("count", |cx, call, env| {
-                Val::Int(live(cx.arg(call, 0, env)).len() as i64).one()
+            ("count", |_, a| Val::Int(live(a.arg(0)).len() as i64).one()),
+            ("only", |_, a| {
+                let v = dedup(live(a.arg(0)));
+                if v.len() == 1 { v } else { Vals::new() }
             }),
-            ("only", |cx, call, env| {
-                let vals = dedup(live(cx.arg(call, 0, env)));
-                if vals.len() == 1 { vals } else { Vals::new() }
-            }),
-            ("min_by", |cx, call, env| pick(cx, call, env, false)),
-            ("max_by", |cx, call, env| pick(cx, call, env, true)),
+            ("min_by", |cx, a| pick(cx, a, false)),
+            ("max_by", |cx, a| pick(cx, a, true)),
             ("reach", reach),
             ("text", text),
             ("attr", attr),
@@ -44,30 +44,17 @@ impl Module for Std {
     }
 }
 
-fn union_fn(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
-    let mut out = Vals::new();
-    for idx in 0..call.args.len() {
-        out.extend(cx.arg(call, idx, env));
-    }
-    settle(out)
+fn sym_arg(cx: &mut Cx<'_>, args: &Args<'_>, pos: usize) -> SymStr {
+    let sym = args.arg(pos).first().map_or(Sym::EMPTY, |&v| cx.symbol(v));
+    cx.resolve(sym)
 }
 
-fn map_fn(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
-    let mut out = Vals::new();
-    for val in live(cx.arg(call, 0, env)) {
-        out.extend(cx.apply(call.args.get(1), env, val.one()));
+fn apply_arg(cx: &mut Cx<'_>, func: Option<&Vals>, val: Vals) -> Vals {
+    match func.and_then(|v| v.first().copied()) {
+        Some(c @ Val::Code(_)) => cx.call_code(c, &[val]),
+        Some(_) => func.cloned().unwrap_or_default(),
+        None => Vals::new(),
     }
-    settle(out)
-}
-
-fn find_fn(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
-    for val in live(cx.arg(call, 0, env)) {
-        let got = live(cx.apply(call.args.get(1), env, val.one()));
-        if !got.is_empty() {
-            return got;
-        }
-    }
-    Vals::new()
 }
 
 fn settle(vals: Vals) -> Vals {
@@ -79,119 +66,158 @@ fn settle(vals: Vals) -> Vals {
     out
 }
 
-fn term_arg(call: &Call, index: usize) -> Option<&Arc<Elem>> {
-    match call.args.get(index) {
-        Some(Expr::Term(term)) => Some(term),
-        _ => None,
+fn edge(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let Some(Val::Int(kind)) = args.arg(0).first().copied() else {
+        return Val::Stop.one();
+    };
+    let (from, to) = (live(args.arg(1)), live(args.arg(2)));
+    if from.is_empty() || to.is_empty() {
+        return Val::Stop.one();
     }
-}
-
-fn lit_sym(cx: &mut Cx<'_>, expr: Option<&Expr>) -> Option<Sym> {
-    match expr {
-        Some(Expr::Lit(vals)) => vals.first().map(|&val| cx.symbol(val)),
-        _ => None,
-    }
-}
-
-fn reach_options(call: &Call, mut depth: usize) -> (Option<&Expr>, usize, Option<&Elem>) {
-    let mut lambda = None;
-    let mut stop = None;
-    for arg in call.args.iter().skip(2) {
-        match arg {
-            Expr::Lambda(..) => lambda = Some(arg),
-            Expr::Lit(vals) if let Some(Val::Int(num)) = vals.first() => depth = *num as usize,
-            Expr::Term(term) => stop = Some(&**term),
-            _ => {}
-        }
-    }
-    (lambda, depth, stop)
-}
-
-fn filter(cx: &mut Cx<'_>, call: &Call, env: &mut Env, keep: bool) -> Vals {
-    let mut current = dedup(live(cx.arg(call, 0, env)));
-    for idx in 1..call.args.len() {
-        if current.is_empty() {
+    for target in &to {
+        if !cx.tick(1) {
             break;
         }
-        current = match term_arg(call, idx) {
-            Some(term) => {
-                let mark = env.len();
-                current
-                    .into_iter()
-                    .filter(|val| {
-                        env.truncate(mark);
-                        let ok =
-                            matches!(val, Val::Node(loc) if cx.matches(term, *loc, env) == keep);
-                        env.truncate(mark);
-                        ok
+        let Some(to_loc) = target.loc() else { continue };
+        let mut rows: SmallVec<[SmallVec<[Val; 4]>; 2]> = smallvec::smallvec![SmallVec::new()];
+        for attr in args.pos.iter().skip(3) {
+            let mut vals = live(apply_arg(cx, Some(attr), target.one()));
+            if vals.is_empty() {
+                vals.push(Val::Stop);
+            }
+            rows = rows
+                .iter()
+                .flat_map(|row| {
+                    vals.iter().map(move |&v| {
+                        let mut next = row.clone();
+                        next.push(v);
+                        next
                     })
-                    .collect()
+                })
+                .collect();
+        }
+        for from_loc in from.iter().filter_map(|v| v.loc()) {
+            for row in &rows {
+                cx.link(kind as u16, from_loc, to_loc, row);
             }
-            None => {
-                let other = cx.arg(call, idx, env);
-                if other.len() > 16 {
-                    let set: FxHashSet<Val> = other.iter().copied().collect();
-                    current
-                        .into_iter()
-                        .filter(|val| set.contains(val) == keep)
-                        .collect()
-                } else {
-                    current
-                        .into_iter()
-                        .filter(|val| other.contains(val) == keep)
-                        .collect()
-                }
-            }
-        };
+        }
     }
-    current
+    Val::Stop.one()
 }
 
-fn group(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
+fn emit(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    if let Some(&first) = args.arg(0).first() {
+        cx.with_transient_strings(|cx| {
+            let vals = if matches!(first, Val::Code(_)) {
+                cx.call_code(first, &[])
+            } else {
+                args.arg(0)
+            };
+            live(vals).into_iter().for_each(|v| cx.write_out(v));
+        });
+    }
+    Val::Stop.one()
+}
+
+fn union_fn(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let mut out = Vals::new();
+    for vals in args.pos {
+        out.extend(vals.iter().copied());
+    }
+    settle(out)
+}
+
+fn map_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let mut out = Vals::new();
+    for val in live(args.arg(0)) {
+        if !cx.tick(1) {
+            break;
+        }
+        out.extend(apply_arg(cx, args.pos.get(1), val.one()));
+    }
+    settle(out)
+}
+
+fn find_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    for val in live(args.arg(0)) {
+        if !cx.tick(1) {
+            break;
+        }
+        let got = live(apply_arg(cx, args.pos.get(1), val.one()));
+        if !got.is_empty() {
+            return got;
+        }
+    }
+    Vals::new()
+}
+
+fn filter(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
+    let mut cur = dedup(live(args.arg(0)));
+    for other in args.pos.iter().skip(1) {
+        if cur.is_empty() || !cx.tick(1) {
+            break;
+        }
+        cur = match other.as_slice() {
+            [pat @ Val::Pat(_)] => cur
+                .into_iter()
+                .filter(|v| matches!(v, Val::Node(l) if cx.match_pat(*pat, *l) == keep))
+                .collect(),
+            _ if other.len() > 16 => {
+                let set: FxHashSet<Val> = other.iter().copied().collect();
+                cur.into_iter()
+                    .filter(|v| set.contains(v) == keep)
+                    .collect()
+            }
+            _ => cur
+                .into_iter()
+                .filter(|v| other.contains(v) == keep)
+                .collect(),
+        };
+    }
+    cur
+}
+
+fn group(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let mut groups: Vec<(String, Vals)> = Vec::new();
-    for val in live(cx.arg(call, 0, env)) {
-        for key_val in cx.apply(call.args.get(1), env, val.one()) {
-            let key = cx.text(key_val).into_owned();
+    for val in live(args.arg(0)) {
+        if !cx.tick(1) {
+            break;
+        }
+        for kv in apply_arg(cx, args.pos.get(1), val.one()) {
+            let key = cx.text(kv).into_owned();
             if key.is_empty() {
                 continue;
             }
-            match groups.iter_mut().find(|entry| entry.0 == key) {
-                Some(entry) if !entry.1.contains(&val) => entry.1.push(val),
+            match groups.iter_mut().find(|e| e.0 == key) {
+                Some(e) if !e.1.contains(&val) => e.1.push(val),
                 Some(_) => {}
                 None => groups.push((key, val.one())),
             }
         }
     }
-    let reduce = match call.args.get(2) {
-        Some(Expr::Call(nested)) => Some((nested.f, nested.args.as_slice())),
-        expr => lit_sym(cx, expr).map(|func| (func, [].as_slice())),
-    };
+    let reduce = args.pos.get(2).and_then(|v| v.first().copied());
     let mut out = Vals::new();
     for (_, members) in groups {
+        if !cx.tick(1) {
+            break;
+        }
         match reduce {
-            Some((func, extra)) => {
-                let args = std::iter::once(Expr::Lit(members))
-                    .chain(extra.iter().cloned())
-                    .collect();
-                let reduce_call = Expr::Call(Arc::new(Call {
-                    f: func,
-                    args,
-                    ..Default::default()
-                }));
-                out.extend(cx.eval(&reduce_call, env));
-            }
-            None => out.extend(members),
+            Some(c @ Val::Code(_)) => out.extend(cx.call_code(c, &[members])),
+            _ => out.extend(members),
         }
     }
     dedup(out)
 }
 
-fn pick(cx: &mut Cx<'_>, call: &Call, env: &mut Env, want_max: bool) -> Vals {
+fn pick(cx: &mut Cx<'_>, args: &Args<'_>, want_max: bool) -> Vals {
     let mut best: Option<(Option<Val>, Val)> = None;
-    for val in live(cx.arg(call, 0, env)) {
-        let key = cx.apply(call.args.get(1), env, val.one()).first().copied();
-        let better = best.is_none_or(|(best_key, _)| {
-            let ordering = match (key, best_key) {
+    for val in live(args.arg(0)) {
+        if !cx.tick(1) {
+            break;
+        }
+        let key = apply_arg(cx, args.pos.get(1), val.one()).first().copied();
+        let better = best.is_none_or(|(bk, _)| {
+            let ord = match (key, bk) {
                 (Some(Val::Int(a)), Some(Val::Int(b))) => a.cmp(&b),
                 (Some(Val::Str(a)), Some(b)) => {
                     let ra = cx.resolve(a);
@@ -204,122 +230,177 @@ fn pick(cx: &mut Cx<'_>, call: &Call, env: &mut Env, want_max: bool) -> Vals {
                 (Some(a), Some(b)) => cx.text(a).into_owned().as_str().cmp(&cx.text(b)),
                 (a, b) => b.is_some().cmp(&a.is_some()),
             };
-            if want_max {
-                ordering.is_gt()
-            } else {
-                ordering.is_lt()
-            }
+            if want_max { ord.is_gt() } else { ord.is_lt() }
         });
         if better {
             best = Some((key, val));
         }
     }
-    best.map(|entry| entry.1.one()).unwrap_or_default()
+    best.map(|e| e.1.one()).unwrap_or_default()
 }
 
-fn reach(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
-    let from = cx.arg(call, 0, env);
-    if let Some(pattern) = term_arg(call, 1) {
-        cx.add_steps(6);
-        let (_, depth, stop) = reach_options(call, usize::MAX);
-        let by = call.named("by");
-        let wanted = call.named("key").map(|key_expr| {
-            cx.eval(key_expr, env)
-                .iter()
-                .map(|&val| cx.symbol(val))
-                .collect::<Vec<_>>()
-        });
-        let spec = QuerySpec {
-            site: call.id as u64,
+fn reach_opts(args: &Args<'_>, mut depth: usize) -> (Option<Val>, usize, Option<Val>) {
+    let (mut lambda, mut stop) = (None, None);
+    for vals in args.pos.iter().skip(2) {
+        match vals.first().copied() {
+            Some(c @ Val::Code(_)) => lambda = Some(c),
+            Some(Val::Int(n)) => depth = n as usize,
+            Some(p @ Val::Pat(_)) => stop = Some(p),
+            _ => {}
+        }
+    }
+    (lambda, depth, stop)
+}
+
+fn syms_from(vals: Option<&Vals>) -> SmallVec<[Sym; 2]> {
+    vals.into_iter()
+        .flatten()
+        .filter_map(|v| match *v {
+            Val::Str(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+fn scope_owner(cx: &mut Cx<'_>, at: Loc, scope_kinds: &[Sym]) -> Loc {
+    if !cx.local_clean() && at.tree == cx.cur_item {
+        let tree = cx.tree(at.tree);
+        let anc = tree
+            .ancestors(at.node)
+            .find(|&a| scope_kinds.contains(&tree.kind(a)) || tree.nodes[a as usize].parent == NONE)
+            .unwrap_or(at.node);
+        return Loc::new(at.tree, anc);
+    }
+    let key = hash(&(at.tree, cx.dep_version(DepKey::Tree(at.tree)), scope_kinds));
+    let owners: Arc<Vec<u32>> = cx.cached(
+        key,
+        |v: &Vec<u32>| v.len() * 4 + 64,
+        || {
+            let tree = cx.tree(at.tree);
+            let len = tree.nodes.len();
+            let is_scope: Vec<bool> = tree.vocab.iter().map(|k| scope_kinds.contains(k)).collect();
+            let mut out = vec![tree.root; len];
+            let order: Vec<u32> = if tree.is_frozen() {
+                (0..len as u32).collect()
+            } else {
+                tree.order(tree.root)
+            };
+            for node in order {
+                let i = node as usize;
+                let p = tree.nodes[i].parent;
+                out[i] = if is_scope
+                    .get(tree.nodes[i].kind as usize)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    node
+                } else if p != NONE {
+                    out[p as usize]
+                } else {
+                    tree.root
+                };
+            }
+            out
+        },
+    );
+    Loc::new(
+        at.tree,
+        owners.get(at.node as usize).copied().unwrap_or(at.node),
+    )
+}
+
+fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let from = args.arg(0);
+    if let Some(pat @ Val::Pat(_)) = args.pos.get(1).and_then(|v| v.first().copied()) {
+        cx.tick(6);
+        let (_, _, stop) = reach_opts(args, usize::MAX);
+        let site = match args.named(Sym::inline("site")).and_then(|v| v.first()) {
+            Some(Val::Int(n)) => *n as u64,
+            _ => 0,
+        };
+        let by = args
+            .named(Sym::inline("by"))
+            .and_then(|v| v.first().copied());
+        let wanted: Option<Vec<Sym>> = args
+            .named(Sym::inline("key"))
+            .map(|vs| vs.iter().map(|&v| cx.symbol(v)).collect());
+        let stop_kinds = syms_from(args.named(Sym::inline("stop_kinds")));
+        return cx.lookup(&LookupSpec {
+            site,
             target: &from,
-            pattern,
+            pat,
             by,
             key: wanted.as_deref(),
-            depth,
             stop,
-            free: &call.free,
-        };
-        return cx.lookup(&spec, env);
+            stop_kinds: &stop_kinds,
+        });
     }
 
-    let field = call
-        .named("field")
-        .map(|expr| lit_sym(cx, Some(expr)).unwrap_or(Sym::EMPTY));
-    let step_sym = lit_sym(cx, call.args.get(1));
-    let step = step_sym.map_or(SymStr::EMPTY, |sym| cx.resolve(sym));
-    let step_str = step.as_str();
-    let (lambda, depth, stop) = reach_options(call, field.map_or(usize::MAX, |_| 1));
-    let (edge_sym, attr_sym) = match step_str.split_once('.') {
-        Some((edge_name, attr_name)) => (
-            Some(Sym::from_str(edge_name)),
-            Some(Sym::from_str(attr_name)),
-        ),
-        None => (step_sym, None),
+    let field = args
+        .named(Sym::inline("field"))
+        .map(|v| v.first().map_or(Sym::EMPTY, |&x| cx.symbol(x)));
+    let (step_str, edge_step) = match args.pos.get(1).and_then(|v| v.first().copied()) {
+        Some(Val::Int(p)) => (SymStr::EMPTY, Some(((p >> 8) as u16, (p & 0xff) as usize))),
+        Some(Val::Str(sym)) => (cx.resolve(sym), None),
+        _ => (SymStr::EMPTY, None),
     };
-    let kind = edge_sym.and_then(|sym| cx.plan.ir.edges.iter().position(|&edge| edge == sym));
-    if kind.is_some() || step_str == "scope" {
-        cx.add_steps(6);
+    let step = step_str.as_str();
+    let (lambda, depth, stop) = reach_opts(args, field.map_or(usize::MAX, |_| 1));
+    if edge_step.is_some() || step == "scope" {
+        cx.tick(6);
     }
-    let attr_pos = |sym: Sym| cx.plan.ir.attrs.iter().position(|&attr| attr == sym);
-    let slot = attr_sym.and_then(attr_pos).map_or(0, |idx| idx + 1);
-    let without = lit_sym(cx, call.named("without")).and_then(attr_pos);
+    let scope_kinds = syms_from(args.named(Sym::inline("scope_kinds")));
+    let without = match args.named(Sym::inline("without")).and_then(|v| v.first()) {
+        Some(Val::Int(n)) => Some(*n as usize),
+        _ => None,
+    };
 
     let mut level = cx.roots(&from);
     let mut seen = FxHashSet::default();
     let mut out = Vals::new();
-    let mark = env.len();
-
     for hop in 0..depth {
+        if !cx.tick(1) {
+            break;
+        }
         let mut next = Vec::new();
         for loc in level {
-            if hop > 0
-                && stop.is_some_and(|stop_pat| {
-                    let hit = cx.matches(stop_pat, loc, env);
-                    env.truncate(mark);
-                    hit
-                })
-            {
+            if !cx.tick(1) || (hop > 0 && stop.is_some_and(|sp| cx.match_pat(sp, loc))) {
                 continue;
             }
-            let reached: Vec<Loc> = match (field, step_str, kind) {
+            let reached: Vec<Loc> = match (field, step, edge_step) {
                 (Some(_), ..) | (_, "child", _) => {
                     cx.read_key(DepKey::Tree(loc.tree));
                     let tree = cx.tree(loc.tree);
                     tree.kids(loc.node)
-                        .filter(|&kid| field.is_none_or(|f| tree.field(kid) == f))
-                        .map(|kid| Loc::new(loc.tree, kid))
+                        .filter(|&k| field.is_none_or(|f| tree.field(k) == f))
+                        .map(|k| Loc::new(loc.tree, k))
                         .collect()
                 }
-                (_, "parent" | "scope", _) => cx
+                (_, "parent", _) => cx.up(loc, 1).into_iter().collect(),
+                (_, "scope", _) => cx
                     .up(loc, 1)
                     .into_iter()
-                    .map(|parent| {
-                        if step_str == "scope" {
-                            cx.owner(parent)
-                        } else {
-                            parent
-                        }
-                    })
+                    .map(|p| scope_owner(cx, p, &scope_kinds))
                     .collect(),
-                (_, _, Some(kind_idx)) => cx
-                    .edges(kind_idx as u16, loc, slot)
+                (_, _, Some((kind, slot))) => cx
+                    .edges(kind, loc, slot)
                     .into_iter()
-                    .filter(|(_, attrs)| {
-                        without.is_none_or(|w| attrs.get(w).is_none_or(|val| *val == Val::Stop))
+                    .filter(|(_, a)| {
+                        without.is_none_or(|w| a.get(w).is_none_or(|v| *v == Val::Stop))
                     })
                     .map(|(to, _)| to)
                     .collect(),
                 _ => Vec::new(),
             };
-            next.extend(reached.into_iter().filter(|target| seen.insert(*target)));
+            next.extend(reached.into_iter().filter(|t| seen.insert(*t)));
         }
         if next.is_empty() {
             break;
         }
-        let vals: Vals = next.iter().map(|&loc| Val::Node(loc)).collect();
+        let vals: Vals = next.iter().map(|&l| Val::Node(l)).collect();
         match lambda {
-            Some(body) => {
-                let got = live(cx.apply(Some(body), env, vals));
+            Some(code) => {
+                let got = live(cx.call_code(code, &[vals]));
                 if !got.is_empty() {
                     return got;
                 }
@@ -331,52 +412,64 @@ fn reach(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     if lambda.is_some() { Vals::new() } else { out }
 }
 
-const MAX_REGEX_CACHE: usize = 256;
-
-fn with_regex<R>(pattern: &str, run: impl FnOnce(&Regex) -> R) -> R {
-    thread_local! {
-        static CACHE: RefCell<FxHashMap<String, Regex>> = RefCell::default();
-    }
-    CACHE.with(|cell| {
-        let mut map = cell.borrow_mut();
-        if let Some(re) = map.get(pattern) {
-            return run(re);
-        }
-        if map.len() >= MAX_REGEX_CACHE {
-            map.clear();
-        }
-        let compiled = Regex::new(pattern.trim_matches('"'))
-            .unwrap_or_else(|_| Regex::new("$^").expect("fallback regex"));
-        let re = map.entry(pattern.to_owned()).or_insert(compiled);
-        run(re)
-    })
+fn cached_regex(cx: &Cx<'_>, pattern: &str) -> Arc<Regex> {
+    let trimmed = pattern.trim_matches('"');
+    cx.cached(
+        hash(trimmed),
+        |_| 4096,
+        || {
+            RegexBuilder::new(trimmed)
+                .size_limit(1 << 20)
+                .build()
+                .unwrap_or_else(|_| Regex::new("$^").expect("fallback regex"))
+        },
+    )
 }
 
-fn text(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
-    let input = live(cx.arg(call, 0, env));
-    let op_sym = cx.sym(call, 1, env);
-    let arg_a_sym = cx.sym(call, 2, env);
-    let arg_b_sym = cx.sym(call, 3, env);
-    let op = op_sym.as_str();
-    let arg_a = arg_a_sym.as_str();
-    let arg_b = arg_b_sym.as_str();
-
-    let pattern = arg_a.trim_matches('"');
+fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    if args.pos.len() == 3
+        && let ([val], [Val::Str(op_sym)], [Val::Str(pat_sym)]) = (
+            args.pos[0].as_slice(),
+            args.pos[1].as_slice(),
+            args.pos[2].as_slice(),
+        )
+        && *op_sym == Sym::inline("match")
+        && *pat_sym == Sym::inline(".")
+        && *val != Val::Stop
+    {
+        return if cx.text(*val).bytes().any(|b| b != b'\n') {
+            val.one()
+        } else {
+            Vals::new()
+        };
+    }
+    let input = live(args.arg(0));
+    let (op_s, a_s, b_s) = (
+        sym_arg(cx, args, 1),
+        sym_arg(cx, args, 2),
+        sym_arg(cx, args, 3),
+    );
+    let (op, arg_a, arg_b) = (op_s.as_str(), a_s.as_str(), b_s.as_str());
+    let pat = arg_a.trim_matches('"');
     let fast_byte = (op == "regex" && !arg_b.contains('$'))
-        .then_some(pattern)
-        .and_then(|pat| match pat {
+        .then_some(pat)
+        .and_then(|p| match p {
             "\\\\" => Some(b'\\'),
             "\\t" => Some(b'\t'),
             "\\n" => Some(b'\n'),
             "\\r" => Some(b'\r'),
             _ => None,
         });
-    let is_anchor = op == "regex" && matches!(pattern, "^" | "$") && !arg_b.contains('$');
-    let use_regex = !is_anchor && fast_byte.is_none() && matches!(op, "regex" | "match");
+    let is_anchor = op == "regex" && matches!(pat, "^" | "$") && !arg_b.contains('$');
+    let use_re = !is_anchor && fast_byte.is_none() && matches!(op, "regex" | "match");
+    let compiled_re = (use_re && !(op == "match" && pat == ".")).then(|| cached_regex(cx, arg_a));
 
     let mut out = Vals::new();
     let mut joined = String::new();
     for val in input {
+        if !cx.tick(1) {
+            break;
+        }
         match op {
             "" => out.extend(cx.str_of(val)),
             "join" => {
@@ -390,44 +483,45 @@ fn text(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
             }
             "length" => out.push(Val::Int(cx.text(val).len() as i64)),
             "match" => {
-                if with_regex(arg_a, |re| re.is_match(&cx.text(val))) {
+                let ok = match &compiled_re {
+                    Some(re) => re.is_match(&cx.text(val)),
+                    None => cx.text(val).bytes().any(|b| b != b'\n'),
+                };
+                if ok {
                     out.push(val);
                 }
             }
             "split" => {
                 let owned = cx.text(val).into_owned();
-                out.extend(owned.split(arg_a).filter_map(|part| cx.str_val(part)));
+                out.extend(owned.split(arg_a).filter_map(|p| cx.str_val(p)));
             }
             "regex" | "lower" | "strip" => {
-                let replaced = match (op, fast_byte, use_regex) {
+                let replaced = match (op, fast_byte, &compiled_re) {
                     ("lower", ..) => Some(cx.text(val).to_lowercase()),
                     ("strip", ..) => cx.text(val).strip_prefix(arg_a).map(str::to_owned),
-                    ("regex", Some(needle), _) => {
+                    ("regex", Some(b), _) => {
                         let s = cx.text(val);
                         s.as_bytes()
-                            .contains(&needle)
-                            .then(|| s.replace(needle as char, arg_b))
+                            .contains(&b)
+                            .then(|| s.replace(b as char, arg_b))
                     }
-                    ("regex", None, false) if arg_b.is_empty() => None,
-                    ("regex", None, false) => {
+                    ("regex", None, None) if arg_b.is_empty() => None,
+                    ("regex", None, None) => {
                         let s = cx.text(val);
-                        Some(if pattern == "^" {
+                        Some(if pat == "^" {
                             format!("{arg_b}{s}")
                         } else {
                             format!("{s}{arg_b}")
                         })
                     }
-                    ("regex", None, true) => {
-                        let s = cx.text(val);
-                        match with_regex(arg_a, |re| re.replace_all(&s, arg_b)) {
-                            Cow::Borrowed(_) => None,
-                            Cow::Owned(owned) => Some(owned),
-                        }
-                    }
+                    ("regex", None, Some(re)) => match re.replace_all(&cx.text(val), arg_b) {
+                        Cow::Borrowed(_) => None,
+                        Cow::Owned(o) => Some(o),
+                    },
                     _ => None,
                 };
                 out.extend(match replaced {
-                    Some(text_val) => cx.str_val(&text_val),
+                    Some(t) => cx.str_val(&t),
                     None => cx.str_of(val),
                 });
             }
@@ -442,42 +536,37 @@ fn text(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
     }
 }
 
-fn attr(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
-    let input = live(cx.arg(call, 0, env));
-    let tag = call
-        .named("tag")
-        .map(|expr| lit_sym(cx, Some(expr)).unwrap_or(Sym::EMPTY));
+fn attr(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let input = live(args.arg(0));
+    let tag = args
+        .named(Sym::inline("tag"))
+        .map(|v| v.first().map_or(Sym::EMPTY, |&x| cx.symbol(x)));
     let name_sym = if tag.is_none() {
-        cx.sym(call, 1, env)
+        sym_arg(cx, args, 1)
     } else {
         SymStr::EMPTY
     };
     let name = name_sym.as_str();
     let mut out = Vals::new();
-    for loc in input.iter().filter_map(|val| val.loc()) {
-        let got = if let Some(tag_key) = tag {
-            cx.node_tag(loc, tag_key)
+    for loc in input.iter().filter_map(|v| v.loc()) {
+        if !cx.tick(1) {
+            break;
+        }
+        let got = if let Some(k) = tag {
+            cx.node_tag(loc, k)
         } else if name == "text" {
             cx.str_of(Val::Node(loc))
         } else {
             cx.read_key(DepKey::Tree(loc.tree));
             match name {
                 "kind" => Some(Val::Str(cx.tree(loc.tree).kind(loc.node))),
-                "start_line" => {
-                    let (start, _) = cx.span(loc);
-                    Some(Val::Int(cx.position(loc, start, false)[0]))
-                }
-                "end_line" => {
-                    let (_, end) = cx.span(loc);
-                    Some(Val::Int(cx.position(loc, end, true)[0]))
-                }
-                "start_col" => {
-                    let (start, _) = cx.span(loc);
-                    Some(Val::Int(cx.position(loc, start, false)[1]))
-                }
-                "end_col" => {
-                    let (_, end) = cx.span(loc);
-                    Some(Val::Int(cx.position(loc, end, true)[1]))
+                "start_line" | "end_line" | "start_col" | "end_col" => {
+                    let (s, e) = cx.span(loc);
+                    let end = name.starts_with("end");
+                    let col = usize::from(name.ends_with("col"));
+                    Some(Val::Int(
+                        cx.position(loc, if end { e } else { s }, end)[col],
+                    ))
                 }
                 "start_byte" => Some(Val::Int(cx.span(loc).0 as i64)),
                 "end_byte" => Some(Val::Int(cx.span(loc).1 as i64)),
@@ -487,19 +576,19 @@ fn attr(cx: &mut Cx<'_>, call: &Call, env: &mut Env) -> Vals {
                     cx.session.intern(&cx.session.items[loc.tree as usize].name),
                 )),
                 "span" => {
-                    let (start, end) = cx.span(loc);
-                    cx.str_val(&format!("{start}:{end}"))
+                    let (s, e) = cx.span(loc);
+                    cx.str_val(&format!("{s}:{e}"))
                 }
                 "sibling" => {
                     let tree = cx.tree(loc.tree);
-                    let parent = tree.nodes[loc.node as usize].parent;
-                    (parent != NONE).then(|| {
-                        let count = tree
-                            .kids(parent)
-                            .take_while(|&kid| kid != loc.node)
-                            .filter(|&kid| tree.nodes[kid as usize].flags & NAMED_FLAG != 0)
+                    let p = tree.nodes[loc.node as usize].parent;
+                    (p != NONE).then(|| {
+                        let n = tree
+                            .kids(p)
+                            .take_while(|&k| k != loc.node)
+                            .filter(|&k| tree.nodes[k as usize].flags & NAMED_FLAG != 0)
                             .count();
-                        Val::Int(count as i64)
+                        Val::Int(n as i64)
                     })
                 }
                 _ => None,

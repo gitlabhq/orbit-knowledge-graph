@@ -8,27 +8,28 @@ use smallvec::SmallVec;
 use crate::base::hash;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, dedup, kind_bit};
-use crate::ir::{Env, Outcome, QuerySpec, StoredQuery, root_path};
+use crate::program::Outcome;
 use crate::session::{
-    DepKey, LookupSlice, LookupTable, Rel, Session, SubtreeSlice, SyncBatch, SyncRow,
+    DepKey, LookupQuery, LookupSlice, LookupTable, Rel, Session, SubtreeSlice, SyncBatch, SyncRow,
 };
 use crate::tree::Tree;
 use crate::vm::cx::{BoundPlan, Cx, DepFrame};
+use crate::vm::pattern::PatState;
 
 const BATCH_CHUNK: usize = 16;
 
-fn query_signature(cx: &Cx<'_>, site: u64, free: &[Sym], env: &Env, head: Val) -> u64 {
-    let mut parts: SmallVec<[Val; 4]> =
-        SmallVec::from_slice(&[Val::Int(site as i64), head, Val::Int(cx.scope as i64)]);
-    for (name, vals) in env
-        .iter()
-        .filter(|entry| entry.0 != cx.plan.ir.root && free.contains(&entry.0))
-    {
-        parts.push(Val::Str(*name));
-        parts.extend(vals.iter().copied());
-        parts.push(Val::Stop);
-    }
-    hash(&parts)
+pub struct LookupSpec<'a> {
+    pub site: u64,
+    pub target: &'a [Val],
+    pub pat: Val,
+    pub by: Option<Val>,
+    pub key: Option<&'a [Sym]>,
+    pub stop: Option<Val>,
+    pub stop_kinds: &'a [Sym],
+}
+
+fn query_signature(scope: usize, site: u64, head: Val, query: &LookupQuery) -> u64 {
+    hash(&(site, head, scope as u32, query))
 }
 
 fn collect_buckets<S: AsRef<[Loc]>>(
@@ -44,60 +45,74 @@ fn collect_buckets<S: AsRef<[Loc]>>(
 }
 
 struct Matcher<'a> {
-    spec: &'a QuerySpec<'a>,
-    root_var: Sym,
+    query: &'a LookupQuery,
     up_depth: usize,
-    expected_kinds: Option<Vec<Sym>>,
+    expected_kinds: Option<&'a [Sym]>,
     keyed: bool,
-    env_base: usize,
-    env: Env,
     buckets: FxHashMap<Sym, Vec<Loc>>,
 }
 
 impl<'a> Matcher<'a> {
-    fn halted(&mut self, cx: &mut Cx<'_>, loc: Loc, root_loc: Loc, kind: Sym) -> bool {
+    fn halted(&self, cx: &mut Cx<'_>, loc: Loc, root_loc: Loc, kind: Sym) -> bool {
         if loc == root_loc {
             return false;
         }
-        if self.spec.depth == 1 && cx.plan.ir.scope_kinds.contains(&kind) {
+        if self.query.stop_kinds.contains(&kind) {
             return true;
         }
-        self.env.truncate(self.env_base);
-        self.spec
+        self.query
             .stop
-            .is_some_and(|stop_pat| cx.matches(stop_pat, loc, &mut self.env))
+            .as_ref()
+            .is_some_and(|(sp, caps)| cx.match_pat_direct(*sp, caps, loc))
     }
 
     fn collect(&mut self, cx: &mut Cx<'_>, loc: Loc, kind: Sym) {
-        self.env.truncate(self.env_base);
-        if self.up_depth > 0 {
-            self.env.push((self.root_var, Val::Node(loc).one()));
-        }
         if self
             .expected_kinds
-            .as_deref()
             .is_some_and(|kinds| !kinds.contains(&kind))
-            || !cx
-                .up(loc, self.up_depth)
-                .is_some_and(|anc| cx.matches(self.spec.pattern, anc, &mut self.env))
         {
             return;
         }
+        let Some(anc) = cx.up(loc, self.up_depth) else {
+            return;
+        };
+        let pat = &cx.plan.program.pats[self.query.pat as usize];
+        let bp = cx.s.stack.len();
+        let caps_len = self.query.pat_caps.len();
+        let locals = pat.locals as usize;
+        cx.s.stack.extend_from_slice(&self.query.pat_caps);
+        cx.s.stack.resize(bp + locals, Vals::new());
+        let mut st = PatState::new(bp, pat.root_slot, caps_len);
+        if self.up_depth > 0 && pat.root_slot != u16::MAX {
+            cx.s.stack[bp + pat.root_slot as usize] = Val::Node(loc).one();
+            st.bound |= 1u128 << pat.root_slot;
+        }
+        if !cx.match_elem(&pat.elem, anc, &mut st) {
+            cx.s.stack.truncate(bp);
+            return;
+        }
         if !self.keyed {
+            cx.s.stack.truncate(bp);
             self.buckets.entry(Sym::EMPTY).or_default().push(loc);
             return;
         }
-        if !self.env.iter().any(|entry| entry.0 == self.root_var) {
-            self.env.push((self.root_var, Val::Node(loc).one()));
+        if pat.root_slot != u16::MAX && ((st.bound >> pat.root_slot) & 1 == 0) {
+            cx.s.stack[bp + pat.root_slot as usize] = Val::Node(loc).one();
         }
-        let key_vals = match self.spec.by {
-            Some(by_expr) => cx.eval(by_expr, &mut self.env),
-            None => self
-                .env
-                .iter()
-                .rev()
-                .find(|entry| entry.0 != self.root_var && entry.1.len() == 1)
-                .map_or(Val::Node(loc).one(), |entry| entry.1.clone()),
+        let key_vals = match &self.query.by {
+            Some((by_func, by_caps)) => {
+                let cap_args: SmallVec<[Vals; 4]> = cx.s.stack[bp + caps_len..bp + locals].into();
+                cx.s.stack.truncate(bp);
+                cx.call_closure_raw(*by_func, by_caps, &cap_args)
+            }
+            None => {
+                let found = (caps_len..locals)
+                    .rev()
+                    .find(|&s| s != pat.root_slot as usize && cx.s.stack[bp + s].len() == 1)
+                    .map_or_else(|| Val::Node(loc).one(), |s| cx.s.stack[bp + s].clone());
+                cx.s.stack.truncate(bp);
+                found
+            }
         };
         for key_val in key_vals {
             let bucket = self.buckets.entry(cx.symbol(key_val)).or_default();
@@ -110,44 +125,31 @@ impl<'a> Matcher<'a> {
 
 fn scan_subtree(
     cx: &mut Cx<'_>,
-    spec: &QuerySpec<'_>,
-    env: &Env,
+    query: &LookupQuery,
     root_loc: Loc,
     keyed: bool,
 ) -> FxHashMap<Sym, Vec<Loc>> {
-    let root_var = cx.plan.ir.root;
-    let (up_depth, expected_kinds) =
-        root_path(spec.pattern, root_var, &cx.plan.ir.scopes[cx.scope].data);
-    let kind_mask = expected_kinds.as_ref().map_or(0, |kinds| {
-        kinds.iter().fold(0u64, |acc, &k| acc | kind_bit(k))
-    });
-    let might_match = |tree: &Tree, node_id: u32| {
+    let pat = &cx.plan.program.pats[query.pat as usize];
+    let expected_kinds = pat.expected_kinds.as_deref();
+    let kind_mask = expected_kinds.map_or(0, |ks| ks.iter().fold(0u64, |a, &k| a | kind_bit(k)));
+    let might_match = |tree: &Tree, id: u32| {
         kind_mask == 0
             || tree
                 .subtree_mask
-                .get(node_id as usize)
-                .is_none_or(|&mask| mask & kind_mask != 0)
+                .get(id as usize)
+                .is_none_or(|&m| m & kind_mask != 0)
     };
     if !might_match(&cx.tree(root_loc.tree), root_loc.node) {
         return FxHashMap::default();
     }
     let frozen_tree = (!(root_loc.tree == cx.cur_item && cx.local_tree.is_some()))
         .then(|| cx.tree_arc(root_loc.tree))
-        .filter(|tree| tree.is_frozen());
-
-    let local_env: Env = env
-        .iter()
-        .filter(|entry| entry.0 != root_var && spec.free.contains(&entry.0))
-        .cloned()
-        .collect();
+        .filter(|t| t.is_frozen());
     let mut matcher = Matcher {
-        spec,
-        root_var,
-        up_depth,
+        query,
+        up_depth: pat.up_depth as usize,
         expected_kinds,
         keyed,
-        env_base: local_env.len(),
-        env: local_env,
         buckets: FxHashMap::default(),
     };
 
@@ -156,6 +158,9 @@ fn scan_subtree(
         let mut cur = root_loc.node;
         let end = tree.nodes[root_loc.node as usize].end;
         while cur < end {
+            if !cx.tick(1) {
+                break;
+            }
             if !might_match(&tree, cur) {
                 cur = tree.nodes[cur as usize].end;
                 continue;
@@ -174,6 +179,9 @@ fn scan_subtree(
 
     let mut stack = vec![root_loc];
     while let Some(loc) = stack.pop() {
+        if !cx.tick(1) {
+            break;
+        }
         let kind = cx.node_kind(loc);
         if !matcher.halted(cx, loc, root_loc, kind) {
             let mark = stack.len();
@@ -199,7 +207,38 @@ fn is_fresh(table: &LookupTable, rel: &Rel, phase: u16) -> bool {
 }
 
 impl<'a> Cx<'a> {
-    pub fn lookup(&mut self, spec: &QuerySpec<'_>, env: &mut Env) -> Vals {
+    fn extract_query(&self, spec: &LookupSpec<'_>) -> Option<LookupQuery> {
+        let Val::Pat(pat_h) = spec.pat else {
+            return None;
+        };
+        let bp = &self.s.pats[pat_h as usize];
+        let by = spec.by.and_then(|v| match v {
+            Val::Code(h) => Some((
+                self.s.closures[h as usize].func,
+                self.s.closures[h as usize].caps.clone(),
+            )),
+            _ => None,
+        });
+        let stop = spec.stop.and_then(|v| match v {
+            Val::Pat(h) => Some((
+                self.s.pats[h as usize].pat,
+                self.s.pats[h as usize].caps.clone(),
+            )),
+            _ => None,
+        });
+        Some(LookupQuery {
+            pat: bp.pat,
+            pat_caps: bp.caps.clone(),
+            by,
+            stop,
+            stop_kinds: SmallVec::from_slice(spec.stop_kinds),
+        })
+    }
+
+    pub fn lookup(&mut self, spec: &LookupSpec<'_>) -> Vals {
+        let Some(query) = self.extract_query(spec) else {
+            return Vals::new();
+        };
         let mut out = Vals::new();
         let cached = self.track_deps;
         let stat_slot = self.plan.func_count() as u32;
@@ -207,18 +246,11 @@ impl<'a> Cx<'a> {
 
         for val in spec.target.iter().copied().filter(|&v| v != Val::Stop) {
             if cached && let Val::Str(set_sym) = val {
-                let table_id = query_signature(self, spec.site, spec.free, env, val);
+                let table_id = query_signature(self.scope, spec.site, val, &query);
                 let slot = self.session.rel.lookup_table(table_id, || LookupTable {
                     set_sym,
                     scope: self.scope,
-                    query: StoredQuery {
-                        pattern: Arc::clone(spec.pattern),
-                        by: spec.by.cloned(),
-                        depth: spec.depth,
-                        stop: spec.stop.cloned(),
-                        free: spec.free.to_vec(),
-                    },
-                    env: env.clone(),
+                    query: query.clone(),
                     verified_at: 0,
                     built_phase: None,
                     set_ver: 0,
@@ -251,13 +283,13 @@ impl<'a> Cx<'a> {
 
             let Some(root_loc) = val.loc().filter(|_| cached) else {
                 for loc in self.roots(&[val]) {
-                    let buckets = scan_subtree(self, spec, env, loc, keyed);
+                    let buckets = scan_subtree(self, &query, loc, keyed);
                     collect_buckets(&mut out, spec.key, &buckets);
                 }
                 continue;
             };
 
-            let cache_id = query_signature(self, spec.site, spec.free, env, Val::Node(root_loc));
+            let cache_id = query_signature(self.scope, spec.site, Val::Node(root_loc), &query);
             let tree_ver = self.dep_version(DepKey::Tree(root_loc.tree));
             let tree_dirty = root_loc.tree == self.cur_item && self.s.mutated;
             let hit = self.s.local_subtrees.get(&cache_id).cloned().or_else(|| {
@@ -276,7 +308,7 @@ impl<'a> Cx<'a> {
                 Some(cached_slice) => (cached_slice, Outcome::Hit),
                 None => {
                     let frame = self.push_dep_frame();
-                    let buckets = scan_subtree(self, spec, env, root_loc, keyed);
+                    let buckets = scan_subtree(self, &query, root_loc, keyed);
                     let mut deps = self.take_deps(frame);
                     let tainted = tree_dirty || deps.keys().any(|&dep_key| self.dep_dirty(dep_key));
                     deps.remove(&DepKey::Tree(root_loc.tree));
@@ -390,20 +422,9 @@ fn merge_batch(
     )
 }
 
-fn scan_one(
-    cx: &Cx<'_>,
-    batch: &SyncBatch,
-    spec: &QuerySpec<'_>,
-    &(tree_id, root, ver): &(u32, u32, u32),
-) -> SyncRow {
+fn scan_one(cx: &Cx<'_>, batch: &SyncBatch, &(tree_id, root, ver): &(u32, u32, u32)) -> SyncRow {
     let mut sub = Cx::new(cx.plan, cx.session, tree_id, batch.phase, cx.scope, true);
-    let buckets = scan_subtree(
-        &mut sub,
-        spec,
-        &batch.env,
-        Loc::new(tree_id, root),
-        batch.keyed,
-    );
+    let buckets = scan_subtree(&mut sub, &batch.query, Loc::new(tree_id, root), batch.keyed);
     let mut deps = sub.take_deps(DepFrame::default());
     deps.retain(|key, _| !matches!(*key, DepKey::Tree(t) | DepKey::Tag(t, _) if t == tree_id));
     (tree_id, ver, buckets, deps.into_iter().collect())
@@ -447,7 +468,6 @@ fn run_batch(
     batch: &SyncBatch,
 ) -> (usize, FxHashSet<Sym>) {
     let _wake = PanicWake(batch);
-    let spec = batch.query.as_spec();
     let total = batch.todo.len();
     let session = cx.session;
 
@@ -456,14 +476,14 @@ fn run_batch(
             batch
                 .todo
                 .par_iter()
-                .filter_map(|entry| (!session.aborted()).then(|| scan_one(cx, batch, &spec, entry)))
+                .filter_map(|entry| (!session.aborted()).then(|| scan_one(cx, batch, entry)))
                 .collect()
         } else {
             batch
                 .todo
                 .iter()
                 .take_while(|_| !session.aborted() && !cx.is_cut())
-                .map(|entry| scan_one(cx, batch, &spec, entry))
+                .map(|entry| scan_one(cx, batch, entry))
                 .collect()
         };
         return finish_batch(slot, batch, built);
@@ -479,7 +499,7 @@ fn run_batch(
         let end = (start + BATCH_CHUNK).min(total);
         for entry in &batch.todo[start..end] {
             if !session.aborted() {
-                local_results.push(scan_one(cx, batch, &spec, entry));
+                local_results.push(scan_one(cx, batch, entry));
             }
         }
         local_count += end - start;
@@ -534,7 +554,7 @@ fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<
             let mut todo = Vec::new();
             for (tree_id, root, ver) in cx
                 .session
-                .set_members(table.set_sym, &cx.plan.ir.scopes[cx.scope].sees)
+                .set_members(table.set_sym, &cx.plan.program.scope_sees[cx.scope])
             {
                 live_trees.insert(tree_id);
                 let stale = table.per_tree.get(&tree_id).is_none_or(|slice| {
@@ -561,7 +581,6 @@ fn sync_table(cx: &mut Cx<'_>, slot: &RwLock<LookupTable>) -> (usize, FxHashSet<
                 todo,
                 dead_trees,
                 query: table.query.clone(),
-                env: table.env.clone(),
                 keyed: table.keyed,
                 rev: rel.rev,
                 phase,

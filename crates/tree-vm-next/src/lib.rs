@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod base;
-pub mod ir;
 pub mod modules;
+pub mod program;
 pub mod session;
 pub mod sink;
 pub mod sst;
@@ -11,10 +11,10 @@ pub mod vm;
 
 pub use base::symbols::{Sym, SymStr};
 pub use base::val::{Loc, TRUE, Val, Vals};
-pub use ir::{PlanIr, QuerySpec};
 pub use modules::Module;
+pub use program::Program;
 pub use session::{Config, Fingerprint, Session, TreeMeta};
 pub use sink::{Event, Signals};
 pub use sst::{MemoryBudget, SstStore};
 pub use tree::{ColdData, NAMED_FLAG, NONE, Node, SYNTH, TagMap, Tree};
-pub use vm::{BoundPlan, Cx, MountFn, Native, TreeRef};
+pub use vm::{Args, BoundPlan, Cx, LookupSpec, Native, TreeRef};

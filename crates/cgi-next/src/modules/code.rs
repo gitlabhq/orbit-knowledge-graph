@@ -1,16 +1,18 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use tree_vm_next::base::symbols::{ROOT, Sym};
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
-use tree_vm_next::ir::{Call, Env};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::NONE;
-use tree_vm_next::vm::{Cx, Native};
+use tree_vm_next::vm::{Args, Cx, Native};
 
 use crate::frontend::GRAMMAR_TAG;
+use crate::frontend::sync::parse_with;
+use crate::language::Language;
 
 pub struct Code;
 
@@ -21,34 +23,79 @@ impl Module for Code {
 
     fn functions(&self) -> Vec<(&'static str, Native)> {
         vec![
+            ("parse", parse),
             ("instances", instances),
             ("instance", instance),
             ("nodes", nodes),
             ("aligned", aligned),
-            ("map_prefix", |cx, c, env| edit(cx, c, env, 2, map_prefix)),
+            ("map_prefix", |cx, a| edit(cx, a, 2, map_prefix)),
             ("prefix_patterns", prefix_patterns),
-            ("keep_last", |cx, c, env| edit(cx, c, env, 3, keep_last)),
-            ("stem", |cx, c, env| edit(cx, c, env, 0, stem)),
+            ("keep_last", |cx, a| edit(cx, a, 3, keep_last)),
+            ("stem", |cx, a| edit(cx, a, 0, stem)),
             ("grammar", grammar),
             ("collapse_index", collapse_index_fn),
             ("file", file_fn),
-            ("elsewhere", |cx, c, env| filter_files(cx, c, env, false)),
-            ("in_files", |cx, c, env| filter_files(cx, c, env, true)),
+            ("elsewhere", |cx, a| filter_files(cx, a, false)),
+            ("in_files", |cx, a| filter_files(cx, a, true)),
         ]
     }
 }
 
+fn arg_str(cx: &mut Cx<'_>, args: &Args<'_>, pos: usize) -> String {
+    let sym = args.arg(pos).first().map_or(Sym::EMPTY, |&v| cx.symbol(v));
+    cx.resolve(sym).as_str().to_owned()
+}
+
+fn parse(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let targets = live(args.arg(0));
+    let grammar_name = arg_str(cx, args, 1);
+    let mount_kind = args
+        .named(Sym::inline("mount_kind"))
+        .and_then(|v| v.first().copied())
+        .map_or(Sym::inline("__mount"), |v| cx.symbol(v));
+    let host_name = &cx.plan.program.scope_names[cx.scope];
+    let Some(host_lang) = Language::named(host_name) else {
+        return Val::Stop.one();
+    };
+    let Some(target) =
+        Language::named(&grammar_name).or_else(|| Language::from_alias(&grammar_name))
+    else {
+        return Val::Stop.one();
+    };
+    if !host_lang.embeds().iter().any(|e| e == target.name()) {
+        return Val::Stop.one();
+    }
+    let Some(sub_scope) = cx
+        .plan
+        .program
+        .scope_names
+        .iter()
+        .position(|s| s == target.name())
+    else {
+        return Val::Stop.one();
+    };
+    for val in targets {
+        if !cx.tick(1) {
+            break;
+        }
+        let Some(loc) = val.loc() else { continue };
+        let text = cx.text(val).into_owned();
+        let name = cx.session.items[loc.tree as usize].name.clone();
+        if let Some(sub) = parse_with(target, Arc::from(text.into_bytes()), &name, 0) {
+            cx.graft(loc, mount_kind, &sub, sub_scope as u32);
+        }
+    }
+    Val::Stop.one()
+}
+
 fn edit(
     cx: &mut Cx<'_>,
-    c: &Call,
-    env: &mut Env,
+    args: &Args<'_>,
     n: usize,
     f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
 ) -> Vals {
-    let input = cx.arg(c, 0, env);
-    let opts: Vec<String> = (1..=n)
-        .map(|i| cx.sym(c, i, env).as_str().to_owned())
-        .collect();
+    let input = args.arg(0);
+    let opts: Vec<String> = (1..=n).map(|i| arg_str(cx, args, i)).collect();
     let session = cx.session;
     let mut out = Vals::new();
     for v in input {
@@ -64,9 +111,9 @@ fn edit(
     out
 }
 
-fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    let input = cx.arg(c, 0, env);
-    let set = cx.arg(c, 1, env);
+fn collapse_index_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let input = args.arg(0);
+    let set = args.arg(1);
     let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
     let session = cx.session;
     let mut out = Vals::new();
@@ -77,33 +124,33 @@ fn collapse_index_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     out
 }
 
-fn instances(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    cx.arg(c, 0, env)
+fn instances(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    args.arg(0)
         .into_iter()
         .filter(|v| matches!(v, Val::Marked(_)))
         .collect()
 }
 
-fn instance(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    cx.arg(c, 0, env)
+fn instance(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    args.arg(0)
         .into_iter()
         .filter_map(|v| v.loc())
         .map(Val::Marked)
         .collect()
 }
 
-fn nodes(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    cx.arg(c, 0, env)
+fn nodes(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    args.arg(0)
         .into_iter()
         .filter_map(|v| v.loc())
         .map(Val::Node)
         .collect()
 }
 
-fn aligned(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    let counterparts: Vec<Loc> = cx.arg(c, 0, env).iter().filter_map(|v| v.loc()).collect();
+fn aligned(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let counterparts: Vec<Loc> = args.arg(0).iter().filter_map(|v| v.loc()).collect();
     let mut out = Vals::new();
-    for at in cx.arg(c, 1, env).iter().filter_map(|v| v.loc()) {
+    for at in args.arg(1).iter().filter_map(|v| v.loc()) {
         cx.read_key(DepKey::Tree(at.tree));
         let tree = cx.tree(at.tree);
         let parent = tree.nodes[at.node as usize].parent;
@@ -125,8 +172,8 @@ fn aligned(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     out
 }
 
-fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    let Some(v) = cx.arg(c, 0, env).first().copied() else {
+fn prefix_patterns(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let Some(v) = args.arg(0).first().copied() else {
         return Vals::new();
     };
     let session = cx.session;
@@ -146,10 +193,10 @@ fn prefix_patterns(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     keys.into_iter().map(Val::Str).collect()
 }
 
-fn grammar(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
+fn grammar(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let grammar_sym = cx.intern(GRAMMAR_TAG);
     let mut out = Vals::new();
-    for at in cx.arg(c, 0, env).iter().filter_map(|v| v.loc()) {
+    for at in args.arg(0).iter().filter_map(|v| v.loc()) {
         cx.read_key(DepKey::Tree(at.tree));
         let root = cx.tree(at.tree).root;
         if let Some(val) = cx.node_tag(Loc::new(at.tree, root), grammar_sym) {
@@ -231,8 +278,8 @@ fn file_loc(cx: &mut Cx<'_>, l: Loc) -> Loc {
     Loc::new(l.tree, r)
 }
 
-fn file_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
-    let xs = live(cx.arg(c, 0, env));
+fn file_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let xs = live(args.arg(0));
     dedup(
         xs.into_iter()
             .filter_map(Val::loc)
@@ -241,15 +288,12 @@ fn file_fn(cx: &mut Cx<'_>, c: &Call, env: &mut Env) -> Vals {
     )
 }
 
-fn filter_files(cx: &mut Cx<'_>, c: &Call, env: &mut Env, keep: bool) -> Vals {
-    let xs = live(cx.arg(c, 0, env));
+fn filter_files(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
+    let xs = live(args.arg(0));
     if xs.is_empty() {
         return xs;
     }
-    let locs: SmallVec<[Loc; 16]> = live(cx.arg(c, 1, env))
-        .into_iter()
-        .filter_map(Val::loc)
-        .collect();
+    let locs: SmallVec<[Loc; 16]> = live(args.arg(1)).into_iter().filter_map(Val::loc).collect();
     if locs.is_empty() {
         return if keep { Vals::new() } else { dedup(xs) };
     }
