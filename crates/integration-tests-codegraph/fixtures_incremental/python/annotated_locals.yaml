@@ -306,7 +306,6 @@ tests:
       - { empty: true }
 
   - name: "a class-level annotated field is typed through self"
-    known_gap: "the self attribute index only reads self.x bindings, not the annotated field in the class body"
     query: |
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
       WHERE caller.name IN ["use_field", "use_maybe"] AND callee.name = "get"
