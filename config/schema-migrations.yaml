@@ -1,12 +1,15 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
+- version: 141
+  scope: "*"
+  note: >-
+    Declare the unversioned enabled_namespaces mirror table and query-backed
+    gl_path_visibility_dict dictionary in schema.yaml and sql/*.sql.j2 templates. Scope is
+    full because the query dictionary lacks `versioned: false`, so it counts toward the
+    versioned schema hash.
 - version: 140
   scope: none
-  note: >-
-    Observability virtual properties on Pipeline and Job. The fingerprint hashes the
-    node YAML, so declaring them reads as drift, but every one is disabled and
-    resolved at query time: no stored column, no DDL, no extract SQL, and every
-    indexed row is byte-identical.
+  note: "Observability virtual properties on Pipeline and Job. The fingerprint hashes the node YAML, so declaring them reads as drift, but every one is disabled and resolved at query time: no stored column, no DDL, no extract SQL, and every indexed row is byte-identical."
 - version: 139
   scope: code
   note: >-
