@@ -7,6 +7,7 @@ use orbit_utils::traversal_path::TraversalPath;
 use tonic::Status;
 
 use super::phase::Phase;
+use crate::active_schema::SchemaSnapshot;
 use crate::status_query::{
     bind_prefix_parameters, build_prefix_match_condition, fetch_status_query_batches,
     map_column_extraction_error, uncached_query_config,
@@ -71,14 +72,14 @@ impl ProjectCoverage {
 
 pub async fn read_project_coverage(
     client: &ArrowClickHouseClient,
-    ontology: &Ontology,
+    schema: &SchemaSnapshot,
     scopes: &[TraversalPath],
 ) -> Result<HashMap<String, ProjectCoverage>, Status> {
-    let (project_table, code_checkpoint_table) = find_coverage_tables(ontology)?;
+    let (project_table, code_checkpoint_table) = find_coverage_tables(&schema.ontology)?;
     let in_scopes = build_prefix_match_condition("traversal_path", "scope", scopes.len());
     let sql = PROJECT_COVERAGE_SQL.replace("{in_scopes}", &in_scopes);
     let scopes: Vec<&str> = scopes.iter().map(TraversalPath::as_str).collect();
-    let config = uncached_query_config();
+    let config = uncached_query_config(schema.data_model.settings());
     let batches = fetch_status_query_batches(client, &sql, "project coverage", &config, |query| {
         let query = query
             .param("project_table", project_table)

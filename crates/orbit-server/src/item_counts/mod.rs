@@ -6,15 +6,16 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use clickhouse_client::ArrowClickHouseClient;
-use ontology::Ontology;
 use orbit_log_fields::warn;
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::SecurityContext;
+use settings::QuerySettings;
 use tonic::Status;
 
 use self::counts::ScopeCounts;
 pub use self::response::build_item_counts_response;
 use self::visibility::Visibility;
+use crate::active_schema::SchemaSnapshot;
 
 pub struct ScopeItemCounts {
     pub scope: TraversalPath,
@@ -32,11 +33,11 @@ impl ItemCountService {
 
     pub async fn count_items(
         &self,
-        ontology: &Ontology,
+        schema: &SchemaSnapshot,
         security_context: &SecurityContext,
         scopes: &[TraversalPath],
     ) -> Result<Vec<ScopeItemCounts>, Status> {
-        let plan = CountPlan::new(ontology, security_context, scopes);
+        let plan = CountPlan::new(schema, security_context, scopes);
         let counts = self.read_counts(&plan).await;
         if !counts.is_empty() && counts.values().all(Result::is_err) {
             return Err(Status::internal("item counts could not be read"));
@@ -46,11 +47,11 @@ impl ItemCountService {
 
     pub async fn count_items_or_zeros(
         &self,
-        ontology: &Ontology,
+        schema: &SchemaSnapshot,
         security_context: &SecurityContext,
         scopes: &[TraversalPath],
     ) -> Vec<ScopeItemCounts> {
-        let plan = CountPlan::new(ontology, security_context, scopes);
+        let plan = CountPlan::new(schema, security_context, scopes);
         let counts = self
             .read_counts(&plan)
             .await
@@ -68,6 +69,7 @@ impl ItemCountService {
             Ok(parallel_replicas) => {
                 counts::count_visible_entities(
                     &self.client,
+                    plan.settings,
                     &plan.scopes,
                     &plan.visibility,
                     parallel_replicas,
@@ -98,18 +100,23 @@ impl ItemCountService {
 struct CountPlan<'a> {
     scopes: Vec<&'a TraversalPath>,
     visibility: Visibility,
+    settings: &'a QuerySettings,
 }
 
 impl<'a> CountPlan<'a> {
     fn new(
-        ontology: &Ontology,
+        schema: &'a SchemaSnapshot,
         security_context: &SecurityContext,
         scopes: &'a [TraversalPath],
     ) -> Self {
         let scopes: Vec<&TraversalPath> =
             scopes.iter().collect::<BTreeSet<_>>().into_iter().collect();
-        let visibility = visibility::get_visibility(ontology, security_context, &scopes);
-        Self { scopes, visibility }
+        let visibility = visibility::get_visibility(&schema.ontology, security_context, &scopes);
+        Self {
+            scopes,
+            visibility,
+            settings: schema.data_model.settings(),
+        }
     }
 
     fn answer(&self, requested: &[TraversalPath], counts: &ScopeCounts) -> Vec<ScopeItemCounts> {

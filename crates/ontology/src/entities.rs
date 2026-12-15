@@ -165,9 +165,18 @@ pub struct AuxiliaryColumn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictionarySource {
+    Table(String),
+    Query {
+        query_template: String,
+        invalidate_query_template: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuxiliaryDictionary {
     pub name: String,
-    pub source_table: String,
+    pub source: DictionarySource,
     pub key: String,
     pub key_type: Option<DataType>,
     pub attributes: Vec<AuxiliaryColumn>,

@@ -78,7 +78,13 @@ mod tests {
     fn context(query: &str, security_context: Option<SecurityContext>) -> QueryPipelineContext {
         let ontology = Arc::new(Ontology::load_embedded().unwrap());
         let mut server_extensions = pipeline::TypeMap::default();
-        server_extensions.insert(compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap());
+        server_extensions.insert(
+            compiler::data_model::clickhouse(
+                Arc::clone(&ontology),
+                compiler::data_model::QuerySettings::default(),
+            )
+            .unwrap(),
+        );
         QueryPipelineContext {
             frontend: Frontend::Gql,
             query: query.to_string(),

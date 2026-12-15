@@ -779,7 +779,7 @@ fn build_redaction(config: &Option<RedactionConfig>) -> MockRedactionService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use query_engine::compiler::compile;
+    use query_engine::compiler::compile_model;
 
     #[test]
     fn query_keys_map_to_their_frontends() {
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn gql_syntax_errors_report_position_without_echoing_source() {
-        let ontology = load_ontology();
+        let data_model = crate::derive_clickhouse_data_model(&load_ontology());
         let security = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         for (raw, position) in [
             ("CREATE (u:User)", "line 1, column 1"),
@@ -798,7 +798,8 @@ mod tests {
                 "line 2, column",
             ),
         ] {
-            let error = compile(raw, Frontend::Gql, &ontology, &security).unwrap_err();
+            let error =
+                compile_model(raw, Frontend::Gql, &data_model, Some(&security)).unwrap_err();
             let message = error.to_string();
             assert!(error.is_client_safe(), "{message}");
             assert!(message.contains("Orbit query syntax"), "{message}");
