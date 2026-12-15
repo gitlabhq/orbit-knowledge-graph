@@ -30,9 +30,9 @@ impl Module for Std {
             ("map", map_fn),
             ("find", find_fn),
             ("group", group),
-            ("count", |_, a| Val::Int(live(a.arg(0)).len() as i64).one()),
+            ("count", |_, a| Val::Int(a.live(0).count() as i64).one()),
             ("only", |_, a| {
-                let v = dedup(live(a.arg(0)));
+                let v = dedup(a.live(0).collect());
                 if v.len() == 1 { v } else { Vals::new() }
             }),
             ("min_by", |cx, a| pick(cx, a, false)),
@@ -70,11 +70,11 @@ fn edge(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let Some(Val::Int(kind)) = args.arg(0).first().copied() else {
         return Val::Stop.one();
     };
-    let (from, to) = (live(args.arg(1)), live(args.arg(2)));
-    if from.is_empty() || to.is_empty() {
+    let from = args.arg(1);
+    if args.live(1).next().is_none() || args.live(2).next().is_none() {
         return Val::Stop.one();
     }
-    for target in &to {
+    for target in args.live(2) {
         if !cx.tick(1) {
             break;
         }
@@ -108,12 +108,13 @@ fn edge(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 fn emit(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     if let Some(&first) = args.arg(0).first() {
         cx.with_transient_strings(|cx| {
-            let vals = if matches!(first, Val::Code(_)) {
-                cx.call_code(first, &[])
+            if matches!(first, Val::Code(_)) {
+                live(cx.call_code(first, &[]))
+                    .into_iter()
+                    .for_each(|v| cx.write_out(v));
             } else {
-                args.arg(0)
-            };
-            live(vals).into_iter().for_each(|v| cx.write_out(v));
+                args.live(0).for_each(|v| cx.write_out(v));
+            }
         });
     }
     Val::Stop.one()
@@ -129,7 +130,7 @@ fn union_fn(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 
 fn map_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let mut out = Vals::new();
-    for val in live(args.arg(0)) {
+    for val in args.live(0) {
         if !cx.tick(1) {
             break;
         }
@@ -139,7 +140,7 @@ fn map_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 }
 
 fn find_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    for val in live(args.arg(0)) {
+    for val in args.live(0) {
         if !cx.tick(1) {
             break;
         }
@@ -152,7 +153,7 @@ fn find_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 }
 
 fn filter(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
-    let mut cur = dedup(live(args.arg(0)));
+    let mut cur = dedup(args.live(0).collect());
     for other in args.pos.iter().skip(1) {
         if cur.is_empty() || !cx.tick(1) {
             break;
@@ -179,7 +180,7 @@ fn filter(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
 
 fn group(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let mut groups: Vec<(String, Vals)> = Vec::new();
-    for val in live(args.arg(0)) {
+    for val in args.live(0) {
         if !cx.tick(1) {
             break;
         }
@@ -211,7 +212,7 @@ fn group(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 
 fn pick(cx: &mut Cx<'_>, args: &Args<'_>, want_max: bool) -> Vals {
     let mut best: Option<(Option<Val>, Val)> = None;
-    for val in live(args.arg(0)) {
+    for val in args.live(0) {
         if !cx.tick(1) {
             break;
         }
@@ -252,7 +253,7 @@ fn reach_opts(args: &Args<'_>, mut depth: usize) -> (Option<Val>, usize, Option<
     (lambda, depth, stop)
 }
 
-fn syms_from(vals: Option<&Vals>) -> SmallVec<[Sym; 2]> {
+fn syms_from(vals: Option<&[Val]>) -> SmallVec<[Sym; 2]> {
     vals.into_iter()
         .flatten()
         .filter_map(|v| match *v {
@@ -275,7 +276,7 @@ fn scope_owner(cx: &mut Cx<'_>, at: Loc, scope_kinds: &[Sym]) -> Loc {
     let owners: Arc<Vec<u32>> = cx.cached(
         key,
         |v: &Vec<u32>| v.len() * 4 + 64,
-        || {
+        |cx| {
             let tree = cx.tree(at.tree);
             let len = tree.nodes.len();
             let is_scope: Vec<bool> = tree.vocab.iter().map(|k| scope_kinds.contains(k)).collect();
@@ -327,7 +328,7 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         let stop_kinds = syms_from(args.named(Sym::inline("stop_kinds")));
         return cx.lookup(&LookupSpec {
             site,
-            target: &from,
+            target: from,
             pat,
             by,
             key: wanted.as_deref(),
@@ -355,7 +356,7 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         _ => None,
     };
 
-    let mut level = cx.roots(&from);
+    let mut level = cx.roots(from);
     let mut seen = FxHashSet::default();
     let mut out = Vals::new();
     for hop in 0..depth {
@@ -367,32 +368,40 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
             if !cx.tick(1) || (hop > 0 && stop.is_some_and(|sp| cx.match_pat(sp, loc))) {
                 continue;
             }
-            let reached: Vec<Loc> = match (field, step, edge_step) {
+            let mut push = |t: Loc| {
+                if seen.insert(t) {
+                    next.push(t);
+                }
+            };
+            match (field, step, edge_step) {
                 (Some(_), ..) | (_, "child", _) => {
                     cx.read_key(DepKey::Tree(loc.tree));
                     let tree = cx.tree(loc.tree);
-                    tree.kids(loc.node)
-                        .filter(|&k| field.is_none_or(|f| tree.field(k) == f))
-                        .map(|k| Loc::new(loc.tree, k))
-                        .collect()
+                    for k in tree.kids(loc.node) {
+                        if field.is_none_or(|f| tree.field(k) == f) {
+                            push(Loc::new(loc.tree, k));
+                        }
+                    }
                 }
-                (_, "parent", _) => cx.up(loc, 1).into_iter().collect(),
-                (_, "scope", _) => cx
-                    .up(loc, 1)
-                    .into_iter()
-                    .map(|p| scope_owner(cx, p, &scope_kinds))
-                    .collect(),
-                (_, _, Some((kind, slot))) => cx
-                    .edges(kind, loc, slot)
-                    .into_iter()
-                    .filter(|(_, a)| {
-                        without.is_none_or(|w| a.get(w).is_none_or(|v| *v == Val::Stop))
-                    })
-                    .map(|(to, _)| to)
-                    .collect(),
-                _ => Vec::new(),
-            };
-            next.extend(reached.into_iter().filter(|t| seen.insert(*t)));
+                (_, "parent", _) => {
+                    if let Some(p) = cx.up(loc, 1) {
+                        push(p);
+                    }
+                }
+                (_, "scope", _) => {
+                    if let Some(p) = cx.up(loc, 1) {
+                        push(scope_owner(cx, p, &scope_kinds));
+                    }
+                }
+                (_, _, Some((kind, slot))) => {
+                    for (to, a) in cx.edges(kind, loc, slot) {
+                        if without.is_none_or(|w| a.get(w).is_none_or(|v| *v == Val::Stop)) {
+                            push(to);
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         if next.is_empty() {
             break;
@@ -412,12 +421,12 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     if lambda.is_some() { Vals::new() } else { out }
 }
 
-fn cached_regex(cx: &Cx<'_>, pattern: &str) -> Arc<Regex> {
+fn cached_regex(cx: &mut Cx<'_>, pattern: &str) -> Arc<Regex> {
     let trimmed = pattern.trim_matches('"');
     cx.cached(
         hash(trimmed),
         |_| 4096,
-        || {
+        |_| {
             RegexBuilder::new(trimmed)
                 .size_limit(1 << 20)
                 .build()
@@ -443,7 +452,6 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
             Vals::new()
         };
     }
-    let input = live(args.arg(0));
     let (op_s, a_s, b_s) = (
         sym_arg(cx, args, 1),
         sym_arg(cx, args, 2),
@@ -466,7 +474,7 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 
     let mut out = Vals::new();
     let mut joined = String::new();
-    for val in input {
+    for val in args.live(0) {
         if !cx.tick(1) {
             break;
         }
@@ -537,7 +545,6 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 }
 
 fn attr(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    let input = live(args.arg(0));
     let tag = args
         .named(Sym::inline("tag"))
         .map(|v| v.first().map_or(Sym::EMPTY, |&x| cx.symbol(x)));
@@ -548,7 +555,7 @@ fn attr(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     };
     let name = name_sym.as_str();
     let mut out = Vals::new();
-    for loc in input.iter().filter_map(|v| v.loc()) {
+    for loc in args.arg(0).iter().filter_map(|v| v.loc()) {
         if !cx.tick(1) {
             break;
         }

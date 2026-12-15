@@ -132,6 +132,7 @@ fn run_one(plan: &BoundPlan, phase_idx: usize, session: &Session, item_id: u32) 
             (modified_tree, cold)
         })
     };
+    cx.s.l1 = Default::default();
     ItemResult {
         item_id,
         tree,

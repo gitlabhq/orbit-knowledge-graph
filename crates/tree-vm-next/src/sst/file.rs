@@ -228,20 +228,30 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
     }
 
     pub fn insert_clean(&self, key: K, val: Arc<V>, bytes: usize) -> Arc<V> {
-        if self.shard_budget == 0 || bytes > self.shard_budget {
+        if self.budget == 0 || bytes > self.budget {
             return val;
         }
-        let mut guard = self.shard(&key).write().expect("cache");
+        let slot = Self::shard_slot(&key);
+        if bytes > self.shard_budget
+            && self
+                .bytes()
+                .saturating_sub(self.shards[slot].read().expect("cache").bytes)
+                + bytes
+                > self.budget
+        {
+            return val;
+        }
+        let mut guard = self.shards[slot].write().expect("cache");
         let old_bytes = match guard.entries.get(&key) {
             Some(old) if old.dirty => return val,
             Some(old) => old.bytes,
             None => 0,
         };
         if guard.bytes - old_bytes + bytes > self.shard_budget {
-            if guard.dirty_bytes + bytes > self.shard_budget {
+            if guard.dirty_bytes + bytes > self.shard_budget.max(bytes) {
                 return val;
             }
-            let target = (self.shard_budget * 3 / 4).min(self.shard_budget - bytes);
+            let target = (self.shard_budget * 3 / 4).min(self.shard_budget.saturating_sub(bytes));
             guard.evict_to(target, false, &mut Vec::new());
         }
         guard.insert(key, Arc::clone(&val), bytes, false);

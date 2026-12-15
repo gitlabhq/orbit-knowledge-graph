@@ -75,7 +75,8 @@ impl<'a> Cx<'a> {
                     self,
                     &Args {
                         pos: &pos,
-                        named: &[],
+                        named_keys: &[],
+                        named_vals: &[],
                     },
                 )
                 .is_empty()
@@ -245,11 +246,15 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn match_pat_direct(&mut self, pat_id: u32, caps: &[Vals], at: Loc) -> bool {
-        let pat = &self.plan.program.pats[pat_id as usize];
         let bp = self.s.stack.len();
         self.s.stack.extend_from_slice(caps);
+        self.match_pat_at(pat_id, bp, caps.len(), at)
+    }
+
+    pub(crate) fn match_pat_at(&mut self, pat_id: u32, bp: usize, caps: usize, at: Loc) -> bool {
+        let pat = &self.plan.program.pats[pat_id as usize];
         self.s.stack.resize(bp + pat.locals as usize, Vals::new());
-        let mut st = PatState::new(bp, pat.root_slot, caps.len());
+        let mut st = PatState::new(bp, pat.root_slot, caps);
         let ok = self.match_elem(&pat.elem, at, &mut st);
         self.s.stack.truncate(bp);
         ok

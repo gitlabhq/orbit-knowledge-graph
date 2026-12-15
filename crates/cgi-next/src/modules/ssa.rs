@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use tree_vm_next::base::symbols::Sym;
-use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, live, preorder};
+use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, preorder};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::{DepKey, Session};
 use tree_vm_next::tree::{ColdData, NAMED_FLAG, NONE, Node, SYNTH, Tree};
@@ -167,14 +167,14 @@ fn load_file(cx: &mut Cx<'_>, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
     if !cx.tick(1) {
         return None;
     }
-    let site = live(args.arg(0)).first().and_then(|v| v.loc())?;
+    let site = args.live(0).next().and_then(Val::loc)?;
     cx.read_key(DepKey::Tree(site.tree));
     let ver = cx.dep_version(DepKey::Tree(site.tree));
     let key = ((site.tree as u64) << 32) | (ver as u64);
     let ssa = cx.cached(
         key,
         |f: &FileSsa| f.reads.len() * 48 + f.phi_prev.len() * 16 + f.wildcards.len() * 32 + 256,
-        || {
+        |cx| {
             let tree = cx.tree(site.tree);
             let fetched = tree.cold.is_none().then(|| cx.session.cold(site.tree));
             let cold = tree.cold.as_ref().or(fetched.as_deref());

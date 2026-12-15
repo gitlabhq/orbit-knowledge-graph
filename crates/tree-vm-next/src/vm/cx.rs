@@ -1,3 +1,4 @@
+use std::any::{Any, TypeId};
 use std::fmt;
 use std::io::Write;
 use std::ops::Deref;
@@ -17,18 +18,27 @@ pub const MAX_REENTRY_DEPTH: u32 = 32;
 
 pub struct Args<'a> {
     pub pos: &'a [Vals],
-    pub named: &'a [(Sym, Vals)],
+    pub named_keys: &'a [Sym],
+    pub named_vals: &'a [Vals],
 }
 
 impl<'a> Args<'a> {
     #[inline]
-    pub fn arg(&self, pos: usize) -> Vals {
-        self.pos.get(pos).cloned().unwrap_or_default()
+    pub fn arg(&self, pos: usize) -> &'a [Val] {
+        self.pos.get(pos).map_or(&[], Vals::as_slice)
     }
 
     #[inline]
-    pub fn named(&self, sym: Sym) -> Option<&'a Vals> {
-        self.named.iter().find(|e| e.0 == sym).map(|e| &e.1)
+    pub fn live(&self, pos: usize) -> impl Iterator<Item = Val> + 'a {
+        self.arg(pos).iter().copied().filter(|&v| v != Val::Stop)
+    }
+
+    #[inline]
+    pub fn named(&self, sym: Sym) -> Option<&'a [Val]> {
+        self.named_keys
+            .iter()
+            .position(|&k| k == sym)
+            .map(|i| self.named_vals[i].as_slice())
     }
 }
 
@@ -89,13 +99,11 @@ impl BoundPlan {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct Closure {
     pub func: u32,
     pub caps: SmallVec<[Vals; 2]>,
 }
 
-#[derive(Clone)]
 pub(crate) struct BoundPat {
     pub pat: u32,
     pub caps: SmallVec<[Vals; 2]>,
@@ -133,7 +141,7 @@ pub(crate) struct Frame {
     pub closure_mark: usize,
     pub pat_mark: usize,
     pub memo: Option<Memo>,
-    pub batch: Option<Batch>,
+    pub batch: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -155,6 +163,8 @@ pub(crate) enum Stage {
     Kid(Loc, u32),
 }
 
+pub(crate) type L1Entry = (TypeId, u64, Arc<dyn Any + Send + Sync>);
+
 #[derive(Default)]
 pub(crate) struct Scratch {
     pub anchor: Loc,
@@ -171,8 +181,10 @@ pub(crate) struct Scratch {
     pub eval_stats: Vec<EvalStats>,
     pub stack: Vec<Vals>,
     pub frames: Vec<Frame>,
+    pub batches: Vec<Batch>,
     pub closures: Vec<Closure>,
     pub pats: Vec<BoundPat>,
+    pub l1: [Option<L1Entry>; 4],
     pub reentry_depth: u32,
     pub busy_hash: Vec<u64>,
     pub busy: Vec<ActiveCall>,
@@ -332,7 +344,7 @@ impl<'a> Cx<'a> {
             self.s.cut_reason = "steps";
             return false;
         }
-        if (prev >> 12) != (self.s.steps >> 12) {
+        if (prev >> 15) != (self.s.steps >> 15) {
             self.s.cut_reason = if self.session.aborted() {
                 "abort"
             } else if self
@@ -352,12 +364,28 @@ impl<'a> Cx<'a> {
     }
 
     pub fn cached<T: Send + Sync + 'static>(
-        &self,
+        &mut self,
         key: u64,
         approx_bytes: impl FnOnce(&T) -> usize,
-        init: impl FnOnce() -> T,
+        init: impl FnOnce(&Self) -> T,
     ) -> Arc<T> {
-        self.session.cached(key, approx_bytes, init)
+        let tid = TypeId::of::<T>();
+        for pos in 0..self.s.l1.len() {
+            if let Some((t, k, hit)) = &self.s.l1[pos]
+                && *t == tid
+                && *k == key
+                && let Ok(typed) = Arc::clone(hit).downcast::<T>()
+            {
+                if pos > 0 {
+                    self.s.l1[..=pos].rotate_right(1);
+                }
+                return typed;
+            }
+        }
+        let val = self.session.cached(key, approx_bytes, || init(self));
+        self.s.l1.rotate_right(1);
+        self.s.l1[0] = Some((tid, key, val.clone()));
+        val
     }
 
     pub fn graft(&mut self, seat: Loc, mount_kind: Sym, sub: &Tree, scope: u32) {

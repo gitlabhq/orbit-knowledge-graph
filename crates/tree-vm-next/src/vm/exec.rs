@@ -4,7 +4,6 @@ use std::time::Instant;
 use smallvec::SmallVec;
 
 use crate::base::hash;
-use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, dedup, dedup_by, hash_vals_128, live};
 use crate::program::{Op, Outcome};
 use crate::session::{DepKey, MemoEntry, MemoKey};
@@ -41,8 +40,16 @@ impl<'a> Cx<'a> {
         let Val::Code(h) = code else {
             return Vals::new();
         };
-        let c = self.s.closures[h as usize].clone();
-        self.call_closure_raw(c.func, &c.caps, args)
+        if self.s.reentry_depth >= MAX_REENTRY_DEPTH {
+            self.s.cut_reason = "stack";
+            return Vals::new();
+        }
+        let c = &self.s.closures[h as usize];
+        let (func, caps_len) = (c.func, c.caps.len());
+        let bp = self.s.stack.len();
+        self.s.stack.extend_from_slice(&c.caps);
+        self.s.stack.extend_from_slice(args);
+        self.run_in_place(func, bp, caps_len + args.len())
     }
 
     pub fn match_pat(&mut self, pat_val: Val, at: Loc) -> bool {
@@ -51,9 +58,12 @@ impl<'a> Cx<'a> {
             self.s.cut_reason = "stack";
             return false;
         }
-        let b = self.s.pats[h as usize].clone();
+        let b = &self.s.pats[h as usize];
+        let (pat_id, caps_len) = (b.pat, b.caps.len());
+        let bp = self.s.stack.len();
+        self.s.stack.extend_from_slice(&b.caps);
         self.s.reentry_depth += 1;
-        let ok = self.match_pat_direct(b.pat, &b.caps, at);
+        let ok = self.match_pat_at(pat_id, bp, caps_len, at);
         self.s.reentry_depth -= 1;
         ok
     }
@@ -104,7 +114,7 @@ impl<'a> Cx<'a> {
             closure_mark: self.s.closures.len(),
             pat_mark: self.s.pats.len(),
             memo,
-            batch: None,
+            batch: u32::MAX,
         });
     }
 
@@ -307,6 +317,14 @@ impl<'a> Cx<'a> {
         let mut drained = self.s.stack.drain(bp..bp + argc);
         let items = drained.next().unwrap_or_default();
         let rest: SmallVec<[Vals; 3]> = drained.collect();
+        let batch = self.s.batches.len() as u32;
+        self.s.batches.push(Batch {
+            func,
+            items,
+            next: 0,
+            rest,
+            out: Vals::new(),
+        });
         self.s.frames.push(Frame {
             bp,
             pc: 0,
@@ -316,77 +334,34 @@ impl<'a> Cx<'a> {
             closure_mark: self.s.closures.len(),
             pat_mark: self.s.pats.len(),
             memo: batch_memo,
-            batch: Some(Batch {
-                func,
-                items,
-                next: 0,
-                rest,
-                out: Vals::new(),
-            }),
+            batch,
         });
         self.advance_batch(stop);
     }
 
     fn advance_batch(&mut self, stop: usize) {
         while self.s.frames.len() > stop {
-            let step = {
-                let Some(b) = self.s.frames.last_mut().and_then(|f| f.batch.as_mut()) else {
-                    return;
-                };
-                if b.next < b.items.len() {
-                    let item = b.items[b.next];
-                    b.next += 1;
-                    Some((b.func, item, b.rest.len()))
+            let bi = self.s.frames.last().expect("f").batch;
+            if bi == u32::MAX {
+                return;
+            }
+            let bi = bi as usize;
+            let b = &mut self.s.batches[bi];
+            if b.next < b.items.len() {
+                let (func, item, rest_len) = (b.func, b.items[b.next], b.rest.len());
+                b.next += 1;
+                let bp = self.s.stack.len();
+                self.s.stack.push(item.one());
+                self.s.stack.extend_from_slice(&b.rest);
+                if let Some(hit) = self.try_start_single(func, bp, 1 + rest_len) {
+                    self.s.batches[bi].out.extend(hit);
                 } else {
-                    None
+                    return;
                 }
-            };
-            match step {
-                Some((func, item, rest_len)) => {
-                    let bp = self.s.stack.len();
-                    self.s.stack.push(item.one());
-                    for i in 0..rest_len {
-                        let v = self
-                            .s
-                            .frames
-                            .last()
-                            .expect("f")
-                            .batch
-                            .as_ref()
-                            .expect("b")
-                            .rest[i]
-                            .clone();
-                        self.s.stack.push(v);
-                    }
-                    if let Some(hit) = self.try_start_single(func, bp, 1 + rest_len) {
-                        self.s
-                            .frames
-                            .last_mut()
-                            .expect("f")
-                            .batch
-                            .as_mut()
-                            .expect("b")
-                            .out
-                            .extend(hit);
-                    } else {
-                        return;
-                    }
-                }
-                None => {
-                    let out = dedup(std::mem::take(
-                        &mut self
-                            .s
-                            .frames
-                            .last_mut()
-                            .expect("f")
-                            .batch
-                            .as_mut()
-                            .expect("b")
-                            .out,
-                    ));
-                    if self.finish_top_frame(out, stop) {
-                        return;
-                    }
+            } else {
+                let out = dedup(std::mem::take(&mut b.out));
+                if self.finish_top_frame(out, stop) {
+                    return;
                 }
             }
         }
@@ -416,7 +391,8 @@ impl<'a> Cx<'a> {
                     .iter_mut()
                     .for_each(Vals::clear);
                 top.pc = top.entry;
-                if let Some(b) = top.batch.as_mut() {
+                if top.batch != u32::MAX {
+                    let b = &mut self.s.batches[top.batch as usize];
                     b.next = 0;
                     b.out.clear();
                 }
@@ -426,22 +402,24 @@ impl<'a> Cx<'a> {
             }
         };
         if retry {
-            if self.s.frames.last().is_some_and(|f| f.batch.is_some()) {
+            if self.s.frames.last().is_some_and(|f| f.batch != u32::MAX) {
                 self.advance_batch(stop);
             }
             return true;
         }
         let frame = self.s.frames.pop().expect("frame");
+        if frame.batch != u32::MAX {
+            debug_assert_eq!(frame.batch as usize, self.s.batches.len() - 1);
+            self.s.batches.pop();
+        }
         self.s.stack.truncate(frame.bp);
         self.s.closures.truncate(frame.closure_mark);
         self.s.pats.truncate(frame.pat_mark);
         if let Some(m) = frame.memo {
             self.complete_memo(m, &got);
         }
-        if self.s.frames.len() > stop
-            && let Some(b) = self.s.frames.last_mut().and_then(|f| f.batch.as_mut())
-        {
-            b.out.extend(got);
+        if let Some(bi) = self.top_batch(stop) {
+            self.s.batches[bi].out.extend(got);
             false
         } else {
             self.s.stack.push(got);
@@ -449,11 +427,18 @@ impl<'a> Cx<'a> {
         }
     }
 
+    #[inline]
+    fn top_batch(&self, stop: usize) -> Option<usize> {
+        (self.s.frames.len() > stop)
+            .then(|| self.s.frames.last().map(|f| f.batch))
+            .flatten()
+            .filter(|&b| b != u32::MAX)
+            .map(|b| b as usize)
+    }
+
     fn deliver(&mut self, val: Vals, stop: usize) {
-        if self.s.frames.len() > stop
-            && let Some(b) = self.s.frames.last_mut().and_then(|f| f.batch.as_mut())
-        {
-            b.out.extend(val);
+        if let Some(bi) = self.top_batch(stop) {
+            self.s.batches[bi].out.extend(val);
             self.advance_batch(stop);
         } else {
             self.s.stack.push(val);
@@ -463,6 +448,9 @@ impl<'a> Cx<'a> {
     fn unwind_to(&mut self, stop: usize) {
         while self.s.frames.len() > stop {
             let f = self.s.frames.pop().expect("frame");
+            if f.batch != u32::MAX {
+                self.s.batches.pop();
+            }
             self.s.stack.truncate(f.bp);
             self.s.closures.truncate(f.closure_mark);
             self.s.pats.truncate(f.pat_mark);
@@ -532,33 +520,23 @@ impl<'a> Cx<'a> {
                     named,
                     names,
                 } => {
-                    let total = pos as usize + named as usize;
-                    let start = self.s.stack.len() - total;
-                    let raw: SmallVec<[Vals; 6]> = self.s.stack.drain(start..).collect();
+                    let (pos, named, names) = (pos as usize, named as usize, names as usize);
+                    let start = self.s.stack.len() - (pos + named);
+                    let raw: SmallVec<[Vals; 8]> = self.s.stack.drain(start..).collect();
                     let native = self.plan.natives[id as usize];
-                    let res = if named == 0 {
-                        native(
-                            self,
-                            &Args {
-                                pos: &raw,
-                                named: &[],
-                            },
-                        )
+                    let named_keys = if named == 0 {
+                        &[]
                     } else {
-                        let pairs: SmallVec<[(Sym, Vals); 4]> = program.syms
-                            [names as usize..names as usize + named as usize]
-                            .iter()
-                            .copied()
-                            .zip(raw[pos as usize..].iter().cloned())
-                            .collect();
-                        native(
-                            self,
-                            &Args {
-                                pos: &raw[..pos as usize],
-                                named: &pairs,
-                            },
-                        )
+                        &program.syms[names..names + named]
                     };
+                    let res = native(
+                        self,
+                        &Args {
+                            pos: &raw[..pos],
+                            named_keys,
+                            named_vals: &raw[pos..],
+                        },
+                    );
                     self.s.stack.push(res);
                 }
                 Op::Closure { func, caps } => {

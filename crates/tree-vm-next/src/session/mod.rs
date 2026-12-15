@@ -162,7 +162,7 @@ pub struct Session {
     strings: RwLock<StringCache>,
     trees: Cache<u32, Tree>,
     cold: Cache<u32, ColdData>,
-    ephemeral: Cache<(TypeId, u64), dyn Any + Send + Sync, 4>,
+    ephemeral: Cache<(TypeId, u64), dyn Any + Send + Sync>,
     pub(crate) name_map: FxHashMap<String, u32>,
     pub(crate) phase_limit: u16,
     pub(crate) has_lookup_deps: bool,
@@ -179,7 +179,6 @@ impl Session {
     fn from_store(mut store: SstStore, bits: Arc<[Sym]>) -> io::Result<Self> {
         preopen_tables(&mut store)?;
         let budget = *store.budget();
-        let ephemeral_bytes = (budget.total_bytes * 10 / 100).max(64 * 1024 * 1024);
         Ok(Self {
             items: Vec::new(),
             rel: Rel::default(),
@@ -191,7 +190,7 @@ impl Session {
             strings: RwLock::default(),
             trees: Cache::new(budget.tree_cache_bytes()),
             cold: Cache::new(budget.total_bytes * 15 / 100),
-            ephemeral: Cache::new(ephemeral_bytes),
+            ephemeral: Cache::new(budget.total_bytes / 16),
             name_map: FxHashMap::default(),
             phase_limit: 0,
             has_lookup_deps: false,

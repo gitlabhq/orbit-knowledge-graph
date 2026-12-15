@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use tree_vm_next::base::symbols::{ROOT, Sym};
-use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
+use tree_vm_next::base::val::{Loc, Val, Vals, dedup};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::NONE;
@@ -47,7 +47,6 @@ fn arg_str(cx: &mut Cx<'_>, args: &Args<'_>, pos: usize) -> String {
 }
 
 fn parse(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    let targets = live(args.arg(0));
     let grammar_name = arg_str(cx, args, 1);
     let mount_kind = args
         .named(Sym::inline("mount_kind"))
@@ -74,7 +73,7 @@ fn parse(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     else {
         return Val::Stop.one();
     };
-    for val in targets {
+    for val in args.live(0) {
         if !cx.tick(1) {
             break;
         }
@@ -94,14 +93,10 @@ fn edit(
     n: usize,
     f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
 ) -> Vals {
-    let input = args.arg(0);
     let opts: Vec<String> = (1..=n).map(|i| arg_str(cx, args, i)).collect();
     let session = cx.session;
     let mut out = Vals::new();
-    for v in input {
-        if v == Val::Stop {
-            continue;
-        }
+    for v in args.live(0) {
         let s = cx.text(v);
         let r = f(&s, &opts);
         if !r.is_empty() {
@@ -117,7 +112,7 @@ fn collapse_index_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
     let session = cx.session;
     let mut out = Vals::new();
-    for v in input {
+    for &v in input {
         let s = cx.text(v);
         out.push(Val::Str(session.intern(&collapse_index(&s, &opts))));
     }
@@ -126,14 +121,15 @@ fn collapse_index_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 
 fn instances(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     args.arg(0)
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|v| matches!(v, Val::Marked(_)))
         .collect()
 }
 
 fn instance(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     args.arg(0)
-        .into_iter()
+        .iter()
         .filter_map(|v| v.loc())
         .map(Val::Marked)
         .collect()
@@ -141,7 +137,7 @@ fn instance(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 
 fn nodes(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     args.arg(0)
-        .into_iter()
+        .iter()
         .filter_map(|v| v.loc())
         .map(Val::Node)
         .collect()
@@ -279,28 +275,31 @@ fn file_loc(cx: &mut Cx<'_>, l: Loc) -> Loc {
 }
 
 fn file_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    let xs = live(args.arg(0));
     dedup(
-        xs.into_iter()
-            .filter_map(Val::loc)
+        args.arg(0)
+            .iter()
+            .filter_map(|v| v.loc())
             .map(|l| Val::Node(file_loc(cx, l)))
             .collect(),
     )
 }
 
 fn filter_files(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
-    let xs = live(args.arg(0));
-    if xs.is_empty() {
-        return xs;
+    if args.live(0).next().is_none() {
+        return Vals::new();
     }
-    let locs: SmallVec<[Loc; 16]> = live(args.arg(1)).into_iter().filter_map(Val::loc).collect();
+    let locs: SmallVec<[Loc; 16]> = args.arg(1).iter().filter_map(|v| v.loc()).collect();
     if locs.is_empty() {
-        return if keep { Vals::new() } else { dedup(xs) };
+        return if keep {
+            Vals::new()
+        } else {
+            dedup(args.live(0).collect())
+        };
     }
     let set: Option<FxHashSet<_>> = (locs.len() > 16).then(|| locs.iter().copied().collect());
     let trees: Option<FxHashSet<_>> = set.as_ref().map(|s| s.iter().map(|l| l.tree).collect());
     dedup(
-        xs.into_iter()
+        args.live(0)
             .filter(|v| {
                 v.loc().is_some_and(|l| {
                     let hit = match (&set, &trees) {

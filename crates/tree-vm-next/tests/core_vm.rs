@@ -5,7 +5,7 @@ use std::thread;
 use rustc_hash::FxHashMap;
 use smallvec::smallvec;
 use tree_vm_next::base::symbols::{EMPTY, LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym, TRUE};
-use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, live};
+use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit};
 use tree_vm_next::modules::{Module, bind};
 use tree_vm_next::program::{
     FuncMeta, Hole, Op, Pass, PassCase, Pat, PatElem, PatHead, PatItem, PatText, Phase, Program,
@@ -50,7 +50,7 @@ impl Module for TestMod {
 
 fn test_emit(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     cx.with_transient_strings(|cx| {
-        for v in live(args.arg(0)) {
+        for v in args.live(0) {
             cx.write_out(v);
         }
     });
@@ -61,8 +61,8 @@ fn test_edge(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let Some(Val::Int(kind)) = args.arg(0).first().copied() else {
         return Val::Stop.one();
     };
-    for from in live(args.arg(1)).into_iter().filter_map(Val::loc) {
-        for to in live(args.arg(2)).into_iter().filter_map(Val::loc) {
+    for from in args.arg(1).iter().filter_map(|v| v.loc()) {
+        for to in args.arg(2).iter().filter_map(|v| v.loc()) {
             cx.link(kind as u16, from, to, &[]);
         }
     }
@@ -84,7 +84,7 @@ fn test_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let keys: Vec<Sym> = args.arg(2).iter().map(|&v| cx.symbol(v)).collect();
     let found = cx.lookup(&LookupSpec {
         site: 1,
-        target: &target,
+        target,
         pat,
         by: None,
         key: Some(&keys),
