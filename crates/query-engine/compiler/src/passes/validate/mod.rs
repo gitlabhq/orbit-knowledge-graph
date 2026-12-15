@@ -1568,7 +1568,11 @@ mod tests {
     fn validator(ontology: &Ontology) -> Validator<'_, ClickHouseDataModel> {
         Validator {
             model: ValidationModel::Owned(
-                ClickHouseDataModel::derive(std::sync::Arc::new(ontology.clone())).unwrap(),
+                ClickHouseDataModel::derive(
+                    std::sync::Arc::new(ontology.clone()),
+                    crate::testkit::query_settings(),
+                )
+                .unwrap(),
             ),
             skip: Skip::default(),
         }
@@ -1647,10 +1651,13 @@ mod tests {
         );
         let ontology = std::sync::Arc::new(Ontology::load_embedded().unwrap());
         for input in [empty_group, empty_property] {
-            let error = crate::compile_input(
+            let model =
+                crate::data_model::clickhouse(ontology.clone(), crate::testkit::query_settings())
+                    .unwrap();
+            let error = crate::compile_input_model(
                 input,
                 Default::default(),
-                &ontology,
+                &model,
                 &crate::testkit::non_admin_ctx(),
             )
             .unwrap_err();

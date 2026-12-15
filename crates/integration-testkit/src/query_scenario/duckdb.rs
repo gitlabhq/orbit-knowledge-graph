@@ -121,8 +121,7 @@ impl Engine for DuckdbEngine<'_> {
             .map(|preset| seed_preset(presets, preset));
         let engine = DuckdbEngine {
             executor: DuckDbExecutor(Mutex::new(database)),
-            data_model: query_engine::compiler::local_data_model(&ontology)
-                .unwrap_or_else(|e| panic!("{name}: local data model: {e}")),
+            data_model: crate::derive_duckdb_data_model(&ontology),
             ontology,
             coverage: &env.coverage,
         };
