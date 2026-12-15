@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const TOP_LAYERS: &[&[&str]] = &[
-    &["base", "sst"],
+    &["base"],
+    &["sst"],
     &["tree"],
     &["program", "sink"],
     &["session"],
@@ -12,7 +13,7 @@ const TOP_LAYERS: &[&[&str]] = &[
 ];
 
 const SUB_LAYERS: &[(&str, &[&[&str]])] = &[
-    ("base", &[&["symbols"], &["val"], &["mod"]]),
+    ("base", &[&["cache", "symbols"], &["val"], &["mod"]]),
     ("sst", &[&["file"], &["store"], &["mod"]]),
     ("session", &[&["memo"], &["rel"], &["mod"]]),
     (

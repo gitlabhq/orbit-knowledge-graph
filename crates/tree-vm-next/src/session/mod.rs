@@ -14,11 +14,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::TRUE;
-use crate::base::{cap_bytes, map_spill_bytes};
+use crate::base::{Cache, cap_bytes, map_spill_bytes};
 use crate::session::memo::{from_bytes, invalid, to_bytes};
 use crate::session::rel::{EDGE_OWNERS_PREFIX, EDGE_OWNERS_TABLE, EDGES_PREFIX, EDGES_TABLE};
 use crate::sst::store::write_atomic_file;
-use crate::sst::{Cache, LsmTable, MemoryBudget, SstStore, TableProfile};
+use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile};
 use crate::tree::{ColdData, Tree};
 
 pub use memo::{DepKey, Edge, MemoEntry, MemoKey, PhaseMemo};
@@ -52,6 +52,8 @@ impl Fingerprint {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TreeMeta {
     pub name: String,
+    #[serde(skip)]
+    pub name_sym: Sym,
     pub set: Sym,
     pub scope: u32,
     pub version: u32,
@@ -162,7 +164,7 @@ pub struct Session {
     strings: RwLock<StringCache>,
     trees: Cache<u32, Tree>,
     cold: Cache<u32, ColdData>,
-    ephemeral: Cache<(TypeId, u64), dyn Any + Send + Sync>,
+    pub(crate) ephemeral: Cache<(TypeId, u64), dyn Any + Send + Sync>,
     pub(crate) name_map: FxHashMap<String, u32>,
     pub(crate) phase_limit: u16,
     pub(crate) has_lookup_deps: bool,
@@ -181,16 +183,16 @@ impl Session {
         let budget = *store.budget();
         Ok(Self {
             items: Vec::new(),
-            rel: Rel::default(),
-            memo: PhaseMemo::new(budget.memo_bytes(), Config::default().max_memos),
+            rel: Rel::with_subtree_budget(budget.subtree_cache_bytes()),
+            memo: PhaseMemo::new(budget.memo_bytes()),
             bits,
             store,
             completed_phase: 0,
             cfg: Config::default(),
             strings: RwLock::default(),
             trees: Cache::new(budget.tree_cache_bytes()),
-            cold: Cache::new(budget.total_bytes * 15 / 100),
-            ephemeral: Cache::new(budget.total_bytes / 16),
+            cold: Cache::new(budget.cold_cache_bytes()),
+            ephemeral: Cache::new(budget.ephemeral_bytes()),
             name_map: FxHashMap::default(),
             phase_limit: 0,
             has_lookup_deps: false,
@@ -247,21 +249,22 @@ impl Session {
                     .table(META_TABLE, TableProfile::default())?
                     .get(META_SESSION_KEY)?
                     .ok_or_else(|| invalid("missing session meta"))?;
-                let (loaded_bits, items, phase_limit, has_lookup_deps, mut rel): StoredMeta =
+                let (loaded_bits, mut items, phase_limit, has_lookup_deps, mut rel): StoredMeta =
                     from_bytes(&meta_bytes)?;
                 rel.has_unbacked_lookups = has_lookup_deps
                     || rel
                         .versions
                         .keys()
                         .any(|key| matches!(key, DepKey::LookupKey(..)));
+                rel.subtrees = Cache::new(budget.subtree_cache_bytes());
                 let completed_phase = store.manifest().completed_phase as usize;
                 let mut session = Self::from_store(store, loaded_bits)?;
-                session.name_map = items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| !item.name.is_empty())
-                    .map(|(pos, item)| (item.name.clone(), pos as u32))
-                    .collect();
+                for (pos, item) in items.iter_mut().enumerate() {
+                    if !item.name.is_empty() {
+                        item.name_sym = Sym::from_str(&item.name);
+                        session.name_map.insert(item.name.clone(), pos as u32);
+                    }
+                }
                 session.items = items;
                 session.rel = rel;
                 session.completed_phase = completed_phase;
@@ -664,12 +667,14 @@ impl Session {
         tree.bits = self.bits.clone();
         tree.set_tag(tree.root, ROOT, TRUE);
         let name = tree.name.clone();
+        let name_sym = self.intern(&name);
         if !name.is_empty() {
             self.name_map.insert(name.clone(), id);
         }
         let item = &mut self.items[id as usize];
         *item = TreeMeta {
             name,
+            name_sym,
             set,
             scope,
             version: item.version + 1,

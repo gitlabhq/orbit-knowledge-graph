@@ -91,6 +91,7 @@ where
         .collect()
 }
 
+#[inline]
 pub fn dedup(vals: Vals) -> Vals {
     if vals.len() <= 1 {
         vals

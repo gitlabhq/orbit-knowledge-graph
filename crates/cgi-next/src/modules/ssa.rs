@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
@@ -13,7 +14,8 @@ use tree_vm_next::vm::{Args, Cx, Native};
 #[derive(Clone, Copy)]
 struct NodeRef<'a> {
     tree: &'a Tree,
-    cold: Option<&'a ColdData>,
+    session: &'a Session,
+    cold: &'a OnceCell<Arc<ColdData>>,
     id: u32,
     ti: u32,
 }
@@ -45,8 +47,15 @@ impl<'a> NodeRef<'a> {
         (!text.is_empty()).then(|| Sym::from_str(text))
     }
 
+    fn cold(&self) -> &'a ColdData {
+        self.tree
+            .cold
+            .as_ref()
+            .unwrap_or_else(|| self.cold.get_or_init(|| self.session.cold(self.ti)))
+    }
+
     fn source_text(&self) -> &'a str {
-        self.cold.map_or("", |cold| cold.source_text(self.id))
+        self.cold().source_text(self.id)
     }
 
     #[inline]
@@ -60,7 +69,9 @@ impl<'a> NodeRef<'a> {
     }
 
     fn tag(&self, key: Sym) -> Option<Val> {
-        self.tree.tag_with(self.id, key, self.cold)
+        self.tree
+            .tag_bit(self.id, key)
+            .unwrap_or_else(|| self.cold().tag(self.id, key))
     }
 
     fn child(&self, kind: Sym) -> Option<NodeRef<'a>> {
@@ -158,9 +169,14 @@ impl Roles {
 }
 
 struct FileSsa {
-    reads: FxHashMap<u32, Vals>,
-    phi_prev: FxHashMap<u32, u32>,
-    wildcards: FxHashMap<u32, SmallVec<[u32; 2]>>,
+    read_sites: Box<[(u32, u32)]>,
+    read_vals: Box<[Val]>,
+    phi_prev: Box<[(u32, u32)]>,
+    wildcards: Box<[(u32, SmallVec<[u32; 2]>)]>,
+}
+
+fn sorted_find<T>(slice: &[(u32, T)], key: u32) -> Option<usize> {
+    slice.binary_search_by_key(&key, |&(k, _)| k).ok()
 }
 
 fn load_file(cx: &mut Cx<'_>, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
@@ -169,18 +185,22 @@ fn load_file(cx: &mut Cx<'_>, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
     }
     let site = args.live(0).next().and_then(Val::loc)?;
     cx.read_key(DepKey::Tree(site.tree));
-    let ver = cx.dep_version(DepKey::Tree(site.tree));
-    let key = ((site.tree as u64) << 32) | (ver as u64);
+    let key = ((site.tree as u64) << 32) | (cx.dep_version(DepKey::Tree(site.tree)) as u64);
     let ssa = cx.cached(
         key,
-        |f: &FileSsa| f.reads.len() * 48 + f.phi_prev.len() * 16 + f.wildcards.len() * 32 + 256,
+        |f: &FileSsa| {
+            std::mem::size_of::<FileSsa>()
+                + std::mem::size_of_val(&*f.read_sites)
+                + std::mem::size_of_val(&*f.read_vals)
+                + std::mem::size_of_val(&*f.phi_prev)
+                + std::mem::size_of_val(&*f.wildcards)
+        },
         |cx| {
-            let tree = cx.tree(site.tree);
-            let fetched = tree.cold.is_none().then(|| cx.session.cold(site.tree));
-            let cold = tree.cold.as_ref().or(fetched.as_deref());
+            let (tree, cold) = (cx.tree(site.tree), OnceCell::new());
             let root = NodeRef {
                 tree: &tree,
-                cold,
+                session: cx.session,
+                cold: &cold,
                 ti: site.tree,
                 id: tree.root,
             };
@@ -192,16 +212,21 @@ fn load_file(cx: &mut Cx<'_>, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
 
 fn ssa_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     load_file(cx, args)
-        .and_then(|(site, ssa)| ssa.reads.get(&site.node).cloned())
+        .and_then(|(site, ssa)| {
+            let pos = sorted_find(&ssa.read_sites, site.node)?;
+            let start = pos.checked_sub(1).map_or(0, |p| ssa.read_sites[p].1) as usize;
+            Some(Vals::from_slice(
+                &ssa.read_vals[start..ssa.read_sites[pos].1 as usize],
+            ))
+        })
         .unwrap_or_default()
 }
 
 fn ssa_phi_prev(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     load_file(cx, args)
         .and_then(|(site, ssa)| {
-            ssa.phi_prev
-                .get(&site.node)
-                .map(|&prev| Val::Node(Loc::new(site.tree, prev)).one())
+            let prev = ssa.phi_prev[sorted_find(&ssa.phi_prev, site.node)?].1;
+            Some(Val::Node(Loc::new(site.tree, prev)).one())
         })
         .unwrap_or_default()
 }
@@ -209,12 +234,13 @@ fn ssa_phi_prev(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 fn ssa_before(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     load_file(cx, args)
         .and_then(|(site, ssa)| {
-            ssa.wildcards.get(&site.node).map(|stars| {
+            let stars = &ssa.wildcards[sorted_find(&ssa.wildcards, site.node)?].1;
+            Some(
                 stars
                     .iter()
                     .map(|&id| Val::Node(Loc::new(site.tree, id)))
-                    .collect()
-            })
+                    .collect(),
+            )
         })
         .unwrap_or_default()
 }
@@ -583,8 +609,8 @@ impl<'t> Builder<'t> {
         }
 
         let is_kept = |p: PhiId| phi_head.contains_key(&p);
-        let mut reads: FxHashMap<u32, Vals> = FxHashMap::default();
         let raw_reads = std::mem::take(&mut self.reads);
+        let mut entries: Vec<(u32, Vals)> = Vec::with_capacity(raw_reads.len());
         for (site, read) in raw_reads {
             let found = read
                 .into_iter()
@@ -592,17 +618,17 @@ impl<'t> Builder<'t> {
                 .find(|leaves| !leaves.is_empty());
             let Some(leaves) = found else {
                 if self.unbound.contains(&site) {
-                    reads.insert(site, Val::Str(r.ssa_free).one());
+                    entries.push((site, Val::Str(r.ssa_free).one()));
                 }
                 continue;
             };
             if let [Value::Phi(phi)] = leaves.as_slice()
                 && let Some(&head) = phi_head.get(phi)
             {
-                reads.insert(
+                entries.push((
                     site,
                     Vals::from_slice(&[Val::Str(r.ssa_phi), Val::Node(Loc::new(tree_id, head))]),
-                );
+                ));
                 continue;
             }
             let mut vals = Vals::new();
@@ -621,14 +647,34 @@ impl<'t> Builder<'t> {
                 }
             }
             if !vals.is_empty() {
-                reads.insert(site, vals);
+                entries.push((site, vals));
             }
         }
+        entries.sort_by_key(|&(site, _)| site);
+        let (mut read_sites, mut read_vals) = (
+            Vec::with_capacity(entries.len()),
+            Vec::with_capacity(entries.len()),
+        );
+        for pos in 0..entries.len() {
+            if entries
+                .get(pos + 1)
+                .is_some_and(|&(s, _)| s == entries[pos].0)
+            {
+                continue;
+            }
+            read_vals.extend_from_slice(&entries[pos].1);
+            read_sites.push((entries[pos].0, read_vals.len() as u32));
+        }
+        let mut phi_prev: Vec<_> = phi_prev.into_iter().collect();
+        phi_prev.sort_unstable_by_key(|&(k, _)| k);
+        let mut wildcards: Vec<_> = self.site_wildcards.into_iter().collect();
+        wildcards.sort_unstable_by_key(|&(k, _)| k);
 
         FileSsa {
-            reads,
-            phi_prev,
-            wildcards: self.site_wildcards,
+            read_sites: read_sites.into_boxed_slice(),
+            read_vals: read_vals.into_boxed_slice(),
+            phi_prev: phi_prev.into_boxed_slice(),
+            wildcards: wildcards.into_boxed_slice(),
         }
     }
 

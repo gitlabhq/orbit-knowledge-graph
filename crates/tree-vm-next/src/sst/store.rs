@@ -73,7 +73,11 @@ impl MemoryBudget {
     }
 
     pub fn tree_cache_bytes(&self) -> usize {
-        self.total_bytes * 50 / 100
+        self.total_bytes * 25 / 100
+    }
+
+    pub fn cold_cache_bytes(&self) -> usize {
+        self.total_bytes * 25 / 100
     }
 
     pub fn memtable_bytes(&self) -> usize {
@@ -85,7 +89,15 @@ impl MemoryBudget {
     }
 
     pub fn memo_bytes(&self) -> usize {
-        self.total_bytes * 10 / 100
+        self.total_bytes * 20 / 100
+    }
+
+    pub fn ephemeral_bytes(&self) -> usize {
+        self.total_bytes * 15 / 100
+    }
+
+    pub fn subtree_cache_bytes(&self) -> usize {
+        self.total_bytes * 5 / 100
     }
 }
 

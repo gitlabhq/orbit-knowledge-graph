@@ -1,5 +1,8 @@
+pub mod cache;
 pub mod symbols;
 pub mod val;
+
+pub use cache::Cache;
 
 use std::hash::{BuildHasher, Hash};
 use std::mem::size_of;

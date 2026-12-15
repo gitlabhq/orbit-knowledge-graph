@@ -6,14 +6,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::base::map_bytes;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals};
+use crate::base::{Cache, map_bytes};
 use crate::session::memo::{DepKey, Edge, from_bytes, to_bytes};
 use crate::session::phase_item_key;
-use crate::sst::{Cache, LsmTable, SstStore, TableProfile};
+use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile};
 
-const SUBTREE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const BACKPTR_PHASE: u16 = u16::MAX;
 
 pub(crate) const EDGES_TABLE: &str = "edges";
@@ -96,7 +95,7 @@ pub(crate) struct LookupTable {
 }
 
 fn default_subtrees() -> Cache<u64, SubtreeSlice> {
-    Cache::new(SUBTREE_CACHE_BYTES)
+    Cache::new(MemoryBudget::default().subtree_cache_bytes())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -207,6 +206,12 @@ pub struct Rel {
 
 impl Default for Rel {
     fn default() -> Self {
+        Self::with_subtree_budget(MemoryBudget::default().subtree_cache_bytes())
+    }
+}
+
+impl Rel {
+    pub(crate) fn with_subtree_budget(subtree_budget: usize) -> Self {
         Self {
             rev: 0,
             versions: FxHashMap::default(),
@@ -214,13 +219,10 @@ impl Default for Rel {
             live_edges: 0,
             edge_trees: FxHashSet::default(),
             lookup_tables: RwLock::default(),
-            subtrees: default_subtrees(),
+            subtrees: Cache::new(subtree_budget),
             has_unbacked_lookups: false,
         }
     }
-}
-
-impl Rel {
     #[inline]
     pub fn version(&self, key: DepKey) -> u32 {
         match key {

@@ -1,16 +1,14 @@
 use std::io;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use smallvec::SmallVec;
 
+use crate::base::Cache;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
-
-const MEMO_SHARDS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DepKey {
@@ -52,6 +50,7 @@ pub struct MemoKey {
 }
 
 pub struct MemoEntry {
+    pub key: MemoKey,
     pub vals: Box<[Val]>,
     pub wrote: Box<[Edge]>,
     pub out: Box<[u8]>,
@@ -75,8 +74,11 @@ impl Drop for MemoEntry {
 
 impl MemoEntry {
     fn approx_bytes(&self) -> usize {
+        let spill =
+            usize::from(self.key.args.spilled()) * self.key.args.capacity() * size_of::<Val>();
         size_of::<Self>()
-            + 16
+            + 32
+            + spill
             + self.vals.len() * size_of::<Val>()
             + self.wrote.len() * size_of::<Edge>()
             + self.out.len()
@@ -85,111 +87,110 @@ impl MemoEntry {
     }
 }
 
-#[derive(Default)]
-struct MemoShard {
-    entries: FxHashMap<MemoKey, Arc<MemoEntry>>,
-    bytes: usize,
-}
+const COUNT_MASK: u64 = (1 << 28) - 1;
+const COUNTS_MASK: u64 = (1 << 56) - 1;
+const HIT_SHIFT: u32 = 28;
+const PIN_BIT: u64 = 1 << 56;
+const PROBE_SHIFT: u32 = 58;
+const PROBE_INC: u64 = 1 << PROBE_SHIFT;
 
 pub struct PhaseMemo {
-    shards: Box<[RwLock<MemoShard>; MEMO_SHARDS]>,
-    count: AtomicUsize,
-    max_shard_bytes: usize,
-    max_shard_entries: usize,
+    cache: Cache<u64, MemoEntry, 64>,
+    func_stats: Vec<AtomicU64>,
 }
 
 impl Default for PhaseMemo {
     fn default() -> Self {
-        Self::new(64 * 1024 * 1024, 1_500_000)
+        Self::new(64 * 1024 * 1024)
     }
 }
 
 impl PhaseMemo {
-    pub fn new(max_bytes: usize, max_entries: usize) -> Self {
-        let mut memo = Self {
-            shards: Box::new(std::array::from_fn(|_| RwLock::default())),
-            count: AtomicUsize::new(0),
-            max_shard_bytes: if max_bytes > 0 {
-                (max_bytes / MEMO_SHARDS).max(4096)
-            } else {
-                0
-            },
-            max_shard_entries: usize::MAX,
-        };
-        memo.set_max_entries(max_entries);
-        memo
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            cache: Cache::new(max_bytes),
+            func_stats: Vec::new(),
+        }
     }
 
-    pub fn set_max_entries(&mut self, max_entries: usize) {
-        self.max_shard_entries = if max_entries > 0 {
-            (max_entries / MEMO_SHARDS).max(64)
-        } else {
-            usize::MAX
-        };
+    pub fn reset_stats(&mut self, funcs: usize) {
+        self.func_stats.resize_with(funcs, || AtomicU64::new(0));
+        for slot in &mut self.func_stats {
+            *slot.get_mut() = 0;
+        }
     }
 
     #[inline]
     pub fn enabled(&self) -> bool {
-        self.max_shard_bytes > 0
+        self.cache.budget() > 0
     }
 
     #[inline]
-    fn shard(&self, call_hash: u64) -> &RwLock<MemoShard> {
-        &self.shards[(call_hash as usize) & (MEMO_SHARDS - 1)]
+    pub fn is_useful(&self, func: u32) -> bool {
+        if self.cache.used_bytes() * 2 < self.cache.budget() {
+            return true;
+        }
+        self.func_stats.get(func as usize).is_none_or(|slot| {
+            let s = slot.load(Ordering::Relaxed);
+            if s & PIN_BIT != 0 {
+                return true;
+            }
+            let misses = s & COUNT_MASK;
+            let hits = (s >> HIT_SHIFT) & COUNT_MASK;
+            misses < 256
+                || hits * 32 >= misses
+                || (slot.fetch_add(PROBE_INC, Ordering::Relaxed) >> PROBE_SHIFT) == 0
+        })
+    }
+
+    #[inline]
+    pub fn pin(&self, func: u32) {
+        if let Some(slot) = self.func_stats.get(func as usize)
+            && slot.load(Ordering::Relaxed) & PIN_BIT == 0
+        {
+            slot.fetch_or(PIN_BIT, Ordering::Relaxed);
+        }
     }
 
     pub fn get(&self, call_hash: u64, key: &MemoKey) -> Option<Arc<MemoEntry>> {
-        if !self.enabled() || self.count.load(Ordering::Relaxed) == 0 {
-            return None;
+        let hit = self.cache.get(call_hash).filter(|entry| entry.key == *key);
+        if let Some(slot) = self.func_stats.get(key.func as usize)
+            && slot.load(Ordering::Relaxed) & PIN_BIT == 0
+        {
+            let inc = if hit.is_some() { 1 << HIT_SHIFT } else { 1 };
+            let prev = slot.fetch_add(inc, Ordering::Relaxed);
+            let hits = ((prev >> HIT_SHIFT) & COUNT_MASK) + u64::from(hit.is_some());
+            let misses = (prev & COUNT_MASK) + u64::from(hit.is_none());
+            if hits + misses >= 2048 {
+                let _ = slot.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    let ch = (cur >> HIT_SHIFT) & COUNT_MASK;
+                    let cm = cur & COUNT_MASK;
+                    (ch + cm >= 2048)
+                        .then_some((cur & !COUNTS_MASK) | ((ch >> 1) << HIT_SHIFT) | (cm >> 1))
+                });
+            }
         }
-        let guard = self.shard(call_hash).read().expect("memo");
-        guard.entries.get(key).cloned()
+        hit
     }
 
-    pub fn insert(&self, call_hash: u64, key: MemoKey, entry: Arc<MemoEntry>) {
-        if !self.enabled() {
-            return;
-        }
-        let spill = usize::from(key.args.spilled()) * key.args.capacity() * size_of::<Val>();
-        let bytes = size_of::<MemoKey>() + 24 + spill + entry.approx_bytes();
-        if bytes > self.max_shard_bytes {
-            return;
-        }
-        let mut shard = self.shard(call_hash).write().expect("memo");
-        if shard.bytes + bytes > self.max_shard_bytes
-            || shard.entries.len() >= self.max_shard_entries
-        {
-            self.count.fetch_sub(shard.entries.len(), Ordering::Relaxed);
-            shard.entries.clear();
-            shard.bytes = 0;
-        }
-        if shard.entries.insert(key, entry).is_none() {
-            self.count.fetch_add(1, Ordering::Relaxed);
-        }
-        shard.bytes += bytes;
+    pub fn insert(&self, call_hash: u64, entry: Arc<MemoEntry>) {
+        let bytes = entry.approx_bytes();
+        let _ = self.cache.insert_clean(call_hash, entry, bytes);
     }
 
     pub fn clear(&mut self) {
-        if *self.count.get_mut() == 0 {
-            return;
+        self.cache.clear();
+        for slot in &mut self.func_stats {
+            *slot.get_mut() = 0;
         }
-        for shard in self.shards.iter_mut() {
-            let guard = shard.get_mut().expect("memo");
-            guard.entries.clear();
-            if guard.entries.capacity() > 1024 {
-                guard.entries.shrink_to_fit();
-            }
-            guard.bytes = 0;
-        }
-        *self.count.get_mut() = 0;
     }
 
     pub fn len(&self) -> usize {
-        self.count.load(Ordering::Relaxed)
+        self.cache.count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.cache.used_bytes() == 0
     }
 }
 

@@ -6,7 +6,7 @@ use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use tree_vm_next::base::hash;
-use tree_vm_next::base::symbols::{Sym, SymStr};
+use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
@@ -44,9 +44,21 @@ impl Module for Std {
     }
 }
 
-fn sym_arg(cx: &mut Cx<'_>, args: &Args<'_>, pos: usize) -> SymStr {
-    let sym = args.arg(pos).first().map_or(Sym::EMPTY, |&v| cx.symbol(v));
-    cx.resolve(sym)
+macro_rules! syms {
+    ($($id:ident = $s:literal),* $(,)?) => { $(const $id: Sym = Sym::inline($s);)* };
+}
+syms! {
+    S_CHILD = "child", S_PARENT = "parent", S_SCOPE = "scope", S_DOT = ".",
+    S_JOIN = "join", S_LEN = "length", S_MATCH = "match", S_SPLIT = "split",
+    S_REGEX = "regex", S_LOWER = "lower", S_STRIP = "strip", S_TEXT = "text",
+    S_KIND = "kind", S_SLINE = "start_line", S_ELINE = "end_line", S_SCOL = "start_col",
+    S_ECOL = "end_col", S_SBYTE = "start_byte", S_EBYTE = "end_byte", S_ID = "id",
+    S_REF = "ref", S_TREE = "tree", S_SPAN = "span", S_SIB = "sibling",
+}
+
+#[inline]
+fn arg_sym(cx: &mut Cx<'_>, args: &Args<'_>, pos: usize) -> Sym {
+    args.arg(pos).first().map_or(Sym::EMPTY, |&v| cx.symbol(v))
 }
 
 fn apply_arg(cx: &mut Cx<'_>, func: Option<&Vals>, val: Vals) -> Vals {
@@ -340,14 +352,13 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     let field = args
         .named(Sym::inline("field"))
         .map(|v| v.first().map_or(Sym::EMPTY, |&x| cx.symbol(x)));
-    let (step_str, edge_step) = match args.pos.get(1).and_then(|v| v.first().copied()) {
-        Some(Val::Int(p)) => (SymStr::EMPTY, Some(((p >> 8) as u16, (p & 0xff) as usize))),
-        Some(Val::Str(sym)) => (cx.resolve(sym), None),
-        _ => (SymStr::EMPTY, None),
+    let (step, edge_step) = match args.pos.get(1).and_then(|v| v.first().copied()) {
+        Some(Val::Int(p)) => (Sym::EMPTY, Some(((p >> 8) as u16, (p & 0xff) as usize))),
+        Some(Val::Str(sym)) => (sym, None),
+        _ => (Sym::EMPTY, None),
     };
-    let step = step_str.as_str();
     let (lambda, depth, stop) = reach_opts(args, field.map_or(usize::MAX, |_| 1));
-    if edge_step.is_some() || step == "scope" {
+    if edge_step.is_some() || step == S_SCOPE {
         cx.tick(6);
     }
     let scope_kinds = syms_from(args.named(Sym::inline("scope_kinds")));
@@ -374,7 +385,7 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
                 }
             };
             match (field, step, edge_step) {
-                (Some(_), ..) | (_, "child", _) => {
+                (Some(_), ..) | (_, S_CHILD, _) => {
                     cx.read_key(DepKey::Tree(loc.tree));
                     let tree = cx.tree(loc.tree);
                     for k in tree.kids(loc.node) {
@@ -383,12 +394,12 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
                         }
                     }
                 }
-                (_, "parent", _) => {
+                (_, S_PARENT, _) => {
                     if let Some(p) = cx.up(loc, 1) {
                         push(p);
                     }
                 }
-                (_, "scope", _) => {
+                (_, S_SCOPE, _) => {
                     if let Some(p) = cx.up(loc, 1) {
                         push(scope_owner(cx, p, &scope_kinds));
                     }
@@ -421,12 +432,13 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     if lambda.is_some() { Vals::new() } else { out }
 }
 
-fn cached_regex(cx: &mut Cx<'_>, pattern: &str) -> Arc<Regex> {
-    let trimmed = pattern.trim_matches('"');
+fn cached_regex(cx: &mut Cx<'_>, pat_sym: Sym) -> Arc<Regex> {
     cx.cached(
-        hash(trimmed),
+        hash(&pat_sym),
         |_| 4096,
-        |_| {
+        |cx| {
+            let raw = cx.resolve(pat_sym);
+            let trimmed = raw.trim_matches('"');
             RegexBuilder::new(trimmed)
                 .size_limit(1 << 20)
                 .build()
@@ -436,41 +448,48 @@ fn cached_regex(cx: &mut Cx<'_>, pattern: &str) -> Arc<Regex> {
 }
 
 fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    if args.pos.len() == 3
-        && let ([val], [Val::Str(op_sym)], [Val::Str(pat_sym)]) = (
-            args.pos[0].as_slice(),
-            args.pos[1].as_slice(),
-            args.pos[2].as_slice(),
-        )
-        && *op_sym == Sym::inline("match")
-        && *pat_sym == Sym::inline(".")
-        && *val != Val::Stop
-    {
-        return if cx.text(*val).bytes().any(|b| b != b'\n') {
-            val.one()
-        } else {
-            Vals::new()
-        };
+    let input = args.arg(0);
+    if input.is_empty() {
+        return Vals::new();
     }
-    let (op_s, a_s, b_s) = (
-        sym_arg(cx, args, 1),
-        sym_arg(cx, args, 2),
-        sym_arg(cx, args, 3),
-    );
-    let (op, arg_a, arg_b) = (op_s.as_str(), a_s.as_str(), b_s.as_str());
-    let pat = arg_a.trim_matches('"');
-    let fast_byte = (op == "regex" && !arg_b.contains('$'))
-        .then_some(pat)
-        .and_then(|p| match p {
-            "\\\\" => Some(b'\\'),
-            "\\t" => Some(b'\t'),
-            "\\n" => Some(b'\n'),
-            "\\r" => Some(b'\r'),
-            _ => None,
-        });
-    let is_anchor = op == "regex" && matches!(pat, "^" | "$") && !arg_b.contains('$');
-    let use_re = !is_anchor && fast_byte.is_none() && matches!(op, "regex" | "match");
-    let compiled_re = (use_re && !(op == "match" && pat == ".")).then(|| cached_regex(cx, arg_a));
+    let op = if args.pos.len() <= 1 {
+        Sym::EMPTY
+    } else {
+        arg_sym(cx, args, 1)
+    };
+    if op == Sym::EMPTY
+        && let [val] = input
+    {
+        return (*val != Val::Stop)
+            .then(|| cx.str_of(*val).map(Val::one))
+            .flatten()
+            .unwrap_or_default();
+    }
+    let a_sym = if args.pos.len() > 2 {
+        arg_sym(cx, args, 2)
+    } else {
+        Sym::EMPTY
+    };
+    let a_s = matches!(op, S_JOIN | S_SPLIT | S_STRIP).then(|| cx.resolve(a_sym));
+    let b_s = (op == S_REGEX && args.pos.len() > 3).then(|| {
+        let sym = arg_sym(cx, args, 3);
+        cx.resolve(sym)
+    });
+    let (arg_a, arg_b) = (a_s.as_deref().unwrap_or(""), b_s.as_deref().unwrap_or(""));
+    let pat_inline = (op == S_REGEX).then(|| a_sym.decode_inline()).flatten();
+    let pat = pat_inline.as_deref().map(|s| s.trim_matches('"'));
+    let no_ref = op == S_REGEX && !arg_b.contains('$');
+    let fast_byte = no_ref.then_some(pat).flatten().and_then(|p| match p {
+        "\\\\" => Some(b'\\'),
+        "\\t" => Some(b'\t'),
+        "\\n" => Some(b'\n'),
+        "\\r" => Some(b'\r'),
+        _ => None,
+    });
+    let is_anchor = no_ref && matches!(pat, Some("^" | "$"));
+    let compiled_re = ((op == S_MATCH && a_sym != S_DOT)
+        || (op == S_REGEX && !is_anchor && fast_byte.is_none()))
+    .then(|| cached_regex(cx, a_sym));
 
     let mut out = Vals::new();
     let mut joined = String::new();
@@ -479,8 +498,8 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
             break;
         }
         match op {
-            "" => out.extend(cx.str_of(val)),
-            "join" => {
+            Sym::EMPTY => out.extend(cx.str_of(val)),
+            S_JOIN => {
                 let s = cx.text(val);
                 if !s.is_empty() {
                     if !joined.is_empty() {
@@ -489,8 +508,8 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
                     joined += &s;
                 }
             }
-            "length" => out.push(Val::Int(cx.text(val).len() as i64)),
-            "match" => {
+            S_LEN => out.push(Val::Int(cx.text(val).len() as i64)),
+            S_MATCH => {
                 let ok = match &compiled_re {
                     Some(re) => re.is_match(&cx.text(val)),
                     None => cx.text(val).bytes().any(|b| b != b'\n'),
@@ -499,34 +518,33 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
                     out.push(val);
                 }
             }
-            "split" => {
+            S_SPLIT => {
                 let owned = cx.text(val).into_owned();
                 out.extend(owned.split(arg_a).filter_map(|p| cx.str_val(p)));
             }
-            "regex" | "lower" | "strip" => {
+            S_REGEX | S_LOWER | S_STRIP => {
                 let replaced = match (op, fast_byte, &compiled_re) {
-                    ("lower", ..) => Some(cx.text(val).to_lowercase()),
-                    ("strip", ..) => cx.text(val).strip_prefix(arg_a).map(str::to_owned),
-                    ("regex", Some(b), _) => {
+                    (S_LOWER, ..) => Some(cx.text(val).to_lowercase()),
+                    (S_STRIP, ..) => cx.text(val).strip_prefix(arg_a).map(str::to_owned),
+                    (_, Some(b), _) => {
                         let s = cx.text(val);
                         s.as_bytes()
                             .contains(&b)
                             .then(|| s.replace(b as char, arg_b))
                     }
-                    ("regex", None, None) if arg_b.is_empty() => None,
-                    ("regex", None, None) => {
+                    (_, None, None) if arg_b.is_empty() => None,
+                    (_, None, None) => {
                         let s = cx.text(val);
-                        Some(if pat == "^" {
+                        Some(if pat == Some("^") {
                             format!("{arg_b}{s}")
                         } else {
                             format!("{s}{arg_b}")
                         })
                     }
-                    ("regex", None, Some(re)) => match re.replace_all(&cx.text(val), arg_b) {
+                    (_, None, Some(re)) => match re.replace_all(&cx.text(val), arg_b) {
                         Cow::Borrowed(_) => None,
                         Cow::Owned(o) => Some(o),
                     },
-                    _ => None,
                 };
                 out.extend(match replaced {
                     Some(t) => cx.str_val(&t),
@@ -536,8 +554,10 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
             _ => {}
         }
     }
-    out.extend(cx.str_val(&joined));
-    if matches!(op, "match" | "length") {
+    if !joined.is_empty() {
+        out.extend(cx.str_val(&joined));
+    }
+    if matches!(op, S_MATCH | S_LEN) {
         out
     } else {
         dedup(out)
@@ -545,48 +565,49 @@ fn text(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 }
 
 fn attr(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let input = args.arg(0);
+    if input.is_empty() {
+        return Vals::new();
+    }
     let tag = args
         .named(Sym::inline("tag"))
         .map(|v| v.first().map_or(Sym::EMPTY, |&x| cx.symbol(x)));
-    let name_sym = if tag.is_none() {
-        sym_arg(cx, args, 1)
+    let name = if tag.is_none() {
+        arg_sym(cx, args, 1)
     } else {
-        SymStr::EMPTY
+        Sym::EMPTY
     };
-    let name = name_sym.as_str();
     let mut out = Vals::new();
-    for loc in args.arg(0).iter().filter_map(|v| v.loc()) {
+    for loc in input.iter().filter_map(|v| v.loc()) {
         if !cx.tick(1) {
             break;
         }
         let got = if let Some(k) = tag {
             cx.node_tag(loc, k)
-        } else if name == "text" {
+        } else if name == S_TEXT {
             cx.str_of(Val::Node(loc))
         } else {
             cx.read_key(DepKey::Tree(loc.tree));
             match name {
-                "kind" => Some(Val::Str(cx.tree(loc.tree).kind(loc.node))),
-                "start_line" | "end_line" | "start_col" | "end_col" => {
+                S_KIND => Some(Val::Str(cx.tree(loc.tree).kind(loc.node))),
+                S_SLINE | S_ELINE | S_SCOL | S_ECOL => {
                     let (s, e) = cx.span(loc);
-                    let end = name.starts_with("end");
-                    let col = usize::from(name.ends_with("col"));
+                    let end = matches!(name, S_ELINE | S_ECOL);
+                    let col = usize::from(matches!(name, S_SCOL | S_ECOL));
                     Some(Val::Int(
                         cx.position(loc, if end { e } else { s }, end)[col],
                     ))
                 }
-                "start_byte" => Some(Val::Int(cx.span(loc).0 as i64)),
-                "end_byte" => Some(Val::Int(cx.span(loc).1 as i64)),
-                "id" => Some(Val::Int(loc.node as i64)),
-                "ref" => cx.str_val(&format!("{}:{}", loc.tree, loc.node)),
-                "tree" => Some(Val::Str(
-                    cx.session.intern(&cx.session.items[loc.tree as usize].name),
-                )),
-                "span" => {
+                S_SBYTE => Some(Val::Int(cx.span(loc).0 as i64)),
+                S_EBYTE => Some(Val::Int(cx.span(loc).1 as i64)),
+                S_ID => Some(Val::Int(loc.node as i64)),
+                S_REF => cx.str_val(&format!("{}:{}", loc.tree, loc.node)),
+                S_TREE => Some(Val::Str(cx.session.items[loc.tree as usize].name_sym)),
+                S_SPAN => {
                     let (s, e) = cx.span(loc);
                     cx.str_val(&format!("{s}:{e}"))
                 }
-                "sibling" => {
+                S_SIB => {
                     let tree = cx.tree(loc.tree);
                     let p = tree.nodes[loc.node as usize].parent;
                     (p != NONE).then(|| {

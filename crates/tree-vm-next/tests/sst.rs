@@ -2,7 +2,9 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
 
+use smallvec::SmallVec;
 use tempfile::tempdir;
+use tree_vm_next::session::{MemoEntry, MemoKey, PhaseMemo};
 use tree_vm_next::sst::{
     Block, BlockCache, FilterKind, LsmTable, Manifest, MemoryBudget, SstReader, SstStore,
     SstWriter, TableProfile,
@@ -289,7 +291,16 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
     };
     assert_eq!(budget.memtable_bytes(), 2457);
     assert_eq!(budget.block_cache_bytes(), 1638);
-    assert_eq!(budget.tree_cache_bytes(), 8192);
+    assert_eq!(budget.tree_cache_bytes(), 4096);
+    assert!(
+        budget.tree_cache_bytes()
+            + budget.cold_cache_bytes()
+            + budget.block_cache_bytes()
+            + budget.memo_bytes()
+            + budget.ephemeral_bytes()
+            + budget.subtree_cache_bytes()
+            <= budget.total_bytes
+    );
 
     {
         let mut store = SstStore::open_or_create(dir.path(), budget).expect("open store");
@@ -428,4 +439,71 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
             .expect("get"),
         Some(b"1".to_vec())
     );
+}
+
+#[test]
+fn phase_memo_dynamic_gate_pressure_recovery_decay_and_pin() {
+    let mut memo = PhaseMemo::new(64 * 1024);
+    memo.reset_stats(3);
+    let make_key = |func: u32, scope: u32| MemoKey {
+        func,
+        scope,
+        phase: 0,
+        batch: false,
+        args: SmallVec::new(),
+    };
+    let make_entry = |key: MemoKey, payload: usize| {
+        Arc::new(MemoEntry {
+            key,
+            vals: Box::new([]),
+            wrote: Box::new([]),
+            out: vec![0u8; payload].into_boxed_slice(),
+            deps: Box::new([]),
+            children: Box::new([]),
+        })
+    };
+
+    let k0 = make_key(0, 1);
+    for n in 0..300u64 {
+        assert!(memo.get(n + 10_000, &k0).is_none());
+    }
+    assert!(memo.is_useful(0));
+
+    for n in 0..256u64 {
+        memo.insert(n + 1, make_entry(make_key(2, n as u32), 200));
+    }
+
+    let mut allowed = 0usize;
+    for _ in 0..128 {
+        if memo.is_useful(0) {
+            allowed += 1;
+        }
+    }
+    assert_eq!(allowed, 2);
+
+    memo.insert(999_999, make_entry(k0.clone(), 16));
+    for _ in 0..12 {
+        assert!(memo.get(999_999, &k0).is_some());
+    }
+    assert!(memo.is_useful(0));
+
+    for n in 0..12_000u64 {
+        assert!(memo.get(n + 100_000, &k0).is_none());
+    }
+    let mut after_decay = 0usize;
+    for _ in 0..128 {
+        if memo.is_useful(0) {
+            after_decay += 1;
+        }
+    }
+    assert_eq!(after_decay, 2);
+
+    let k1 = make_key(1, 1);
+    memo.pin(1);
+    for n in 0..3_000u64 {
+        assert!(memo.get(n + 200_000, &k1).is_none());
+    }
+    for _ in 0..64 {
+        assert!(memo.is_useful(1));
+    }
 }

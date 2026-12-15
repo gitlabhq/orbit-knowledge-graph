@@ -118,17 +118,104 @@ impl<'a> Cx<'a> {
         });
     }
 
+    #[inline]
+    fn should_memo(&self, func: u32) -> bool {
+        !self.s.in_emit
+            && self.cache_memos
+            && self.local_clean()
+            && self.session.memo.enabled()
+            && self.session.memo.is_useful(func)
+    }
+
+    fn find_busy(&self, func: u32, call_hash: u64, key: &MemoKey) -> Option<usize> {
+        if self.s.busy_counts.get(func as usize).copied().unwrap_or(0) == 0 {
+            return None;
+        }
+        if self.s.busy_head.is_empty() {
+            self.s
+                .busy_hash
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|&(pos, &bh)| bh == call_hash && self.s.busy[pos].key == *key)
+                .map(|(pos, _)| pos)
+        } else {
+            let mut cur = self
+                .s
+                .busy_head
+                .get(&call_hash)
+                .copied()
+                .unwrap_or(u32::MAX);
+            while cur != u32::MAX {
+                let pos = cur as usize;
+                if self.s.busy[pos].key == *key {
+                    return Some(pos);
+                }
+                cur = self.s.busy[pos].prev_hash;
+            }
+            None
+        }
+    }
+
+    fn push_busy(&mut self, call_hash: u64, key: MemoKey) -> usize {
+        let func = key.func as usize;
+        if func >= self.s.busy_counts.len() {
+            self.s.busy_counts.resize(func + 1, 0);
+        }
+        if self.s.busy_counts[func] > 0 {
+            self.session.memo.pin(key.func);
+        }
+        self.s.busy_counts[func] += 1;
+        let depth = self.s.busy.len();
+        if depth == 64 && self.s.busy_head.is_empty() {
+            for (pos, &bh) in self.s.busy_hash.iter().enumerate() {
+                let prev = self.s.busy_head.insert(bh, pos as u32).unwrap_or(u32::MAX);
+                self.s.busy[pos].prev_hash = prev;
+            }
+        }
+        let prev_hash = if !self.s.busy_head.is_empty() {
+            self.s
+                .busy_head
+                .insert(call_hash, depth as u32)
+                .unwrap_or(u32::MAX)
+        } else {
+            u32::MAX
+        };
+        self.s.busy_hash.push(call_hash);
+        self.s.busy.push(ActiveCall {
+            key,
+            value: Vals::new(),
+            reentered: false,
+            prev_hash,
+        });
+        depth
+    }
+
+    fn pop_busy(&mut self) -> MemoKey {
+        let bh = self.s.busy_hash.pop().expect("active");
+        let active = self.s.busy.pop().expect("active");
+        self.s.busy_counts[active.key.func as usize] -= 1;
+        if !self.s.busy_head.is_empty() {
+            if active.prev_hash == u32::MAX {
+                self.s.busy_head.remove(&bh);
+            } else {
+                self.s.busy_head.insert(bh, active.prev_hash);
+            }
+        }
+        active.key
+    }
+
     fn begin_memo(
         &mut self,
         func: u32,
         batch: bool,
         bp: usize,
         argc: usize,
+        cache: bool,
     ) -> Result<Option<Memo>, Vals> {
         if self.s.in_emit {
             return Ok(None);
         }
-        let cache = self.cache_memos && self.session.memo.enabled() && self.local_clean();
         let started =
             (!batch && self.session.cfg.observe && self.s.counts[1] & 15 == 0).then(Instant::now);
         if !cache && !self.s.busy_funcs.contains(&(func, batch)) {
@@ -156,14 +243,7 @@ impl<'a> Cx<'a> {
             &self.s.stack[bp..bp + argc],
         );
         let call_hash = hash(&key);
-        if let Some((pos, _)) = self
-            .s
-            .busy_hash
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|&(pos, &bh)| bh == call_hash && self.s.busy[pos].key == key)
-        {
+        if let Some(pos) = self.find_busy(func, call_hash, &key) {
             self.s.busy[pos].reentered = true;
             self.s.low = self.s.low.min(pos);
             self.record(func, Outcome::Cycle, 0);
@@ -178,13 +258,7 @@ impl<'a> Cx<'a> {
             return Err(res);
         }
         let dep = self.push_dep_frame();
-        let depth = self.s.busy.len();
-        self.s.busy_hash.push(call_hash);
-        self.s.busy.push(ActiveCall {
-            key,
-            value: Vals::new(),
-            reentered: false,
-        });
+        let depth = self.push_busy(call_hash, key);
         Ok(Some(Memo {
             func,
             batch,
@@ -205,8 +279,7 @@ impl<'a> Cx<'a> {
         if m.depth == usize::MAX {
             self.s.busy_funcs.pop();
         } else {
-            self.s.busy_hash.pop();
-            let key = self.s.busy.pop().expect("active").key;
+            let key = self.pop_busy();
             self.s.dk_floor = m.dep.prev_dk_floor;
             self.s.dm_floor = m.dep.prev_dm_floor;
             let cost = if m.had_cycle {
@@ -245,15 +318,14 @@ impl<'a> Cx<'a> {
                 self.s.dep_memos.truncate(m.dep.dep_memos_mark);
                 self.s.low = usize::MAX;
                 let entry = Arc::new(MemoEntry {
+                    key,
                     vals: vals.as_slice().into(),
                     wrote: self.s.wrote[m.wrote_mark..].into(),
                     out: self.s.out[m.out_mark..].into(),
                     deps,
                     children,
                 });
-                self.session
-                    .memo
-                    .insert(m.call_hash, key, Arc::clone(&entry));
+                self.session.memo.insert(m.call_hash, Arc::clone(&entry));
                 self.push_dep_memo(entry);
             }
             self.s.low = self.s.low.min(m.saved_low);
@@ -268,7 +340,8 @@ impl<'a> Cx<'a> {
     }
 
     fn try_start_single(&mut self, func: u32, bp: usize, argc: usize) -> Option<Vals> {
-        match self.begin_memo(func, false, bp, argc) {
+        let cache = self.should_memo(func);
+        match self.begin_memo(func, false, bp, argc, cache) {
             Ok(memo) => {
                 self.push_frame_in_place(func, bp, argc, memo);
                 None
@@ -299,12 +372,8 @@ impl<'a> Cx<'a> {
             }
             return;
         }
-        let batch_memo = if self.s.stack[bp].len() > 4
-            && self.cache_memos
-            && self.session.memo.enabled()
-            && self.local_clean()
-        {
-            match self.begin_memo(func, true, bp, argc) {
+        let batch_memo = if self.s.stack[bp].len() > 4 && self.should_memo(func) {
+            match self.begin_memo(func, true, bp, argc, true) {
                 Ok(memo) => memo,
                 Err(hit) => {
                     self.s.stack.truncate(bp);
@@ -458,8 +527,7 @@ impl<'a> Cx<'a> {
                 if m.depth == usize::MAX {
                     self.s.busy_funcs.pop();
                 } else {
-                    self.s.busy_hash.pop();
-                    self.s.busy.pop();
+                    let _ = self.pop_busy();
                     self.s.dk_floor = m.dep.prev_dk_floor;
                     self.s.dm_floor = m.dep.prev_dm_floor;
                     self.s.low = self.s.low.min(m.saved_low);

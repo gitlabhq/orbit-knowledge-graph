@@ -156,6 +156,7 @@ pub struct ActiveCall {
     pub key: MemoKey,
     pub value: Vals,
     pub reentered: bool,
+    pub prev_hash: u32,
 }
 
 pub(crate) enum Stage {
@@ -184,10 +185,12 @@ pub(crate) struct Scratch {
     pub batches: Vec<Batch>,
     pub closures: Vec<Closure>,
     pub pats: Vec<BoundPat>,
-    pub l1: [Option<L1Entry>; 4],
+    pub l1: [Option<L1Entry>; 8],
     pub reentry_depth: u32,
     pub busy_hash: Vec<u64>,
     pub busy: Vec<ActiveCall>,
+    pub busy_counts: Vec<u32>,
+    pub busy_head: FxHashMap<u64, u32>,
     pub dep_keys: Vec<(DepKey, u32)>,
     pub dk_floor: usize,
     pub dep_memos: Vec<Arc<MemoEntry>>,

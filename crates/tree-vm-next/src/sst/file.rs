@@ -1,16 +1,15 @@
 use std::fs::{self, File};
-use std::hash::{BuildHasher, Hash};
 use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use twox_hash::XxHash64;
 use xorf::{BinaryFuse8, BinaryFuse8Ref, DmaSerializable, Filter, FilterRef};
+
+pub use crate::base::Cache;
 
 const MAGIC: [u8; 8] = *b"TVMSST03";
 const FOOTER_LEN: usize = 12;
@@ -125,191 +124,6 @@ pub fn prefix_upper_bound(prefix: &[u8]) -> Option<SmallVec<[u8; 32]>> {
         end.pop();
     }
     None
-}
-
-const CACHE_SHARDS: usize = 16;
-
-struct CacheEntry<V: ?Sized> {
-    val: Arc<V>,
-    bytes: usize,
-    visited: AtomicBool,
-    dirty: bool,
-}
-
-struct CacheShard<K, V: ?Sized> {
-    entries: FxHashMap<K, CacheEntry<V>>,
-    bytes: usize,
-    dirty_bytes: usize,
-}
-
-impl<K: Copy + Eq + Hash, V: ?Sized> CacheShard<K, V> {
-    fn insert(&mut self, key: K, val: Arc<V>, bytes: usize, dirty: bool) {
-        let entry = CacheEntry {
-            val,
-            bytes,
-            visited: AtomicBool::new(true),
-            dirty,
-        };
-        if let Some(old) = self.entries.insert(key, entry) {
-            self.bytes -= old.bytes;
-            if old.dirty {
-                self.dirty_bytes -= old.bytes;
-            }
-        }
-        self.bytes += bytes;
-        if dirty {
-            self.dirty_bytes += bytes;
-        }
-    }
-
-    fn evict_to(&mut self, limit: usize, allow_dirty: bool, spilled: &mut Vec<(K, Arc<V>)>) {
-        for pass in 0..2 {
-            if self.bytes <= limit {
-                return;
-            }
-            self.entries.retain(|&key, entry| {
-                if self.bytes <= limit || (!allow_dirty && entry.dirty) {
-                    return true;
-                }
-                if pass == 0 && entry.visited.swap(false, Ordering::Relaxed) {
-                    return true;
-                }
-                self.bytes -= entry.bytes;
-                if entry.dirty {
-                    self.dirty_bytes -= entry.bytes;
-                    spilled.push((key, Arc::clone(&entry.val)));
-                }
-                false
-            });
-        }
-    }
-}
-
-pub struct Cache<K, V: ?Sized, const SHARDS: usize = CACHE_SHARDS> {
-    shards: [RwLock<CacheShard<K, V>>; SHARDS],
-    budget: usize,
-    shard_budget: usize,
-}
-
-impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
-    pub fn new(budget: usize) -> Self {
-        Self {
-            shards: std::array::from_fn(|_| {
-                RwLock::new(CacheShard {
-                    entries: FxHashMap::default(),
-                    bytes: 0,
-                    dirty_bytes: 0,
-                })
-            }),
-            budget,
-            shard_budget: budget / SHARDS,
-        }
-    }
-
-    fn shard_slot(key: &K) -> usize {
-        (FxBuildHasher.hash_one(key) as usize) & (SHARDS - 1)
-    }
-
-    fn shard(&self, key: &K) -> &RwLock<CacheShard<K, V>> {
-        &self.shards[Self::shard_slot(key)]
-    }
-
-    fn shard_mut(&mut self, key: &K) -> &mut CacheShard<K, V> {
-        self.shards[Self::shard_slot(key)].get_mut().expect("cache")
-    }
-
-    pub fn get(&self, key: K) -> Option<Arc<V>> {
-        let guard = self.shard(&key).read().expect("cache");
-        let entry = guard.entries.get(&key)?;
-        if !entry.visited.load(Ordering::Relaxed) {
-            entry.visited.store(true, Ordering::Relaxed);
-        }
-        Some(Arc::clone(&entry.val))
-    }
-
-    pub fn insert_clean(&self, key: K, val: Arc<V>, bytes: usize) -> Arc<V> {
-        if self.budget == 0 || bytes > self.budget {
-            return val;
-        }
-        let slot = Self::shard_slot(&key);
-        if bytes > self.shard_budget
-            && self
-                .bytes()
-                .saturating_sub(self.shards[slot].read().expect("cache").bytes)
-                + bytes
-                > self.budget
-        {
-            return val;
-        }
-        let mut guard = self.shards[slot].write().expect("cache");
-        let old_bytes = match guard.entries.get(&key) {
-            Some(old) if old.dirty => return val,
-            Some(old) => old.bytes,
-            None => 0,
-        };
-        if guard.bytes - old_bytes + bytes > self.shard_budget {
-            if guard.dirty_bytes + bytes > self.shard_budget.max(bytes) {
-                return val;
-            }
-            let target = (self.shard_budget * 3 / 4).min(self.shard_budget.saturating_sub(bytes));
-            guard.evict_to(target, false, &mut Vec::new());
-        }
-        guard.insert(key, Arc::clone(&val), bytes, false);
-        val
-    }
-
-    pub fn insert_dirty(&mut self, key: K, val: Arc<V>, bytes: usize) {
-        self.shard_mut(&key).insert(key, val, bytes, true);
-    }
-
-    pub fn remove(&mut self, key: K) {
-        let shard = self.shard_mut(&key);
-        if let Some(old) = shard.entries.remove(&key) {
-            shard.bytes -= old.bytes;
-            if old.dirty {
-                shard.dirty_bytes -= old.bytes;
-            }
-        }
-    }
-
-    pub fn drain_dirty(&mut self, all_dirty: bool) -> Vec<(K, Arc<V>)> {
-        let mut entries = Vec::new();
-        for shard in &mut self.shards {
-            let shard = shard.get_mut().expect("cache");
-            let overflow = !all_dirty && shard.bytes > self.shard_budget;
-            if overflow {
-                shard.evict_to(self.shard_budget * 3 / 4, true, &mut entries);
-            }
-            if all_dirty || overflow {
-                for (&key, entry) in &mut shard.entries {
-                    if entry.dirty {
-                        entry.dirty = false;
-                        entries.push((key, Arc::clone(&entry.val)));
-                    }
-                }
-                shard.dirty_bytes = 0;
-            }
-        }
-        entries
-    }
-
-    pub fn count(&self) -> usize {
-        self.shards
-            .iter()
-            .map(|s| s.read().expect("cache").entries.len())
-            .sum()
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.shards
-            .iter()
-            .map(|s| s.read().expect("cache").bytes)
-            .sum()
-    }
-
-    pub fn budget(&self) -> usize {
-        self.budget
-    }
 }
 
 pub type BlockCache = Cache<(u64, u32), [BlockEntry]>;
