@@ -2,7 +2,7 @@ use std::io;
 use std::sync::Arc;
 use std::thread;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::smallvec;
 use tree_vm_next::base::symbols::{EMPTY, LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym, TRUE};
 use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit};
@@ -11,7 +11,7 @@ use tree_vm_next::program::{
     FuncMeta, Hole, Op, Pass, PassCase, Pat, PatElem, PatHead, PatItem, PatText, Phase, Program,
     Quant,
 };
-use tree_vm_next::session::{Config, Fingerprint, Session};
+use tree_vm_next::session::{Config, DepKey, Edge, Fingerprint, Session};
 use tree_vm_next::sink::{Event, Signals};
 use tree_vm_next::sst::MemoryBudget;
 use tree_vm_next::tree::{NAMED_FLAG, Node, Tree};
@@ -44,6 +44,8 @@ impl Module for TestMod {
             ("test_lookup", test_lookup),
             ("inspect_cold", inspect_cold),
             ("reenter", test_reenter),
+            ("tag_and_link", test_tag_and_link),
+            ("read_peer", test_read_peer),
         ]
     }
 }
@@ -115,6 +117,36 @@ fn test_reenter(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         return Vals::new();
     };
     cx.call_code(code, &[code.one()])
+}
+
+fn test_tag_and_link(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+    let tag_seen = cx.intern("seen");
+    for loc in args.arg(0).iter().filter_map(|v| v.loc()) {
+        cx.set_tag(loc, tag_seen, Val::Str(TRUE));
+        cx.link(0, loc, loc, &[]);
+    }
+    Val::Stop.one()
+}
+
+fn test_read_peer(cx: &mut Cx<'_>, _: &Args<'_>) -> Vals {
+    if cx.cur_item == 0 {
+        return Val::Stop.one();
+    }
+    let peer = Loc::new(0, 1);
+    let edges = cx.edges(0, peer, 0);
+    let text = if cx.session.items[0].alive {
+        cx.text(Val::Node(peer)).into_owned()
+    } else {
+        cx.read_key(DepKey::Tree(0));
+        "dead".to_owned()
+    };
+    let summary = format!("{text}:{}", edges.len());
+    cx.with_transient_strings(|cx| {
+        if let Some(val) = cx.str_val(&summary) {
+            cx.write_out(val);
+        }
+    });
+    Val::Stop.one()
 }
 
 #[test]
@@ -1073,4 +1105,330 @@ fn reentry_depth_and_max_steps_cut_deterministically() {
             ..
         }
     )));
+}
+
+#[test]
+fn edge_kinds_and_phases_above_255_never_collide() {
+    assert_eq!(std::mem::size_of::<DepKey>(), 32);
+
+    let dir = tempfile::tempdir().unwrap();
+    let prog_hash = 0xCAFE_008C_0001u64;
+    let budget = MemoryBudget::default();
+    let mut session =
+        Session::open_or_create(dir.path(), Arc::default(), &[], prog_hash, budget).unwrap();
+
+    let from = Loc::new(0, 1);
+    let attr_loc = Loc::new(0, 100);
+    let to_k44_p4 = Loc::new(0, 10);
+    let to_k300_p4 = Loc::new(0, 20);
+    let to_k44_p260 = Loc::new(0, 30);
+    let to_k300_p260 = Loc::new(0, 40);
+
+    let e_k44_p4 = Edge {
+        phase: 4,
+        kind: 44,
+        from,
+        to: to_k44_p4,
+        attrs: smallvec![Val::Node(attr_loc)],
+    };
+    let e_k300_p4 = Edge {
+        phase: 4,
+        kind: 300,
+        from,
+        to: to_k300_p4,
+        attrs: smallvec![Val::Node(attr_loc)],
+    };
+    let e_k44_p260 = Edge {
+        phase: 260,
+        kind: 44,
+        from,
+        to: to_k44_p260,
+        attrs: smallvec![Val::Node(attr_loc)],
+    };
+    let e_k300_p260 = Edge {
+        phase: 260,
+        kind: 300,
+        from,
+        to: to_k300_p260,
+        attrs: smallvec![Val::Node(attr_loc)],
+    };
+
+    let deltas1 = session
+        .rel
+        .diff_item(&mut session.store, 4, 0, std::slice::from_ref(&e_k44_p4))
+        .unwrap();
+    assert_eq!(session.rel.commit(&mut session.store, &deltas1).unwrap(), 1);
+
+    let v_k44_p4 = session.rel.version(DepKey::edge(4, from, 44, 0));
+    assert!(v_k44_p4 > 0);
+    assert_eq!(session.rel.version(DepKey::edge(4, from, 300, 0)), 0);
+    assert_eq!(session.rel.version(DepKey::edge(4, attr_loc, 300, 1)), 0);
+
+    let deltas2 = session
+        .rel
+        .diff_item(&mut session.store, 4, 0, &[e_k44_p4, e_k300_p4])
+        .unwrap();
+    assert_eq!(session.rel.commit(&mut session.store, &deltas2).unwrap(), 1);
+
+    assert_eq!(session.rel.version(DepKey::edge(4, from, 44, 0)), v_k44_p4);
+    let v_k300_p4 = session.rel.version(DepKey::edge(4, from, 300, 0));
+    assert!(v_k300_p4 > 0);
+
+    let deltas3 = session
+        .rel
+        .diff_item(&mut session.store, 260, 0, &[e_k44_p260, e_k300_p260])
+        .unwrap();
+    assert_eq!(session.rel.commit(&mut session.store, &deltas3).unwrap(), 2);
+
+    assert_eq!(session.rel.version(DepKey::edge(4, from, 44, 0)), v_k44_p4);
+    assert_eq!(
+        session.rel.version(DepKey::edge(4, from, 300, 0)),
+        v_k300_p4
+    );
+    assert!(session.rel.version(DepKey::edge(260, from, 44, 0)) > v_k44_p4);
+    assert!(session.rel.version(DepKey::edge(260, from, 300, 0)) > v_k300_p4);
+
+    let verify = |s: &Session| {
+        let targets = |kind: u16, at: Loc, slot: usize, max_phase: u16| -> Vec<Loc> {
+            let mut got: Vec<Loc> = s
+                .rel
+                .edges(&s.store, kind, at, slot, max_phase)
+                .into_iter()
+                .map(|(to, _)| to)
+                .collect();
+            got.sort();
+            got
+        };
+        assert_eq!(targets(44, from, 0, 4), vec![to_k44_p4]);
+        assert_eq!(targets(300, from, 0, 4), vec![to_k300_p4]);
+        assert_eq!(targets(44, from, 0, 260), vec![to_k44_p4, to_k44_p260]);
+        assert_eq!(targets(300, from, 0, 260), vec![to_k300_p4, to_k300_p260]);
+        assert_eq!(
+            targets(300, from, 0, u16::MAX),
+            vec![to_k300_p4, to_k300_p260]
+        );
+        assert_eq!(targets(44, attr_loc, 1, 4), vec![to_k44_p4]);
+        assert_eq!(targets(300, attr_loc, 1, 4), vec![to_k300_p4]);
+        assert_eq!(
+            targets(300, attr_loc, 1, 260),
+            vec![to_k300_p4, to_k300_p260]
+        );
+    };
+
+    verify(&session);
+    session.save(prog_hash).unwrap();
+
+    let reopened =
+        Session::open_or_create(dir.path(), Arc::default(), &[], prog_hash, budget).unwrap();
+    verify(&reopened);
+    assert_eq!(reopened.rel.version(DepKey::edge(4, from, 44, 0)), v_k44_p4);
+    assert_eq!(
+        reopened.rel.version(DepKey::edge(4, from, 300, 0)),
+        v_k300_p4
+    );
+}
+
+#[test]
+fn delete_prunes_rel_versions_and_slot_reuse_invalidates_dependents() {
+    let set_files = Sym::from_str("files");
+    let root_var = Sym::from_str("ROOT");
+    let kind_file = Sym::from_str("file");
+    let kind_item = Sym::from_str("item");
+    let tag_seen = Sym::from_str("seen");
+
+    let prog = Program {
+        code: vec![
+            Op::Load(0),
+            Op::Native {
+                id: 0,
+                pos: 1,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+            Op::Native {
+                id: 1,
+                pos: 0,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+        ],
+        funcs: vec![
+            FuncMeta {
+                name: Sym::EMPTY,
+                entry: 0,
+                arity: 1,
+                locals: 1,
+                const_lit: None,
+                memo: false,
+            },
+            FuncMeta {
+                name: Sym::EMPTY,
+                entry: 3,
+                arity: 1,
+                locals: 1,
+                const_lit: None,
+                memo: false,
+            },
+        ],
+        pats: vec![
+            Pat {
+                elem: PatElem::Node(vec![PatHead::Kind(kind_item)], Vec::new()),
+                locals: 1,
+                caps: 1,
+                root_slot: 0,
+                up_depth: 0,
+                expected_kinds: Some(vec![kind_item].into_boxed_slice()),
+            },
+            Pat {
+                elem: PatElem::Node(vec![PatHead::Kind(kind_file)], Vec::new()),
+                locals: 1,
+                caps: 1,
+                root_slot: 0,
+                up_depth: 0,
+                expected_kinds: Some(vec![kind_file].into_boxed_slice()),
+            },
+        ],
+        consts: vec![],
+        syms: vec![],
+        native_names: vec![Sym::from_str("tag_and_link"), Sym::from_str("read_peer")],
+        phases: vec![
+            Phase {
+                name: "p0".to_owned(),
+                walks: vec![set_files],
+                bottom_up: false,
+                exclusive: true,
+            },
+            Phase {
+                name: "p1".to_owned(),
+                walks: vec![set_files],
+                bottom_up: false,
+                exclusive: false,
+            },
+        ],
+        passes: vec![vec![
+            vec![Pass {
+                name: "tag_link".to_owned(),
+                repeat: false,
+                mounted: false,
+                groups: vec![vec![PassCase { pat: 0, body: 0 }]],
+                by_kind: FxHashMap::from_iter([(kind_item, vec![(0, 0)])]),
+                any_kind: Vec::new(),
+                kind_mask: kind_bit(kind_item),
+            }],
+            vec![Pass {
+                name: "peer".to_owned(),
+                repeat: false,
+                mounted: false,
+                groups: vec![vec![PassCase { pat: 1, body: 1 }]],
+                by_kind: FxHashMap::from_iter([(kind_file, vec![(0, 0)])]),
+                any_kind: Vec::new(),
+                kind_mask: kind_bit(kind_file),
+            }],
+        ]],
+        scope_sees: vec![vec![0]],
+        scope_names: vec![String::new()],
+        long_strings: Vec::new(),
+        bits: Vec::new().into(),
+        root: root_var,
+        program_hash: [0x8C; 16],
+    };
+
+    let plan = bind(prog, &[&TestMod]);
+    let prog_hash = plan.program.program_hash_u64();
+    let budget = MemoryBudget::default();
+    let dir = tempfile::tempdir().unwrap();
+
+    let mut session = Session::open_or_create(
+        dir.path(),
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
+        prog_hash,
+        budget,
+    )
+    .unwrap();
+    let id_a = session.add_tree_with_print(
+        "a.txt",
+        make_item_tree("a.txt", &["alpha"]),
+        set_files,
+        0,
+        Fingerprint::of(b"a1"),
+    );
+    let id_b = session.add_tree_with_print(
+        "b.txt",
+        make_item_tree("b.txt", &["other"]),
+        set_files,
+        0,
+        Fingerprint::of(b"b1"),
+    );
+    assert_eq!(id_a, 0);
+    assert_eq!(id_b, 1);
+
+    run_pipeline(&plan, &mut session, &Signals::noop());
+    assert_eq!(collect_output_text(&session), "alpha:1");
+    assert!(!session.item_is_stale(1, id_b));
+
+    let vers_before = session.rel.version_count();
+    let edge_vers_before = session.rel.edge_version_count();
+    let tree_ver_before = session.rel.version(DepKey::Tree(id_a));
+    let tag_ver_before = session.rel.version(DepKey::Tag(id_a, tag_seen));
+    let edge_ver_before = session
+        .rel
+        .version(DepKey::edge(1, Loc::new(id_a, 1), 0, 0));
+    assert!(tree_ver_before > 0);
+    assert!(tag_ver_before > 0);
+    assert!(edge_ver_before > 0);
+
+    session.remove_tree(id_a);
+    assert!(session.rel.version_count() < vers_before);
+    assert!(session.rel.edge_version_count() < edge_vers_before);
+    assert_eq!(session.rel.version(DepKey::Source(id_a)), 0);
+    assert_eq!(session.rel.version(DepKey::Tree(id_a)), 0);
+    assert_eq!(session.rel.version(DepKey::Tag(id_a, tag_seen)), 0);
+    assert_eq!(
+        session
+            .rel
+            .version(DepKey::edge(1, Loc::new(id_a, 1), 0, 0)),
+        0
+    );
+    assert!(session.item_is_stale(1, id_b));
+
+    session.save(prog_hash).unwrap();
+    let mut reopened = Session::open_or_create(
+        dir.path(),
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
+        prog_hash,
+        budget,
+    )
+    .unwrap();
+
+    reopened.replace_tree_full(
+        id_a,
+        "a.txt",
+        make_item_tree("a.txt", &["beta"]),
+        set_files,
+        0,
+        Fingerprint::of(b"a2"),
+    );
+    assert!(reopened.rel.version(DepKey::Tree(id_a)) > tree_ver_before);
+    assert!(reopened.item_is_stale(1, id_b));
+
+    run_pipeline(&plan, &mut reopened, &Signals::noop());
+    assert!(reopened.rel.version(DepKey::Tag(id_a, tag_seen)) > tag_ver_before);
+    assert!(
+        reopened
+            .rel
+            .version(DepKey::edge(1, Loc::new(id_a, 1), 0, 0))
+            > edge_ver_before
+    );
+    assert_eq!(collect_output_text(&reopened), "beta:1");
+
+    let all_ids = FxHashSet::from_iter([id_a, id_b]);
+    reopened.invalidate_trees(&all_ids);
+    reopened.mark_removed_trees(&[id_a, id_b]);
+    assert_eq!(reopened.rel.edge_version_count(), 0);
+    assert_eq!(reopened.rel.version_count(), 1);
+    assert!(reopened.rel.version(DepKey::Set(set_files)) > 0);
 }

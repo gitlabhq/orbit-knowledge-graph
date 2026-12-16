@@ -273,10 +273,11 @@ pub fn sync(
     check_cancel(cancel)?;
     session.invalidate_trees(&to_invalidate);
 
-    for (id, name) in removed {
-        session.mark_removed(id);
-        report.removed.push(name);
-    }
+    let removed_ids: Vec<u32> = removed.iter().map(|&(id, _)| id).collect();
+    session.mark_removed_trees(&removed_ids);
+    report
+        .removed
+        .extend(removed.into_iter().map(|(_, name)| name));
 
     let wave_size = session.store.budget().wave_size.max(256);
     for wave in stale.chunks(wave_size) {

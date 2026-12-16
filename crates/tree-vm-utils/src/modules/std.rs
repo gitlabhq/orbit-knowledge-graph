@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use regex::{Regex, RegexBuilder};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use tree_vm_next::base::hash;
@@ -191,29 +191,36 @@ fn filter(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
 }
 
 fn group(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    let mut groups: Vec<(String, Vals)> = Vec::new();
+    let mut groups: Vec<Vals> = Vec::new();
+    let mut by_key: FxHashMap<String, usize> = FxHashMap::default();
     for val in args.live(0) {
         if !cx.tick(1) {
             break;
         }
         for kv in apply_arg(cx, args.pos.get(1), val.one()) {
-            let key = cx.text(kv).into_owned();
+            let key = cx.text(kv);
             if key.is_empty() {
                 continue;
             }
-            match groups.iter_mut().find(|e| e.0 == key) {
-                Some(e) if !e.1.contains(&val) => e.1.push(val),
-                Some(_) => {}
-                None => groups.push((key, val.one())),
+            if let Some(&slot) = by_key.get(key.as_str()) {
+                let members = &mut groups[slot];
+                if members.last() != Some(&val) {
+                    members.push(val);
+                }
+            } else {
+                let slot = groups.len();
+                by_key.insert(key.into_owned(), slot);
+                groups.push(val.one());
             }
         }
     }
     let reduce = args.pos.get(2).and_then(|v| v.first().copied());
     let mut out = Vals::new();
-    for (_, members) in groups {
+    for members in groups {
         if !cx.tick(1) {
             break;
         }
+        let members = dedup(members);
         match reduce {
             Some(c @ Val::Code(_)) => out.extend(cx.call_code(c, &[members])),
             _ => out.extend(members),

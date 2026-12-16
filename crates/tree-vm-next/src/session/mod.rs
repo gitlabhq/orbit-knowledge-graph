@@ -19,7 +19,7 @@ use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item, kv
 use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile, from_bytes, invalid, to_bytes};
 use crate::tree::{ColdData, Tree};
 
-pub use rel::{DepKey, Edge, EdgeSlotKey, OwnedEdge, PhaseVersion, Rel};
+pub use rel::{DepKey, Edge, EdgeSlotKey, PhaseVersion, Rel};
 pub(crate) use rel::{LookupQuery, LookupSlice, LookupTable, SubtreeSlice, SyncBatch, SyncRow};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -707,7 +707,7 @@ impl Session {
         self.set_tree_entry(id, name, tree, set, scope, fingerprint);
     }
 
-    pub fn mark_removed(&mut self, id: u32) {
+    fn detach_tree(&mut self, id: u32) {
         let meta = &mut self.items[id as usize];
         meta.alive = false;
         meta.version += 1;
@@ -717,6 +717,22 @@ impl Session {
         self.cold.remove(id);
         self.delete_if_present(TREES_TABLE, &id.to_be_bytes());
         self.delete_if_present(KV_TABLE, &kv_u32(b'C', id));
+    }
+
+    pub fn mark_removed(&mut self, id: u32) {
+        self.detach_tree(id);
+        self.rel.prune_trees(&FxHashSet::from_iter([id]));
+    }
+
+    pub fn mark_removed_trees(&mut self, ids: &[u32]) {
+        if ids.is_empty() {
+            return;
+        }
+        for &id in ids {
+            self.detach_tree(id);
+        }
+        let removed: FxHashSet<u32> = ids.iter().copied().collect();
+        self.rel.prune_trees(&removed);
     }
 
     pub fn remove_tree(&mut self, id: u32) {

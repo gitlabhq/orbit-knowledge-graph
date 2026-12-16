@@ -713,6 +713,7 @@ impl<'a> Cx<'a> {
                 SmallVec::from_slice(attrs)
             };
         self.s.wrote.push(Edge {
+            phase: self.phase_idx,
             kind,
             from,
             to,
