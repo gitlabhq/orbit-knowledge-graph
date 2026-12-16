@@ -116,3 +116,9 @@
   preview: "// The timeout lives inside run_query so the observer is still alive"
   hash: 2aa6f34ca931fd45
   lines: 4
+"crates/orbit-server/src/grpc/service.rs":
+- category: invariant
+  reason: "Authorization admits any organization path for internal-access callers, so a status query that skips the security-context filter would leak private projects."
+  preview: "// Internal-access callers pass for any path in their organization, so"
+  hash: 0b1dd7331ef7d276
+  lines: 2

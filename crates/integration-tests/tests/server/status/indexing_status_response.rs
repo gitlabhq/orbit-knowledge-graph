@@ -5,7 +5,9 @@ use orbit_server::indexing_status::{IndexingStatusService, build_indexing_status
 use orbit_server::proto::{IndexingPhase, NamespaceIndexingStatus, ProjectsStatus};
 use orbit_utils::traversal_path::TraversalPath;
 
-use super::fixtures::{pinned_schema, seed_namespaces, seed_plans, seed_project_gap};
+use super::fixtures::{
+    admin_context, pinned_schema, seed_namespaces, seed_plans, seed_project_gap,
+};
 use crate::common::{GRAPH_SCHEMA_SQL, TestContext};
 
 #[tokio::test]
@@ -30,7 +32,7 @@ async fn respond(ctx: &TestContext, paths: &[&str]) -> Vec<NamespaceIndexingStat
         .map(|path| TraversalPath::new_unchecked(*path))
         .collect();
     let statuses = IndexingStatusService::new(Arc::new(ctx.create_client()))
-        .read_scope_statuses(&pinned_schema(), &paths)
+        .read_scope_statuses(&pinned_schema(), &paths, &admin_context())
         .await;
     build_indexing_status_response(&statuses).statuses
 }
