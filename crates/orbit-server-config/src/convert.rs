@@ -30,6 +30,7 @@ use crate::health_check::{HealthCheckConfig, NamespaceTarget};
 use crate::metrics::{ExpandedLogsConfig, MetricsConfig, OtelConfig, PrometheusConfig};
 use crate::nats::NatsConfiguration;
 use crate::object_storage::{ObjectStorageAuth, ObjectStorageConfig, ObjectStorageProvider};
+use crate::observability::ObservabilityConfig;
 use crate::probe_server::ProbeServerConfig;
 use crate::proto;
 use crate::schema::SchemaConfig;
@@ -117,6 +118,7 @@ impl TryFrom<proto::Config> for AppConfig {
             features: features(config.features),
             object_storage: object_storage(present(config.object_storage))?,
             engine_next: config.engine_next.map(engine_next).transpose()?,
+            observability: observability(present(config.gitlab_observability)),
         })
     }
 }
@@ -645,6 +647,18 @@ fn features(value: HashMap<String, proto::FeatureScope>) -> FeaturesConfig {
             )
         })
         .collect()
+}
+
+fn observability(value: proto::GitlabObservability) -> ObservabilityConfig {
+    ObservabilityConfig {
+        provisioner_url: value.provisioner_url,
+        provisioner_api_key: value.provisioner_api_key,
+        host_map_refresh_seconds: present(value.host_map_refresh_seconds),
+        host_map_retry_after_seconds: present(value.host_map_retry_after_seconds),
+        request_timeout_seconds: present(value.request_timeout_seconds),
+        query_timeout_seconds: present(value.query_timeout_seconds),
+        allow_plain_http_tenant_routes: value.allow_plain_http_tenant_routes.unwrap_or(false),
+    }
 }
 
 fn object_storage(value: proto::ObjectStorage) -> Result<ObjectStorageConfig> {
