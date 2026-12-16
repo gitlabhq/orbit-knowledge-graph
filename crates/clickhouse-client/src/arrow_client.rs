@@ -173,6 +173,17 @@ impl ArrowClickHouseClient {
         self
     }
 
+    pub fn with_default_insert_settings(&self, defaults: &[(&str, &str)]) -> Self {
+        let mut client = self.clone();
+        for &(key, value) in defaults {
+            client
+                .insert_settings
+                .entry(key.to_string())
+                .or_insert_with(|| value.to_string());
+        }
+        client
+    }
+
     /// Mark the client as read-only so ClickHouse cancels its queries when the
     /// caller drops them. Never use it on a client that inserts or runs DDL.
     /// Mode 2 rather than 1 because every query sends settings, which mode 1 forbids.
@@ -795,6 +806,23 @@ mod tests {
         assert_eq!(
             client.build_insert_sql_with_overrides("t", &overrides),
             "INSERT INTO t SETTINGS async_insert=1, wait_for_async_insert=1 FORMAT ArrowStream"
+        );
+    }
+
+    #[test]
+    fn default_insert_settings_fill_missing_keys_without_overriding_config() {
+        let client = client_with_insert_settings(HashMap::from([(
+            "async_insert_busy_timeout_min_ms".to_string(),
+            "250".to_string(),
+        )]))
+        .with_default_insert_settings(&[
+            ("async_insert_busy_timeout_min_ms", "1000"),
+            ("async_insert_busy_timeout_max_ms", "1000"),
+        ]);
+        assert_eq!(
+            client.build_insert_sql("t"),
+            "INSERT INTO t SETTINGS async_insert_busy_timeout_max_ms=1000, \
+             async_insert_busy_timeout_min_ms=250 FORMAT ArrowStream"
         );
     }
 
