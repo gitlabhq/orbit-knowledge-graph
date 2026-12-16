@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::base::val::{Loc, Val, Vals, kind_bit, live};
 use crate::program::{Pass, PassCase, Phase};
@@ -118,7 +119,7 @@ fn run_one(
                 }
             }
             if region_idx == 0 {
-                let grafted = cx.tree(item_id).mounts.clone();
+                let grafted = cx.cur_tree_ref().mounts.clone();
                 for (mount_node, mount_scope) in grafted {
                     regions.push(WalkRegion {
                         start: mount_node,
@@ -437,7 +438,7 @@ fn run_pass_group(cx: &mut Cx<'_>, group: &[PassCase], run: &[(u16, u16)], loc: 
         let pat = &cx.plan.program.pats[case.pat as usize];
         let locals = pat.locals as usize;
         cx.s.stack.truncate(bp);
-        cx.s.stack.resize(bp + locals, Vals::new());
+        cx.s.stack.resize_with(bp + locals, Vals::new);
         if pat.root_slot != u16::MAX {
             cx.s.stack[bp + pat.root_slot as usize] = Val::Node(loc).one();
         }
@@ -454,8 +455,9 @@ fn run_pass_group(cx: &mut Cx<'_>, group: &[PassCase], run: &[(u16, u16)], loc: 
 
 fn run_pass(cx: &mut Cx<'_>, at: Loc, pass: &Pass, phase: &Phase) -> bool {
     let item_id = at.tree;
+    let top_down = !phase.bottom_up;
     let (start, mut node_id) = {
-        let tree = cx.tree(item_id);
+        let tree = cx.cur_tree_ref();
         if pass.any_kind.is_empty()
             && ((tree.kind_mask & pass.kind_mask) == 0
                 || !tree
@@ -466,27 +468,24 @@ fn run_pass(cx: &mut Cx<'_>, at: Loc, pass: &Pass, phase: &Phase) -> bool {
             return false;
         }
         let start = if at.node == NONE { tree.root } else { at.node };
-        let first = tree.begin(start, !phase.bottom_up);
+        let first = tree.begin(start, top_down);
         (start, first)
     };
     let mut changed = false;
     if let Some(ref mut local_tree) = cx.local_tree {
-        local_tree.born = vec![0; local_tree.nodes.len() / 64 + 1];
+        local_tree.born.clear();
+        local_tree.born.resize(local_tree.nodes.len() / 64 + 1, 0);
     }
 
     while node_id != NONE && !cx.is_cut() {
-        let (kind, skip) = {
-            let tree = cx.tree(item_id);
-            let kind = tree.kind(node_id);
-            let skip = tree.mounted(node_id)
-                || (cx.local_tree.is_some()
-                    && tree
-                        .born
-                        .get(node_id as usize / 64)
-                        .is_none_or(|word| (word >> (node_id % 64)) & 1 == 1));
-            (kind, skip)
-        };
-        let mut next_override = None;
+        let tree = cx.cur_tree_ref();
+        let kind = tree.kind(node_id);
+        let skip = tree.mounted(node_id)
+            || (cx.local_tree.is_some()
+                && tree
+                    .born
+                    .get(node_id as usize / 64)
+                    .is_none_or(|word| (word >> (node_id % 64)) & 1 == 1));
         let candidates = if skip {
             &[][..]
         } else if (pass.kind_mask & kind_bit(kind)) != 0 {
@@ -496,17 +495,26 @@ fn run_pass(cx: &mut Cx<'_>, at: Loc, pass: &Pass, phase: &Phase) -> bool {
         } else {
             pass.any_kind.as_slice()
         };
+        if candidates.is_empty() {
+            node_id = tree.step(node_id, start, top_down);
+            continue;
+        }
+        let mut next_override = None;
         for group_run in candidates.chunk_by(|a, b| a.0 == b.0) {
             let group = &pass.groups[group_run[0].0 as usize];
             let loc = Loc::new(item_id, node_id);
             cx.s.anchor = loc;
-            let replacement: Vec<u32> = run_pass_group(cx, group, group_run, loc)
+            let vals = run_pass_group(cx, group, group_run, loc);
+            if vals.is_empty() {
+                continue;
+            }
+            let replacement: SmallVec<[u32; 4]> = vals
                 .iter()
                 .filter_map(|val| val.loc())
                 .filter(|loc| loc.tree == item_id)
                 .map(|loc| loc.node)
                 .collect();
-            if replacement.is_empty() || replacement == [node_id] {
+            if replacement.is_empty() || replacement.as_slice() == [node_id] {
                 continue;
             }
             cx.apply_staged();
@@ -517,11 +525,11 @@ fn run_pass(cx: &mut Cx<'_>, at: Loc, pass: &Pass, phase: &Phase) -> bool {
             break;
         }
         cx.apply_staged();
-        let tree = cx.tree(item_id);
+        let tree = cx.cur_tree_ref();
         node_id = match next_override {
             Some(first_new) if phase.bottom_up => tree.step(first_new, start, false),
             Some(first_new) => first_new,
-            None => tree.step(node_id, start, !phase.bottom_up),
+            None => tree.step(node_id, start, top_down),
         };
     }
     changed

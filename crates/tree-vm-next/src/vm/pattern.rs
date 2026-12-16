@@ -308,7 +308,9 @@ impl<'a> Cx<'a> {
 
     pub(crate) fn match_pat_at(&mut self, pat_id: u32, bp: usize, caps: usize, at: Loc) -> bool {
         let pat = &self.plan.program.pats[pat_id as usize];
-        self.s.stack.resize(bp + pat.locals as usize, Vals::new());
+        self.s
+            .stack
+            .resize_with(bp + pat.locals as usize, Vals::new);
         let mut st = PatState::new(bp, pat.root_slot, caps);
         let ok = self.match_elem(&pat.elem, at, &mut st);
         self.s.stack.truncate(bp);

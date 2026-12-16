@@ -640,6 +640,14 @@ impl<'a> Cx<'a> {
     }
 
     #[inline]
+    pub(crate) fn cur_tree_ref(&self) -> &Tree {
+        match &self.local_tree {
+            Some(local) => local,
+            None => self.cur_tree.as_deref().expect("cur_tree"),
+        }
+    }
+
+    #[inline]
     pub fn tree(&self, tree_id: u32) -> TreeRef<'_> {
         if let Some(local) = self.local(tree_id) {
             return TreeRef::Borrowed(local);
@@ -940,10 +948,19 @@ impl<'a> Cx<'a> {
         }
     }
 
+    #[inline]
     pub(crate) fn apply_staged(&mut self) {
+        if !self.s.staged.is_empty() {
+            self.apply_staged_slow();
+        }
+    }
+
+    #[cold]
+    fn apply_staged_slow(&mut self) {
+        let mut staged = std::mem::take(&mut self.s.staged);
         let mut mutated = false;
-        for staged in std::mem::take(&mut self.s.staged) {
-            match staged {
+        for item in staged.drain(..) {
+            match item {
                 Stage::Tag(at, key, val) => self.set_tag(at, key, val),
                 Stage::Kid(at, kid) => {
                     if !mutated {
@@ -954,5 +971,6 @@ impl<'a> Cx<'a> {
                 }
             }
         }
+        self.s.staged = staged;
     }
 }

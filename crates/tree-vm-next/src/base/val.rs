@@ -41,7 +41,7 @@ pub enum Val {
     Stop,
 }
 
-pub type Vals = SmallVec<[Val; 2]>;
+pub type Vals = SmallVec<[Val; 1]>;
 
 impl Val {
     #[inline]
@@ -102,9 +102,7 @@ pub fn dedup(vals: Vals) -> Vals {
 
 #[inline]
 pub fn live(mut vals: Vals) -> Vals {
-    if vals.contains(&Val::Stop) {
-        vals.retain(|item| *item != Val::Stop);
-    }
+    vals.retain(|item| *item != Val::Stop);
     vals
 }
 

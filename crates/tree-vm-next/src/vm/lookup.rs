@@ -81,7 +81,7 @@ impl<'a> Matcher<'a> {
         let caps_len = self.query.pat_caps.len();
         let locals = pat.locals as usize;
         cx.s.stack.extend_from_slice(&self.query.pat_caps);
-        cx.s.stack.resize(bp + locals, Vals::new());
+        cx.s.stack.resize_with(bp + locals, Vals::new);
         let mut st = PatState::new(bp, pat.root_slot, caps_len);
         if self.up_depth > 0 && pat.root_slot != u16::MAX {
             cx.s.stack[bp + pat.root_slot as usize] = Val::Node(loc).one();

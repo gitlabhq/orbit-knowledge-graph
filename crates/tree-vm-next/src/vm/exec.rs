@@ -3,7 +3,7 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use crate::base::hash;
-use crate::base::val::{Loc, Val, Vals, dedup, dedup_by, hash_vals_128, live};
+use crate::base::val::{Loc, Val, Vals, dedup, dedup_by, hash_vals_128};
 use crate::program::{Op, Outcome};
 use crate::session::{DepKey, MemoEntry, MemoKey};
 use crate::vm::cx::{
@@ -102,7 +102,7 @@ impl<'a> Cx<'a> {
         let locals = meta.locals as usize;
         let arity = argc.min(locals);
         self.s.stack.truncate(bp + arity);
-        self.s.stack.resize(bp + locals, Vals::new());
+        self.s.stack.resize_with(bp + locals, Vals::new);
         let entry = meta.entry as usize;
         self.s.frames.push(Frame {
             bp,
@@ -572,7 +572,7 @@ impl<'a> Cx<'a> {
                 }
                 Op::Live => {
                     if let Some(top) = self.s.stack.last_mut() {
-                        *top = live(std::mem::take(top));
+                        top.retain(|v| *v != Val::Stop);
                     }
                 }
                 Op::Jump(t) => self.s.frames.last_mut().expect("f").pc = t as usize,
