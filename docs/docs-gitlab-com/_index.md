@@ -222,7 +222,7 @@ body:has(.product-landing) .docs-content .language-plaintext {
 }
 .docs-content ul.product-cards > li:hover > a::after {
   left: 0.25rem;
-  background-color: var(--gl-text-color-default);
+  background-color: var(--gl-text-color-strong);
 }
 /* Links outside GitLab.com get the site's external-link icon instead of the arrow. A larger offset keeps a gap while the icon sits half a width to the left; it still slides right on hover. */
 .docs-content ul.product-cards > li > a[href^="http"]:not([href*="GitLab.com" i])::after {
