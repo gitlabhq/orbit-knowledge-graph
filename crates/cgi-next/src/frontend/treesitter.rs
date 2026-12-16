@@ -66,12 +66,9 @@ pub fn parse(
         root_sym,
         ts_root.is_named() as u32,
         (ts_root.start_byte() as u32, ts_root.end_byte() as u32),
-        rel_path,
     );
     tree.record_long(root_kind, root_kind_name);
-    if rel_path.is_empty() {
-        tree.record_long(root_sym, root_text);
-    }
+    tree.record_long(root_sym, root_text);
 
     let mut kind_slots = vec![u16::MAX; kinds.len()];
     let mut field_slots = vec![u16::MAX; fields.len()];

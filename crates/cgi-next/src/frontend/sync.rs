@@ -201,9 +201,9 @@ fn sync_projects(
             proj_tree.mounts.push((NONE, extra));
         }
         match existing {
-            Some(id) => session.replace_tree_full(id, proj_tree, project_set, host, proj_print),
+            Some(id) => session.replace_tree_full(id, "", proj_tree, project_set, host, proj_print),
             None => {
-                session.add_tree_with_print(proj_tree, project_set, host, proj_print);
+                session.add_tree_with_print("", proj_tree, project_set, host, proj_print);
             }
         }
     }
@@ -317,9 +317,11 @@ pub fn sync(
                 }
             };
             match session.item_id(input.name) {
-                Some(id) => session.set_tree_entry(id, tree, set, scope, input.print),
+                Some(id) => {
+                    session.set_tree_entry(id, input.name, tree, set, scope, input.print);
+                }
                 None => {
-                    session.add_tree_with_print(tree, set, scope, input.print);
+                    session.add_tree_with_print(input.name, tree, set, scope, input.print);
                 }
             }
         }

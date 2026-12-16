@@ -60,10 +60,7 @@ impl PreparedGrammar {
         let root = tree.root;
         tree.record_long(self.lang_sym, &self.lang_name);
         tree.set_tag(root, GRAMMAR_TAG_SYM, Val::Str(self.lang_sym));
-        let lines = memchr::memchr_iter(b'\n', text.as_bytes())
-            .map(|idx| idx as u32 + 1)
-            .collect();
-        tree.set_source(source, lines);
+        tree.set_source(source);
         Some(tree)
     }
 }
@@ -88,10 +85,7 @@ impl Grammar {
         let root = tree.root;
         let lang_sym = tree.intern_str(language_name);
         tree.set_tag(root, GRAMMAR_TAG_SYM, Val::Str(lang_sym));
-        let lines = memchr::memchr_iter(b'\n', text.as_bytes())
-            .map(|idx| idx as u32 + 1)
-            .collect();
-        tree.set_source(source, lines);
+        tree.set_source(source);
         Some(tree)
     }
 }
@@ -158,7 +152,6 @@ pub fn failed_tree(path: &str, bytes: u64, reason: &str, language: Option<&str>)
         Sym::from_str(path),
         NAMED_FLAG,
         (0, bytes as u32),
-        path,
     );
     let root = tree.root;
     if !reason.is_empty() {

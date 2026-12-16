@@ -463,7 +463,6 @@ fn make_item_tree(name: &str, items: &[&str]) -> Tree {
         Sym::from_str(name),
         NAMED_FLAG,
         (0, 0),
-        name,
     );
     let root = tree.root;
     for &item in items {
@@ -490,8 +489,8 @@ fn pure_program_execution_and_persist_roundtrip_resume_and_edit() {
     .unwrap();
     let tree_a = make_item_tree("a.txt", &["keep_alpha", "drop_beta"]);
     let tree_b = make_item_tree("b.txt", &["keep_gamma"]);
-    let id_a = session.add_tree_with_print(tree_a, set_files, 0, Fingerprint::of(b"a1"));
-    let id_b = session.add_tree_with_print(tree_b, set_files, 0, Fingerprint::of(b"b1"));
+    let id_a = session.add_tree_with_print("a.txt", tree_a, set_files, 0, Fingerprint::of(b"a1"));
+    let id_b = session.add_tree_with_print("b.txt", tree_b, set_files, 0, Fingerprint::of(b"b1"));
 
     let (signals0, rx0) = Signals::channel();
     run_phases(&plan, 0..1, &mut session, &signals0);
@@ -569,7 +568,14 @@ fn pure_program_execution_and_persist_roundtrip_resume_and_edit() {
     assert_eq!(edges_a[0].0, Loc::new(id_a, tagged_a));
 
     let updated_a = make_item_tree("a.txt", &["keep_delta"]);
-    reloaded.replace_tree_full(id_a, updated_a, set_files, 0, Fingerprint::of(b"a2"));
+    reloaded.replace_tree_full(
+        id_a,
+        "a.txt",
+        updated_a,
+        set_files,
+        0,
+        Fingerprint::of(b"a2"),
+    );
     assert_eq!(reloaded.completed_phase, 0);
 
     run_pipeline(&plan, &mut reloaded, &Signals::noop());
@@ -699,7 +705,7 @@ fn parallel_sync_table_over_300_trees_never_deadlocks() {
     for i in 0..tree_count {
         let name = format!("f_{i}.txt");
         let tree = make_item_tree(&name, &["shared_sym"]);
-        session.add_tree_with_print(tree, set_files, 0, Fingerprint::of(name.as_bytes()));
+        session.add_tree_with_print(&name, tree, set_files, 0, Fingerprint::of(name.as_bytes()));
     }
 
     run_pipeline(&plan, &mut session, &Signals::noop());
@@ -709,7 +715,14 @@ fn parallel_sync_table_over_300_trees_never_deadlocks() {
     );
 
     let updated = make_item_tree("f_0.txt", &["other_sym"]);
-    session.replace_tree_full(0, updated, set_files, 0, Fingerprint::of(b"updated"));
+    session.replace_tree_full(
+        0,
+        "f_0.txt",
+        updated,
+        set_files,
+        0,
+        Fingerprint::of(b"updated"),
+    );
     run_pipeline(&plan, &mut session, &Signals::noop());
     assert_eq!(
         collect_output_text(&session),
@@ -808,7 +821,6 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
             Sym::from_str(&name),
             NAMED_FLAG,
             (0, src_str.len() as u32),
-            &name,
         );
         let tok_id = tree.add(
             tree.root,
@@ -818,7 +830,7 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
             NAMED_FLAG,
             (tok_start, tok_end),
         );
-        tree.set_source(Arc::from(src_str.as_bytes()), vec![6, src_str.len() as u32]);
+        tree.set_source(Arc::from(src_str.as_bytes()));
         let tag_val = Val::Str(tree.intern_str(&format!("v{i}")));
         tree.set_tag(tok_id, meta_tag, tag_val);
 
@@ -830,15 +842,20 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
         assert_eq!(before_line, 2);
         assert_eq!(before_tag, Some(tag_val));
 
-        let id =
-            session.add_tree_with_print(tree, set_files, 0, Fingerprint::of(src_str.as_bytes()));
+        let id = session.add_tree_with_print(
+            &name,
+            tree,
+            set_files,
+            0,
+            Fingerprint::of(src_str.as_bytes()),
+        );
         let frozen = session.tree(id);
         assert!(frozen.is_frozen());
         assert!(!frozen.has_links());
         assert!(frozen.cold.is_none());
         let cold = session.cold(id);
         assert_eq!(cold.spans[1], before_span);
-        assert_eq!(frozen.tag_with(1, meta_tag, Some(&cold)), before_tag);
+        assert_eq!(frozen.tag(1, meta_tag), before_tag);
     }
 
     session.save(prog_hash).unwrap();
@@ -870,15 +887,16 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
 
     let extra_tag = reopened.intern("extra");
     let extra_val = Val::Int(99);
-    let mut cold = (*reopened.cold(0)).clone();
-    cold.tags.entry(1).or_default().push((extra_tag, extra_val));
-    let tree0 = (*reopened.tree(0)).clone();
-    reopened.store_frozen_tree(0, tree0, cold);
+    let mut tree0 = (*reopened.tree(0)).clone();
+    tree0.set_tag(1, extra_tag, extra_val);
+    reopened.store_frozen_tree(0, tree0, None);
+    assert_eq!(reopened.tree(0).tag(1, extra_tag), Some(extra_val));
+
+    let long_spilled = reopened.intern("long_spilled_string_under_tiny_budget");
+    reopened.flush_if_over_budget().unwrap();
     assert_eq!(
-        reopened
-            .tree(0)
-            .tag_with(1, extra_tag, Some(&reopened.cold(0))),
-        Some(extra_val)
+        reopened.resolve(long_spilled),
+        "long_spilled_string_under_tiny_budget"
     );
 
     run_pipeline(&plan, &mut reopened, &Signals::noop());
@@ -969,6 +987,7 @@ fn reentry_depth_and_max_steps_cut_deterministically() {
     let plan = bind(reentry_prog, &[&TestMod]);
     let mut session = Session::new(plan.program.bits.clone(), &plan.program.long_strings);
     session.add_tree_with_print(
+        "r.txt",
         make_item_tree("r.txt", &[]),
         set_files,
         0,
@@ -1038,6 +1057,7 @@ fn reentry_depth_and_max_steps_cut_deterministically() {
         ..Config::default()
     };
     spin_session.add_tree_with_print(
+        "s.txt",
         make_item_tree("s.txt", &[]),
         set_files,
         0,

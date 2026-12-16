@@ -289,16 +289,19 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
         max_threads: 2,
         wave_size: 16,
     };
-    assert_eq!(budget.memtable_bytes(), 2457);
-    assert_eq!(budget.block_cache_bytes(), 1638);
-    assert_eq!(budget.tree_cache_bytes(), 4096);
+    assert_eq!(budget.memtable_bytes(), 1638);
+    assert_eq!(budget.block_cache_bytes(), 819);
+    assert_eq!(budget.tree_cache_bytes(), 6553);
+    assert_eq!(budget.string_cache_bytes(), 327);
     assert!(
         budget.tree_cache_bytes()
             + budget.cold_cache_bytes()
-            + budget.block_cache_bytes()
             + budget.memo_bytes()
             + budget.ephemeral_bytes()
+            + budget.memtable_bytes()
+            + budget.block_cache_bytes()
             + budget.subtree_cache_bytes()
+            + budget.string_cache_bytes()
             <= budget.total_bytes
     );
 

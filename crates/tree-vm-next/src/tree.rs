@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 pub use crate::base::NONE;
 use crate::base::symbols::{LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym};
 use crate::base::val::{Loc, TRUE, Val, kind_bit, preorder};
-use crate::base::{cap_bytes, map_bytes};
+use crate::base::{cap_bytes, map_bytes, map_spill_bytes};
 
 pub const NAMED_FLAG: u32 = 1;
 pub const MOUNTED_FLAG: u32 = 1 << 30;
@@ -44,9 +44,7 @@ impl Links {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ColdData {
     pub source: Arc<[u8]>,
-    pub lines: Vec<u32>,
     pub spans: Vec<(u32, u32)>,
-    pub tags: TagMap,
 }
 
 impl ColdData {
@@ -65,24 +63,29 @@ impl ColdData {
         std::str::from_utf8(slice).unwrap_or("")
     }
 
-    #[inline]
-    pub fn tag(&self, id: u32, key: Sym) -> Option<Val> {
-        self.tags
-            .get(&id)?
+    pub fn line_starts(&self) -> Box<[u32]> {
+        self.source
             .iter()
-            .find(|entry| entry.0 == key)
-            .map(|entry| entry.1)
+            .enumerate()
+            .filter_map(|(pos, &byte)| (byte == b'\n').then_some(pos as u32 + 1))
+            .collect()
     }
 
-    pub fn position(&self, trim: bool, offset: u32, is_end: bool) -> [i64; 2] {
+    pub fn position_with_lines(
+        &self,
+        lines: &[u32],
+        trim: bool,
+        offset: u32,
+        is_end: bool,
+    ) -> [i64; 2] {
         let at = match self.source.get(..offset as usize).unwrap_or_default() {
             _ if !(is_end && trim) => offset,
             [.., b'\r', b'\n'] => offset - 2,
             [.., b'\n' | b'\r'] => offset - 1,
             _ => offset,
         };
-        let row = self.lines.partition_point(|&line_start| line_start <= at);
-        let col = at - row.checked_sub(1).map_or(0, |pos| self.lines[pos]);
+        let row = lines.partition_point(|&line_start| line_start <= at);
+        let col = at - row.checked_sub(1).map_or(0, |pos| lines[pos]);
         [row as i64 + 1, col as i64 + 1]
     }
 }
@@ -114,7 +117,6 @@ impl Iterator for Kids<'_> {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Tree {
-    pub name: String,
     pub trim: bool,
     pub root: u32,
     pub vocab: Vec<Sym>,
@@ -123,6 +125,7 @@ pub struct Tree {
     pub long_strings: Vec<(Sym, Box<str>)>,
     pub nodes: Vec<Node>,
     pub mounts: Vec<(u32, u32)>,
+    pub tags: TagMap,
     #[serde(skip)]
     pub bits: Arc<[Sym]>,
     pub kind_mask: u64,
@@ -141,9 +144,8 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn new(cap: usize, kind: Sym, sym: Sym, flags: u32, span: (u32, u32), name: &str) -> Self {
+    pub fn new(cap: usize, kind: Sym, sym: Sym, flags: u32, span: (u32, u32)) -> Self {
         let mut tree = Self {
-            name: name.to_owned(),
             vocab: vec![Sym::EMPTY],
             syms: vec![Sym::EMPTY],
             nodes: Vec::with_capacity(cap),
@@ -154,9 +156,6 @@ impl Tree {
             }),
             ..Default::default()
         };
-        if !name.is_empty() && Sym::from_str(name) == sym {
-            tree.record_long(sym, name);
-        }
         tree.add(NONE, kind, Sym::EMPTY, sym, flags, span);
         tree
     }
@@ -282,10 +281,8 @@ impl Tree {
         !self.links.is_empty()
     }
 
-    pub fn set_source(&mut self, source: Arc<[u8]>, lines: Vec<u32>) {
-        let cold = self.cold_mut();
-        cold.source = source;
-        cold.lines = lines;
+    pub fn set_source(&mut self, source: Arc<[u8]>) {
+        self.cold_mut().source = source;
     }
 
     #[inline]
@@ -460,7 +457,7 @@ impl Tree {
             self.nodes[node as usize].flags |= bit;
             return;
         }
-        let tags = self.cold_mut().tags.entry(node).or_default();
+        let tags = self.tags.entry(node).or_default();
         match tags.iter_mut().find(|entry| entry.0 == key) {
             Some(entry) => entry.1 = val,
             None => tags.push((key, val)),
@@ -479,7 +476,7 @@ impl Tree {
         if let ([one], NONE) = (new, parent) {
             self.root = *one;
             self.nodes[*one as usize].flags |= self.nodes[old as usize].flags & TAG_BITS;
-            let moved = self.cold.as_mut().and_then(|c| c.tags.remove(&old));
+            let moved = self.tags.remove(&old);
             for (key, val) in moved.into_iter().flatten() {
                 if self.tag(*one, key).is_none() {
                     self.set_tag(*one, key, val);
@@ -488,9 +485,7 @@ impl Tree {
         }
         self.splice(old, NONE, NONE);
         for dead in self.order(old) {
-            if let Some(cold) = self.cold.as_mut() {
-                cold.tags.remove(&dead);
-            }
+            self.tags.remove(&dead);
             self.free.push(dead);
         }
     }
@@ -598,7 +593,7 @@ impl Tree {
             .map(|id| {
                 let raw = source.nodes[id as usize];
                 let (start, end) = source.span(id);
-                let tags = source.cold.as_ref().and_then(|c| c.tags.get(&id)).cloned();
+                let tags = source.tags.get(&id).cloned();
                 (
                     id,
                     raw,
@@ -619,7 +614,7 @@ impl Tree {
                 self.add_raw(target_parent, raw, span)
             };
             if let Some(tag_list) = tags {
-                self.cold_mut().tags.insert(copied_id, tag_list);
+                self.tags.insert(copied_id, tag_list);
             }
             remap.insert(old_id, copied_id);
         }
@@ -708,10 +703,10 @@ impl Tree {
         self.links = links;
     }
 
-    pub fn freeze(&mut self, tree_id: u32, allow_remap: bool) -> ColdData {
+    pub fn freeze(&mut self, tree_id: u32, allow_remap: bool) -> Option<ColdData> {
         self.born = Vec::new();
         self.sym_map = FxHashMap::default();
-        let mut cold = self.cold.take().unwrap_or_default();
+        let mut cold = self.cold.take();
         let already_compact = self.nodes.is_empty()
             || self.links.is_empty()
             || (self.free.is_empty()
@@ -721,7 +716,7 @@ impl Tree {
             self.links = Vec::new();
             self.free = Vec::new();
         } else if allow_remap {
-            self.compact_frozen(tree_id, &mut cold);
+            self.compact_frozen(tree_id, cold.as_mut());
         }
         if !self.nodes.is_empty() {
             self.ensure_cache();
@@ -729,14 +724,14 @@ impl Tree {
         cold
     }
 
-    fn compact_frozen(&mut self, tree_id: u32, cold: &mut ColdData) {
+    fn compact_frozen(&mut self, tree_id: u32, cold: Option<&mut ColdData>) {
         let live = preorder(self.root, |node, stack| stack.extend(self.kids(node)));
         let mut remap = vec![NONE; self.nodes.len()];
         for (new_pos, &old_pos) in live.iter().enumerate() {
             remap[old_pos as usize] = new_pos as u32;
         }
         let map_id = |id: u32| if id == NONE { NONE } else { remap[id as usize] };
-        let dangling = cold.tags.values().flatten().any(|(_, val)| {
+        let dangling = self.tags.values().flatten().any(|(_, val)| {
             val.loc()
                 .is_some_and(|loc| loc.tree == tree_id && map_id(loc.node) == NONE)
         });
@@ -756,9 +751,11 @@ impl Tree {
             let parent = new_nodes[pos].parent as usize;
             new_nodes[parent].end = new_nodes[parent].end.max(new_nodes[pos].end);
         }
-        cold.spans = live.iter().map(|&old| cold.span(old)).collect();
+        if let Some(cold) = cold {
+            cold.spans = live.iter().map(|&old| cold.span(old)).collect();
+        }
         let mut new_tags = TagMap::default();
-        for (old, mut list) in std::mem::take(&mut cold.tags) {
+        for (old, mut list) in std::mem::take(&mut self.tags) {
             let new_id = remap[old as usize];
             if new_id == NONE {
                 continue;
@@ -774,7 +771,7 @@ impl Tree {
             }
             new_tags.insert(new_id, list);
         }
-        cold.tags = new_tags;
+        self.tags = new_tags;
         for mount in &mut self.mounts {
             mount.0 = map_id(mount.0);
         }
@@ -786,33 +783,30 @@ impl Tree {
     }
 
     #[inline]
-    pub fn tag_bit(&self, id: u32, key: Sym) -> Option<Option<Val>> {
+    pub fn tag(&self, id: u32, key: Sym) -> Option<Val> {
         let node = &self.nodes[id as usize];
         match key {
-            NAMED => Some((node.flags & NAMED_FLAG != 0).then_some(TRUE)),
-            LABELLED => Some((node.flags & SYNTH != 0 && node.sym != 0).then_some(TRUE)),
+            NAMED => return (node.flags & NAMED_FLAG != 0).then_some(TRUE),
+            LABELLED => return (node.flags & SYNTH != 0 && node.sym != 0).then_some(TRUE),
             _ => {
                 let bit = self.tag_flag(key);
-                (bit != 0).then(|| (node.flags & bit != 0).then_some(TRUE))
+                if bit != 0 {
+                    return (node.flags & bit != 0).then_some(TRUE);
+                }
             }
         }
-    }
-
-    pub fn tag_with(&self, id: u32, key: Sym, cold: Option<&ColdData>) -> Option<Val> {
-        if let Some(res) = self.tag_bit(id, key) {
-            return res;
-        }
-        cold?.tag(id, key)
-    }
-
-    pub fn tag(&self, id: u32, key: Sym) -> Option<Val> {
-        self.tag_with(id, key, self.cold.as_ref())
+        self.tags
+            .get(&id)?
+            .iter()
+            .find(|entry| entry.0 == key)
+            .map(|entry| entry.1)
     }
 
     pub fn position(&self, offset: u32, is_end: bool) -> [i64; 2] {
-        self.cold
-            .as_ref()
-            .map_or([1, 1], |cold| cold.position(self.trim, offset, is_end))
+        self.cold.as_ref().map_or([1, 1], |cold| {
+            let lines = cold.line_starts();
+            cold.position_with_lines(&lines, self.trim, offset, is_end)
+        })
     }
 
     pub fn hot_bytes(&self) -> usize {
@@ -825,6 +819,6 @@ impl Tree {
             + cap_bytes(&self.born)
             + cap_bytes(&self.subtree_mask)
             + map_bytes(&self.sym_map)
-            + self.name.capacity()
+            + map_spill_bytes(&self.tags)
     }
 }

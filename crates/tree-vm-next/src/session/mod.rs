@@ -5,8 +5,8 @@ use std::any::{Any, TypeId};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::TRUE;
-use crate::base::{Cache, cap_bytes, map_spill_bytes};
+use crate::base::{Cache, cap_bytes};
 use crate::session::memo::{from_bytes, invalid, to_bytes};
 use crate::session::rel::{EDGE_OWNERS_PREFIX, EDGE_OWNERS_TABLE, EDGES_PREFIX, EDGES_TABLE};
 use crate::sst::store::write_atomic_file;
@@ -106,13 +106,6 @@ fn spill_cache<V: Serialize + Send + Sync>(
     }
 }
 
-#[derive(Default)]
-struct StringCache {
-    entries: FxHashMap<Sym, Arc<str>>,
-    pending: Vec<(Sym, Arc<str>)>,
-    bytes: usize,
-}
-
 type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, bool, Rel);
 
 fn preopen_tables(store: &mut SstStore) -> io::Result<()> {
@@ -146,11 +139,7 @@ fn load_row<V: for<'de> Deserialize<'de>>(store: &SstStore, table: &str, id: u32
 }
 
 fn cold_bytes(cold: &ColdData) -> usize {
-    cold.source.len()
-        + cap_bytes(&cold.lines)
-        + cap_bytes(&cold.spans)
-        + map_spill_bytes(&cold.tags)
-        + 128
+    cold.source.len() + cap_bytes(&cold.spans) + 64
 }
 
 pub struct Session {
@@ -161,7 +150,7 @@ pub struct Session {
     pub store: SstStore,
     pub completed_phase: usize,
     pub cfg: Config,
-    strings: RwLock<StringCache>,
+    strings: Cache<Sym, str, 64>,
     trees: Cache<u32, Tree>,
     cold: Cache<u32, ColdData>,
     pub(crate) ephemeral: Cache<(TypeId, u64), dyn Any + Send + Sync>,
@@ -189,7 +178,7 @@ impl Session {
             store,
             completed_phase: 0,
             cfg: Config::default(),
-            strings: RwLock::default(),
+            strings: Cache::new(budget.string_cache_bytes()),
             trees: Cache::new(budget.tree_cache_bytes()),
             cold: Cache::new(budget.cold_cache_bytes()),
             ephemeral: Cache::new(budget.ephemeral_bytes()),
@@ -282,23 +271,12 @@ impl Session {
     }
 
     fn record_long(&self, sym: Sym, text: &str) {
-        if sym.is_inline()
-            || self
-                .strings
-                .read()
-                .expect("strings")
-                .entries
-                .contains_key(&sym)
-        {
+        if sym.is_inline() || self.strings.contains(sym) {
             return;
         }
-        let mut guard = self.strings.write().expect("strings");
-        if !guard.entries.contains_key(&sym) {
-            let arc: Arc<str> = Arc::from(text);
-            guard.bytes += text.len();
-            guard.entries.insert(sym, Arc::clone(&arc));
-            guard.pending.push((sym, arc));
-        }
+        let arc: Arc<str> = Arc::from(text);
+        let bytes = arc.len() + 64;
+        self.strings.insert_dirty(sym, arc, bytes, false);
     }
 
     #[inline]
@@ -319,8 +297,8 @@ impl Session {
         if let Some(inline) = sym.decode_inline() {
             return inline;
         }
-        if let Some(found) = self.strings.read().expect("strings").entries.get(&sym) {
-            return SymStr::Shared(Arc::clone(found));
+        if let Some(found) = self.strings.get(sym) {
+            return SymStr::Shared(found);
         }
         let key = sym.to_be_bytes();
         let Some(arc) = self.store.get_table(STRINGS_TABLE).and_then(|tbl| {
@@ -331,38 +309,28 @@ impl Session {
         }) else {
             return SymStr::EMPTY;
         };
-        let mut guard = self.strings.write().expect("strings");
-        if guard.entries.insert(sym, Arc::clone(&arc)).is_none() {
-            guard.bytes += arc.len();
-        }
-        SymStr::Shared(arc)
+        let bytes = arc.len() + 64;
+        SymStr::Shared(self.strings.insert_clean(sym, arc, bytes))
     }
 
     pub fn cached_string_count(&self) -> usize {
-        self.strings.read().expect("strings").entries.len()
+        self.strings.count()
     }
 
-    pub fn flush_strings(&mut self) -> io::Result<()> {
-        let cache_limit = self.store.budget().total_bytes * 5 / 100;
-        let guard = self.strings.get_mut().expect("strings");
-        if self.store.dir().is_none() && guard.bytes <= cache_limit {
+    fn spill_strings(&mut self, all_dirty: bool) -> io::Result<()> {
+        let entries = self.strings.drain_dirty(all_dirty);
+        if entries.is_empty() {
             return Ok(());
         }
-        if !guard.pending.is_empty() {
-            let tbl = self.store.table(STRINGS_TABLE, TableProfile::default())?;
-            for (sym, text) in guard.pending.drain(..) {
-                tbl.put(sym.to_be_bytes().to_vec(), text.as_bytes().to_vec());
-            }
-        }
-        if guard.bytes > cache_limit {
-            guard.entries.clear();
-            guard.bytes = 0;
+        let tbl = self.store.table(STRINGS_TABLE, TableProfile::default())?;
+        for (sym, text) in entries {
+            tbl.put(sym.to_be_bytes().to_vec(), text.as_bytes().to_vec());
         }
         Ok(())
     }
 
     pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<String>> {
-        self.flush_strings()?;
+        self.spill_strings(false)?;
         spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, false);
         spill_cache(&mut self.cold, &mut self.store, COLD_TABLE, false);
         self.store.flush_if_over_budget()
@@ -375,7 +343,7 @@ impl Session {
             .read()
             .expect("lookup_tables")
             .is_empty();
-        self.flush_strings()?;
+        self.spill_strings(true)?;
         spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, true);
         spill_cache(&mut self.cold, &mut self.store, COLD_TABLE, true);
         let meta_bytes = to_bytes(&(
@@ -413,13 +381,7 @@ impl Session {
         if let Some(cached) = self.trees.get(id) {
             return cached;
         }
-        let mut tree: Tree = load_row(&self.store, TREES_TABLE, id).unwrap_or_else(|| {
-            let mut empty = Tree::default();
-            if let Some(meta) = self.items.get(id as usize) {
-                empty.name = meta.name.clone();
-            }
-            empty
-        });
+        let mut tree: Tree = load_row(&self.store, TREES_TABLE, id).unwrap_or_default();
         tree.bits = self.bits.clone();
         tree.rebuild_cache();
         let bytes = std::mem::size_of::<Tree>() + tree.hot_bytes();
@@ -443,7 +405,7 @@ impl Session {
         self.cold.insert_clean(tree_id, Arc::new(data), bytes)
     }
 
-    pub fn store_frozen_tree(&mut self, id: u32, mut tree: Tree, cold: ColdData) {
+    pub fn store_frozen_tree(&mut self, id: u32, mut tree: Tree, cold: Option<ColdData>) {
         if !tree.long_strings.is_empty() {
             let drained = std::mem::take(&mut tree.long_strings);
             self.register_long_strings(&drained);
@@ -453,9 +415,12 @@ impl Session {
             meta.frozen = tree.is_frozen();
         }
         let tree_bytes = std::mem::size_of::<Tree>() + tree.hot_bytes();
-        let c_bytes = cold_bytes(&cold);
-        self.trees.insert_dirty(id, Arc::new(tree), tree_bytes);
-        self.cold.insert_dirty(id, Arc::new(cold), c_bytes);
+        self.trees
+            .insert_dirty(id, Arc::new(tree), tree_bytes, true);
+        if let Some(cold) = cold {
+            let c_bytes = cold_bytes(&cold);
+            self.cold.insert_dirty(id, Arc::new(cold), c_bytes, true);
+        }
     }
 
     fn table(&mut self, name: &str) -> &mut LsmTable {
@@ -610,6 +575,7 @@ impl Session {
 
     pub fn add_tree_with_print(
         &mut self,
+        name: &str,
         tree: Tree,
         set: Sym,
         scope: u32,
@@ -620,7 +586,7 @@ impl Session {
             set,
             ..Default::default()
         });
-        self.set_tree_entry(id, tree, set, scope, fingerprint);
+        self.set_tree_entry(id, name, tree, set, scope, fingerprint);
         self.bump_tree(id, set);
         id
     }
@@ -656,6 +622,7 @@ impl Session {
     pub fn set_tree_entry(
         &mut self,
         id: u32,
+        name: &str,
         mut tree: Tree,
         set: Sym,
         scope: u32,
@@ -666,14 +633,13 @@ impl Session {
         }
         tree.bits = self.bits.clone();
         tree.set_tag(tree.root, ROOT, TRUE);
-        let name = tree.name.clone();
-        let name_sym = self.intern(&name);
+        let name_sym = self.intern(name);
         if !name.is_empty() {
-            self.name_map.insert(name.clone(), id);
+            self.name_map.insert(name.to_owned(), id);
         }
         let item = &mut self.items[id as usize];
         *item = TreeMeta {
-            name,
+            name: name.to_owned(),
             name_sym,
             set,
             scope,
@@ -683,20 +649,21 @@ impl Session {
             frozen: false,
             fingerprint,
         };
-        let cold = tree.freeze(id, true);
-        self.store_frozen_tree(id, tree, cold);
+        let cold = tree.freeze(id, true).unwrap_or_default();
+        self.store_frozen_tree(id, tree, Some(cold));
     }
 
     pub fn replace_tree_full(
         &mut self,
         id: u32,
+        name: &str,
         tree: Tree,
         set: Sym,
         scope: u32,
         fingerprint: Fingerprint,
     ) {
         self.invalidate(id);
-        self.set_tree_entry(id, tree, set, scope, fingerprint);
+        self.set_tree_entry(id, name, tree, set, scope, fingerprint);
     }
 
     pub fn mark_removed(&mut self, id: u32) {

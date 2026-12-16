@@ -69,9 +69,7 @@ impl<'a> NodeRef<'a> {
     }
 
     fn tag(&self, key: Sym) -> Option<Val> {
-        self.tree
-            .tag_bit(self.id, key)
-            .unwrap_or_else(|| self.cold().tag(self.id, key))
+        self.tree.tag(self.id, key)
     }
 
     fn child(&self, kind: Sym) -> Option<NodeRef<'a>> {

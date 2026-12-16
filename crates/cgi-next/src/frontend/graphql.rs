@@ -18,7 +18,6 @@ pub fn parse(source: &str, label: &str) -> Tree {
         Sym::from_str(label),
         NAMED_FLAG,
         (0, source.len() as u32),
-        label,
     );
     tree.record_long(document, "graphql_document");
     tree.trim = true;

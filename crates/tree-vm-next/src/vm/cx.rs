@@ -261,6 +261,8 @@ impl Deref for TreeRef<'_> {
     }
 }
 
+struct LineStarts(Box<[u32]>);
+
 #[inline]
 fn cold_node_text<'a>(
     cur_item: u32,
@@ -268,11 +270,12 @@ fn cold_node_text<'a>(
     last_cold: &'a Option<(u32, Arc<ColdData>)>,
     loc: Loc,
 ) -> &'a str {
-    match local_tree.as_ref().filter(|_| loc.tree == cur_item) {
-        Some(local) => local
-            .cold
-            .as_ref()
-            .map_or("", |cold| cold.source_text(loc.node)),
+    match local_tree
+        .as_ref()
+        .filter(|_| loc.tree == cur_item)
+        .and_then(|local| local.cold.as_ref())
+    {
+        Some(cold) => cold.source_text(loc.node),
         None => last_cold
             .as_ref()
             .expect("last_cold")
@@ -604,37 +607,28 @@ impl<'a> Cx<'a> {
 
     fn ensure_local_tree(&mut self, tree_id: u32) -> &mut Tree {
         debug_assert_eq!(tree_id, self.cur_item);
-        let tree = self.local_tree.get_or_insert_with(|| {
+        self.local_tree.get_or_insert_with(|| {
             let mut cloned = match &self.cur_tree {
                 Some(cur) => (**cur).clone(),
                 None => (*self.session.tree(tree_id)).clone(),
             };
             cloned.born = vec![0; cloned.nodes.len() / 64 + 1];
             cloned
-        });
-        if tree.cold.is_none() {
-            tree.cold = Some((*self.session.cold(tree_id)).clone());
-        }
-        tree
+        })
     }
 
     pub fn local_tree_mut(&mut self, tree_id: u32) -> &mut Tree {
+        let session = self.session;
         let tree = self.ensure_local_tree(tree_id);
+        if tree.cold.is_none() {
+            tree.cold = Some((*session.cold(tree_id)).clone());
+        }
         tree.unfreeze();
         tree
     }
 
     pub fn raw_tag(&self, at: Loc, key: Sym) -> Option<Val> {
-        if let Some(local) = self.local(at.tree) {
-            return local.tag(at.node, key);
-        }
-        if let Some(res) = self.tree(at.tree).tag_bit(at.node, key) {
-            return res;
-        }
-        match &self.last_cold {
-            Some((id, cold)) if *id == at.tree => cold.tag(at.node, key),
-            _ => self.session.cold(at.tree).tag(at.node, key),
-        }
+        self.tree(at.tree).tag(at.node, key)
     }
 
     pub fn node_tag(&mut self, at: Loc, key: Sym) -> Option<Val> {
@@ -644,24 +638,34 @@ impl<'a> Cx<'a> {
             DepKey::Tag(at.tree, key)
         };
         self.read_key(dep);
-        self.raw_tag(at, key)
+        self.ensure_tree(at.tree).tag(at.node, key)
     }
 
     pub fn span(&mut self, at: Loc) -> (u32, u32) {
         self.read_key(DepKey::Tree(at.tree));
-        match self.local(at.tree) {
-            Some(local) => local.span(at.node),
+        match self.local(at.tree).and_then(|local| local.cold.as_ref()) {
+            Some(cold) => cold.span(at.node),
             None => self.ensure_cold(at.tree).span(at.node),
         }
     }
 
     pub fn position(&mut self, at: Loc, offset: u32, is_end: bool) -> [i64; 2] {
         self.read_key(DepKey::Tree(at.tree));
-        if let Some(local) = self.local(at.tree) {
-            return local.position(offset, is_end);
+        if let Some(local) = self.local(at.tree)
+            && let Some(cold) = local.cold.as_ref()
+        {
+            let lines = cold.line_starts();
+            return cold.position_with_lines(&lines, local.trim, offset, is_end);
         }
         let trim = self.ensure_tree(at.tree).trim;
-        self.ensure_cold(at.tree).position(trim, offset, is_end)
+        let key = ((at.tree as u64) << 32) | (self.dep_version(DepKey::Tree(at.tree)) as u64);
+        let lines: Arc<LineStarts> = self.cached(
+            key,
+            |l: &LineStarts| l.0.len() * 4 + 64,
+            |cx| LineStarts(cx.session.cold(at.tree).line_starts()),
+        );
+        self.ensure_cold(at.tree)
+            .position_with_lines(&lines.0, trim, offset, is_end)
     }
 
     pub fn line(&mut self, at: Loc) -> i64 {
@@ -735,7 +739,12 @@ impl<'a> Cx<'a> {
         if node.sym != 0 || node.flags & SYNTH != 0 {
             return Some(tree.sym(loc.node));
         }
-        if !(loc.tree == self.cur_item && self.local_tree.is_some()) {
+        let has_local_cold = loc.tree == self.cur_item
+            && self
+                .local_tree
+                .as_ref()
+                .is_some_and(|local| local.cold.is_some());
+        if !has_local_cold {
             self.ensure_cold(loc.tree);
         }
         None

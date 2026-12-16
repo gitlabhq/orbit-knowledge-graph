@@ -87,7 +87,7 @@ impl ProjectTree {
                 kids
             })
             .collect();
-        let mut tree = Tree::new(1, Sym::inline("__root"), Sym::EMPTY, NAMED_FLAG, (0, 0), "");
+        let mut tree = Tree::new(1, Sym::inline("__root"), Sym::EMPTY, NAMED_FLAG, (0, 0));
         let mut path: Vec<&str> = Vec::new();
         let mut stack = vec![(0, tree.root, 0)];
         while let Some((dir, parent, next)) = stack.pop() {

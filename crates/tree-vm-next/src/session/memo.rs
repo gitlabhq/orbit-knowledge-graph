@@ -127,7 +127,7 @@ impl PhaseMemo {
 
     #[inline]
     pub fn is_useful(&self, func: u32) -> bool {
-        if self.cache.used_bytes() * 2 < self.cache.budget() {
+        if self.cache.bytes() * 2 < self.cache.budget() {
             return true;
         }
         self.func_stats.get(func as usize).is_none_or(|slot| {
@@ -190,7 +190,7 @@ impl PhaseMemo {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cache.used_bytes() == 0
+        self.cache.bytes() == 0
     }
 }
 

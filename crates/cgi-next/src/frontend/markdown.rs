@@ -24,7 +24,6 @@ pub fn parse(source: &str, label: &str) -> Tree {
         Sym::from_str(label),
         NAMED_FLAG,
         (0, source.len() as u32),
-        label,
     );
     tree.trim = true;
 

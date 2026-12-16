@@ -34,7 +34,7 @@ impl<K: Copy + Eq + Hash, V: ?Sized> CacheShard<K, V> {
         let entry = CacheEntry {
             val,
             bytes,
-            visited: AtomicBool::new(true),
+            visited: AtomicBool::new(false),
             dirty,
         };
         if let Some(old) = self.entries.insert(key, entry) {
@@ -100,6 +100,18 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
         }
     }
 
+    pub fn contains(&self, key: K) -> bool {
+        self.total_bytes.load(Ordering::Relaxed) != 0 && {
+            let guard = self.shards[Self::slot(&key)].read().expect("cache");
+            guard.entries.get(&key).is_some_and(|entry| {
+                if !entry.visited.load(Ordering::Relaxed) {
+                    entry.visited.store(true, Ordering::Relaxed);
+                }
+                true
+            })
+        }
+    }
+
     pub fn get(&self, key: K) -> Option<Arc<V>> {
         if self.total_bytes.load(Ordering::Relaxed) == 0 {
             return None;
@@ -141,13 +153,15 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
         val
     }
 
-    pub fn insert_dirty(&mut self, key: K, val: Arc<V>, bytes: usize) {
+    pub fn insert_dirty(&self, key: K, val: Arc<V>, bytes: usize, overwrite: bool) {
         let bytes = bytes.max(1);
-        let shard = self.shards[Self::slot(&key)].get_mut().expect("cache");
-        let before = shard.bytes;
-        shard.insert(key, val, bytes, true);
-        let after = shard.bytes;
-        self.adjust(before, after);
+        let mut guard = self.shards[Self::slot(&key)].write().expect("cache");
+        if !overwrite && guard.entries.contains_key(&key) {
+            return;
+        }
+        let before = guard.bytes;
+        guard.insert(key, val, bytes, true);
+        self.adjust(before, guard.bytes);
     }
 
     pub fn remove(&mut self, key: K) {
@@ -208,10 +222,6 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
     }
 
     pub fn bytes(&self) -> usize {
-        self.total_bytes.load(Ordering::Relaxed)
-    }
-
-    pub fn used_bytes(&self) -> usize {
         self.total_bytes.load(Ordering::Relaxed)
     }
 
