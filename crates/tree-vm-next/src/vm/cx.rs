@@ -5,6 +5,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cpu_time::ThreadTime;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -62,6 +63,21 @@ impl ProfAcc {
             slow: Vec::new(),
             sample_tick: seed,
         }
+    }
+
+    #[inline]
+    pub(crate) fn sample_now(&mut self) -> Option<Duration> {
+        self.sample_tick = self.sample_tick.wrapping_add(1);
+        (self.sample_tick & 63 == 0).then(|| ThreadTime::now().as_duration())
+    }
+
+    #[inline]
+    pub(crate) fn sample_ns(started: Duration) -> u64 {
+        ThreadTime::now()
+            .as_duration()
+            .saturating_sub(started)
+            .as_nanos() as u64
+            * 64
     }
 
     pub(crate) fn push_slow(&mut self, item: u32, ns: u64) {
@@ -163,7 +179,7 @@ pub(crate) struct Memo {
     pub out_mark: usize,
     pub saved_low: usize,
     pub start_steps: u64,
-    pub started: Option<Instant>,
+    pub started: Option<Duration>,
     pub had_cycle: bool,
     pub cache: bool,
 }
@@ -374,10 +390,8 @@ impl<'a> Cx<'a> {
     }
 
     #[inline]
-    pub(crate) fn sample_now(&mut self) -> Option<Instant> {
-        let prof = self.prof.as_deref_mut()?;
-        prof.sample_tick = prof.sample_tick.wrapping_add(1);
-        (prof.sample_tick & 63 == 0).then(Instant::now)
+    pub(crate) fn sample_now(&mut self) -> Option<Duration> {
+        self.prof.as_deref_mut()?.sample_now()
     }
 
     #[inline]

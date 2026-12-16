@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Instant;
 
 use smallvec::SmallVec;
 
@@ -8,7 +7,7 @@ use crate::base::val::{Loc, Val, Vals, dedup, dedup_by, hash_vals_128, live};
 use crate::program::{Op, Outcome};
 use crate::session::{DepKey, MemoEntry, MemoKey};
 use crate::vm::cx::{
-    ActiveCall, Args, Batch, BoundPat, Closure, Cx, Frame, MAX_REENTRY_DEPTH, Memo,
+    ActiveCall, Args, Batch, BoundPat, Closure, Cx, Frame, MAX_REENTRY_DEPTH, Memo, ProfAcc,
 };
 
 fn memo_key(func: u32, scope: usize, phase: u16, batch: bool, args: &[Vals]) -> MemoKey {
@@ -344,11 +343,7 @@ impl<'a> Cx<'a> {
             } else {
                 Outcome::Miss
             };
-            self.record(
-                m.func,
-                outcome,
-                m.started.map_or(0, |t| t.elapsed().as_nanos() as u64 * 64),
-            );
+            self.record(m.func, outcome, m.started.map_or(0, ProfAcc::sample_ns));
         }
     }
 
@@ -612,8 +607,7 @@ impl<'a> Cx<'a> {
                     };
                     let prof_t = if let Some(prof) = self.prof.as_deref_mut() {
                         prof.native_stats[id as usize].0 += 1;
-                        prof.sample_tick = prof.sample_tick.wrapping_add(1);
-                        (prof.sample_tick & 63 == 0).then(Instant::now)
+                        prof.sample_now()
                     } else {
                         None
                     };
@@ -628,7 +622,7 @@ impl<'a> Cx<'a> {
                     if let Some(t) = prof_t
                         && let Some(prof) = self.prof.as_deref_mut()
                     {
-                        prof.native_stats[id as usize].1 += t.elapsed().as_nanos() as u64 * 64;
+                        prof.native_stats[id as usize].1 += ProfAcc::sample_ns(t);
                     }
                     self.s.stack.push(res);
                 }

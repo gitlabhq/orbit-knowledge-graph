@@ -11,6 +11,7 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
+cpu-time = { workspace = true }
 crossbeam-channel = { workspace = true }
 lz4_flex = { workspace = true }
 postcard = { workspace = true }
