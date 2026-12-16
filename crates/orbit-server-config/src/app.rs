@@ -23,6 +23,7 @@ use crate::merge::merge;
 use crate::metrics::MetricsConfig;
 use crate::nats::NatsConfiguration;
 use crate::object_storage::ObjectStorageConfig;
+use crate::observability::ObservabilityConfig;
 use crate::probe_server::{ProbeServerConfig, bind_address_for_port, default_bind_address};
 use crate::proto;
 use crate::schema::SchemaConfig;
@@ -61,6 +62,7 @@ pub struct AppConfig {
     pub features: FeaturesConfig,
     pub object_storage: ObjectStorageConfig,
     pub engine_next: Option<EngineNextConfiguration>,
+    pub observability: ObservabilityConfig,
 }
 
 impl AppConfig {
