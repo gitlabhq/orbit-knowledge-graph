@@ -180,6 +180,7 @@ The endpoint has two tools. `list_commands` lists the GitLab Orbit commands with
 | `query_graph` | Runs a [GQL](../queries/query-language.md) query. |
 | `get_graph_schema` | Returns the node types and relationship types, and the properties of the node types you pass in `expand_nodes`. |
 | `get_response_format` | Returns the response JSON Schema of `query_graph` and its version. |
+| `get_orbit_skill` | Lists the GitLab Orbit skills. Pass `name` to return the `SKILL.md` of a skill. Add `path` to return a reference file, for example `references/gql.md`. |
 
 Each `query_graph` call counts toward the GitLab Orbit query [rate limit](https://docs.gitlab.com/api/orbit/#rate-limits).
 By default, the limit is 60 requests per minute for each user, and GitLab Orbit API requests count toward the same limit.
