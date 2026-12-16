@@ -122,7 +122,7 @@ To install DIP:
 1. Download the chart to get the values file:
 
    ```shell
-   helm pull data-insights-platform --version 2.11.0 --untar \
+   helm pull data-insights-platform --version 3.0.2 --untar \
      --repo https://gitlab.com/api/v4/projects/70800837/packages/helm/stable
    ```
 
@@ -131,7 +131,7 @@ To install DIP:
    ```shell
    helm upgrade --install dip data-insights-platform \
      --repo https://gitlab.com/api/v4/projects/70800837/packages/helm/stable \
-     --version 2.11.0 \
+     --version 3.0.2 \
      --namespace dip \
      --values data-insights-platform/values-orbit.yaml \
      --set single.pipeline.nats.addr=nats://nats.nats.svc.cluster.local:4222
