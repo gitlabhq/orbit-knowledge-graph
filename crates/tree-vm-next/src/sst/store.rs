@@ -16,7 +16,7 @@ use crate::sst::file::{
 };
 
 const MEM_ENTRY_OVERHEAD: usize = 48;
-const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN02";
+const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN03";
 const MANIFEST_FILE: &str = "MANIFEST";
 const AUTO_COMPACT_LEVELS: usize = 8;
 
@@ -77,7 +77,7 @@ impl MemoryBudget {
     }
 
     pub fn cold_cache_bytes(&self) -> usize {
-        self.total_bytes * 15 / 100
+        self.total_bytes * 12 / 100
     }
 
     pub fn memo_bytes(&self) -> usize {
@@ -101,7 +101,7 @@ impl MemoryBudget {
     }
 
     pub fn string_cache_bytes(&self) -> usize {
-        self.total_bytes * 2 / 100
+        self.total_bytes * 5 / 100
     }
 }
 
@@ -128,7 +128,7 @@ impl Default for Manifest {
     }
 }
 
-pub(crate) fn write_atomic_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+fn write_atomic_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;

@@ -9,7 +9,6 @@ use smallvec::SmallVec;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals};
 use crate::base::{Cache, map_bytes};
-use crate::session::phase_item_key;
 use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile, from_bytes, to_bytes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -42,12 +41,24 @@ pub struct Edge {
     pub attrs: SmallVec<[Val; 4]>,
 }
 
-const BACKPTR_PHASE: u16 = u16::MAX;
-
 pub(crate) const EDGES_TABLE: &str = "edges";
-pub(crate) const EDGE_OWNERS_TABLE: &str = "edge_owners";
+pub(crate) const KV_TABLE: &str = "kv";
 pub(crate) const EDGES_PREFIX: usize = 10;
-pub(crate) const EDGE_OWNERS_PREFIX: usize = 6;
+
+pub(crate) fn kv_u32(tag: u8, id: u32) -> [u8; 5] {
+    let mut key = [0u8; 5];
+    key[0] = tag;
+    key[1..5].copy_from_slice(&id.to_be_bytes());
+    key
+}
+
+pub(crate) fn kv_phase_item(tag: u8, phase: u16, id: u32) -> [u8; 7] {
+    let mut key = [0u8; 7];
+    key[0] = tag;
+    key[1..3].copy_from_slice(&phase.to_be_bytes());
+    key[3..7].copy_from_slice(&id.to_be_bytes());
+    key
+}
 
 pub(crate) struct LookupSlice {
     pub ver: u32,
@@ -163,12 +174,13 @@ fn edge_slot_key(edge: &OwnedEdge, at: Loc, slot: u8) -> Vec<u8> {
     key
 }
 
-fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> Vec<u8> {
-    [
-        phase_item_key(BACKPTR_PHASE, ref_tree),
-        phase_item_key(owner_phase, owner_tree),
-    ]
-    .concat()
+fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> [u8; 11] {
+    let mut key = [0u8; 11];
+    key[0] = b'B';
+    key[1..5].copy_from_slice(&ref_tree.to_be_bytes());
+    key[5..7].copy_from_slice(&owner_phase.to_be_bytes());
+    key[7..11].copy_from_slice(&owner_tree.to_be_bytes());
+    key
 }
 
 fn ref_tree_set<'a>(owner: u32, edges: impl Iterator<Item = &'a OwnedEdge>) -> FxHashSet<u32> {
@@ -184,24 +196,24 @@ fn ref_tree_set<'a>(owner: u32, edges: impl Iterator<Item = &'a OwnedEdge>) -> F
 }
 
 fn update_owner_edges(
-    owners: &mut LsmTable,
+    kv: &mut LsmTable,
     phase: u16,
     owner: u32,
     old_refs: &FxHashSet<u32>,
     new_edges: &[&OwnedEdge],
 ) {
-    let key = phase_item_key(phase, owner).to_vec();
+    let key = kv_phase_item(b'W', phase, owner).to_vec();
     if new_edges.is_empty() {
-        owners.delete(key);
+        kv.delete(key);
     } else {
-        owners.put(key, to_bytes(new_edges));
+        kv.put(key, to_bytes(new_edges));
     }
     let new_refs = ref_tree_set(owner, new_edges.iter().copied());
     for &tree_id in new_refs.difference(old_refs) {
-        owners.put(backptr_key(tree_id, phase, owner), Vec::new());
+        kv.put(backptr_key(tree_id, phase, owner).to_vec(), Vec::new());
     }
     for &tree_id in old_refs.difference(&new_refs) {
-        owners.delete(backptr_key(tree_id, phase, owner));
+        kv.delete(backptr_key(tree_id, phase, owner).to_vec());
     }
 }
 
@@ -307,10 +319,9 @@ impl Rel {
         item: u32,
         new_edges: &[Edge],
     ) -> io::Result<Vec<(OwnedEdge, bool)>> {
-        assert!(phase < BACKPTR_PHASE, "phase exceeds limit");
-        let owners = store.table(EDGE_OWNERS_TABLE, TableProfile::prefix(EDGE_OWNERS_PREFIX))?;
-        let key = phase_item_key(phase, item);
-        let old_list = owners
+        let kv = store.table(KV_TABLE, TableProfile::default())?;
+        let key = kv_phase_item(b'W', phase, item);
+        let old_list = kv
             .get_with(&key, from_bytes::<Vec<OwnedEdge>>)?
             .transpose()?
             .unwrap_or_default();
@@ -333,7 +344,7 @@ impl Rel {
         }
         let old_refs = ref_tree_set(item, old_set.iter());
         let stored: Vec<&OwnedEdge> = new_set.iter().collect();
-        update_owner_edges(owners, phase, item, &old_refs, &stored);
+        update_owner_edges(kv, phase, item, &old_refs, &stored);
         Ok(new_set
             .difference(&old_set)
             .map(|e| (e.clone(), true))
@@ -350,12 +361,12 @@ impl Rel {
             return Ok(Vec::new());
         }
         let mut affected = FxHashSet::default();
-        let owners = store.table(EDGE_OWNERS_TABLE, TableProfile::prefix(EDGE_OWNERS_PREFIX))?;
+        let kv = store.table(KV_TABLE, TableProfile::default())?;
         for &tree_id in trees {
-            owners.for_each_prefix(&phase_item_key(BACKPTR_PHASE, tree_id), |key, _| {
-                if key.len() == 12 {
-                    let phase = u16::from_be_bytes(key[6..8].try_into().expect("phase"));
-                    let owner = u32::from_be_bytes(key[8..12].try_into().expect("owner"));
+            kv.for_each_prefix(&kv_u32(b'B', tree_id), |key, _| {
+                if key.len() == 11 {
+                    let phase = u16::from_be_bytes(key[5..7].try_into().expect("phase"));
+                    let owner = u32::from_be_bytes(key[7..11].try_into().expect("owner"));
                     affected.insert((phase, owner));
                 }
                 Ok(())
@@ -363,10 +374,12 @@ impl Rel {
         }
         let mut invalidated = Vec::new();
         for (phase, owner) in affected {
-            let owners =
-                store.table(EDGE_OWNERS_TABLE, TableProfile::prefix(EDGE_OWNERS_PREFIX))?;
-            let list = owners
-                .get_with(&phase_item_key(phase, owner), from_bytes::<Vec<OwnedEdge>>)?
+            let kv = store.table(KV_TABLE, TableProfile::default())?;
+            let list = kv
+                .get_with(
+                    &kv_phase_item(b'W', phase, owner),
+                    from_bytes::<Vec<OwnedEdge>>,
+                )?
                 .transpose()?
                 .unwrap_or_default();
             let (dropped, kept): (Vec<_>, Vec<_>) = list
@@ -377,7 +390,7 @@ impl Rel {
             }
             let old_refs = ref_tree_set(owner, kept.iter().chain(dropped.iter()));
             let kept_refs: Vec<&OwnedEdge> = kept.iter().collect();
-            update_owner_edges(owners, phase, owner, &old_refs, &kept_refs);
+            update_owner_edges(kv, phase, owner, &old_refs, &kept_refs);
             for edge in &dropped {
                 self.apply_one(store, edge, false)?;
             }

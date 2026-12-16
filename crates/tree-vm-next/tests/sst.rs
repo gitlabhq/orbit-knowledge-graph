@@ -291,7 +291,7 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
     assert_eq!(budget.memtable_bytes(), 1638);
     assert_eq!(budget.block_cache_bytes(), 819);
     assert_eq!(budget.tree_cache_bytes(), 6553);
-    assert_eq!(budget.string_cache_bytes(), 327);
+    assert_eq!(budget.string_cache_bytes(), 819);
     assert!(
         budget.tree_cache_bytes()
             + budget.cold_cache_bytes()

@@ -153,6 +153,7 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
     session.memo.clear();
     session.memo.reset_gate(plan.func_count());
     let wave_size = session.store.budget().wave_size.max(256);
+    let mut phase_wrote_tree = false;
 
     while !session.aborted() {
         let lap_started = Instant::now();
@@ -190,11 +191,10 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                     .collect()
             };
             let rev_before = session.rel.rev;
-            let mut wave_wrote_tree = false;
             for mut result in results {
                 let item_id = result.item_id;
                 if let Some((tree, cold)) = result.tree {
-                    wave_wrote_tree = true;
+                    phase_wrote_tree = true;
                     if result.scratch.mutated {
                         session.items[item_id as usize].version += 1;
                         let set = session.items[item_id as usize].set;
@@ -245,9 +245,6 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                 let deps: Vec<_> = result.deps.into_iter().collect();
                 session.set_item_deps(phase_idx as u16, item_id, &deps);
             }
-            if wave_wrote_tree {
-                session.ephemeral.clear();
-            }
             if chunks.peek().is_some() && session.rel.rev != rev_before {
                 session.memo.clear();
             }
@@ -272,7 +269,14 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
         if flips == 0 {
             break;
         }
+        if phase_wrote_tree {
+            session.ephemeral.clear();
+            phase_wrote_tree = false;
+        }
         session.memo.clear();
+    }
+    if phase_wrote_tree {
+        session.ephemeral.clear();
     }
 
     if session.cfg.observe {
