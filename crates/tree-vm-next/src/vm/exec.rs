@@ -215,9 +215,8 @@ impl<'a> Cx<'a> {
         if self.s.in_emit {
             return Ok(None);
         }
-        let started =
-            (!batch && self.session.cfg.observe && self.s.counts[1] & 15 == 0).then(Instant::now);
         if !cache && !self.s.busy_funcs.contains(&(func, batch)) {
+            let started = (!batch).then(|| self.sample_now()).flatten();
             self.s.busy_funcs.push((func, batch));
             return Ok(Some(Memo {
                 func,
@@ -261,6 +260,7 @@ impl<'a> Cx<'a> {
             self.record(func, Outcome::Hit, 0);
             return Err(res);
         }
+        let started = (!batch).then(|| self.sample_now()).flatten();
         let dep = self.push_dep_frame();
         let depth = self.push_busy(call_hash, key);
         Ok(Some(Memo {
@@ -339,10 +339,15 @@ impl<'a> Cx<'a> {
             self.s.low = self.s.low.min(m.saved_low);
         }
         if !m.batch {
+            let outcome = if !m.cache && self.cache_memos && self.local_clean() {
+                Outcome::Gated
+            } else {
+                Outcome::Miss
+            };
             self.record(
                 m.func,
-                Outcome::Miss,
-                m.started.map_or(0, |t| t.elapsed().as_nanos() as u64 * 16),
+                outcome,
+                m.started.map_or(0, |t| t.elapsed().as_nanos() as u64 * 64),
             );
         }
     }
@@ -605,6 +610,13 @@ impl<'a> Cx<'a> {
                     } else {
                         &program.syms[names..names + named]
                     };
+                    let prof_t = if let Some(prof) = self.prof.as_deref_mut() {
+                        prof.native_stats[id as usize].0 += 1;
+                        prof.sample_tick = prof.sample_tick.wrapping_add(1);
+                        (prof.sample_tick & 63 == 0).then(Instant::now)
+                    } else {
+                        None
+                    };
                     let res = native(
                         self,
                         &Args {
@@ -613,6 +625,11 @@ impl<'a> Cx<'a> {
                             named_vals: &raw[pos..],
                         },
                     );
+                    if let Some(t) = prof_t
+                        && let Some(prof) = self.prof.as_deref_mut()
+                    {
+                        prof.native_stats[id as usize].1 += t.elapsed().as_nanos() as u64 * 64;
+                    }
                     self.s.stack.push(res);
                 }
                 Op::Closure { func, caps } => {

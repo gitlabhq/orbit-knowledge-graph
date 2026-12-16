@@ -1,8 +1,26 @@
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use std::collections::BTreeMap;
 
-use crate::base::symbols::Sym;
+pub use crossbeam_channel::Receiver;
+use crossbeam_channel::{Sender, unbounded};
+use serde::Serialize;
 
-#[derive(Clone, Debug)]
+pub use crate::base::CacheSnapshot;
+use crate::sst::SstOp;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MemorySnapshot {
+    pub caches: BTreeMap<&'static str, usize>,
+    pub memtable_bytes: usize,
+    pub sst_levels: BTreeMap<String, usize>,
+    pub rel_versions: usize,
+    pub rel_edge_vers: usize,
+    pub rel_lookups: usize,
+    pub live_edges: usize,
+    pub trees: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
 pub enum Event {
     PhaseEnd {
         phase: String,
@@ -15,6 +33,10 @@ pub enum Event {
         misses: u64,
         cycles: u64,
         ns: u64,
+        eval_ns: u64,
+        apply_ns: u64,
+        flush_ns: u64,
+        commit_ns: u64,
     },
     Lap {
         phase: String,
@@ -25,7 +47,13 @@ pub enum Event {
     },
     EvalSummary {
         phase: String,
-        rows: Vec<(Sym, u8, u64, u64)>,
+        rows: Vec<(String, u8, u64, u64)>,
+    },
+    PhaseProfile {
+        phase: String,
+        natives: Vec<(String, u64, u64)>,
+        caches: Vec<CacheSnapshot>,
+        slow_items: Vec<(String, u64)>,
     },
     ItemCut {
         phase: String,
@@ -33,9 +61,7 @@ pub enum Event {
         reason: &'static str,
         ms: u64,
     },
-    TableFlushed {
-        table: String,
-    },
+    SstOp(SstOp),
     Halted {
         completed_phase: usize,
         aborted: bool,
@@ -44,25 +70,44 @@ pub enum Event {
 
 #[derive(Clone, Default)]
 pub struct Signals {
-    tx: Option<Sender<Event>>,
+    tx: Option<(Sender<Event>, bool)>,
 }
 
 impl Signals {
     pub fn noop() -> Self {
-        Self { tx: None }
+        Self::default()
     }
 
     pub fn channel() -> (Self, Receiver<Event>) {
         let (tx, rx) = unbounded();
-        (Self { tx: Some(tx) }, rx)
+        (
+            Self {
+                tx: Some((tx, false)),
+            },
+            rx,
+        )
+    }
+
+    pub fn profiling() -> (Self, Receiver<Event>) {
+        let (tx, rx) = unbounded();
+        (
+            Self {
+                tx: Some((tx, true)),
+            },
+            rx,
+        )
     }
 
     pub fn is_noop(&self) -> bool {
         self.tx.is_none()
     }
 
+    pub fn is_profiling(&self) -> bool {
+        self.tx.as_ref().is_some_and(|(_, p)| *p)
+    }
+
     pub fn send(&self, event: Event) {
-        if let Some(tx) = &self.tx {
+        if let Some((tx, _)) = &self.tx {
             let _ = tx.send(event);
         }
     }

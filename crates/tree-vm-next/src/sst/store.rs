@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -137,14 +138,24 @@ fn write_atomic_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct SstOp {
+    pub table: String,
+    pub op: &'static str,
+    pub levels: usize,
+    pub bytes: u64,
+    pub ns: u64,
+}
+
 impl Manifest {
-    fn write_atomic(&self, dir: &Path) -> io::Result<()> {
+    fn write_atomic(&self, dir: &Path) -> io::Result<u64> {
         let body = postcard::to_allocvec(self).map_err(|e| invalid(e.to_string()))?;
         let mut out = Vec::with_capacity(16 + body.len());
         out.extend_from_slice(&MANIFEST_MAGIC);
         out.extend_from_slice(&body);
         out.extend_from_slice(&XxHash64::oneshot(0, &out).to_le_bytes());
-        write_atomic_file(dir, MANIFEST_FILE, &out)
+        write_atomic_file(dir, MANIFEST_FILE, &out)?;
+        Ok(out.len() as u64)
     }
 }
 
@@ -365,6 +376,21 @@ impl LsmTable {
         self.mem_bytes
     }
 
+    fn make_op(&self, id: u64, op: &'static str, t0: Instant) -> SstOp {
+        let bytes = self
+            .levels
+            .first()
+            .filter(|l| l.id() == id)
+            .map_or(0, |l| l.file_bytes);
+        SstOp {
+            table: self.name.clone(),
+            op,
+            levels: self.levels.len(),
+            bytes,
+            ns: t0.elapsed().as_nanos() as u64,
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         !self.mem.is_empty()
     }
@@ -448,6 +474,21 @@ impl SstStore {
         &self.budget
     }
 
+    pub fn block_cache(&self) -> &BlockCache {
+        &self.cache
+    }
+
+    pub fn memtable_bytes(&self) -> usize {
+        self.tables.values().map(LsmTable::mem_bytes).sum()
+    }
+
+    pub fn sst_levels(&self) -> BTreeMap<String, usize> {
+        self.tables
+            .iter()
+            .map(|(n, t)| (n.clone(), t.levels.len()))
+            .collect()
+    }
+
     pub fn get_table(&self, name: &str) -> Option<&LsmTable> {
         self.tables.get(name)
     }
@@ -483,9 +524,15 @@ impl SstStore {
         }
     }
 
-    pub fn flush_all(&mut self) -> io::Result<()> {
+    fn flush_op(tbl: &mut LsmTable, dir: &Path, id: u64) -> io::Result<SstOp> {
+        let t0 = Instant::now();
+        tbl.flush(dir, id)?;
+        Ok(tbl.make_op(id, "flush", t0))
+    }
+
+    pub fn flush_all(&mut self) -> io::Result<Vec<SstOp>> {
         let Some(dir) = self.dir.clone() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let mut dirty: Vec<_> = self
             .tables
@@ -493,9 +540,10 @@ impl SstStore {
             .filter(|t| t.is_dirty())
             .map(|t| (t, take_id(&mut self.manifest.next_sst_id)))
             .collect();
-        dirty
+        let mut ops: Vec<SstOp> = dirty
             .par_iter_mut()
-            .try_for_each(|(tbl, id)| tbl.flush(&dir, *id).map(|_| ()))?;
+            .map(|(tbl, id)| Self::flush_op(tbl, &dir, *id))
+            .collect::<io::Result<_>>()?;
 
         let mut compact: Vec<_> = self
             .tables
@@ -503,65 +551,70 @@ impl SstStore {
             .filter(|(_, t)| t.levels.len() >= AUTO_COMPACT_LEVELS)
             .map(|(n, t)| (n.as_str(), t, take_id(&mut self.manifest.next_sst_id)))
             .collect();
-        let obsolete: Vec<PathBuf> = compact
+        let compacted: Vec<(Vec<PathBuf>, SstOp)> = compact
             .par_iter_mut()
             .map(|(name, tbl, id)| {
+                let t0 = Instant::now();
                 let count = tbl.levels.len();
                 let base = tbl.levels.last().map_or(0, |l| l.file_bytes);
                 let newer: u64 = tbl.levels[..count - 1].iter().map(|l| l.file_bytes).sum();
-                let (merge_count, drop_tombstones) = if base > newer.saturating_mul(4) {
+                let (merge, drop) = if base > newer.saturating_mul(4) {
                     (count - 1, false)
                 } else {
                     (count, true)
                 };
-                tbl.compact_prefix(&dir, *id, merge_count, false, drop_tombstones)
-                    .map(|old| {
-                        old.into_iter()
-                            .map(|oid| sst_path(&dir, name, oid))
-                            .collect::<Vec<_>>()
-                    })
+                let old = tbl.compact_prefix(&dir, *id, merge, false, drop)?;
+                Ok((
+                    old.into_iter().map(|o| sst_path(&dir, name, o)).collect(),
+                    tbl.make_op(*id, "compact", t0),
+                ))
             })
-            .collect::<io::Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+            .collect::<io::Result<_>>()?;
+        let mut obsolete = Vec::new();
+        for (paths, op) in compacted {
+            obsolete.extend(paths);
+            ops.push(op);
+        }
         self.sync_manifest_tables();
-        self.manifest.write_atomic(&dir)?;
+        let t0 = Instant::now();
+        let bytes = self.manifest.write_atomic(&dir)?;
+        ops.push(SstOp {
+            table: MANIFEST_FILE.to_owned(),
+            op: "manifest",
+            levels: self.manifest.tables.values().map(Vec::len).sum(),
+            bytes,
+            ns: t0.elapsed().as_nanos() as u64,
+        });
         for path in obsolete {
             let _ = fs::remove_file(path);
         }
-        Ok(())
+        Ok(ops)
     }
 
-    pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<String>> {
+    pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<SstOp>> {
         let Some(dir) = self.dir.clone() else {
             return Ok(Vec::new());
         };
         let limit = self.budget.memtable_bytes();
-        let mut total_mem: usize = self.tables.values().map(LsmTable::mem_bytes).sum();
+        let mut total_mem = self.memtable_bytes();
         if total_mem <= limit {
             return Ok(Vec::new());
         }
-        let mut dirty: Vec<_> = self
-            .tables
-            .iter_mut()
-            .filter(|(_, t)| t.is_dirty())
-            .map(|(n, t)| (n.as_str(), t))
-            .collect();
-        dirty.sort_by_key(|(_, t)| Reverse(t.mem_bytes()));
+        let mut dirty: Vec<_> = self.tables.values_mut().filter(|t| t.is_dirty()).collect();
+        dirty.sort_by_key(|t| Reverse(t.mem_bytes()));
         let mut work = Vec::new();
-        let mut flushed = Vec::new();
-        for (name, tbl) in dirty {
+        for tbl in dirty {
             if total_mem <= limit {
                 break;
             }
             total_mem = total_mem.saturating_sub(tbl.mem_bytes());
-            flushed.push(name.to_owned());
             work.push((tbl, take_id(&mut self.manifest.next_sst_id)));
         }
-        work.par_iter_mut()
-            .try_for_each(|(tbl, id)| tbl.flush(&dir, *id).map(|_| ()))?;
+        let ops = work
+            .par_iter_mut()
+            .map(|(tbl, id)| Self::flush_op(tbl, &dir, *id))
+            .collect::<io::Result<Vec<_>>>()?;
         self.sync_manifest_tables();
-        Ok(flushed)
+        Ok(ops)
     }
 }

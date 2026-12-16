@@ -6,6 +6,7 @@ pub mod error;
 pub mod frontend;
 pub mod language;
 pub mod modules;
+pub mod profile;
 
 use std::io;
 use std::path::Path;

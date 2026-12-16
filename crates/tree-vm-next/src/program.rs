@@ -49,6 +49,7 @@ pub enum Outcome {
     Hit = 0,
     Miss = 1,
     Cycle = 2,
+    Gated = 3,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

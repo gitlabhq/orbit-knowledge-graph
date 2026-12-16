@@ -5,12 +5,48 @@ use std::sync::{Arc, RwLock};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 const CACHE_SHARDS: usize = 16;
+const STAT_STRIPES: usize = 64;
 const COUNT_MASK: u64 = (1 << 28) - 1;
 const COUNTS_MASK: u64 = (1 << 56) - 1;
 const HIT_SHIFT: u32 = 28;
 const PIN_BIT: u64 = 1 << 56;
 const PROBE_SHIFT: u32 = 58;
 const PROBE_INC: u64 = 1 << PROBE_SHIFT;
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct CacheSnapshot {
+    pub name: &'static str,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub inserts: u64,
+    pub gated: u64,
+    pub reloads: u64,
+    pub clears: u64,
+    pub live_bytes: usize,
+    pub budget_bytes: usize,
+}
+
+impl CacheSnapshot {
+    pub fn delta(&self, b: &Self) -> Self {
+        Self {
+            name: self.name,
+            hits: self.hits.saturating_sub(b.hits),
+            misses: self.misses.saturating_sub(b.misses),
+            evictions: self.evictions.saturating_sub(b.evictions),
+            inserts: self.inserts.saturating_sub(b.inserts),
+            gated: self.gated.saturating_sub(b.gated),
+            reloads: self.reloads.saturating_sub(b.reloads),
+            clears: self.clears.saturating_sub(b.clears),
+            live_bytes: self.live_bytes,
+            budget_bytes: self.budget_bytes,
+        }
+    }
+}
+
+#[repr(align(128))]
+#[derive(Default)]
+struct ShardStats([AtomicU64; 4]);
 
 struct CacheEntry<V: ?Sized> {
     val: Arc<V>,
@@ -51,10 +87,11 @@ impl<K: Copy + Eq + Hash, V: ?Sized> CacheShard<K, V> {
         self.dirty_bytes += usize::from(dirty) * bytes;
     }
 
-    fn evict_to(&mut self, limit: usize, allow_dirty: bool, spilled: &mut Vec<(K, Arc<V>)>) {
+    fn evict_to(&mut self, limit: usize, allow_dirty: bool, spilled: &mut Vec<(K, Arc<V>)>) -> u64 {
+        let mut evicted = 0u64;
         for pass in 0..2 {
             if self.bytes <= limit {
-                return;
+                return evicted;
             }
             self.entries.retain(|&key, entry| {
                 if self.bytes <= limit || (!allow_dirty && entry.dirty) {
@@ -68,14 +105,18 @@ impl<K: Copy + Eq + Hash, V: ?Sized> CacheShard<K, V> {
                     self.dirty_bytes -= entry.bytes;
                     spilled.push((key, Arc::clone(&entry.val)));
                 }
+                evicted += 1;
                 false
             });
         }
+        evicted
     }
 }
 
 pub struct Cache<K, V: ?Sized, const SHARDS: usize = CACHE_SHARDS> {
     shards: Box<[RwLock<CacheShard<K, V>>]>,
+    stats: Box<[ShardStats]>,
+    profiling: AtomicBool,
     budget: usize,
     shard_budget: usize,
     total_bytes: AtomicUsize,
@@ -87,10 +128,51 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
         debug_assert!(SHARDS.is_power_of_two());
         Self {
             shards: (0..SHARDS).map(|_| RwLock::default()).collect(),
+            stats: (0..STAT_STRIPES).map(|_| ShardStats::default()).collect(),
+            profiling: AtomicBool::new(false),
             budget,
             shard_budget: budget / SHARDS,
             total_bytes: AtomicUsize::new(0),
             gate: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn stat_stripe() -> usize {
+        let local = 0u8;
+        let sp = std::ptr::from_ref(&local) as u64;
+        ((sp >> 19).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize
+    }
+
+    #[inline]
+    fn bump(&self, stat: usize, n: u64) {
+        if n > 0 && self.profiling.load(Ordering::Relaxed) {
+            self.stats[Self::stat_stripe()].0[stat].fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_profiling(&self, on: bool) {
+        self.profiling.store(on, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self, name: &'static str, reloads: u64, clears: u64) -> CacheSnapshot {
+        let mut t = [0u64; 4];
+        for s in &self.stats {
+            for (d, a) in t.iter_mut().zip(&s.0) {
+                *d += a.load(Ordering::Relaxed);
+            }
+        }
+        CacheSnapshot {
+            name,
+            hits: t[0],
+            misses: t[1],
+            evictions: t[2],
+            inserts: t[3],
+            gated: 0,
+            reloads,
+            clears,
+            live_bytes: self.bytes(),
+            budget_bytes: self.budget,
         }
     }
 
@@ -165,14 +247,21 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
 
     pub fn get(&self, key: K) -> Option<Arc<V>> {
         if self.total_bytes.load(Ordering::Relaxed) == 0 {
+            self.bump(1, 1);
             return None;
         }
-        let guard = self.shards[Self::slot(&key)].read().expect("cache");
-        let entry = guard.entries.get(&key)?;
-        if !entry.visited.load(Ordering::Relaxed) {
-            entry.visited.store(true, Ordering::Relaxed);
-        }
-        Some(Arc::clone(&entry.val))
+        let slot = Self::slot(&key);
+        let hit = {
+            let guard = self.shards[slot].read().expect("cache");
+            guard.entries.get(&key).map(|entry| {
+                if !entry.visited.load(Ordering::Relaxed) {
+                    entry.visited.store(true, Ordering::Relaxed);
+                }
+                Arc::clone(&entry.val)
+            })
+        };
+        self.bump(usize::from(hit.is_none()), 1);
+        hit
     }
 
     pub fn get_gated(&self, bucket: u32, key: K, pred: impl FnOnce(&V) -> bool) -> Option<Arc<V>> {
@@ -206,34 +295,46 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
         {
             return val;
         }
-        let mut guard = self.shards[Self::slot(&key)].write().expect("cache");
-        let old_bytes = match guard.entries.get(&key) {
-            Some(old) if old.dirty => return val,
-            Some(old) => old.bytes,
-            None => 0,
-        };
-        let before = guard.bytes;
-        if guard.bytes - old_bytes + bytes > self.shard_budget {
-            if guard.dirty_bytes + bytes > self.shard_budget.max(bytes) {
-                return val;
+        let slot = Self::slot(&key);
+        let evicted = {
+            let mut guard = self.shards[slot].write().expect("cache");
+            let old_bytes = match guard.entries.get(&key) {
+                Some(old) if old.dirty => return val,
+                Some(old) => old.bytes,
+                None => 0,
+            };
+            let before = guard.bytes;
+            let mut evicted = 0;
+            if guard.bytes - old_bytes + bytes > self.shard_budget {
+                if guard.dirty_bytes + bytes > self.shard_budget.max(bytes) {
+                    return val;
+                }
+                let target =
+                    (self.shard_budget * 3 / 4).min(self.shard_budget.saturating_sub(bytes));
+                evicted = guard.evict_to(target, false, &mut Vec::new());
             }
-            let target = (self.shard_budget * 3 / 4).min(self.shard_budget.saturating_sub(bytes));
-            guard.evict_to(target, false, &mut Vec::new());
-        }
-        guard.insert(key, Arc::clone(&val), bytes, false);
-        self.adjust(before, guard.bytes);
+            guard.insert(key, Arc::clone(&val), bytes, false);
+            self.adjust(before, guard.bytes);
+            evicted
+        };
+        self.bump(2, evicted);
+        self.bump(3, 1);
         val
     }
 
     pub fn insert_dirty(&self, key: K, val: Arc<V>, bytes: usize, overwrite: bool) {
         let bytes = bytes.max(1);
-        let mut guard = self.shards[Self::slot(&key)].write().expect("cache");
-        if !overwrite && guard.entries.contains_key(&key) {
-            return;
+        let slot = Self::slot(&key);
+        {
+            let mut guard = self.shards[slot].write().expect("cache");
+            if !overwrite && guard.entries.contains_key(&key) {
+                return;
+            }
+            let before = guard.bytes;
+            guard.insert(key, val, bytes, true);
+            self.adjust(before, guard.bytes);
         }
-        let before = guard.bytes;
-        guard.insert(key, val, bytes, true);
-        self.adjust(before, guard.bytes);
+        self.bump(3, 1);
     }
 
     pub fn remove(&mut self, key: K) {
@@ -267,12 +368,13 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
     pub fn drain_dirty(&mut self, all_dirty: bool) -> Vec<(K, Arc<V>)> {
         let mut entries = Vec::new();
         let mut dropped = 0usize;
+        let mut evicted_total = 0u64;
         for shard in &mut self.shards {
             let shard = shard.get_mut().expect("cache");
             let overflow = !all_dirty && shard.bytes > self.shard_budget;
             if overflow {
                 let before = shard.bytes;
-                shard.evict_to(self.shard_budget * 3 / 4, true, &mut entries);
+                evicted_total += shard.evict_to(self.shard_budget * 3 / 4, true, &mut entries);
                 dropped += before - shard.bytes;
             }
             if all_dirty || overflow {
@@ -285,6 +387,7 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
                 shard.dirty_bytes = 0;
             }
         }
+        self.bump(2, evicted_total);
         *self.total_bytes.get_mut() -= dropped;
         entries
     }

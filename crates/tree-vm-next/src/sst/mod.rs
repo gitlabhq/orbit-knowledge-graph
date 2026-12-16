@@ -6,4 +6,4 @@ pub use file::{
     prefix_upper_bound,
 };
 pub(crate) use file::{from_bytes, invalid, to_bytes};
-pub use store::{LsmTable, Manifest, MemoryBudget, SstStore};
+pub use store::{LsmTable, Manifest, MemoryBudget, SstOp, SstStore};

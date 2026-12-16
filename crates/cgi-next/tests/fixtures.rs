@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Instant;
 
 use cgi_next::backend::tables::{self, ExportConfig, Scope, Tables};
 use cgi_next::frontend::{Content, Input, sync};
 use cgi_next::language::Language;
+use cgi_next::profile::ProfileWriter;
 use cgi_next::{Envelope, Fingerprint, Scalar, Session};
 use integration_tests_codegraph::assertions::{FixtureFile, Severity, TestSuite};
 use integration_tests_codegraph::{create_test_db, run_suite};
@@ -18,6 +19,16 @@ static ONTOLOGY: LazyLock<Arc<Ontology>> =
     LazyLock::new(|| Arc::new(Ontology::load_embedded().expect("ontology")));
 static TABLES: LazyLock<Tables> =
     LazyLock::new(|| Tables::load(&ONTOLOGY, &ExportConfig::default()).expect("tables"));
+static PROFILE: OnceLock<Option<ProfileWriter>> = OnceLock::new();
+
+fn profile() -> Option<&'static ProfileWriter> {
+    PROFILE
+        .get_or_init(|| {
+            std::env::var_os("FIXTURE_PROFILE")
+                .map(|d| ProfileWriter::create(Path::new(&d)).expect("profile dir"))
+        })
+        .as_ref()
+}
 
 fn detect_lang(suite: &TestSuite, paths: &[String]) -> Option<Language> {
     if let Some(p) = suite.pipeline.as_deref().filter(|p| *p != "generic") {
@@ -106,6 +117,8 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
 
     let run_step =
         |session: &mut Session, inputs: &[Input<'_>], label: &str| -> Result<(), String> {
+            let prof = profile();
+            let t0 = prof.map(|_| Instant::now());
             sync(
                 session,
                 compiled,
@@ -116,18 +129,40 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
                 &|| false,
             )
             .map_err(|e| format!("{label}: {e}"))?;
-            let (signals, rx) = Signals::channel();
+            if let (Some(p), Some(t)) = (prof, t0) {
+                p.write_stage(
+                    Some(&suite.name),
+                    "sync",
+                    t.elapsed().as_nanos() as u64,
+                    inputs.len(),
+                    0,
+                );
+            }
+            let (signals, rx) = if prof.is_some() {
+                Signals::profiling()
+            } else {
+                Signals::channel()
+            };
+            let t1 = prof.map(|_| Instant::now());
             run_pipeline(&compiled.plan, session, &signals);
             drop(signals);
-            let halted = rx.iter().any(|ev| {
-                matches!(
-                    ev,
-                    Event::Halted {
-                        completed_phase,
-                        aborted: false,
-                    } if completed_phase == compiled.plan.program.phases.len()
-                )
-            });
+            let halted = if let Some(p) = prof {
+                let ns = t1.expect("t1").elapsed().as_nanos() as u64;
+                p.write_stage(Some(&suite.name), "run_phases", ns, inputs.len(), 0);
+                let s = p.drain(&suite.name, rx);
+                p.write_memory(&suite.name, &session.memory_snapshot());
+                !s.aborted && s.completed_phase == compiled.plan.program.phases.len()
+            } else {
+                rx.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        Event::Halted {
+                            completed_phase,
+                            aborted: false,
+                        } if completed_phase == compiled.plan.program.phases.len()
+                    )
+                })
+            };
             if !halted {
                 return Err(format!("{label}: pipeline did not halt cleanly"));
             }
@@ -224,6 +259,9 @@ fn run_all_incremental_fixtures() {
             (rel, ms, res)
         })
         .collect();
+    if let Some(p) = profile() {
+        p.flush().expect("flush fixture profile");
+    }
     let mut by_time: Vec<(&str, f64)> =
         results.iter().map(|(n, ms, _)| (n.as_str(), *ms)).collect();
     by_time.sort_by(|a, b| b.1.total_cmp(&a.1));

@@ -1,19 +1,17 @@
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, kind_bit, live};
 use crate::program::{Pass, PassCase, Phase};
 use crate::session::{DepKey, Session};
 use crate::sink::{Event, Signals};
 use crate::tree::{ColdData, NONE, Tree};
-use crate::vm::cx::{BoundPlan, Cx, DepFrame, EvalStats, OutcomeCounts, Scratch};
+use crate::vm::cx::{BoundPlan, Cx, DepFrame, EvalStats, OutcomeCounts, ProfAcc, Scratch};
 use crate::vm::lookup::sync_stale_lookups;
-
-pub const LOOKUP_STAT_SYM: Sym = Sym::inline("__lookup__");
 
 struct WalkRegion {
     start: u32,
@@ -26,7 +24,7 @@ struct ItemResult {
     tree: Option<(Tree, Option<ColdData>)>,
     deps: FxHashMap<DepKey, u32>,
     scratch: Scratch,
-    ms: u64,
+    ns: u64,
 }
 
 pub fn any_match(
@@ -48,6 +46,10 @@ pub fn run_pipeline(plan: &BoundPlan, session: &mut Session, signals: &Signals) 
 }
 
 pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, signals: &Signals) {
+    let profiling = signals.is_profiling();
+    if profiling {
+        session.set_profiling(true);
+    }
     let end = range.end.min(plan.program.phases.len());
     for phase_idx in range.start..end {
         if session.aborted() {
@@ -57,11 +59,14 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
         if !session.aborted() {
             session.completed_phase = phase_idx + 1;
         }
-        if let Ok(flushed) = session.flush_if_over_budget() {
-            for table in flushed {
-                signals.send(Event::TableFlushed { table });
+        if let Ok(ops) = session.flush_if_over_budget() {
+            for op in ops {
+                signals.send(Event::SstOp(op));
             }
         }
+    }
+    if profiling {
+        session.set_profiling(false);
     }
     signals.send(Event::Halted {
         completed_phase: session.completed_phase,
@@ -69,11 +74,18 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
     });
 }
 
-fn run_one(plan: &BoundPlan, phase_idx: usize, session: &Session, item_id: u32) -> ItemResult {
-    let started = Instant::now();
+fn run_one(
+    plan: &BoundPlan,
+    phase_idx: usize,
+    session: &Session,
+    item_id: u32,
+    prof: Option<&mut ProfAcc>,
+) -> ItemResult {
+    let started = (session.cfg.budget_ms > 0 || prof.is_some()).then(Instant::now);
     let host_scope = session.items[item_id as usize].scope as usize;
     let phase = &plan.program.phases[phase_idx];
-    let mut cx = Cx::new(plan, session, item_id, phase_idx as u16, host_scope, true);
+    let mut cx =
+        Cx::new(plan, session, item_id, phase_idx as u16, host_scope, true).with_prof(prof);
     cx.read_key(DepKey::Source(item_id));
     if cx.session.aborted() {
         cx.s.cut_reason = "abort";
@@ -133,23 +145,33 @@ fn run_one(plan: &BoundPlan, phase_idx: usize, session: &Session, item_id: u32) 
         })
     };
     cx.s.l1 = Default::default();
+    let ns = started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    if let Some(p) = cx.prof.as_deref_mut() {
+        p.push_slow(item_id, ns);
+    }
     ItemResult {
         item_id,
         tree,
         deps,
         scratch: cx.s,
-        ms: started.elapsed().as_millis() as u64,
+        ns,
     }
 }
 
 fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals: &Signals) {
     let phase = &plan.program.phases[phase_idx];
+    let profiling = signals.is_profiling();
     let started = Instant::now();
+    let caches_before = profiling.then(|| session.cache_snapshots());
     let item_count = session.items.len();
-    let mut laps = 0usize;
-    let mut total_items = 0usize;
+    let (mut laps, mut total_items) = (0usize, 0usize);
+    let (mut eval_ns, mut apply_ns, mut flush_ns, mut commit_ns) = (0u64, 0u64, 0u64, 0u64);
     let mut counts = OutcomeCounts::default();
-    let mut phase_evals = vec![EvalStats::default(); plan.func_count() + 1];
+    let dt = |t: Option<Instant>| t.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    let func_slots = plan.func_count() + 1;
+    let native_slots = plan.natives.len();
+    let mut phase_prof = profiling.then(|| ProfAcc::new(func_slots, native_slots, 0));
+    let seed_ctr = AtomicU64::new(0);
     session.memo.clear();
     session.memo.reset_gate(plan.func_count());
     let wave_size = session.store.budget().wave_size.max(256);
@@ -180,16 +202,58 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
             if session.aborted() {
                 break;
             }
-            let exec = |&item_id| run_one(plan, phase_idx, session, item_id);
+            let t_eval = profiling.then(Instant::now);
             let results: Vec<ItemResult> = if parallel {
-                chunk.par_iter().map(exec).collect()
+                if let Some(acc) = phase_prof.as_mut() {
+                    let (res, wave_prof) = chunk
+                        .par_iter()
+                        .fold(
+                            || (Vec::new(), None::<ProfAcc>),
+                            |(mut out, mut prof), &item_id| {
+                                let p = prof.get_or_insert_with(|| {
+                                    ProfAcc::new(
+                                        func_slots,
+                                        native_slots,
+                                        seed_ctr.fetch_add(17, Ordering::Relaxed),
+                                    )
+                                });
+                                out.push(run_one(plan, phase_idx, session, item_id, Some(p)));
+                                (out, prof)
+                            },
+                        )
+                        .reduce(
+                            || (Vec::new(), None),
+                            |(mut a_out, a_prof), (b_out, b_prof)| {
+                                a_out.extend(b_out);
+                                let merged = match (a_prof, b_prof) {
+                                    (Some(mut a), Some(b)) => {
+                                        a.merge(b);
+                                        Some(a)
+                                    }
+                                    (a, b) => a.or(b),
+                                };
+                                (a_out, merged)
+                            },
+                        );
+                    if let Some(wp) = wave_prof {
+                        acc.merge(wp);
+                    }
+                    res
+                } else {
+                    chunk
+                        .par_iter()
+                        .map(|&item_id| run_one(plan, phase_idx, session, item_id, None))
+                        .collect()
+                }
             } else {
                 chunk
                     .iter()
                     .take_while(|_| !session.aborted())
-                    .map(exec)
+                    .map(|&item_id| run_one(plan, phase_idx, session, item_id, phase_prof.as_mut()))
                     .collect()
             };
+            eval_ns += dt(t_eval);
+            let t_apply = profiling.then(Instant::now);
             let rev_before = session.rel.rev;
             for mut result in results {
                 let item_id = result.item_id;
@@ -208,7 +272,7 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                         phase: phase.name.clone(),
                         item: session.items[item_id as usize].name.clone(),
                         reason: result.scratch.cut_reason,
-                        ms: result.ms,
+                        ms: result.ns / 1_000_000,
                     });
                 }
                 for &tag_key in &result.scratch.tagged {
@@ -223,12 +287,6 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                 });
                 for (dst, src) in counts.iter_mut().zip(result.scratch.counts) {
                     *dst += src;
-                }
-                for (dst, src) in phase_evals.iter_mut().zip(result.scratch.eval_stats) {
-                    for (d, s) in dst.iter_mut().zip(src) {
-                        d.0 += s.0;
-                        d.1 += s.1;
-                    }
                 }
                 session.set_item_out(phase_idx as u16, item_id, &result.scratch.out);
                 deltas.extend(
@@ -248,17 +306,22 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
             if chunks.peek().is_some() && session.rel.rev != rev_before {
                 session.memo.clear();
             }
-            if let Ok(flushed) = session.flush_if_over_budget() {
-                for table in flushed {
-                    signals.send(Event::TableFlushed { table });
+            apply_ns += dt(t_apply);
+            let t_flush = profiling.then(Instant::now);
+            if let Ok(ops) = session.flush_if_over_budget() {
+                for op in ops {
+                    signals.send(Event::SstOp(op));
                 }
             }
+            flush_ns += dt(t_flush);
         }
 
+        let t_commit = profiling.then(Instant::now);
         let flips = session
             .rel
             .commit(&mut session.store, &deltas)
             .expect("commit edges");
+        commit_ns += dt(t_commit);
         signals.send(Event::Lap {
             phase: phase.name.clone(),
             lap: laps,
@@ -270,40 +333,38 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
             break;
         }
         if phase_wrote_tree {
-            session.ephemeral.clear();
+            session.clear_ephemeral();
             phase_wrote_tree = false;
         }
         session.memo.clear();
     }
     if phase_wrote_tree {
-        session.ephemeral.clear();
+        session.clear_ephemeral();
     }
 
-    if session.cfg.observe {
-        let lookup_slot = plan.func_count();
-        let mut by_sym: FxHashMap<Sym, EvalStats> = FxHashMap::default();
-        for (func_idx, stats) in phase_evals.iter().enumerate() {
-            let Some(sym) = (if func_idx == lookup_slot {
-                Some(LOOKUP_STAT_SYM)
-            } else {
-                plan.program.funcs.get(func_idx).map(|f| f.name)
-            }) else {
+    if let Some(prof) = phase_prof {
+        let mut by_name: FxHashMap<String, EvalStats> = FxHashMap::default();
+        for (i, stats) in prof.eval_stats.iter().enumerate() {
+            if stats.iter().all(|&(c, _)| c == 0) {
                 continue;
-            };
-            let acc = by_sym.entry(sym).or_default();
-            for (d, s) in acc.iter_mut().zip(*stats) {
+            }
+            let name = plan.program.funcs.get(i).map_or_else(
+                || "<lookup>".to_owned(),
+                |f| session.resolve(f.name).as_str().to_owned(),
+            );
+            for (d, s) in by_name.entry(name).or_default().iter_mut().zip(*stats) {
                 d.0 += s.0;
                 d.1 += s.1;
             }
         }
-        let rows: Vec<_> = by_sym
+        let rows: Vec<_> = by_name
             .into_iter()
-            .flat_map(|(sym, stats)| {
+            .flat_map(|(name, stats)| {
                 stats
                     .into_iter()
                     .enumerate()
-                    .filter(|&(_, (count, _))| count > 0)
-                    .map(move |(outcome, (count, ns))| (sym, outcome as u8, count, ns))
+                    .filter(|&(_, (c, _))| c > 0)
+                    .map(move |(o, (c, ns))| (name.clone(), o as u8, c, ns))
             })
             .collect();
         if !rows.is_empty() {
@@ -312,6 +373,36 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                 rows,
             });
         }
+        let natives = prof
+            .native_stats
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, (c, _))| c > 0)
+            .map(|(i, (c, ns))| {
+                let s = session.resolve(plan.program.native_names[i]);
+                (s.as_str().to_owned(), c, ns)
+            })
+            .collect();
+        let mut caches: Vec<_> = session
+            .cache_snapshots()
+            .into_iter()
+            .zip(caches_before.expect("caches"))
+            .map(|(after, before)| after.delta(&before))
+            .collect();
+        if let Some(memo_snap) = caches.iter_mut().find(|c| c.name == "memo") {
+            memo_snap.gated = counts[3];
+        }
+        let slow_items = prof
+            .slow
+            .into_iter()
+            .map(|(id, ns)| (session.items[id as usize].name.clone(), ns))
+            .collect();
+        signals.send(Event::PhaseProfile {
+            phase: phase.name.clone(),
+            natives,
+            caches,
+            slow_items,
+        });
     }
 
     let phase_memos = session.memo.count();
@@ -332,6 +423,10 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
         misses: counts[1],
         cycles: counts[2],
         ns: started.elapsed().as_nanos() as u64,
+        eval_ns,
+        apply_ns,
+        flush_ns,
+        commit_ns,
     });
 }
 

@@ -5,7 +5,7 @@ use std::io;
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -16,7 +16,10 @@ use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::{TRUE, Val};
 use crate::base::{Cache, cap_bytes};
 use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item, kv_u32};
-use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile, from_bytes, invalid, to_bytes};
+use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
+use crate::sst::{
+    LsmTable, MemoryBudget, SstOp, SstStore, TableProfile, from_bytes, invalid, to_bytes,
+};
 use crate::tree::{ColdData, Tree};
 
 pub use rel::{DepKey, Edge, EdgeSlotKey, PhaseVersion, Rel};
@@ -111,7 +114,6 @@ pub struct TreeMeta {
 
 #[derive(Clone)]
 pub struct Config {
-    pub observe: bool,
     pub max_memos: usize,
     pub budget_ms: u64,
     pub max_edges: usize,
@@ -122,7 +124,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            observe: false,
             max_memos: 1_500_000,
             budget_ms: 0,
             max_edges: 0,
@@ -195,6 +196,8 @@ pub struct Session {
     pub(crate) name_map: FxHashMap<String, u32>,
     pub(crate) phase_limit: u16,
     pub(crate) has_lookup_deps: bool,
+    profiling: AtomicBool,
+    prof_counts: [AtomicU64; 4],
 }
 
 impl Default for Session {
@@ -223,7 +226,61 @@ impl Session {
             name_map: FxHashMap::default(),
             phase_limit: 0,
             has_lookup_deps: false,
+            profiling: AtomicBool::new(false),
+            prof_counts: Default::default(),
         })
+    }
+
+    pub fn set_profiling(&self, on: bool) {
+        self.profiling.store(on, Ordering::Relaxed);
+        self.trees.set_profiling(on);
+        self.cold.set_profiling(on);
+        self.memo.set_profiling(on);
+        self.ephemeral.set_profiling(on);
+        self.rel.subtrees.set_profiling(on);
+        self.strings.set_profiling(on);
+        self.store.block_cache().set_profiling(on);
+    }
+
+    fn bump_prof(&self, slot: usize) {
+        if self.profiling.load(Ordering::Relaxed) {
+            self.prof_counts[slot].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn clear_ephemeral(&mut self) {
+        self.ephemeral.clear();
+        self.bump_prof(3);
+    }
+
+    pub fn cache_snapshots(&self) -> Vec<CacheSnapshot> {
+        let c = |s: usize| self.prof_counts[s].load(Ordering::Relaxed);
+        vec![
+            self.trees.snapshot("trees", c(0), 0),
+            self.cold.snapshot("cold", c(1), 0),
+            self.memo.snapshot("memo", 0, 0),
+            self.ephemeral.snapshot("ephemeral", 0, c(3)),
+            self.rel.subtrees.snapshot("subtrees", 0, 0),
+            self.strings.snapshot("strings", c(2), 0),
+            self.store.block_cache().snapshot("blocks", 0, 0),
+        ]
+    }
+
+    pub fn memory_snapshot(&self) -> MemorySnapshot {
+        MemorySnapshot {
+            caches: self
+                .cache_snapshots()
+                .into_iter()
+                .map(|c| (c.name, c.live_bytes))
+                .collect(),
+            memtable_bytes: self.store.memtable_bytes(),
+            sst_levels: self.store.sst_levels(),
+            rel_versions: self.rel.version_count(),
+            rel_edge_vers: self.rel.edge_version_count(),
+            rel_lookups: self.rel.lookup_tables.read().expect("lookup_tables").len(),
+            live_edges: self.rel.live_edges,
+            trees: self.items.iter().filter(|i| i.alive).count(),
+        }
     }
 
     pub fn cached<T: Send + Sync + 'static>(
@@ -344,6 +401,7 @@ impl Session {
         }) else {
             return SymStr::EMPTY;
         };
+        self.bump_prof(2);
         let bytes = arc.len() + 64;
         SymStr::Shared(self.strings.insert_clean(sym, arc, bytes))
     }
@@ -364,7 +422,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<String>> {
+    pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<SstOp>> {
         self.spill_strings(false)?;
         spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, None, false);
         spill_cache(&mut self.cold, &mut self.store, KV_TABLE, Some(b'C'), false);
@@ -372,6 +430,10 @@ impl Session {
     }
 
     pub fn save(&mut self, program_hash: u64) -> io::Result<()> {
+        self.save_with_signals(program_hash, &Signals::noop())
+    }
+
+    pub fn save_with_signals(&mut self, program_hash: u64, signals: &Signals) -> io::Result<()> {
         self.has_lookup_deps |= !self
             .rel
             .lookup_tables
@@ -402,7 +464,10 @@ impl Session {
             .meta
             .insert(META_SESSION_KEY.to_owned(), meta_bytes);
         manifest.meta.insert(META_FILES_KEY.to_owned(), files_bytes);
-        self.store.flush_all()
+        for op in self.store.flush_all()? {
+            signals.send(Event::SstOp(op));
+        }
+        Ok(())
     }
 
     pub fn read_file_list(dir: &Path, program_hash: u64) -> io::Result<Vec<(String, Fingerprint)>> {
@@ -423,6 +488,7 @@ impl Session {
         }
         let mut tree: Tree =
             load_row(&self.store, TREES_TABLE, &id.to_be_bytes()).unwrap_or_default();
+        self.bump_prof(0);
         tree.bits = self.bits.clone();
         tree.rebuild_cache();
         let bytes = std::mem::size_of::<Tree>() + tree.hot_bytes();
@@ -443,6 +509,7 @@ impl Session {
         }
         let data: ColdData =
             load_row(&self.store, KV_TABLE, &kv_u32(b'C', tree_id)).unwrap_or_default();
+        self.bump_prof(1);
         let bytes = cold_bytes(&data);
         self.cold.insert_clean(tree_id, Arc::new(data), bytes)
     }

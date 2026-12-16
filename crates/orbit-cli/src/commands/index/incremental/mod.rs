@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use cgi_next::language::Language;
+use cgi_next::profile::ProfileWriter;
 
 use ontology::Ontology;
 
@@ -33,6 +34,7 @@ pub(crate) struct Options {
     pub wait: Option<Duration>,
     pub skip_current: bool,
     pub ready_file: Option<PathBuf>,
+    pub profile: Option<PathBuf>,
 }
 
 #[derive(serde::Serialize)]
@@ -263,6 +265,11 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
         if let Some(ready) = &ready {
             ready.signal()?;
         }
+        let profile = options
+            .profile
+            .as_deref()
+            .map(ProfileWriter::create)
+            .transpose()?;
         let project = Project {
             git: &git,
             writer: &writer,
@@ -275,6 +282,7 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
             cancel: &options.cancel,
             progress: progress.as_ref(),
             working: workspace::git_working_changes(&git.repo_path)?,
+            profile: profile.as_ref(),
         };
         let cancelled = || options.cancel.load(Ordering::Relaxed);
         let output = match project.run(snapshot) {
@@ -466,7 +474,9 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         indexing: &|_| state::Indexing {
             cancel: Arc::new(|| false),
             bars: None,
+            profile: None,
         },
+        profile: None,
     };
     let refresh = reader.read(sessions, reader.work(changed, removed)?, &|| false)?;
     // Snapshots go in place only after the rows land, so a failed write keeps the files stale.

@@ -4,6 +4,7 @@ use arrow::record_batch::RecordBatch;
 use cgi_next::backend::tables::{Scope, Tables};
 use cgi_next::frontend::SyncReport;
 use cgi_next::language::Language;
+use cgi_next::profile::ProfileWriter;
 use cgi_next::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
@@ -50,15 +51,22 @@ impl<'a> Exporter<'a> {
         family: Language,
         state: &Session,
         report: &SyncReport,
+        profile: Option<&ProfileWriter>,
     ) -> Result<FamilyOutput> {
-        let tables = cgi_next::backend::tables::export(
-            state,
-            &self.tables,
-            &envelope(self.git),
-            &Scope::all(),
-        )?;
-        self.insert(tables)?;
-        Ok(family_output(family, state.alive_names().count(), report))
+        let files = state.alive_names().count();
+        let group = Some(family.group());
+        let tables = super::state::timed(profile, group, "export", files, || {
+            cgi_next::backend::tables::export(
+                state,
+                &self.tables,
+                &envelope(self.git),
+                &Scope::all(),
+            )
+        })?;
+        super::state::timed(profile, group, "duckdb_insert", files, || {
+            self.insert(tables)
+        })?;
+        Ok(family_output(family, files, report))
     }
 
     fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {

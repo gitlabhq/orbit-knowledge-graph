@@ -10,6 +10,7 @@ use cgi_next::CompiledPlan;
 use cgi_next::backend::tables::Tables;
 use cgi_next::frontend::{SyncReport, sync_vfs};
 use cgi_next::language::Language;
+use cgi_next::profile::ProfileWriter;
 use orbit_utils::vfs::Vfs;
 use rustc_hash::FxHashSet;
 use tree_vm_next::vm::run::run_phases;
@@ -32,18 +33,54 @@ pub(super) struct Project<'a> {
     pub cancel: &'a Arc<AtomicBool>,
     pub progress: Option<&'a Arc<RepositoryBars>>,
     pub working: workspace::GitChanges,
+    pub profile: Option<&'a ProfileWriter>,
+}
+
+pub(super) fn timed<T>(
+    profile: Option<&ProfileWriter>,
+    family: Option<&str>,
+    stage: &str,
+    files: usize,
+    f: impl FnOnce() -> T,
+) -> T {
+    let t = profile.map(|_| Instant::now());
+    let out = f();
+    if let (Some(p), Some(t)) = (profile, t) {
+        p.write_stage(family, stage, t.elapsed().as_nanos() as u64, files, 0);
+    }
+    out
+}
+
+fn with_signals<T>(
+    profile: Option<&ProfileWriter>,
+    family: &str,
+    f: impl FnOnce(&Signals) -> T,
+) -> T {
+    let (signals, rx) = profile.map_or((Signals::noop(), None), |_| {
+        let (s, r) = Signals::profiling();
+        (s, Some(r))
+    });
+    let out = f(&signals);
+    drop(signals);
+    if let (Some(p), Some(r)) = (profile, rx) {
+        p.drain(family, r);
+    }
+    out
 }
 
 impl Project<'_> {
     /// Indexes the changed files when a snapshot allows it, else every file,
     /// and marks the commit indexed.
     pub(super) fn run(&self, incremental: bool) -> Result<Vec<FamilyOutput>> {
-        match incremental {
+        let started = Instant::now();
+        let mut mode = if incremental { "incremental" } else { "cold" };
+        let outputs = match incremental {
             true => self
                 .index_changed()
                 .or_else(|error| match self.cancelled() {
                     true => Err(error),
                     false => {
+                        mode = "cold";
                         orbit_log_fields::warn!(
                             safe(ERROR_TYPE) = "incremental_index",
                             expanded(ERROR_MESSAGE) = %format_args!("{error:#}"),
@@ -53,15 +90,36 @@ impl Project<'_> {
                     }
                 }),
             false => self.index_all(),
+        }?;
+        if let Some(prof) = self.profile {
+            let total_ns = started.elapsed().as_nanos() as u64;
+            let budget = memory_budget();
+            prof.write_stage(None, "total", total_ns, 0, 0);
+            prof.write_meta(&serde_json::json!({
+                "mode": mode,
+                "repo": self.git.repo_path.display().to_string(),
+                "commit_sha": self.git.commit_sha,
+                "budget_mb": budget.total_bytes / (1024 * 1024),
+                "threads": budget.max_threads,
+                "total_ns": total_ns,
+            }))?;
+            prof.flush()?;
+            eprintln!("Profile written to {}", prof.dir().display());
         }
+        Ok(outputs)
     }
 
     /// Indexes every file and rewrites the whole graph. The snapshots go in
     /// place once the rows are written.
     fn index_all(&self) -> Result<Vec<FamilyOutput>> {
+        let t_scan = self.profile.map(|_| Instant::now());
         let repository = input::directory(&self.git.repo_path)?;
         let print = input::print(&self.git.repo_path, &self.working)?;
         let families = input::split(&repository, None);
+        if let (Some(p), Some(t)) = (self.profile, t_scan) {
+            let n = families.values().map(|(_, p)| p.len()).sum();
+            p.write_stage(None, "vfs_scan", t.elapsed().as_nanos() as u64, n, 0);
+        }
         let owner = families.values().next().map(|(family, _)| *family);
         let names: Vec<String> = families.keys().map(|name| name.to_string()).collect();
         self.begin_progress(
@@ -97,8 +155,14 @@ impl Project<'_> {
                     Some(&only),
                     &print,
                 )?;
-                outputs.push(exporter.write(family, &session, &report)?);
-                staged_snap.save(&mut session, compiled.program_hash())?;
+                outputs.push(exporter.write(family, &session, &report, self.profile)?);
+                staged_snap.save(
+                    &mut session,
+                    compiled.program_hash(),
+                    family.group(),
+                    paths.len(),
+                    self.profile,
+                )?;
                 drop(session);
                 drop(report);
                 staged.push(staged_snap);
@@ -111,6 +175,7 @@ impl Project<'_> {
     /// Reads the files changed since the last run and replaces only their
     /// rows, the same way a refresh does.
     fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
+        let t_scan = self.profile.map(|_| Instant::now());
         let saved = self.load_state()?;
         let owner = saved.owner.as_deref().and_then(Language::from_group);
         let families = saved
@@ -135,8 +200,19 @@ impl Project<'_> {
             saved_files: &saved_files,
             working: &self.working,
             indexing: &|files| self.indexing(files),
+            profile: self.profile,
         };
         let work = reader.work(changes.changed, changes.removed)?;
+        let work_files: usize = work.values().map(|(_, p, r)| p.len() + r.len()).sum();
+        if let (Some(p), Some(t)) = (self.profile, t_scan) {
+            p.write_stage(
+                None,
+                "vfs_scan",
+                t.elapsed().as_nanos() as u64,
+                work_files,
+                0,
+            );
+        }
         let mut names: Vec<&'static str> = families
             .iter()
             .map(|family| family.group())
@@ -149,9 +225,10 @@ impl Project<'_> {
             (*name, files)
         }));
         let refresh = reader.read(sessions, work, &|| self.cancelled())?;
-        let written = self
-            .writer
-            .in_transaction(|| output::apply_refresh(self.writer, self.ontology, &refresh));
+        let written = timed(self.profile, None, "duckdb_insert", work_files, || {
+            self.writer
+                .in_transaction(|| output::apply_refresh(self.writer, self.ontology, &refresh))
+        });
         let outputs: Vec<FamilyOutput> = names
             .iter()
             .filter_map(|name| {
@@ -180,9 +257,11 @@ impl Project<'_> {
         owner: Option<Language>,
     ) -> Result<T> {
         let value = written?;
-        self.writer.complete(&self.git.commit_sha)?;
-        commit(staged)?;
-        self.save_state(families, owner)?;
+        timed(self.profile, None, "commit", 0, || -> Result<()> {
+            self.writer.complete(&self.git.commit_sha)?;
+            commit(staged)?;
+            self.save_state(families, owner)
+        })?;
         Ok(value)
     }
 
@@ -234,12 +313,13 @@ impl Project<'_> {
             })
     }
 
-    fn indexing(&self, files: usize) -> Indexing {
+    fn indexing(&self, files: usize) -> Indexing<'_> {
         let cancel = self.cancel.clone();
         let (started, budget) = (Instant::now(), Duration::from_millis(self.budget_ms));
         Indexing {
             cancel: Arc::new(move || cancel.load(Ordering::Relaxed) || started.elapsed() > budget),
             bars: self.progress.map(|bars| bars.family(files)),
+            profile: self.profile,
         }
     }
 
@@ -360,10 +440,24 @@ impl Staged {
         })
     }
 
-    fn save(&self, session: &mut Session, program_hash: u64) -> Result<()> {
-        session
-            .save(program_hash)
-            .with_context(|| format!("failed to stage the snapshot at {}", self.staging.display()))
+    fn save(
+        &self,
+        session: &mut Session,
+        program_hash: u64,
+        family: &str,
+        files: usize,
+        profile: Option<&ProfileWriter>,
+    ) -> Result<()> {
+        timed(profile, Some(family), "sst_save", files, || {
+            with_signals(profile, family, |s| {
+                session.save_with_signals(program_hash, s)
+            })
+        })
+        .with_context(|| format!("failed to stage the snapshot at {}", self.staging.display()))?;
+        if let Some(p) = profile {
+            p.write_memory(family, &session.memory_snapshot());
+        }
+        Ok(())
     }
 }
 
@@ -520,12 +614,13 @@ impl Saved {
 }
 
 /// One family's run meter and progress.
-pub(super) struct Indexing {
+pub(super) struct Indexing<'a> {
     pub cancel: Arc<dyn Fn() -> bool + Send + Sync>,
     pub bars: Option<FamilyBars>,
+    pub profile: Option<&'a ProfileWriter>,
 }
 
-impl Indexing {
+impl Indexing<'_> {
     /// Reindexes `session` over `repository` (optionally limited to `only`).
     fn reindex(
         self,
@@ -536,9 +631,12 @@ impl Indexing {
         only: Option<&FxHashSet<&str>>,
         print: &dyn Fn(&Vfs<()>, &str) -> Fingerprint,
     ) -> Result<SyncReport> {
+        let profile = self.profile;
         let fresh = session.is_empty();
-        let enabled = cgi_next::language::members(family.group());
+        let group = family.group();
+        let enabled = cgi_next::language::members(group);
         let mut run = || -> std::result::Result<SyncReport, cgi_next::Error> {
+            let t_sync = profile.map(|_| Instant::now());
             let report = sync_vfs(
                 session,
                 compiled,
@@ -548,13 +646,28 @@ impl Indexing {
                 print,
                 self.cancel.as_ref(),
             )?;
-            let signals = Signals::noop();
-            for phase_idx in 0..compiled.plan.program.phases.len() {
-                if (self.cancel)() || session.aborted() {
-                    return Err(cgi_next::Error::Killed("cancelled".to_owned()));
-                }
-                run_phases(&compiled.plan, phase_idx..phase_idx + 1, session, &signals);
+            let alive = session.alive_names().count();
+            if let (Some(p), Some(t)) = (profile, t_sync) {
+                let skipped = report.failures.iter().filter(|f| f.cut).count();
+                p.write_stage(
+                    Some(group),
+                    "parse_sync",
+                    t.elapsed().as_nanos() as u64,
+                    alive,
+                    skipped,
+                );
             }
+            timed(profile, Some(group), "run_phases", alive, || {
+                with_signals(profile, group, |signals| {
+                    for phase_idx in 0..compiled.plan.program.phases.len() {
+                        if (self.cancel)() || session.aborted() {
+                            return Err(cgi_next::Error::Killed("cancelled".to_owned()));
+                        }
+                        run_phases(&compiled.plan, phase_idx..phase_idx + 1, session, signals);
+                    }
+                    Ok(())
+                })
+            })?;
             if session.aborted() {
                 return Err(cgi_next::Error::Killed("cancelled".to_owned()));
             }
@@ -572,7 +685,7 @@ impl Indexing {
     }
 }
 
-type IndexingFor<'a> = dyn Fn(usize) -> Indexing + 'a;
+type IndexingFor<'a> = dyn Fn(usize) -> Indexing<'a> + 'a;
 
 /// How `orbit index` and a refresh read changed files into the saved graph.
 pub(super) struct Reader<'a> {
@@ -583,6 +696,7 @@ pub(super) struct Reader<'a> {
     pub saved_files: &'a SavedFiles,
     pub working: &'a workspace::GitChanges,
     pub indexing: &'a IndexingFor<'a>,
+    pub profile: Option<&'a ProfileWriter>,
 }
 
 type FamilyWork = (Language, Vec<String>, Vec<String>);
@@ -676,9 +790,22 @@ impl Reader<'_> {
         )?;
         let now: Vec<String> = session.alive_names().map(str::to_string).collect();
         let changed = now.len() != before.len() || now.iter().any(|f| !before.contains(f));
-        let files: FxHashSet<String> = now.iter().cloned().chain(report.removed.clone()).collect();
-        let replacement = output::replacement(self.git, self.ontology, tables, &session, &files)?;
-        snapshot.save(&mut session, compiled.program_hash())?;
+        let touched: FxHashSet<String> =
+            now.iter().cloned().chain(report.removed.clone()).collect();
+        let replacement = timed(
+            self.profile,
+            Some(family.group()),
+            "export",
+            touched.len(),
+            || output::replacement(self.git, self.ontology, tables, &session, &touched),
+        )?;
+        snapshot.save(
+            &mut session,
+            compiled.program_hash(),
+            family.group(),
+            now.len(),
+            self.profile,
+        )?;
         let output = output::family_output(family, now.len(), &report);
         drop(session);
         drop(report);
@@ -752,6 +879,7 @@ mod tests {
             cancel: &Arc::new(AtomicBool::new(false)),
             progress: None,
             working: workspace::GitChanges::default(),
+            profile: None,
         };
 
         assert!(project.run(false).is_err());

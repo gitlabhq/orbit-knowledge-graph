@@ -251,9 +251,14 @@ fn signals_noop_and_channel_roundtrip() {
 
     let (signals, rx) = Signals::channel();
     assert!(!signals.is_noop());
-    signals.send(Event::TableFlushed {
+    assert!(!signals.is_profiling());
+    signals.send(Event::SstOp(tree_vm_next::SstOp {
         table: "edges".to_owned(),
-    });
+        op: "flush",
+        levels: 1,
+        bytes: 64,
+        ns: 100,
+    }));
     signals.send(Event::Halted {
         completed_phase: 2,
         aborted: false,
@@ -262,7 +267,10 @@ fn signals_noop_and_channel_roundtrip() {
 
     let events: Vec<_> = rx.iter().collect();
     assert_eq!(events.len(), 2);
-    assert!(matches!(&events[0], Event::TableFlushed { table } if table == "edges"));
+    assert!(matches!(
+        &events[0],
+        Event::SstOp(op) if op.table == "edges" && op.op == "flush"
+    ));
     assert!(matches!(
         &events[1],
         Event::Halted {
@@ -1431,4 +1439,83 @@ fn delete_prunes_rel_versions_and_slot_reuse_invalidates_dependents() {
     assert_eq!(reopened.rel.edge_version_count(), 0);
     assert_eq!(reopened.rel.version_count(), 1);
     assert!(reopened.rel.version(DepKey::Set(set_files)) > 0);
+}
+
+#[test]
+fn signals_profiling_vs_channel_telemetry() {
+    let (plan, set_files) = build_pure_program();
+    let dir = tempfile::tempdir().unwrap();
+    let prog_hash = plan.program.program_hash_u64();
+
+    let mut ch_session = Session::open_or_create(
+        &dir.path().join("ch"),
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
+        prog_hash,
+        MemoryBudget::default(),
+    )
+    .unwrap();
+    ch_session.add_tree_with_print(
+        "a.txt",
+        make_item_tree("a.txt", &["keep_one"]),
+        set_files,
+        0,
+        Fingerprint::of(b"a"),
+    );
+    let (ch_sig, ch_rx) = Signals::channel();
+    run_pipeline(&plan, &mut ch_session, &ch_sig);
+    drop(ch_sig);
+    let ch_events: Vec<_> = ch_rx.iter().collect();
+    assert!(
+        ch_events
+            .iter()
+            .any(|e| matches!(e, Event::PhaseEnd { .. }))
+    );
+    assert!(
+        !ch_events
+            .iter()
+            .any(|e| matches!(e, Event::PhaseProfile { .. } | Event::EvalSummary { .. }))
+    );
+
+    let mut prof_session = Session::open_or_create(
+        &dir.path().join("prof"),
+        plan.program.bits.clone(),
+        &plan.program.long_strings,
+        prog_hash,
+        MemoryBudget::default(),
+    )
+    .unwrap();
+    prof_session.add_tree_with_print(
+        "a.txt",
+        make_item_tree("a.txt", &["keep_one"]),
+        set_files,
+        0,
+        Fingerprint::of(b"a"),
+    );
+    let (prof_sig, prof_rx) = Signals::profiling();
+    assert!(prof_sig.is_profiling());
+    run_pipeline(&plan, &mut prof_session, &prof_sig);
+    prof_session
+        .save_with_signals(prog_hash, &prof_sig)
+        .unwrap();
+    drop(prof_sig);
+    let prof_events: Vec<_> = prof_rx.iter().collect();
+    assert!(prof_events.iter().any(|e| matches!(
+        e,
+        Event::PhaseProfile { natives, caches, slow_items, .. }
+        if !natives.is_empty() && caches.len() == 7 && !slow_items.is_empty()
+    )));
+    assert!(
+        prof_events
+            .iter()
+            .any(|e| matches!(e, Event::SstOp(op) if op.op == "flush"))
+    );
+    assert!(
+        prof_events
+            .iter()
+            .any(|e| matches!(e, Event::SstOp(op) if op.op == "manifest"))
+    );
+    let mem = prof_session.memory_snapshot();
+    assert_eq!(mem.caches.len(), 7);
+    assert_eq!(mem.trees, 1);
 }

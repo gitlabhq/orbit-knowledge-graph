@@ -43,8 +43,52 @@ impl<'a> Args<'a> {
 }
 
 pub type Native = fn(&mut Cx<'_>, &Args<'_>) -> Vals;
-pub type EvalStats = [(u64, u64); 3];
-pub type OutcomeCounts = [u64; 3];
+pub type EvalStats = [(u64, u64); 4];
+pub type OutcomeCounts = [u64; 4];
+
+#[derive(Default)]
+pub(crate) struct ProfAcc {
+    pub eval_stats: Vec<EvalStats>,
+    pub native_stats: Vec<(u64, u64)>,
+    pub slow: Vec<(u32, u64)>,
+    pub sample_tick: u64,
+}
+
+impl ProfAcc {
+    pub(crate) fn new(funcs: usize, natives: usize, seed: u64) -> Self {
+        Self {
+            eval_stats: vec![EvalStats::default(); funcs],
+            native_stats: vec![(0, 0); natives],
+            slow: Vec::new(),
+            sample_tick: seed,
+        }
+    }
+
+    pub(crate) fn push_slow(&mut self, item: u32, ns: u64) {
+        if self.slow.len() == 5 && ns <= self.slow[4].1 {
+            return;
+        }
+        self.slow.push((item, ns));
+        self.slow.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+        self.slow.truncate(5);
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        for (dst, src) in self.eval_stats.iter_mut().zip(other.eval_stats) {
+            for (d, s) in dst.iter_mut().zip(src) {
+                d.0 += s.0;
+                d.1 += s.1;
+            }
+        }
+        for (dst, src) in self.native_stats.iter_mut().zip(other.native_stats) {
+            dst.0 += src.0;
+            dst.1 += src.1;
+        }
+        for (item, ns) in other.slow {
+            self.push_slow(item, ns);
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum TextVal<'a> {
@@ -179,7 +223,6 @@ pub(crate) struct Scratch {
     pub tmp_spans: Vec<(u32, u32)>,
     pub counts: OutcomeCounts,
     pub cut_reason: &'static str,
-    pub eval_stats: Vec<EvalStats>,
     pub stack: Vec<Vals>,
     pub frames: Vec<Frame>,
     pub batches: Vec<Batch>,
@@ -235,6 +278,7 @@ pub struct Cx<'a> {
     pub track_deps: bool,
     pub cache_memos: bool,
     pub(crate) deadline: Option<Instant>,
+    pub(crate) prof: Option<&'a mut ProfAcc>,
     pub(crate) s: Scratch,
 }
 
@@ -294,11 +338,6 @@ impl<'a> Cx<'a> {
         track_deps: bool,
     ) -> Self {
         let cfg = &session.cfg;
-        let eval_stats = if cfg.observe {
-            vec![EvalStats::default(); plan.func_count() + 1]
-        } else {
-            Vec::new()
-        };
         let deadline =
             (cfg.budget_ms > 0).then(|| Instant::now() + Duration::from_millis(cfg.budget_ms));
         let cur_tree = (cur_item != u32::MAX).then(|| session.tree(cur_item));
@@ -321,12 +360,24 @@ impl<'a> Cx<'a> {
             track_deps,
             cache_memos,
             deadline,
+            prof: None,
             s: Scratch {
                 low: usize::MAX,
-                eval_stats,
                 ..Default::default()
             },
         }
+    }
+
+    pub(crate) fn with_prof(mut self, prof: Option<&'a mut ProfAcc>) -> Self {
+        self.prof = prof;
+        self
+    }
+
+    #[inline]
+    pub(crate) fn sample_now(&mut self) -> Option<Instant> {
+        let prof = self.prof.as_deref_mut()?;
+        prof.sample_tick = prof.sample_tick.wrapping_add(1);
+        (prof.sample_tick & 63 == 0).then(Instant::now)
     }
 
     #[inline]
@@ -424,7 +475,9 @@ impl<'a> Cx<'a> {
     pub(crate) fn record(&mut self, slot: u32, outcome: Outcome, ns: u64) {
         let idx = outcome as usize;
         self.s.counts[idx] += 1;
-        if let Some(stats) = self.s.eval_stats.get_mut(slot as usize) {
+        if let Some(prof) = self.prof.as_deref_mut()
+            && let Some(stats) = prof.eval_stats.get_mut(slot as usize)
+        {
             stats[idx].0 += 1;
             stats[idx].1 += ns;
         }

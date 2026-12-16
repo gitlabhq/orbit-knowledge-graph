@@ -2,7 +2,7 @@ pub mod cache;
 pub mod symbols;
 pub mod val;
 
-pub use cache::Cache;
+pub use cache::{Cache, CacheSnapshot};
 
 use std::hash::{BuildHasher, Hash};
 use std::mem::size_of;

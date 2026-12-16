@@ -76,7 +76,7 @@ struct IndexArgs {
     budget: Option<u64>,
 
     /// Start the index in the background and return once it holds its locks.
-    #[arg(long = "async", conflicts_with_all = ["wait", "timeout", "stats", "verbose"])]
+    #[arg(long = "async", conflicts_with_all = ["wait", "timeout", "stats", "verbose", "profile"])]
     detach: bool,
 
     /// Index in the foreground, first waiting for a running index of the same repository
@@ -92,6 +92,10 @@ struct IndexArgs {
 
     #[arg(long, value_name = "PATH", hide = true, conflicts_with = "detach")]
     ready_file: Option<PathBuf>,
+
+    /// Write raw NDJSON profiling telemetry to DIR.
+    #[arg(long, value_name = "DIR")]
+    profile: Option<PathBuf>,
 }
 
 impl IndexArgs {
@@ -103,6 +107,9 @@ impl IndexArgs {
             budget_seconds: self.budget,
             wait: self.timeout.map(Duration::from_secs),
             ready_file: self.ready_file,
+            profile: self
+                .profile
+                .or_else(|| std::env::var_os("ORBIT_PROFILE").map(PathBuf::from)),
             ..Default::default()
         };
         (self.path, options, self.detach)
@@ -1471,6 +1478,7 @@ mod tests {
                 wait: false,
                 timeout: None,
                 ready_file: None,
+                profile: None,
             }
         );
 
