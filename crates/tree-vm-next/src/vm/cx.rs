@@ -208,6 +208,7 @@ pub(crate) struct Frame {
 pub struct DepFrame {
     pub dep_keys_mark: usize,
     pub prev_dk_floor: usize,
+    pub prev_dk_tree: Option<u32>,
     pub dep_memos_mark: usize,
     pub prev_dm_floor: usize,
 }
@@ -250,8 +251,9 @@ pub(crate) struct Scratch {
     pub busy: Vec<ActiveCall>,
     pub busy_counts: Vec<u32>,
     pub busy_head: FxHashMap<u64, u32>,
-    pub dep_keys: Vec<(DepKey, u32)>,
+    pub dep_keys: Vec<DepKey>,
     pub dk_floor: usize,
+    pub dk_tree: Option<u32>,
     pub dep_memos: Vec<Arc<MemoEntry>>,
     pub dm_floor: usize,
     pub low: usize,
@@ -289,6 +291,7 @@ pub struct Cx<'a> {
     pub(crate) last_tree: Option<(u32, Arc<Tree>)>,
     pub(crate) last_cold: Option<(u32, Arc<ColdData>)>,
     pub cur_item: u32,
+    pub(crate) cur_tree_ver: u32,
     pub phase_idx: u16,
     pub scope: usize,
     pub track_deps: bool,
@@ -296,12 +299,6 @@ pub struct Cx<'a> {
     pub(crate) deadline: Option<Instant>,
     pub(crate) prof: Option<&'a mut ProfAcc>,
     pub(crate) s: Scratch,
-}
-
-pub(crate) fn push_unique<T: PartialEq>(list: &mut Vec<T>, floor: usize, item: T) {
-    if list.len() == floor || list.last() != Some(&item) {
-        list.push(item);
-    }
 }
 
 pub enum TreeRef<'a> {
@@ -357,6 +354,11 @@ impl<'a> Cx<'a> {
         let deadline =
             (cfg.budget_ms > 0).then(|| Instant::now() + Duration::from_millis(cfg.budget_ms));
         let cur_tree = (cur_item != u32::MAX).then(|| session.tree(cur_item));
+        let cur_tree_ver = if cur_item != u32::MAX {
+            session.rel.version(DepKey::Tree(cur_item))
+        } else {
+            0
+        };
         let cache_memos = track_deps
             && !plan
                 .program
@@ -371,6 +373,7 @@ impl<'a> Cx<'a> {
             last_tree: None,
             last_cold: None,
             cur_item,
+            cur_tree_ver,
             phase_idx,
             scope,
             track_deps,
@@ -532,16 +535,32 @@ impl<'a> Cx<'a> {
 
     #[inline]
     pub fn dep_version(&self, key: DepKey) -> u32 {
-        self.session.rel.version(key)
+        match key {
+            DepKey::Tree(tree_id) if tree_id == self.cur_item => self.cur_tree_ver,
+            DepKey::Tag(tree_id, _) if tree_id == self.cur_item => self
+                .cur_tree_ver
+                .max(self.session.rel.versions.get(&key).copied().unwrap_or(0)),
+            _ => self.session.rel.version(key),
+        }
     }
 
     #[inline]
     pub fn read_key(&mut self, key: DepKey) {
-        if !self.track_deps {
+        if !self.track_deps || matches!(key, DepKey::Tree(t) if self.s.dk_tree == Some(t)) {
             return;
         }
-        let ver = self.dep_version(key);
-        push_unique(&mut self.s.dep_keys, self.s.dk_floor, (key, ver));
+        self.record_dep_key(key);
+    }
+
+    #[cold]
+    fn record_dep_key(&mut self, key: DepKey) {
+        if let DepKey::Tree(t) = key {
+            self.s.dk_tree = Some(t);
+        }
+        let slice = &self.s.dep_keys[self.s.dk_floor..];
+        if !slice[slice.len().saturating_sub(8)..].contains(&key) {
+            self.s.dep_keys.push(key);
+        }
     }
 
     pub(crate) fn push_dep_frame(&mut self) -> DepFrame {
@@ -550,6 +569,7 @@ impl<'a> Cx<'a> {
         DepFrame {
             dep_keys_mark: dk,
             prev_dk_floor: std::mem::replace(&mut self.s.dk_floor, dk),
+            prev_dk_tree: self.s.dk_tree.take(),
             dep_memos_mark: dm,
             prev_dm_floor: std::mem::replace(&mut self.s.dm_floor, dm),
         }
@@ -569,11 +589,14 @@ impl<'a> Cx<'a> {
 
     pub(crate) fn take_deps(&mut self, frame: DepFrame) -> FxHashMap<DepKey, u32> {
         let mut map = FxHashMap::default();
-        for &(dep_key, ver) in &self.s.dep_keys[frame.dep_keys_mark..] {
-            map.entry(dep_key).or_insert(ver);
+        for idx in frame.dep_keys_mark..self.s.dep_keys.len() {
+            let dep_key = self.s.dep_keys[idx];
+            map.entry(dep_key)
+                .or_insert_with(|| self.dep_version(dep_key));
         }
         self.s.dep_keys.truncate(frame.dep_keys_mark);
         self.s.dk_floor = frame.prev_dk_floor;
+        self.s.dk_tree = frame.prev_dk_tree;
         if self.s.dep_memos.len() > frame.dep_memos_mark {
             let mut visited = FxHashSet::default();
             let mut stack: Vec<Arc<MemoEntry>> =

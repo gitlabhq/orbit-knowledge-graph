@@ -284,6 +284,7 @@ impl<'a> Cx<'a> {
         } else {
             let key = self.pop_busy();
             self.s.dk_floor = m.dep.prev_dk_floor;
+            self.s.dk_tree = m.dep.prev_dk_tree;
             self.s.dm_floor = m.dep.prev_dm_floor;
             let cost = if m.had_cycle {
                 64
@@ -298,13 +299,10 @@ impl<'a> Cx<'a> {
                     || !self.s.wrote[m.wrote_mark..].is_empty()
                     || !self.s.out[m.out_mark..].is_empty())
             {
-                let deps: Box<[DepKey]> = dedup_by::<[(DepKey, u32); 8], _>(
-                    &self.s.dep_keys[m.dep.dep_keys_mark..],
-                    |&(dk, _)| dk,
-                )
-                .iter()
-                .map(|&(dk, _)| dk)
-                .collect();
+                let deps: Box<[DepKey]> =
+                    dedup_by::<[DepKey; 8], _>(&self.s.dep_keys[m.dep.dep_keys_mark..], |&dk| dk)
+                        .as_slice()
+                        .into();
                 let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
                 let children: Box<[Arc<MemoEntry>]> = self.s.dep_memos[m.dep.dep_memos_mark..]
                     .iter()
@@ -460,6 +458,7 @@ impl<'a> Cx<'a> {
                 self.s.wrote.truncate(m.wrote_mark);
                 self.s.out.truncate(m.out_mark);
                 self.s.dep_keys.truncate(m.dep.dep_keys_mark);
+                self.s.dk_tree = None;
                 self.s.dep_memos.truncate(m.dep.dep_memos_mark);
                 self.s.closures.truncate(top.closure_mark);
                 self.s.pats.truncate(top.pat_mark);
@@ -537,6 +536,7 @@ impl<'a> Cx<'a> {
                 } else {
                     let _ = self.pop_busy();
                     self.s.dk_floor = m.dep.prev_dk_floor;
+                    self.s.dk_tree = m.dep.prev_dk_tree;
                     self.s.dm_floor = m.dep.prev_dm_floor;
                     self.s.low = self.s.low.min(m.saved_low);
                 }

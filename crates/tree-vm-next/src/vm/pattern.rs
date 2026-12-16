@@ -51,6 +51,39 @@ fn is_flat(item: &PatItem) -> bool {
     matches!(item.elem, PatElem::Tag(..) | PatElem::Text(_))
 }
 
+fn item_heads(elem: &PatElem) -> Option<&[PatHead]> {
+    match elem {
+        PatElem::Node(heads, _) => Some(heads),
+        PatElem::Capture {
+            test: Some((false, inner)),
+            ..
+        } => item_heads(inner),
+        _ => None,
+    }
+}
+
+#[inline]
+fn heads_static(heads: &[PatHead], kind: Sym) -> Option<bool> {
+    match heads {
+        [PatHead::Kind(k)] => Some(kind == *k),
+        [PatHead::Any] => Some(true),
+        _ => heads_static_any(heads, kind),
+    }
+}
+
+fn heads_static_any(heads: &[PatHead], kind: Sym) -> Option<bool> {
+    for h in heads {
+        match h {
+            PatHead::Any => return Some(true),
+            PatHead::Kind(k) if kind == *k => return Some(true),
+            PatHead::Not(inner) if !heads_static_any(inner, kind)? => return Some(true),
+            PatHead::Hole(_) => return None,
+            PatHead::Kind(_) | PatHead::Not(_) => {}
+        }
+    }
+    Some(false)
+}
+
 impl<'a> Cx<'a> {
     fn eval_hole(&mut self, hole: &Hole, bp: usize) -> Vals {
         let args: SmallVec<[Vals; 4]> = hole
@@ -90,12 +123,13 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn head_ok(&mut self, heads: &[PatHead], kind: Sym, bp: usize) -> bool {
+    #[cold]
+    fn head_ok_hole(&mut self, heads: &[PatHead], kind: Sym, bp: usize) -> bool {
         heads.iter().any(|h| match h {
             PatHead::Any => true,
             PatHead::Kind(k) => kind == *k,
             PatHead::Hole(hole) => self.eval_hole(hole, bp).contains(&Val::Str(kind)),
-            PatHead::Not(inner) => !self.head_ok(inner, kind, bp),
+            PatHead::Not(inner) => !self.head_ok_hole(inner, kind, bp),
         })
     }
 
@@ -125,7 +159,9 @@ impl<'a> Cx<'a> {
             }
             PatElem::Node(heads, items) => {
                 let kind = self.node_kind(at);
-                if !self.head_ok(heads, kind, st.bp) {
+                if !heads_static(heads, kind)
+                    .unwrap_or_else(|| self.head_ok_hole(heads, kind, st.bp))
+                {
                     return false;
                 }
                 let saved = st.bound;
@@ -133,7 +169,7 @@ impl<'a> Cx<'a> {
                     .iter()
                     .filter(|i| is_flat(i))
                     .all(|i| self.match_elem(&i.elem, at, st) != i.neg)
-                    && self.sequence(items, at, st);
+                    && (!items.iter().any(|i| !is_flat(i)) || self.sequence(items, at, st));
                 if !ok {
                     st.rollback(&mut self.s.stack, saved);
                 }
@@ -172,9 +208,15 @@ impl<'a> Cx<'a> {
                 .ancestors(target)
                 .find(|&a| tree.nodes[a as usize].parent == at.node)
                 .filter(|&c| {
-                    tree.kids(at.node)
-                        .skip_while(|&s| s != from)
-                        .any(|s| s == c)
+                    from != NONE
+                        && (from == tree.first_kid(at.node)
+                            || if tree.is_frozen() {
+                                c >= from
+                            } else {
+                                tree.kids(at.node)
+                                    .skip_while(|&s| s != from)
+                                    .any(|s| s == c)
+                            })
                 })
             else {
                 return (NONE, Vals::new());
@@ -185,16 +227,29 @@ impl<'a> Cx<'a> {
         };
         let saved = st.bound;
         let mut collected = Vals::new();
+        let heads = item_heads(&item.elem);
         while kid != NONE && kid != stop_at {
-            if !self.tick(1) {
-                st.rollback(&mut self.s.stack, saved);
+            let tree = self.tree(at.tree);
+            let mut skipped = 0u64;
+            while kid != NONE
+                && kid != stop_at
+                && !(item.field.is_none_or(|f| f == tree.field(kid))
+                    && heads.is_none_or(|hs| heads_static(hs, tree.kind(kid)) != Some(false)))
+            {
+                skipped += 1;
+                kid = tree.next_sibling(kid);
+            }
+            let done = kid == NONE || kid == stop_at;
+            let next = if done { NONE } else { tree.next_sibling(kid) };
+            drop(tree);
+            if !self.tick(skipped + u64::from(!done)) {
                 return (NONE, Vals::new());
             }
+            if done {
+                break;
+            }
             let loc = Loc::new(at.tree, kid);
-            let ok = item
-                .field
-                .is_none_or(|f| f == self.tree(at.tree).field(kid))
-                && self.match_elem(&item.elem, loc, st);
+            let ok = self.match_elem(&item.elem, loc, st);
             if !keep || !ok || item.quant == Quant::Star {
                 st.rollback(&mut self.s.stack, saved);
             }
@@ -204,7 +259,7 @@ impl<'a> Cx<'a> {
                 }
                 collected.push(Val::Node(loc));
             }
-            kid = self.tree(at.tree).next_sibling(kid);
+            kid = next;
         }
         (NONE, collected)
     }

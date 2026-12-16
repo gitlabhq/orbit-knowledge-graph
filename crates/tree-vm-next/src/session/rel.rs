@@ -513,19 +513,20 @@ impl Rel {
             kind,
             slot: slot as u8,
         };
-        let has_edges = self
-            .edge_vers
-            .get(&slot_key)
-            .is_some_and(|vers| vers.iter().any(|e| e.phase <= max_phase));
-        let Some(tbl) = has_edges.then(|| store.get_table(EDGES_TABLE)).flatten() else {
+        let phases = self.edge_vers.get(&slot_key).map_or(0, |vers| {
+            vers.iter().filter(|e| e.phase <= max_phase).count()
+        });
+        let Some(tbl) = (phases > 0).then(|| store.get_table(EDGES_TABLE)).flatten() else {
             return SmallVec::new();
         };
+        let dedup = slot > 0 || phases > 1;
         let start = edge_prefix(kind, slot as u8, at, 0);
         let mut out: SmallVec<[(Loc, SmallVec<[Val; 4]>); 4]> = SmallVec::new();
+        let mut seen: FxHashSet<(Loc, SmallVec<[Val; 4]>)> = FxHashSet::default();
         let mut visit = |key: &[u8], _: &[u8]| -> io::Result<()> {
             if key.len() > 13 {
                 let (_, to, attrs): (Loc, Loc, SmallVec<[Val; 4]>) = from_bytes(&key[13..])?;
-                if !out.iter().any(|row| row.0 == to && row.1 == attrs) {
+                if !dedup || seen.insert((to, attrs.clone())) {
                     out.push((to, attrs));
                 }
             }

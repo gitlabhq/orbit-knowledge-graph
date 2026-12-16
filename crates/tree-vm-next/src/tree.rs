@@ -537,9 +537,24 @@ impl Tree {
         }
     }
 
+    #[inline]
     fn kid(&self, node: u32, down: bool) -> Option<u32> {
-        let mut kids = self.kids(node).filter(|&kid| !self.mounted(kid));
-        if down { kids.next() } else { kids.last() }
+        let mut cur = match (down, self.links.is_empty()) {
+            (true, _) => self.first_kid(node),
+            (false, false) => match self.links[node as usize].first {
+                NONE => NONE,
+                first => self.links[first as usize].prev,
+            },
+            (false, true) => return self.kids(node).filter(|&k| !self.mounted(k)).last(),
+        };
+        while cur != NONE && self.mounted(cur) {
+            cur = if down {
+                self.next_sibling(cur)
+            } else {
+                self.prev_sibling(cur)
+            };
+        }
+        (cur != NONE).then_some(cur)
     }
 
     pub fn begin(&self, mut node: u32, down: bool) -> u32 {
@@ -549,7 +564,21 @@ impl Tree {
         node
     }
 
+    #[inline]
     pub fn step(&self, mut node: u32, start: u32, down: bool) -> u32 {
+        if self.links.is_empty() {
+            if !down && self.mounts.is_empty() {
+                return if node == start { NONE } else { node - 1 };
+            }
+            if down {
+                let limit = self.nodes[start as usize].end;
+                let mut cur = node + 1;
+                while cur < limit && self.mounted(cur) {
+                    cur = self.nodes[cur as usize].end;
+                }
+                return if cur < limit { cur } else { NONE };
+            }
+        }
         if down && let Some(kid) = self.kid(node, true) {
             return kid;
         }
