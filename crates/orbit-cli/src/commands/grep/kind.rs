@@ -204,6 +204,7 @@ pub(super) fn resolve(requested: &[String], known: &[String]) -> Result<Kinds> {
             _ => match ontology
                 .node_names()
                 .find(|node| node.eq_ignore_ascii_case(name))
+                .or_else(|| crate::remote::grep::searched_kind(name))
             {
                 Some(node) => kinds.hosted.push(node.to_string()),
                 None => kinds.unknown.push(name.clone()),

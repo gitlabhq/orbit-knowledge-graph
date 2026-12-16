@@ -81,14 +81,17 @@ Unknown names such as `std::io` stay literal, and `-F` turns qualifiers off.
 
 A plain search covers local code only. A GitLab kind searches the GitLab group
 behind `origin`: `issue:`, `mr:`, `comment:`, `commit:`, `milestone:`, `user:`,
-`project:`, `group:`, or `branch:`. Results print as tokens such as `MergeRequest[42]`,
+`project:`, `group:`, `branch:`, or `blob:`. Results print as tokens such as `MergeRequest[42]`,
 and `orbit context repo:group/project symbol:Name` reads another project's code.
-Name `group/project`, `Project[id]`, or `Group[id]` as a path to search another
-project or group, including its code when there is no local checkout.
-`branch:` finds branches with their merge requests and pipelines, and
-`repo:group/project` names the project.
+Name `group`, `group/project`, `Project[id]`, or `Group[id]` as a path to search
+another project or group; an unqualified remote path searches code (`blobs`) only.
+To search across multiple repositories, run one group-level search with an
+explicit scope instead of looping per project. That stays within GitLab's
+search rate limit. `branch:` finds branches with their merge requests
+and pipelines, and `repo:group/project` names the project.
 
 ```shell
+orbit grep "blob:gitlab-ci|stages" my-group
 orbit grep "mr:rate limit repo:gitlab-org/gitlab"
 orbit grep "branch:approval rules"
 orbit context mr:42 issue:7 src/lib.rs:120-180

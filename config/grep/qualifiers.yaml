@@ -1,5 +1,6 @@
 MergeRequest: [mr, pr]
 WorkItem: [issue, epic, task]
 Note: [comment]
+blobs: [blob]
 Definition: [def, symbol]
 Directory: [dir, folder]

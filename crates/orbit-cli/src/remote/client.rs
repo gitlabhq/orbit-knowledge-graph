@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::api::{Api, ErrorExtensions};
-use super::error::{EXIT_GENERIC, RemoteError, map_http_error};
+use super::error::{EXIT_GENERIC, RemoteError, map_http_error_with_retry_after};
 use super::retry::{self, Policy};
 
 const DEFAULT_GITLAB_BASE_URL: &str = "https://gitlab.com";
@@ -226,10 +226,15 @@ impl OrbitClient {
                 )
             })?;
         let status = response.status().as_u16();
+        let retry_after = retry_after_header(&response);
         let body = read_body(response).await?;
         match status {
             200..=299 | 400 => Ok((status, body)),
-            _ => Err(map_http_error(status, &String::from_utf8_lossy(&body))),
+            _ => Err(map_http_error_with_retry_after(
+                status,
+                &String::from_utf8_lossy(&body),
+                retry_after.as_deref(),
+            )),
         }
     }
 
@@ -340,21 +345,19 @@ impl OrbitClient {
                 Ok(response) if response.status().is_success() => return Ok(response),
                 Ok(response) => {
                     let status = response.status().as_u16();
-                    let retry_after = response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|value| value.to_str().ok())
+                    let retry_after_raw = retry_after_header(&response);
+                    let retry_after = retry_after_raw
+                        .as_deref()
                         .and_then(|value| retry::parse_retry_after(value, SystemTime::now()));
                     let body = response.text().await.unwrap_or_default();
-                    let mut error = map_http_error(status, &body);
+                    let mut error =
+                        map_http_error_with_retry_after(status, &body, retry_after_raw.as_deref());
                     if status == 429 {
                         error
                             .message
                             .push_str(&retry::rate_limit_note(retries, retry_after));
                     }
-                    if pending.is_none()
-                        || !retry::is_retryable_status(status, policy.retry_unavailable)
-                    {
+                    if pending.is_none() || !retry::is_retryable_status(status, policy) {
                         return Err(error);
                     }
                     (format!("HTTP {status}"), retry_after, error)
@@ -446,6 +449,15 @@ impl OrbitClient {
             Err(_) => {}
         }
     }
+}
+
+fn retry_after_header(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn request_failure_message(action: &str, error: &reqwest::Error) -> String {
