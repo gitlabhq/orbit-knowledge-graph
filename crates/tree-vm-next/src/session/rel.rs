@@ -9,9 +9,38 @@ use smallvec::SmallVec;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals};
 use crate::base::{Cache, map_bytes};
-use crate::session::memo::{DepKey, Edge, from_bytes, to_bytes};
 use crate::session::phase_item_key;
-use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile};
+use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile, from_bytes, to_bytes};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DepKey {
+    Source(u32),
+    Tree(u32),
+    Tag(u32, Sym),
+    Edge(Loc, u32),
+    Set(Sym),
+    LookupKey(u64, Sym),
+}
+
+impl DepKey {
+    #[inline]
+    pub fn edge(phase: u16, at: Loc, kind: u16, slot: u32) -> Self {
+        Self::Edge(at, ((phase as u32) << 16) | ((kind as u32) << 8) | slot)
+    }
+
+    #[inline]
+    pub fn lookup_key(table_id: u64, key: Sym) -> Self {
+        Self::LookupKey(table_id, key)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Edge {
+    pub kind: u16,
+    pub from: Loc,
+    pub to: Loc,
+    pub attrs: SmallVec<[Val; 4]>,
+}
 
 const BACKPTR_PHASE: u16 = u16::MAX;
 

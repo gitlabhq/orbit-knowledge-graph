@@ -2,9 +2,8 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
 
-use smallvec::SmallVec;
 use tempfile::tempdir;
-use tree_vm_next::session::{MemoEntry, MemoKey, PhaseMemo};
+use tree_vm_next::base::Cache;
 use tree_vm_next::sst::{
     Block, BlockCache, FilterKind, LsmTable, Manifest, MemoryBudget, SstReader, SstStore,
     SstWriter, TableProfile,
@@ -445,68 +444,63 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
 }
 
 #[test]
-fn phase_memo_dynamic_gate_pressure_recovery_decay_and_pin() {
-    let mut memo = PhaseMemo::new(64 * 1024);
-    memo.reset_stats(3);
-    let make_key = |func: u32, scope: u32| MemoKey {
-        func,
-        scope,
-        phase: 0,
-        batch: false,
-        args: SmallVec::new(),
-    };
-    let make_entry = |key: MemoKey, payload: usize| {
-        Arc::new(MemoEntry {
-            key,
-            vals: Box::new([]),
-            wrote: Box::new([]),
-            out: vec![0u8; payload].into_boxed_slice(),
-            deps: Box::new([]),
-            children: Box::new([]),
-        })
-    };
+fn cache_dynamic_gate_pressure_recovery_decay_and_pin() {
+    let disabled = Cache::<u64, Vec<u8>, 64>::with_gate(0, 2);
+    assert!(!disabled.is_useful(0));
 
-    let k0 = make_key(0, 1);
+    let cache = Cache::<u64, Vec<u8>, 64>::with_gate(64 * 1024, 3);
     for n in 0..300u64 {
-        assert!(memo.get(n + 10_000, &k0).is_none());
+        assert!(cache.get_gated(0, n + 10_000, |_| true).is_none());
     }
-    assert!(memo.is_useful(0));
+    assert!(cache.is_useful(0));
 
     for n in 0..256u64 {
-        memo.insert(n + 1, make_entry(make_key(2, n as u32), 200));
+        let _ = cache.insert_clean(n + 1, Arc::new(vec![0u8; 200]), 200);
     }
 
     let mut allowed = 0usize;
     for _ in 0..128 {
-        if memo.is_useful(0) {
+        if cache.is_useful(0) {
             allowed += 1;
         }
     }
     assert_eq!(allowed, 2);
 
-    memo.insert(999_999, make_entry(k0.clone(), 16));
+    let _ = cache.insert_clean(999_999, Arc::new(vec![1u8; 16]), 16);
+    assert!(cache.get_gated(0, 999_999, |v| v[0] == 2).is_none());
     for _ in 0..12 {
-        assert!(memo.get(999_999, &k0).is_some());
+        assert!(cache.get_gated(0, 999_999, |v| v[0] == 1).is_some());
     }
-    assert!(memo.is_useful(0));
+    assert!(cache.is_useful(0));
 
     for n in 0..12_000u64 {
-        assert!(memo.get(n + 100_000, &k0).is_none());
+        assert!(cache.get_gated(0, n + 100_000, |_| true).is_none());
     }
     let mut after_decay = 0usize;
     for _ in 0..128 {
-        if memo.is_useful(0) {
+        if cache.is_useful(0) {
             after_decay += 1;
         }
     }
     assert_eq!(after_decay, 2);
 
-    let k1 = make_key(1, 1);
-    memo.pin(1);
+    cache.pin(1);
     for n in 0..3_000u64 {
-        assert!(memo.get(n + 200_000, &k1).is_none());
+        assert!(cache.get_gated(1, n + 200_000, |_| true).is_none());
     }
     for _ in 0..64 {
-        assert!(memo.is_useful(1));
+        assert!(cache.is_useful(1));
     }
+
+    let mut empty_clear = Cache::<u64, Vec<u8>, 64>::with_gate(64 * 1024, 2);
+    for n in 0..300u64 {
+        assert!(empty_clear.get_gated(0, n, |_| true).is_none());
+    }
+    assert_eq!(empty_clear.bytes(), 0);
+    empty_clear.clear();
+    for n in 0..256u64 {
+        let _ = empty_clear.insert_clean(n + 1, Arc::new(vec![0u8; 200]), 200);
+    }
+    assert!(empty_clear.bytes() * 2 >= empty_clear.budget());
+    assert!(empty_clear.is_useful(0));
 }

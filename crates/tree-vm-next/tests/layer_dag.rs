@@ -15,7 +15,7 @@ const TOP_LAYERS: &[&[&str]] = &[
 const SUB_LAYERS: &[(&str, &[&[&str]])] = &[
     ("base", &[&["cache", "symbols"], &["val"], &["mod"]]),
     ("sst", &[&["file"], &["store"], &["mod"]]),
-    ("session", &[&["memo"], &["rel"], &["mod"]]),
+    ("session", &[&["rel"], &["mod"]]),
     (
         "vm",
         &[

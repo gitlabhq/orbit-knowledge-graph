@@ -1,10 +1,16 @@
 use std::hash::{BuildHasher, Hash};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 const CACHE_SHARDS: usize = 16;
+const COUNT_MASK: u64 = (1 << 28) - 1;
+const COUNTS_MASK: u64 = (1 << 56) - 1;
+const HIT_SHIFT: u32 = 28;
+const PIN_BIT: u64 = 1 << 56;
+const PROBE_SHIFT: u32 = 58;
+const PROBE_INC: u64 = 1 << PROBE_SHIFT;
 
 struct CacheEntry<V: ?Sized> {
     val: Arc<V>,
@@ -73,6 +79,7 @@ pub struct Cache<K, V: ?Sized, const SHARDS: usize = CACHE_SHARDS> {
     budget: usize,
     shard_budget: usize,
     total_bytes: AtomicUsize,
+    gate: Vec<AtomicU64>,
 }
 
 impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
@@ -83,6 +90,50 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
             budget,
             shard_budget: budget / SHARDS,
             total_bytes: AtomicUsize::new(0),
+            gate: Vec::new(),
+        }
+    }
+
+    pub fn with_gate(budget: usize, buckets: usize) -> Self {
+        let mut cache = Self::new(budget);
+        cache.reset_gate(buckets);
+        cache
+    }
+
+    pub fn reset_gate(&mut self, buckets: usize) {
+        self.gate.resize_with(buckets, || AtomicU64::new(0));
+        for slot in &mut self.gate {
+            *slot.get_mut() = 0;
+        }
+    }
+
+    #[inline]
+    pub fn is_useful(&self, bucket: u32) -> bool {
+        if self.budget == 0 {
+            return false;
+        }
+        if self.bytes() * 2 < self.budget {
+            return true;
+        }
+        self.gate.get(bucket as usize).is_none_or(|slot| {
+            let s = slot.load(Ordering::Relaxed);
+            if s & PIN_BIT != 0 {
+                return true;
+            }
+            let misses = s & COUNT_MASK;
+            let hits = (s >> HIT_SHIFT) & COUNT_MASK;
+            misses < 256
+                || hits * 32 >= misses
+                || (slot.fetch_add(PROBE_INC, Ordering::Relaxed) >> PROBE_SHIFT) == 0
+        })
+    }
+
+    #[inline]
+    pub fn pin(&self, bucket: u32) {
+        if let Some(slot) = self.gate.get(bucket as usize)
+            && slot.load(Ordering::Relaxed) & PIN_BIT == 0
+        {
+            slot.fetch_or(PIN_BIT, Ordering::Relaxed);
         }
     }
 
@@ -122,6 +173,27 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
             entry.visited.store(true, Ordering::Relaxed);
         }
         Some(Arc::clone(&entry.val))
+    }
+
+    pub fn get_gated(&self, bucket: u32, key: K, pred: impl FnOnce(&V) -> bool) -> Option<Arc<V>> {
+        let hit = self.get(key).filter(|val| pred(val));
+        if let Some(slot) = self.gate.get(bucket as usize)
+            && slot.load(Ordering::Relaxed) & PIN_BIT == 0
+        {
+            let inc = if hit.is_some() { 1 << HIT_SHIFT } else { 1 };
+            let prev = slot.fetch_add(inc, Ordering::Relaxed);
+            let hits = ((prev >> HIT_SHIFT) & COUNT_MASK) + u64::from(hit.is_some());
+            let misses = (prev & COUNT_MASK) + u64::from(hit.is_none());
+            if hits + misses >= 2048 {
+                let _ = slot.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    let ch = (cur >> HIT_SHIFT) & COUNT_MASK;
+                    let cm = cur & COUNT_MASK;
+                    (ch + cm >= 2048)
+                        .then_some((cur & !COUNTS_MASK) | ((ch >> 1) << HIT_SHIFT) | (cm >> 1))
+                });
+            }
+        }
+        hit
     }
 
     pub fn insert_clean(&self, key: K, val: Arc<V>, bytes: usize) -> Arc<V> {
@@ -174,6 +246,9 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
     }
 
     pub fn clear(&mut self) {
+        for slot in &mut self.gate {
+            *slot.get_mut() = 0;
+        }
         if *self.total_bytes.get_mut() == 0 {
             return;
         }

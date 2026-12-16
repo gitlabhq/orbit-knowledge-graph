@@ -123,7 +123,6 @@ impl<'a> Cx<'a> {
         !self.s.in_emit
             && self.cache_memos
             && self.local_clean()
-            && self.session.memo.enabled()
             && self.session.memo.is_useful(func)
     }
 
@@ -249,7 +248,12 @@ impl<'a> Cx<'a> {
             self.record(func, Outcome::Cycle, 0);
             return Err(self.s.busy[pos].value.clone());
         }
-        if cache && let Some(entry) = self.session.memo.get(call_hash, &key) {
+        if cache
+            && let Some(entry) = self
+                .session
+                .memo
+                .get_gated(func, call_hash, |e| e.key == key)
+        {
             self.s.wrote.extend(entry.wrote.iter().cloned());
             self.s.out.extend_from_slice(&entry.out);
             let res = Vals::from_slice(&entry.vals);
@@ -325,7 +329,11 @@ impl<'a> Cx<'a> {
                     deps,
                     children,
                 });
-                self.session.memo.insert(m.call_hash, Arc::clone(&entry));
+                let bytes = entry.approx_bytes();
+                let _ = self
+                    .session
+                    .memo
+                    .insert_clean(m.call_hash, Arc::clone(&entry), bytes);
                 self.push_dep_memo(entry);
             }
             self.s.low = self.s.low.min(m.saved_low);

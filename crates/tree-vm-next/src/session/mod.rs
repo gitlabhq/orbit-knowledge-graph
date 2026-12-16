@@ -1,9 +1,9 @@
-pub mod memo;
 pub mod rel;
 
 use std::any::{Any, TypeId};
 use std::fs;
 use std::io;
+use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,19 +11,65 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use crate::base::symbols::{ROOT, Sym, SymStr};
-use crate::base::val::TRUE;
+use crate::base::val::{TRUE, Val};
 use crate::base::{Cache, cap_bytes};
-use crate::session::memo::{from_bytes, invalid, to_bytes};
 use crate::session::rel::{EDGE_OWNERS_PREFIX, EDGE_OWNERS_TABLE, EDGES_PREFIX, EDGES_TABLE};
 use crate::sst::store::write_atomic_file;
-use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile};
+use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile, from_bytes, invalid, to_bytes};
 use crate::tree::{ColdData, Tree};
 
-pub use memo::{DepKey, Edge, MemoEntry, MemoKey, PhaseMemo};
-pub use rel::{EdgeSlotKey, OwnedEdge, PhaseVersion, Rel};
+pub use rel::{DepKey, Edge, EdgeSlotKey, OwnedEdge, PhaseVersion, Rel};
 pub(crate) use rel::{LookupQuery, LookupSlice, LookupTable, SubtreeSlice, SyncBatch, SyncRow};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MemoKey {
+    pub func: u32,
+    pub scope: u32,
+    pub phase: u16,
+    pub batch: bool,
+    pub args: SmallVec<[Val; 8]>,
+}
+
+pub struct MemoEntry {
+    pub key: MemoKey,
+    pub vals: Box<[Val]>,
+    pub wrote: Box<[Edge]>,
+    pub out: Box<[u8]>,
+    pub deps: Box<[DepKey]>,
+    pub children: Box<[Arc<MemoEntry>]>,
+}
+
+impl Drop for MemoEntry {
+    fn drop(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        let mut stack: Vec<Arc<MemoEntry>> = std::mem::take(&mut self.children).into_vec();
+        while let Some(child) = stack.pop() {
+            if let Some(mut inner) = Arc::into_inner(child) {
+                stack.extend(std::mem::take(&mut inner.children));
+            }
+        }
+    }
+}
+
+impl MemoEntry {
+    pub(crate) fn approx_bytes(&self) -> usize {
+        let spill =
+            usize::from(self.key.args.spilled()) * self.key.args.capacity() * size_of::<Val>();
+        size_of::<Self>()
+            + 32
+            + spill
+            + self.vals.len() * size_of::<Val>()
+            + self.wrote.len() * size_of::<Edge>()
+            + self.out.len()
+            + self.deps.len() * size_of::<DepKey>()
+            + self.children.len() * size_of::<Arc<MemoEntry>>()
+    }
+}
 
 const DEPS_TABLE: &str = "deps";
 const OUTPUT_TABLE: &str = "output";
@@ -145,7 +191,7 @@ fn cold_bytes(cold: &ColdData) -> usize {
 pub struct Session {
     pub items: Vec<TreeMeta>,
     pub rel: Rel,
-    pub memo: PhaseMemo,
+    pub memo: Cache<u64, MemoEntry, 64>,
     pub bits: Arc<[Sym]>,
     pub store: SstStore,
     pub completed_phase: usize,
@@ -173,7 +219,7 @@ impl Session {
         Ok(Self {
             items: Vec::new(),
             rel: Rel::with_subtree_budget(budget.subtree_cache_bytes()),
-            memo: PhaseMemo::new(budget.memo_bytes()),
+            memo: Cache::new(budget.memo_bytes()),
             bits,
             store,
             completed_phase: 0,

@@ -151,7 +151,7 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
     let mut counts = OutcomeCounts::default();
     let mut phase_evals = vec![EvalStats::default(); plan.func_count() + 1];
     session.memo.clear();
-    session.memo.reset_stats(plan.func_count());
+    session.memo.reset_gate(plan.func_count());
     let wave_size = session.store.budget().wave_size.max(256);
 
     while !session.aborted() {
@@ -310,7 +310,7 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
         }
     }
 
-    let phase_memos = session.memo.len();
+    let phase_memos = session.memo.count();
     session.memo.clear();
 
     signals.send(Event::PhaseEnd {
