@@ -4,6 +4,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use smallvec::SmallVec;
 use twox_hash::XxHash64;
@@ -14,6 +15,8 @@ pub use crate::base::Cache;
 const MAGIC: [u8; 8] = *b"TVMSST03";
 const FOOTER_LEN: usize = 12;
 const HASH_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+const WRITER_BUF_BYTES: usize = 1 << 20;
+const BLOCK_BATCH: usize = 64;
 
 pub type BlockEntry = (Box<[u8]>, Box<[u8]>);
 pub type Block = Arc<[BlockEntry]>;
@@ -152,12 +155,19 @@ struct Trailer {
     blocks: Vec<(Vec<u8>, u64, u32)>,
 }
 
+fn encode_block(entries: Vec<BlockEntry>) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let first_key = entries[0].0.to_vec();
+    let raw = postcard::to_allocvec(&entries).map_err(|e| invalid(e.to_string()))?;
+    Ok((first_key, lz4_flex::compress_prepend_size(&raw)))
+}
+
 pub struct SstWriter {
     writer: BufWriter<File>,
     block_bytes: usize,
     offset: u64,
     entries: Vec<BlockEntry>,
     pending_bytes: usize,
+    pending_blocks: Vec<Vec<BlockEntry>>,
     hashes: Vec<u64>,
     trailer: Trailer,
 }
@@ -168,11 +178,12 @@ impl SstWriter {
             fs::create_dir_all(parent)?;
         }
         Ok(Self {
-            writer: BufWriter::new(File::create(path)?),
+            writer: BufWriter::with_capacity(WRITER_BUF_BYTES, File::create(path)?),
             block_bytes: profile.block_bytes,
             offset: 0,
             entries: Vec::new(),
             pending_bytes: 0,
+            pending_blocks: Vec::new(),
             hashes: Vec::new(),
             trailer: Trailer {
                 filter_kind: profile.filter,
@@ -200,29 +211,42 @@ impl SstWriter {
         self.entries.push((Box::from(key), Box::from(val)));
         self.pending_bytes += key.len() + val.len() + 8;
         if self.pending_bytes >= self.block_bytes {
-            self.flush_block()?;
+            self.pending_blocks.push(std::mem::take(&mut self.entries));
+            self.pending_bytes = 0;
+            if self.pending_blocks.len() >= BLOCK_BATCH {
+                self.drain_blocks()?;
+            }
         }
         Ok(())
     }
 
-    fn flush_block(&mut self) -> io::Result<()> {
-        if self.entries.is_empty() {
+    fn drain_blocks(&mut self) -> io::Result<()> {
+        if self.pending_blocks.is_empty() {
             return Ok(());
         }
-        let first_key = self.entries[0].0.to_vec();
-        let raw = postcard::to_allocvec(&self.entries).map_err(|e| invalid(e.to_string()))?;
-        let comp = lz4_flex::compress_prepend_size(&raw);
-        let len = u32::try_from(comp.len()).map_err(|_| invalid("block exceeds u32"))?;
-        self.writer.write_all(&comp)?;
-        self.trailer.blocks.push((first_key, self.offset, len));
-        self.offset += u64::from(len);
-        self.entries.clear();
-        self.pending_bytes = 0;
+        let encoded: Vec<(Vec<u8>, Vec<u8>)> = if self.pending_blocks.len() == 1 {
+            vec![encode_block(self.pending_blocks.pop().expect("block"))?]
+        } else {
+            self.pending_blocks
+                .par_drain(..)
+                .map(encode_block)
+                .collect::<io::Result<Vec<_>>>()?
+        };
+        for (first_key, comp) in encoded {
+            let len = u32::try_from(comp.len()).map_err(|_| invalid("block exceeds u32"))?;
+            self.writer.write_all(&comp)?;
+            self.trailer.blocks.push((first_key, self.offset, len));
+            self.offset += u64::from(len);
+        }
         Ok(())
     }
 
     pub fn finish(mut self) -> io::Result<()> {
-        self.flush_block()?;
+        if !self.entries.is_empty() {
+            self.pending_blocks.push(std::mem::take(&mut self.entries));
+            self.pending_bytes = 0;
+        }
+        self.drain_blocks()?;
         self.trailer.filter_bytes = build_fuse8(self.hashes);
         let bytes = postcard::to_allocvec(&self.trailer).map_err(|e| invalid(e.to_string()))?;
         let len = u32::try_from(bytes.len()).map_err(|_| invalid("trailer exceeds u32"))?;

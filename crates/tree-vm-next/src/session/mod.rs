@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::{TRUE, Val};
 use crate::base::{Cache, cap_bytes};
-use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item, kv_u32};
+use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item};
 use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
 use crate::sst::{
     LsmTable, MemoryBudget, SstOp, SstStore, TableProfile, from_bytes, invalid, to_bytes,
@@ -73,6 +73,7 @@ impl MemoEntry {
 }
 
 const TREES_TABLE: &str = "trees";
+const COLD_TABLE: &str = "cold";
 const META_SESSION_KEY: &str = "session";
 const META_FILES_KEY: &str = "files";
 
@@ -137,23 +138,18 @@ fn spill_cache<V: Serialize + Send + Sync>(
     cache: &mut Cache<u32, V>,
     store: &mut SstStore,
     table: &str,
-    tag: Option<u8>,
     all_dirty: bool,
 ) {
     let entries = cache.drain_dirty(all_dirty);
     if entries.is_empty() {
         return;
     }
-    let encoded: Vec<_> = entries
-        .par_iter()
-        .map(|(id, val)| {
-            let key = match tag {
-                Some(t) => kv_u32(t, *id).to_vec(),
-                None => id.to_be_bytes().to_vec(),
-            };
-            (key, to_bytes(&**val))
-        })
-        .collect();
+    let encode = |(id, val): (u32, Arc<V>)| (id.to_be_bytes().to_vec(), to_bytes(&*val));
+    let encoded: Vec<_> = if entries.len() >= 16 {
+        entries.into_par_iter().map(encode).collect()
+    } else {
+        entries.into_iter().map(encode).collect()
+    };
     let tbl = store.table(table, TableProfile::default()).expect("table");
     for (key, val) in encoded {
         tbl.put(key, val);
@@ -165,6 +161,7 @@ type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, bool, Rel);
 fn preopen_tables(store: &mut SstStore) -> io::Result<()> {
     store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
     store.table(TREES_TABLE, TableProfile::default())?;
+    store.table(COLD_TABLE, TableProfile::default())?;
     store.table(KV_TABLE, TableProfile::default())?;
     Ok(())
 }
@@ -424,8 +421,8 @@ impl Session {
 
     pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<SstOp>> {
         self.spill_strings(false)?;
-        spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, None, false);
-        spill_cache(&mut self.cold, &mut self.store, KV_TABLE, Some(b'C'), false);
+        spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, false);
+        spill_cache(&mut self.cold, &mut self.store, COLD_TABLE, false);
         self.store.flush_if_over_budget()
     }
 
@@ -441,8 +438,8 @@ impl Session {
             .expect("lookup_tables")
             .is_empty();
         self.spill_strings(true)?;
-        spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, None, true);
-        spill_cache(&mut self.cold, &mut self.store, KV_TABLE, Some(b'C'), true);
+        spill_cache(&mut self.trees, &mut self.store, TREES_TABLE, true);
+        spill_cache(&mut self.cold, &mut self.store, COLD_TABLE, true);
         let meta_bytes = to_bytes(&(
             &*self.bits,
             &self.items,
@@ -508,7 +505,7 @@ impl Session {
             return cached;
         }
         let data: ColdData =
-            load_row(&self.store, KV_TABLE, &kv_u32(b'C', tree_id)).unwrap_or_default();
+            load_row(&self.store, COLD_TABLE, &tree_id.to_be_bytes()).unwrap_or_default();
         self.bump_prof(1);
         let bytes = cold_bytes(&data);
         self.cold.insert_clean(tree_id, Arc::new(data), bytes)
@@ -783,7 +780,7 @@ impl Session {
         self.trees.remove(id);
         self.cold.remove(id);
         self.delete_if_present(TREES_TABLE, &id.to_be_bytes());
-        self.delete_if_present(KV_TABLE, &kv_u32(b'C', id));
+        self.delete_if_present(COLD_TABLE, &id.to_be_bytes());
     }
 
     pub fn mark_removed(&mut self, id: u32) {
