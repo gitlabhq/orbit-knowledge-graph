@@ -27,6 +27,8 @@ GitLab Orbit still sends its usage events to DIP, and ClickHouse stores them, un
 Prerequisites:
 
 - GitLab Orbit 1.3.0 or later, with Helm chart 7.1.0 or later.
+- Data Insights Platform Helm chart 3.0.0 or later, and Service Ping exporter Helm chart 0.2.0 or later.
+  Earlier versions of the two charts create the exporter's ClickHouse schema differently, so these steps do not apply to them.
 - GitLab 19.6 or later.
   The exporter reads the Service Ping settings through an API that earlier versions do not have.
   On GitLab 19.6.0 to 19.6.2, also turn on **Enable Registration Features** under **Admin** > **Settings** > **Metrics and profiling** > **Usage statistics**. Without it, the exporter sends no GitLab Orbit metrics. GitLab 19.6.3 and later do not need it.
