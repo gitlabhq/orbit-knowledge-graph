@@ -1,5 +1,8 @@
+use ontology::InternalVisibility;
+use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{AuthorizedPath, QueryType, Realm, SecurityContext};
 use query_engine::pipeline::PipelineError;
+use tonic::Status;
 
 use super::Claims;
 
@@ -24,26 +27,45 @@ impl From<SecurityContextError> for PipelineError {
     }
 }
 
-pub fn scope_exact_grants(
+#[derive(Clone, Copy, Debug)]
+pub enum ExactGrantPolicy {
+    Query(Option<QueryType>),
+    Status,
+}
+
+pub fn restrict_exact_grants(
     mut security_context: SecurityContext,
-    query_type: Option<QueryType>,
+    policy: ExactGrantPolicy,
 ) -> SecurityContext {
-    match query_type {
-        Some(query_type) if query_type != QueryType::Aggregation => security_context,
-        _ => {
+    match policy {
+        ExactGrantPolicy::Query(Some(query_type)) if query_type != QueryType::Aggregation => {}
+        ExactGrantPolicy::Query(_) => {
             for path in &mut security_context.traversal_paths {
                 path.exact_scopes.clear();
             }
-            security_context
+        }
+        ExactGrantPolicy::Status => {
+            for path in &mut security_context.traversal_paths {
+                path.exact_scopes.retain(|visibility| {
+                    matches!(
+                        visibility,
+                        InternalVisibility::Group | InternalVisibility::Project
+                    )
+                });
+            }
         }
     }
+    security_context
 }
 
-pub fn has_internal_access(claims: &Claims) -> bool {
-    let realm = claims
+fn parse_realm(claims: &Claims) -> Option<Realm> {
+    claims
         .realm
         .as_deref()
-        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
+        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok())
+}
+
+fn grants_internal_access(claims: &Claims, realm: Option<Realm>) -> bool {
     claims.internal_access
         && !claims.admin
         && matches!(realm, Some(Realm::SelfManaged | Realm::Dedicated))
@@ -53,14 +75,24 @@ pub fn build_security_context(
     claims: &Claims,
     visible_paths: &[AuthorizedPath],
 ) -> Result<SecurityContext, SecurityContextError> {
+    let realm = parse_realm(claims);
+    build_context(
+        claims,
+        realm,
+        grants_internal_access(claims, realm),
+        visible_paths,
+    )
+}
+
+fn build_context(
+    claims: &Claims,
+    realm: Option<Realm>,
+    internal_access: bool,
+    visible_paths: &[AuthorizedPath],
+) -> Result<SecurityContext, SecurityContextError> {
     let org_id = claims
         .organization_id
         .ok_or(SecurityContextError::MissingOrganization)? as i64;
-
-    let realm: Option<Realm> = claims
-        .realm
-        .as_deref()
-        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
 
     let mut traversal_paths = if claims.admin {
         vec![AuthorizedPath::new(
@@ -74,7 +106,7 @@ pub fn build_security_context(
             .map(|tp| AuthorizedPath::with_access_levels(tp.path.clone(), tp.access_levels.clone()))
             .collect()
     };
-    if has_internal_access(claims) {
+    if internal_access {
         let org_prefix = format!("{org_id}/");
         traversal_paths.extend(
             visible_paths
@@ -94,6 +126,73 @@ pub fn build_security_context(
                 .with_team_member(claims.is_gitlab_team_member.unwrap_or(false))
         })
         .map_err(|e| SecurityContextError::Invalid(e.to_string()))
+}
+
+pub(crate) const MAX_STATUS_PATHS: usize = 100;
+
+#[derive(Debug)]
+pub struct StatusAuthorization {
+    pub paths: Vec<TraversalPath>,
+    pub security_context: SecurityContext,
+}
+
+pub fn authorize_status_request(
+    claims: &Claims,
+    requested_paths: &[String],
+    visible_paths: &[AuthorizedPath],
+) -> Result<StatusAuthorization, Status> {
+    if requested_paths.is_empty() || requested_paths.len() > MAX_STATUS_PATHS {
+        return Err(Status::invalid_argument(format!(
+            "traversal_paths must hold 1 to {MAX_STATUS_PATHS} paths"
+        )));
+    }
+
+    let realm = parse_realm(claims);
+    let internal_access = grants_internal_access(claims, realm);
+    let paths = requested_paths
+        .iter()
+        .map(|path| {
+            let path = TraversalPath::new_unchecked(path);
+            path.validate().map_err(Status::invalid_argument)?;
+            authorize_path(claims, &path, internal_access)?;
+            Ok(path)
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
+
+    let security_context = build_context(claims, realm, internal_access, visible_paths)
+        .map_err(|e| Status::permission_denied(e.to_string()))?;
+    Ok(StatusAuthorization {
+        paths,
+        security_context: restrict_exact_grants(security_context, ExactGrantPolicy::Status),
+    })
+}
+
+fn authorize_path(
+    claims: &Claims,
+    requested_path: &TraversalPath,
+    internal_access: bool,
+) -> Result<(), Status> {
+    if claims.admin {
+        return Ok(());
+    }
+
+    let authorized_paths: Vec<&TraversalPath> = claims
+        .group_traversal_ids
+        .iter()
+        .map(|tp| &tp.path)
+        .collect();
+    let in_callers_organization = claims
+        .organization_id
+        .is_some_and(|org| requested_path.organization_id() == i64::try_from(org).ok());
+
+    if requested_path.is_within_scope(&authorized_paths)
+        || (internal_access && in_callers_organization)
+    {
+        return Ok(());
+    }
+    Err(Status::permission_denied(
+        "traversal_path is not within any authorized scope",
+    ))
 }
 
 #[cfg(test)]
@@ -339,13 +438,49 @@ mod tests {
             |ctx: &SecurityContext| ctx.exact_paths_for(InternalVisibility::Project, 0).len();
 
         assert_eq!(
-            exact_count(&scope_exact_grants(context(), Some(QueryType::Traversal))),
+            exact_count(&restrict_exact_grants(
+                context(),
+                ExactGrantPolicy::Query(Some(QueryType::Traversal))
+            )),
             1
         );
         assert_eq!(
-            exact_count(&scope_exact_grants(context(), Some(QueryType::Aggregation))),
+            exact_count(&restrict_exact_grants(
+                context(),
+                ExactGrantPolicy::Query(Some(QueryType::Aggregation))
+            )),
             0
         );
-        assert_eq!(exact_count(&scope_exact_grants(context(), None)), 0);
+        assert_eq!(
+            exact_count(&restrict_exact_grants(
+                context(),
+                ExactGrantPolicy::Query(None)
+            )),
+            0
+        );
+    }
+
+    #[test]
+    fn status_policy_keeps_only_group_and_project_exact_grants() {
+        let context = SecurityContext::new_with_roles(
+            1,
+            vec![AuthorizedPath::exact(
+                "1/100/",
+                20,
+                vec![
+                    InternalVisibility::Group,
+                    InternalVisibility::Project,
+                    InternalVisibility::Code,
+                ],
+            )],
+        )
+        .unwrap();
+
+        let restricted = restrict_exact_grants(context, ExactGrantPolicy::Status);
+
+        assert_eq!(
+            restricted.traversal_paths[0].exact_scopes,
+            [InternalVisibility::Group, InternalVisibility::Project]
+        );
     }
 }

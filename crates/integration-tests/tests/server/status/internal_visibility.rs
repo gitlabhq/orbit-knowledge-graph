@@ -2,9 +2,22 @@ use std::sync::Arc;
 
 use indexer::schema::version::SCHEMA_VERSION;
 use integration_testkit::{GRAPH_SCHEMA_SQL, TestContext, t};
+use orbit_server::auth::{ExactGrantPolicy, restrict_exact_grants};
 use orbit_server::path_visibility::PathVisibilityCache;
+use query_engine::compiler::SecurityContext;
 
 use crate::server::internal_visibility::{caller_context, seed_internal_group_with_private_repo};
+
+fn status_caller_context(
+    cache: &PathVisibilityCache,
+    internal_access: bool,
+    member_paths: &[&str],
+) -> SecurityContext {
+    restrict_exact_grants(
+        caller_context(cache, internal_access, member_paths),
+        ExactGrantPolicy::Status,
+    )
+}
 
 use crate::server::status::fixtures::pinned_schema;
 
@@ -24,7 +37,7 @@ async fn status_rpcs_count_only_visible_groups_and_projects_for_non_members() {
     let items = ItemCountService::new(Arc::clone(&client));
     let indexing = IndexingStatusService::new(Arc::clone(&client));
 
-    let outsider = caller_context(&cache, true, &[]);
+    let outsider = status_caller_context(&cache, true, &[]);
     let counts = items
         .count_items(&schema, &outsider, &scopes)
         .await
@@ -40,7 +53,7 @@ async fn status_rpcs_count_only_visible_groups_and_projects_for_non_members() {
         .await;
     assert_eq!(statuses[0].projects.total_known, 1);
 
-    let member = caller_context(&cache, true, &["1/100/1002/"]);
+    let member = status_caller_context(&cache, true, &["1/100/1002/"]);
     let counts = items.count_items(&schema, &member, &scopes).await.unwrap();
     assert_eq!(counts[0].counts.get("Project"), Some(&2));
     assert_eq!(counts[0].counts.get("Definition").copied().unwrap_or(0), 0);
@@ -49,7 +62,7 @@ async fn status_rpcs_count_only_visible_groups_and_projects_for_non_members() {
         .await;
     assert_eq!(statuses[0].projects.total_known, 2);
 
-    let member_only = caller_context(&cache, false, &["1/100/1002/"]);
+    let member_only = status_caller_context(&cache, false, &["1/100/1002/"]);
     let scopes = [TraversalPath::new_unchecked("1/100/1002/")];
     let counts = items
         .count_items(&schema, &member_only, &scopes)
@@ -77,7 +90,7 @@ async fn status_rpcs_stay_membership_only_when_the_cache_grants_nothing() {
     let schema = pinned_schema();
     let items = ItemCountService::new(Arc::clone(&client));
     let indexing = IndexingStatusService::new(Arc::clone(&client));
-    let member = caller_context(&empty_cache, true, &["1/100/1001/"]);
+    let member = status_caller_context(&empty_cache, true, &["1/100/1001/"]);
 
     let scopes = [
         TraversalPath::new_unchecked("1/200/"),
@@ -101,7 +114,7 @@ async fn status_rpcs_stay_membership_only_when_the_cache_grants_nothing() {
     assert_eq!(work_items(1), work_items(3));
     assert_eq!(work_items(2), work_items(3));
 
-    let group_member = caller_context(&empty_cache, true, &["1/100/"]);
+    let group_member = status_caller_context(&empty_cache, true, &["1/100/"]);
     let statuses = indexing
         .read_scope_statuses(&schema, &scopes[3..], &group_member)
         .await;

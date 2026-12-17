@@ -5,7 +5,9 @@ use indexer::schema::version::{SCHEMA_VERSION, ensure_version_table, mark_versio
 use integration_testkit::{GRAPH_SCHEMA_SQL, TestContext, t};
 use orbit_migrations::execute::{create_unversioned_definitions, replace_query_dictionaries};
 use orbit_migrations::schema::{DictionaryCredentials, GraphSchema};
-use orbit_server::auth::{Claims, TraversalPathClaim, build_security_context, scope_exact_grants};
+use orbit_server::auth::{
+    Claims, ExactGrantPolicy, TraversalPathClaim, build_security_context, restrict_exact_grants,
+};
 use orbit_server::path_visibility::PathVisibilityCache;
 use query_engine::compiler::{Frontend, SecurityContext, compile_model, data_model};
 
@@ -40,7 +42,7 @@ fn compile_as_server(
     let query_type = query_engine::compiler::gql::parse_query(gql)
         .ok()
         .map(|parsed| parsed.input.query_type);
-    let scoped = scope_exact_grants(security_ctx.clone(), query_type);
+    let scoped = restrict_exact_grants(security_ctx.clone(), ExactGrantPolicy::Query(query_type));
     compile_model(gql, Frontend::Gql, model, Some(&scoped)).unwrap()
 }
 

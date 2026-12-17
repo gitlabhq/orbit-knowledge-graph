@@ -10,8 +10,8 @@ use tonic::Status;
 use super::phase::Phase;
 use crate::active_schema::SchemaSnapshot;
 use crate::status_query::{
-    PathFilter, bind_prefix_parameters, build_prefix_match_condition, fetch_status_query_batches,
-    map_column_extraction_error, uncached_query_config,
+    AuthorizedEntityPaths, PathFilterPlan, bind_prefix_parameters, build_prefix_match_condition,
+    fetch_status_query_batches, map_column_extraction_error, uncached_query_config,
 };
 
 pub(super) const PROJECT_NODE: &str = "Project";
@@ -79,7 +79,21 @@ pub async fn read_project_coverage(
     security_context: &SecurityContext,
 ) -> Result<HashMap<String, ProjectCoverage>, Status> {
     let (project_table, code_checkpoint_table) = find_coverage_tables(&schema.ontology)?;
-    let visible = visible_projects(security_context, scopes);
+    let visible = if security_context.admin {
+        None
+    } else {
+        let plan = AuthorizedEntityPaths::new(
+            security_context,
+            Some(InternalVisibility::Project),
+            DEFAULT_PATH_ACCESS_LEVEL,
+        )
+        .filter_across_paths(scopes);
+        match plan {
+            PathFilterPlan::NoVisiblePaths => return Ok(HashMap::new()),
+            PathFilterPlan::Unfiltered => None,
+            PathFilterPlan::Filtered(filter) => Some(filter),
+        }
+    };
     let in_scopes = build_prefix_match_condition("traversal_path", "scope", scopes.len());
     let visible_condition = visible.as_ref().map_or_else(
         || "true".to_string(),
@@ -120,34 +134,6 @@ pub async fn read_project_coverage(
             (scope, coverage)
         })
         .collect())
-}
-
-fn visible_projects(
-    security_context: &SecurityContext,
-    scopes: &[TraversalPath],
-) -> Option<PathFilter> {
-    if security_context.admin {
-        return None;
-    }
-    let exacts =
-        security_context.exact_paths_for(InternalVisibility::Project, DEFAULT_PATH_ACCESS_LEVEL);
-    Some(PathFilter {
-        prefixes: security_context
-            .prefix_paths_at_least(0)
-            .into_iter()
-            .filter(|prefix| scopes.iter().any(|scope| scope.overlaps(prefix)))
-            .cloned()
-            .collect(),
-        exacts: exacts
-            .into_iter()
-            .filter(|exact| {
-                scopes
-                    .iter()
-                    .any(|scope| exact.as_str().starts_with(scope.as_str()))
-            })
-            .cloned()
-            .collect(),
-    })
 }
 
 fn find_coverage_tables(ontology: &Ontology) -> Result<(&str, &str), Status> {

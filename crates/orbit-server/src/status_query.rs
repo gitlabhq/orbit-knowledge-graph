@@ -1,8 +1,9 @@
 use arrow::record_batch::RecordBatch;
 use clickhouse_client::{ArrowClickHouseClient, ArrowQuery};
+use ontology::InternalVisibility;
 use orbit_log_fields::debug;
-use orbit_utils::traversal_path::TraversalPath;
-use orbit_utils::traversal_path::chunk_for_array_param;
+use orbit_utils::traversal_path::{TraversalPath, TraversalPathTrie, chunk_for_array_param};
+use query_engine::compiler::SecurityContext;
 use serde::Serialize;
 use settings::{QueryConfig, QuerySettings};
 use tonic::Status;
@@ -54,7 +55,7 @@ pub(crate) fn bind_prefix_parameters(
         })
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PathFilter {
     pub prefixes: Vec<TraversalPath>,
     pub exacts: Vec<TraversalPath>,
@@ -99,6 +100,85 @@ impl PathFilter {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PathFilterPlan {
+    Unfiltered,
+    Filtered(PathFilter),
+    NoVisiblePaths,
+}
+
+pub(crate) struct AuthorizedEntityPaths {
+    prefixes: Vec<TraversalPath>,
+    exacts: Vec<TraversalPath>,
+}
+
+impl AuthorizedEntityPaths {
+    pub fn new(
+        security_context: &SecurityContext,
+        visibility: Option<InternalVisibility>,
+        required_role: u32,
+    ) -> Self {
+        let granted = security_context.prefix_paths_at_least(required_role);
+        let exacts = visibility
+            .map(|visibility| security_context.exact_paths_for(visibility, required_role))
+            .unwrap_or_default();
+        Self {
+            prefixes: TraversalPathTrie::from_paths(&granted).to_minimal_prefixes(),
+            exacts: exacts.into_iter().cloned().collect(),
+        }
+    }
+
+    pub fn filter_for_single_path(&self, scope: &TraversalPath) -> PathFilterPlan {
+        self.plan(
+            std::slice::from_ref(scope),
+            |prefix| prefix.is_descendant_of(scope),
+            |exact| exact.is_descendant_of(scope),
+        )
+    }
+
+    pub fn filter_across_paths(&self, scopes: &[TraversalPath]) -> PathFilterPlan {
+        self.plan(
+            scopes,
+            |prefix| scopes.iter().any(|scope| scope.overlaps(prefix)),
+            |exact| scopes.iter().any(|scope| exact.is_descendant_of(scope)),
+        )
+    }
+
+    fn plan(
+        &self,
+        scopes: &[TraversalPath],
+        keep_prefix: impl Fn(&TraversalPath) -> bool,
+        keep_exact: impl Fn(&TraversalPath) -> bool,
+    ) -> PathFilterPlan {
+        let prefix_refs: Vec<&TraversalPath> = self.prefixes.iter().collect();
+        if scopes
+            .iter()
+            .all(|scope| scope.is_within_scope(&prefix_refs))
+        {
+            return PathFilterPlan::Unfiltered;
+        }
+        let filter = PathFilter {
+            prefixes: self
+                .prefixes
+                .iter()
+                .filter(|prefix| keep_prefix(prefix))
+                .cloned()
+                .collect(),
+            exacts: self
+                .exacts
+                .iter()
+                .filter(|exact| keep_exact(exact))
+                .cloned()
+                .collect(),
+        };
+        if filter.is_empty() {
+            PathFilterPlan::NoVisiblePaths
+        } else {
+            PathFilterPlan::Filtered(filter)
+        }
+    }
+}
+
 pub(crate) fn map_column_extraction_error(error: impl std::fmt::Display) -> Status {
     Status::internal(error.to_string())
 }
@@ -113,6 +193,7 @@ pub(crate) fn uncached_query_config(settings: &QuerySettings) -> QueryConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use query_engine::compiler::AuthorizedPath;
 
     #[test]
     fn exact_paths_split_into_several_array_parameters() {
@@ -129,5 +210,66 @@ mod tests {
         assert!(condition.contains("{visible_exact_0:Array(String)}"));
         assert!(condition.contains("{visible_exact_1:Array(String)}"));
         assert!(PathFilter::default().condition("c", "v") == "false");
+    }
+
+    fn tp(path: &str) -> TraversalPath {
+        TraversalPath::from(path)
+    }
+
+    fn context(paths: Vec<AuthorizedPath>) -> SecurityContext {
+        SecurityContext::new_with_roles(1, paths).unwrap()
+    }
+
+    fn project_paths(context: &SecurityContext) -> AuthorizedEntityPaths {
+        AuthorizedEntityPaths::new(context, Some(InternalVisibility::Project), 20)
+    }
+
+    #[test]
+    fn single_path_plan_separates_granted_partial_and_hidden_scopes() {
+        let context = context(vec![
+            AuthorizedPath::new("1/100/", 20),
+            AuthorizedPath::new("1/100/200/", 20),
+            AuthorizedPath::new("1/300/400/", 20),
+            AuthorizedPath::exact("1/300/500/", 20, vec![InternalVisibility::Project]),
+        ]);
+        let paths = project_paths(&context);
+
+        assert_eq!(
+            paths.filter_for_single_path(&tp("1/100/200/")),
+            PathFilterPlan::Unfiltered
+        );
+        assert_eq!(
+            paths.filter_for_single_path(&tp("1/300/")),
+            PathFilterPlan::Filtered(PathFilter {
+                prefixes: vec![tp("1/300/400/")],
+                exacts: vec![tp("1/300/500/")],
+            })
+        );
+        assert_eq!(
+            paths.filter_for_single_path(&tp("1/999/")),
+            PathFilterPlan::NoVisiblePaths
+        );
+    }
+
+    #[test]
+    fn multi_path_plan_keeps_ancestor_grants_and_skips_the_filter_when_all_granted() {
+        let context = context(vec![AuthorizedPath::new("1/100/", 20)]);
+        let paths = project_paths(&context);
+
+        assert_eq!(
+            paths.filter_across_paths(&[tp("1/100/200/"), tp("1/100/")]),
+            PathFilterPlan::Unfiltered
+        );
+        assert_eq!(
+            paths.filter_across_paths(&[tp("1/"), tp("1/100/200/")]),
+            PathFilterPlan::Filtered(PathFilter {
+                prefixes: vec![tp("1/100/")],
+                exacts: vec![],
+            })
+        );
+        assert_eq!(
+            paths.filter_across_paths(&[tp("1/999/")]),
+            PathFilterPlan::NoVisiblePaths
+        );
     }
 }
