@@ -1,5 +1,8 @@
+use ontology::InternalVisibility;
+use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{AuthorizedPath, QueryType, Realm, SecurityContext};
 use query_engine::pipeline::PipelineError;
+use tonic::Status;
 
 use super::Claims;
 
@@ -94,6 +97,65 @@ pub fn build_security_context(
                 .with_team_member(claims.is_gitlab_team_member.unwrap_or(false))
         })
         .map_err(|e| SecurityContextError::Invalid(e.to_string()))
+}
+
+pub(crate) const MAX_STATUS_PATHS: usize = 100;
+
+pub fn authorize_status_request(
+    claims: &Claims,
+    requested_paths: &[String],
+    visible_paths: &[AuthorizedPath],
+) -> Result<(Vec<TraversalPath>, SecurityContext), Status> {
+    if requested_paths.is_empty() || requested_paths.len() > MAX_STATUS_PATHS {
+        return Err(Status::invalid_argument(format!(
+            "traversal_paths must hold 1 to {MAX_STATUS_PATHS} paths"
+        )));
+    }
+
+    let paths = requested_paths
+        .iter()
+        .map(|path| {
+            let path = TraversalPath::new_unchecked(path);
+            path.validate().map_err(Status::invalid_argument)?;
+            authorize_path(claims, &path)?;
+            Ok(path)
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
+    let security_context = build_security_context(claims, visible_paths)
+        .map_err(|e| Status::permission_denied(e.to_string()))?;
+    Ok((paths, security_context))
+}
+
+fn authorize_path(claims: &Claims, requested_path: &TraversalPath) -> Result<(), Status> {
+    let authorized_paths: Vec<&TraversalPath> = claims
+        .group_traversal_ids
+        .iter()
+        .map(|tp| &tp.path)
+        .collect();
+    let in_callers_organization = claims
+        .organization_id
+        .is_some_and(|org| requested_path.organization_id() == i64::try_from(org).ok());
+    // Internal-access callers pass for any path in their organization, so
+    // every query behind this check must filter by the security context.
+    let is_authorized = claims.admin
+        || requested_path.is_within_scope(&authorized_paths)
+        || (has_internal_access(claims) && in_callers_organization);
+    is_authorized.then_some(()).ok_or_else(|| {
+        Status::permission_denied("traversal_path is not within any authorized scope")
+    })
+}
+
+pub fn status_exact_paths(
+    security_context: &SecurityContext,
+    visibility: Option<InternalVisibility>,
+    required_role: u32,
+) -> Vec<&TraversalPath> {
+    match visibility {
+        Some(visibility @ (InternalVisibility::Group | InternalVisibility::Project)) => {
+            security_context.exact_paths_for(visibility, required_role)
+        }
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]

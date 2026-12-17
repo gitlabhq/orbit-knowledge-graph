@@ -93,7 +93,7 @@ async fn read_scope_counts(
             .fold(query, |query, (index, entity)| {
                 let query =
                     bind_prefix_parameters(query, &build_scope_parameter_name(index), &[scope]);
-                match entity.scope_filters.get(&scope_index) {
+                match entity.filter_in(scope_index) {
                     Some(filter) => filter.bind(query, &build_filter_parameter_name(index)),
                     None => query,
                 }
@@ -116,8 +116,7 @@ fn build_entity_count_query(index: usize, entity: &VisibleEntity, scope_index: u
     let in_scopes =
         build_prefix_match_condition("d.traversal_path", &build_scope_parameter_name(index), 1);
     let visible = entity
-        .scope_filters
-        .get(&scope_index)
+        .filter_in(scope_index)
         .map(|filter| {
             format!(
                 " AND {}",
