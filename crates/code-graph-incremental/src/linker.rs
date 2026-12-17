@@ -1620,7 +1620,8 @@ impl<'t> Fold<'t> {
             } else {
                 self.lookup(sym)
             };
-            if bound.is_empty() {
+            let reads_field = ivar.is_some() || !self.tree.root().has_tag(self.tags.explicit_self);
+            if bound.is_empty() && reads_field {
                 let field = self
                     .enclosing_class(self.enclosing())
                     .and_then(|cls| self.ivar_type(cls, sym));

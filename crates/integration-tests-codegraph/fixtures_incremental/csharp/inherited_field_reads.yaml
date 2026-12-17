@@ -1,0 +1,39 @@
+name: "C#: a bare name reads an inherited field"
+
+fixtures:
+  - path: Base.cs
+    content: |
+      class Base
+      {
+          protected object client;
+      }
+
+  - path: Holder.cs
+    content: |
+      class Client
+      {
+          public void Get() {}
+      }
+
+      class Holder : Base
+      {
+          public Holder()
+          {
+              this.client = new Client();
+          }
+
+          public void Run()
+          {
+              client.Get();
+          }
+      }
+
+tests:
+  - name: "a bare read of the inherited field links to the class assigned in the subclass"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "Get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: Run, target: Client.Get } }

@@ -553,6 +553,7 @@ stages:
     rules:
       - match: '$M:__source_file'
         tag:
+          explicit_self: "true"
           mod_self: '@$M|regex_replace("\.rs$","")|regex_replace("(^|/)(mod|lib|main)$","")'
       - match: '(__import (__source_path "/^(self|super)(/|$)/"))'
         tag:

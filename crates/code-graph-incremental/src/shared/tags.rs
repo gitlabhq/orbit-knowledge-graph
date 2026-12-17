@@ -16,6 +16,7 @@ pub struct ReservedTags {
     pub source_root_anchored: u32,
     pub visible_from: u32,
     pub implicit_self: u32,
+    pub explicit_self: u32,
 }
 
 impl ReservedTags {
@@ -36,6 +37,7 @@ impl ReservedTags {
             source_root_anchored: k("source_root_anchored"),
             visible_from: k("visible_from"),
             implicit_self: k("implicit_self"),
+            explicit_self: k("explicit_self"),
         }
     }
 }

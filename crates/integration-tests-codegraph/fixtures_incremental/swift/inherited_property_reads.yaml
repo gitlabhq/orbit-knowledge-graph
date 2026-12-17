@@ -1,0 +1,34 @@
+name: "Swift: a bare name reads an inherited property"
+
+fixtures:
+  - path: Base.swift
+    content: |
+      class Base {
+          var client: Any?
+      }
+
+  - path: Holder.swift
+    content: |
+      class Client {
+          func get() {}
+      }
+
+      class Holder: Base {
+          func fill() {
+              self.client = Client()
+          }
+
+          func run() {
+              client.get()
+          }
+      }
+
+tests:
+  - name: "a bare read of the inherited property links to the class assigned in the subclass"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: run, target: Client.get } }
