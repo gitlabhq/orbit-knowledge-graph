@@ -344,10 +344,6 @@ impl HasRules for KotlinRules {
             excluded_ambient_imported_symbol_names: &["print", "println"],
             ..Default::default()
         })
-        .with_settings(crate::v2::linker::ResolveSettings {
-            nearest_fqn_copy: true,
-            ..Default::default()
-        })
     }
 }
 

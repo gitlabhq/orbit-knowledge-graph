@@ -58,8 +58,6 @@ pub struct ResolveConfig {
     pub merge_same_named_types: bool,
     pub submodule_imports: bool,
     pub root_include_fallback: bool,
-    /// Same package path in several build modules: bind imports to the copy nearest the importer.
-    pub nearest_copy: bool,
 }
 
 impl ResolveConfig {
@@ -87,7 +85,6 @@ impl ResolveConfig {
         self.merge_same_named_types |= other.merge_same_named_types;
         self.submodule_imports |= other.submodule_imports;
         self.root_include_fallback |= other.root_include_fallback;
-        self.nearest_copy |= other.nearest_copy;
     }
 }
 
@@ -126,8 +123,6 @@ struct ResolveSettingsSection {
     submodule_imports: bool,
     #[serde(default)]
     root_include_fallback: bool,
-    #[serde(default)]
-    nearest_copy: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -275,7 +270,6 @@ fn compile_config(section: Option<&ConfigSection>, lang: &Lang) -> Result<Config
         merge_same_named_types: r.merge_same_named_types,
         submodule_imports: r.submodule_imports,
         root_include_fallback: r.root_include_fallback,
-        nearest_copy: r.nearest_copy,
     };
     Ok(Config { link, resolve })
 }
