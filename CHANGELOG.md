@@ -1,3 +1,17 @@
+## [1.16.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.15.0...v1.16.0) (2026-12-17)
+
+### Features
+
+* **config:** add observability connection settings ([e884b3c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e884b3ca5d1d56b1e39c7da42638f359c5debaf9)) by Renée Hendricksen
+
+### Fixes
+
+* **code-graph-incremental:** stop typing a bare name from an attribute where self is required ([48d296e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/48d296e9b4a7aa4534a007131bd29a3b37dc9846)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Kotlin property read through its owner from a lambda result ([419c598](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/419c598df168a4fd18b0fa4178b6a923fad449de)) by ANBUCHELVAN GANESAN CSE
+* **indexer:** scope async insert busy timeout defaults to code indexing ([a1bd424](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a1bd424bd3ee9ac46c2fde5824d1f6900c0910d0)) by Jean-Gabriel Doyon
+* **security:** resolve internal visibility on Self-Managed and Dedicated in the server ([4e21bab](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/4e21bab7a1ff73295092c81d9e6cba761c2f84f9)) by Dmitry Gruzd
+* **security:** support internal visibility in status and item count RPCs ([8a859bd](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8a859bd6df77f42777cb4b7b95ab2ffc1b8817e5)) by Dmitry Gruzd
+
 ## [1.15.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.14.0...v1.15.0) (2026-12-16)
 
 ### Features
