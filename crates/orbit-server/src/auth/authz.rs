@@ -39,6 +39,16 @@ pub fn scope_exact_grants(
     }
 }
 
+pub fn has_internal_access(claims: &Claims) -> bool {
+    let realm = claims
+        .realm
+        .as_deref()
+        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
+    claims.internal_access
+        && !claims.admin
+        && matches!(realm, Some(Realm::SelfManaged | Realm::Dedicated))
+}
+
 pub fn build_security_context(
     claims: &Claims,
     visible_paths: &[AuthorizedPath],
@@ -52,10 +62,6 @@ pub fn build_security_context(
         .as_deref()
         .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
 
-    let internal_access = claims.internal_access
-        && !claims.admin
-        && matches!(realm, Some(Realm::SelfManaged | Realm::Dedicated));
-
     let mut traversal_paths = if claims.admin {
         vec![AuthorizedPath::new(
             format!("{org_id}/"),
@@ -68,7 +74,7 @@ pub fn build_security_context(
             .map(|tp| AuthorizedPath::with_access_levels(tp.path.clone(), tp.access_levels.clone()))
             .collect()
     };
-    if internal_access {
+    if has_internal_access(claims) {
         let org_prefix = format!("{org_id}/");
         traversal_paths.extend(
             visible_paths

@@ -4,7 +4,7 @@ mod phase;
 mod projects;
 mod response;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -13,6 +13,7 @@ use ontology::EtlScope;
 use ontology::pipelines::PipelineDescriptor;
 use orbit_log_fields::warn;
 use orbit_utils::traversal_path::TraversalPath;
+use query_engine::compiler::SecurityContext;
 
 pub use self::domains::{DomainStatus, EntityStatus};
 pub use self::phase::Phase;
@@ -48,21 +49,28 @@ impl IndexingStatusService {
         &self,
         schema: &SchemaSnapshot,
         scopes: &[TraversalPath],
+        security_context: &SecurityContext,
     ) -> Vec<ScopeStatus> {
         if scopes.is_empty() {
             return Vec::new();
         }
 
+        let visible_roots = visible_root_namespaces(security_context);
         let mut roots: Vec<i64> = scopes
             .iter()
             .filter_map(TraversalPath::top_level_namespace_id)
+            .filter(|root| {
+                visible_roots
+                    .as_ref()
+                    .is_none_or(|roots| roots.contains(root))
+            })
             .collect();
         roots.sort_unstable();
         roots.dedup();
 
         let (checkpoints, coverage) = tokio::join!(
             checkpoints::read_plan_checkpoints(&self.client, schema, &roots),
-            projects::read_project_coverage(&self.client, schema, scopes),
+            projects::read_project_coverage(&self.client, schema, scopes, security_context),
         );
         let checkpoints = checkpoints
             .inspect_err(|error| {
@@ -98,6 +106,19 @@ impl IndexingStatusService {
             })
             .collect()
     }
+}
+
+fn visible_root_namespaces(security_context: &SecurityContext) -> Option<HashSet<i64>> {
+    if security_context.admin {
+        return None;
+    }
+    Some(
+        security_context
+            .traversal_paths
+            .iter()
+            .filter_map(|granted| granted.path.top_level_namespace_id())
+            .collect(),
+    )
 }
 
 fn build_scope_status(
