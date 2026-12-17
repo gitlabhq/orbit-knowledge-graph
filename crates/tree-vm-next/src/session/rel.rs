@@ -6,10 +6,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+use crate::base::map_bytes;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals};
-use crate::base::{Cache, map_bytes};
-use crate::sst::{LsmTable, MemoryBudget, SstStore, TableProfile, from_bytes, to_bytes};
+use crate::sst::{LsmTable, SstStore, TableProfile, from_bytes, to_bytes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DepKey {
@@ -153,10 +153,6 @@ pub(crate) struct LookupTable {
     pub in_flight: Option<Arc<SyncBatch>>,
 }
 
-fn default_subtrees() -> Cache<u64, SubtreeSlice> {
-    Cache::new(MemoryBudget::default().subtree_cache_bytes())
-}
-
 fn edge_prefix(kind: u16, slot: u8, at: Loc, phase: u16) -> [u8; 13] {
     let mut out = [0u8; 13];
     out[0..2].copy_from_slice(&kind.to_be_bytes());
@@ -229,7 +225,7 @@ pub struct PhaseVersion {
     pub count: u32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Rel {
     pub rev: u32,
     pub(crate) versions: FxHashMap<DepKey, u32>,
@@ -238,31 +234,11 @@ pub struct Rel {
     pub edge_trees: FxHashSet<u32>,
     #[serde(skip)]
     pub(crate) lookup_tables: RwLock<FxHashMap<u64, Arc<RwLock<LookupTable>>>>,
-    #[serde(skip, default = "default_subtrees")]
-    pub(crate) subtrees: Cache<u64, SubtreeSlice>,
     #[serde(skip)]
     pub(crate) has_unbacked_lookups: bool,
 }
 
-impl Default for Rel {
-    fn default() -> Self {
-        Self::with_subtree_budget(MemoryBudget::default().subtree_cache_bytes())
-    }
-}
-
 impl Rel {
-    pub(crate) fn with_subtree_budget(subtree_budget: usize) -> Self {
-        Self {
-            rev: 0,
-            versions: FxHashMap::default(),
-            edge_vers: FxHashMap::default(),
-            live_edges: 0,
-            edge_trees: FxHashSet::default(),
-            lookup_tables: RwLock::default(),
-            subtrees: Cache::new(subtree_budget),
-            has_unbacked_lookups: false,
-        }
-    }
     pub fn version_count(&self) -> usize {
         self.versions.len()
     }
@@ -301,17 +277,8 @@ impl Rel {
         }
         let before = self.versions.len() + self.edge_vers.len();
         self.versions.retain(|key, _| match *key {
-            DepKey::Source(tree_id)
-            | DepKey::Tree(tree_id)
-            | DepKey::Tag(tree_id, _)
-            | DepKey::Edge(
-                EdgeSlotKey {
-                    at: Loc { tree: tree_id, .. },
-                    ..
-                },
-                _,
-            ) => !removed.contains(&tree_id),
-            DepKey::Set(_) | DepKey::LookupKey(_, _) => true,
+            DepKey::Source(t) | DepKey::Tree(t) | DepKey::Tag(t, _) => !removed.contains(&t),
+            _ => true,
         });
         self.edge_vers
             .retain(|slot_key, _| !removed.contains(&slot_key.at.tree));

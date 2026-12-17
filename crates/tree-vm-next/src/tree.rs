@@ -2,19 +2,18 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use smallvec::SmallVec;
 
 pub use crate::base::NONE;
 use crate::base::symbols::{LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym};
 use crate::base::val::{Loc, TRUE, Val, kind_bit, preorder};
-use crate::base::{cap_bytes, map_bytes, map_spill_bytes};
+use crate::base::{cap_bytes, map_bytes};
 
 pub const NAMED_FLAG: u32 = 1;
 pub const MOUNTED_FLAG: u32 = 1 << 30;
 pub const SYNTH: u32 = 1 << 31;
 const TAG_BITS: u32 = !(NAMED_FLAG | MOUNTED_FLAG | SYNTH);
 
-pub type TagMap = FxHashMap<u32, SmallVec<[(Sym, Val); 1]>>;
+pub type TagMap = FxHashMap<(u32, Sym), Val>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Node {
@@ -26,19 +25,29 @@ pub struct Node {
     pub end: u32,
 }
 
+fn compact_syms(table: &mut Vec<Sym>, mut remap_all: impl FnMut(&mut dyn FnMut(u32) -> u32)) {
+    if table.len() <= 1 {
+        return;
+    }
+    let mut map = vec![NONE; table.len()];
+    map[0] = 0;
+    let mut next = vec![Sym::EMPTY];
+    remap_all(&mut |old| {
+        let slot = old as usize;
+        if slot != 0 && map[slot] == NONE {
+            map[slot] = next.len() as u32;
+            next.push(table[slot]);
+        }
+        map[slot]
+    });
+    *table = next;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Links {
     first: u32,
     next: u32,
     prev: u32,
-}
-
-impl Links {
-    const EMPTY: Self = Self {
-        first: NONE,
-        next: NONE,
-        prev: NONE,
-    };
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -128,9 +137,9 @@ pub struct Tree {
     pub tags: TagMap,
     #[serde(skip)]
     pub bits: Arc<[Sym]>,
-    pub kind_mask: u64,
+    pub kind_mask: u32,
     #[serde(skip)]
-    pub subtree_mask: Vec<u64>,
+    pub subtree_mask: Vec<u32>,
     #[serde(skip)]
     sym_map: FxHashMap<Sym, u32>,
     #[serde(default)]
@@ -373,18 +382,17 @@ impl Tree {
         flags: u32,
         span: (u32, u32),
     ) -> u32 {
-        let kind_slot = self.intern_vocab(kind);
-        let field_slot = self.intern_vocab(field);
-        let sym_slot = self.intern_sym(sym);
+        let kind = self.intern_vocab(kind);
+        let field = self.intern_vocab(field);
+        let sym = self.intern_sym(sym);
         self.add_raw(
             parent,
             Node {
-                kind: kind_slot,
-                field: field_slot,
-                sym: sym_slot,
+                kind,
+                field,
+                sym,
                 flags,
-                parent: NONE,
-                end: 0,
+                ..Default::default()
             },
             span,
         )
@@ -439,11 +447,7 @@ impl Tree {
             self.nodes[node as usize].flags |= bit;
             return;
         }
-        let tags = self.tags.entry(node).or_default();
-        match tags.iter_mut().find(|entry| entry.0 == key) {
-            Some(entry) => entry.1 = val,
-            None => tags.push((key, val)),
-        }
+        self.tags.insert((node, key), val);
     }
 
     pub fn replace(&mut self, old: u32, new: &[u32]) {
@@ -458,17 +462,18 @@ impl Tree {
         if let ([one], NONE) = (new, parent) {
             self.root = *one;
             self.nodes[*one as usize].flags |= self.nodes[old as usize].flags & TAG_BITS;
-            let moved = self.tags.remove(&old);
-            for (key, val) in moved.into_iter().flatten() {
+            let moved: Vec<_> = self
+                .tags
+                .extract_if(|&(n, _), _| n == old)
+                .map(|((_, k), v)| (k, v))
+                .collect();
+            for (key, val) in moved {
                 if self.tag(*one, key).is_none() {
                     self.set_tag(*one, key, val);
                 }
             }
         }
         self.splice(old, NONE, NONE);
-        for dead in self.order(old) {
-            self.tags.remove(&dead);
-        }
     }
 
     pub fn splice(&mut self, node: u32, parent: u32, before: u32) {
@@ -603,7 +608,16 @@ impl Tree {
             .map(|id| {
                 let raw = source.nodes[id as usize];
                 let (start, end) = source.span(id);
-                let tags = source.tags.get(&id).cloned();
+                let tags: Vec<(Sym, Val)> = if source.tags.is_empty() {
+                    Vec::new()
+                } else {
+                    source
+                        .tags
+                        .iter()
+                        .filter(|&(&(n, _), _)| n == id)
+                        .map(|(&(_, k), &v)| (k, v))
+                        .collect()
+                };
                 (
                     id,
                     raw,
@@ -623,8 +637,8 @@ impl Tree {
             } else {
                 self.add_raw(target_parent, raw, span)
             };
-            if let Some(tag_list) = tags {
-                self.tags.insert(copied_id, tag_list);
+            for (key, val) in tags {
+                self.set_tag(copied_id, key, val);
             }
             remap.insert(old_id, copied_id);
         }
@@ -660,22 +674,25 @@ impl Tree {
             return;
         }
         let len = self.nodes.len();
-        let kind_bits: Vec<u64> = self.vocab.iter().map(|&k| kind_bit(k)).collect();
-        let mut mask = vec![0u64; len];
-        let order: Vec<u32> = if self.links.is_empty() {
-            (0..len as u32).collect()
-        } else {
-            preorder(self.root, |node, stack| stack.extend(self.kids(node)))
-        };
-        for &node in &order {
-            let idx = node as usize;
-            let kind_slot = self.nodes[idx].kind as usize;
-            mask[idx] = kind_bits.get(kind_slot).copied().unwrap_or(0);
+        let kind_bits: Vec<u32> = self.vocab.iter().map(|&k| kind_bit(k)).collect();
+        let mut mask = vec![0u32; len];
+        for (pos, node) in self.nodes.iter().enumerate() {
+            mask[pos] = kind_bits.get(node.kind as usize).copied().unwrap_or(0);
         }
-        for &node in order.iter().rev() {
-            let parent = self.nodes[node as usize].parent;
-            if parent != NONE {
-                mask[parent as usize] |= mask[node as usize];
+        if self.links.is_empty() {
+            for pos in (1..len).rev() {
+                let parent = self.nodes[pos].parent;
+                if parent != NONE {
+                    mask[parent as usize] |= mask[pos];
+                }
+            }
+        } else {
+            let order = preorder(self.root, |node, stack| stack.extend(self.kids(node)));
+            for &node in order.iter().rev() {
+                let parent = self.nodes[node as usize].parent;
+                if parent != NONE {
+                    mask[parent as usize] |= mask[node as usize];
+                }
             }
         }
         self.kind_mask = mask[self.root as usize];
@@ -687,7 +704,14 @@ impl Tree {
             return;
         }
         let len = self.nodes.len();
-        let mut links = vec![Links::EMPTY; len];
+        let mut links = vec![
+            Links {
+                first: NONE,
+                next: NONE,
+                prev: NONE,
+            };
+            len
+        ];
         for pos in 0..len {
             let id = pos as u32;
             let end = self.nodes[pos].end;
@@ -727,6 +751,18 @@ impl Tree {
         if !self.nodes.is_empty() {
             self.ensure_cache();
         }
+        if self.nodes.capacity() > self.nodes.len() + 32 {
+            self.nodes.shrink_to_fit();
+        }
+        if self.syms.capacity() > self.syms.len() + 16 {
+            self.syms.shrink_to_fit();
+        }
+        if self.vocab.capacity() > self.vocab.len() + 16 {
+            self.vocab.shrink_to_fit();
+        }
+        if self.tags.capacity() > self.tags.len() * 2 + 8 {
+            self.tags.shrink_to_fit();
+        }
         cold
     }
 
@@ -752,9 +788,11 @@ impl Tree {
             remap[old_pos as usize] = new_pos as u32;
         }
         let map_id = |id: u32| if id == NONE { NONE } else { remap[id as usize] };
-        let dangling = self.tags.values().flatten().any(|(_, val)| {
-            val.loc()
-                .is_some_and(|loc| loc.tree == tree_id && map_id(loc.node) == NONE)
+        let dangling = self.tags.iter().any(|(&(old, _), &val)| {
+            remap[old as usize] != NONE
+                && val
+                    .loc()
+                    .is_some_and(|loc| loc.tree == tree_id && map_id(loc.node) == NONE)
         });
         if dangling {
             return;
@@ -772,27 +810,38 @@ impl Tree {
             let parent = new_nodes[pos].parent as usize;
             new_nodes[parent].end = new_nodes[parent].end.max(new_nodes[pos].end);
         }
+        if live.len() * 4 < self.nodes.len() * 3 {
+            compact_syms(&mut self.syms, |map| {
+                for node in &mut new_nodes {
+                    node.sym = map(node.sym);
+                }
+            });
+            compact_syms(&mut self.vocab, |map| {
+                for node in &mut new_nodes {
+                    node.kind = map(node.kind as u32) as u16;
+                    node.field = map(node.field as u32) as u16;
+                }
+            });
+        }
         if let Some(cold) = cold {
             cold.spans = live.iter().map(|&old| cold.span(old)).collect();
         }
-        let mut new_tags = TagMap::default();
-        for (old, mut list) in std::mem::take(&mut self.tags) {
-            let new_id = remap[old as usize];
-            if new_id == NONE {
-                continue;
-            }
-            for (_, val) in &mut list {
-                *val = val.map_loc(|loc| {
-                    if loc.tree == tree_id {
-                        Loc::new(tree_id, map_id(loc.node))
-                    } else {
-                        loc
-                    }
-                });
-            }
-            new_tags.insert(new_id, list);
-        }
-        self.tags = new_tags;
+        self.tags = std::mem::take(&mut self.tags)
+            .into_iter()
+            .filter_map(|((old, key), val)| {
+                let new_id = remap[old as usize];
+                (new_id != NONE).then(|| {
+                    let mapped = val.map_loc(|loc| {
+                        if loc.tree == tree_id {
+                            Loc::new(tree_id, map_id(loc.node))
+                        } else {
+                            loc
+                        }
+                    });
+                    ((new_id, key), mapped)
+                })
+            })
+            .collect();
         for mount in &mut self.mounts {
             mount.0 = map_id(mount.0);
         }
@@ -815,11 +864,7 @@ impl Tree {
                 }
             }
         }
-        self.tags
-            .get(&id)?
-            .iter()
-            .find(|entry| entry.0 == key)
-            .map(|entry| entry.1)
+        self.tags.get(&(id, key)).copied()
     }
 
     pub fn hot_bytes(&self) -> usize {
@@ -829,7 +874,7 @@ impl Tree {
             + cap_bytes(&self.links)
             + cap_bytes(&self.mounts)
             + cap_bytes(&self.subtree_mask)
+            + map_bytes(&self.tags)
             + map_bytes(&self.sym_map)
-            + map_spill_bytes(&self.tags)
     }
 }

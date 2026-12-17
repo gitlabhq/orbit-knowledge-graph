@@ -21,8 +21,6 @@ pub struct CacheSnapshot {
     pub evictions: u64,
     pub inserts: u64,
     pub gated: u64,
-    pub reloads: u64,
-    pub clears: u64,
     pub live_bytes: usize,
     pub budget_bytes: usize,
 }
@@ -36,8 +34,6 @@ impl CacheSnapshot {
             evictions: self.evictions.saturating_sub(b.evictions),
             inserts: self.inserts.saturating_sub(b.inserts),
             gated: self.gated.saturating_sub(b.gated),
-            reloads: self.reloads.saturating_sub(b.reloads),
-            clears: self.clears.saturating_sub(b.clears),
             live_bytes: self.live_bytes,
             budget_bytes: self.budget_bytes,
         }
@@ -155,7 +151,7 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
         self.profiling.store(on, Ordering::Relaxed);
     }
 
-    pub fn snapshot(&self, name: &'static str, reloads: u64, clears: u64) -> CacheSnapshot {
+    pub fn snapshot(&self, name: &'static str) -> CacheSnapshot {
         let mut t = [0u64; 4];
         for s in &self.stats {
             for (d, a) in t.iter_mut().zip(&s.0) {
@@ -169,8 +165,6 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
             evictions: t[2],
             inserts: t[3],
             gated: 0,
-            reloads,
-            clears,
             live_bytes: self.bytes(),
             budget_bytes: self.budget,
         }

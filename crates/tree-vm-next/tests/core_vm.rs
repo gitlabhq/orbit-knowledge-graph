@@ -154,6 +154,7 @@ fn symbols_inline_sso_and_lazy_strings_sst_roundtrip() {
     assert_eq!(std::mem::size_of::<Node>(), 20);
     assert_eq!(std::mem::size_of::<Sym>(), 16);
     assert_eq!(std::mem::size_of::<Val>(), 24);
+    assert_eq!(std::mem::size_of::<tree_vm_next::session::MemoKey>(), 72);
 
     assert_eq!(Sym::from_str(""), EMPTY);
     assert_eq!(Sym::from_str("named"), NAMED);
@@ -1505,7 +1506,7 @@ fn signals_profiling_vs_channel_telemetry() {
     assert!(prof_events.iter().any(|e| matches!(
         e,
         Event::PhaseProfile { natives, caches, slow_items, .. }
-        if !natives.is_empty() && caches.len() == 7 && !slow_items.is_empty()
+        if !natives.is_empty() && caches.len() == 6 && !slow_items.is_empty()
     )));
     assert!(
         prof_events
@@ -1518,6 +1519,6 @@ fn signals_profiling_vs_channel_telemetry() {
             .any(|e| matches!(e, Event::SstOp(op) if op.op == "manifest"))
     );
     let mem = prof_session.memory_snapshot();
-    assert_eq!(mem.caches.len(), 7);
+    assert_eq!(mem.caches.len(), 6);
     assert_eq!(mem.trees, 1);
 }

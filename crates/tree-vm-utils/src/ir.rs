@@ -96,7 +96,7 @@ pub struct RawPass {
     pub groups: Vec<Arc<Vec<Case>>>,
     pub by_kind: FxHashMap<Sym, Vec<(u16, u16)>>,
     pub any_kind: Vec<(u16, u16)>,
-    pub kind_mask: u64,
+    pub kind_mask: u32,
 }
 
 pub struct FrontendPlan {

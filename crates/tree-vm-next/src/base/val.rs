@@ -9,9 +9,9 @@ pub use crate::base::symbols::{EMPTY, LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym, Sy
 pub const TRUE: Val = Val::Str(crate::base::symbols::TRUE);
 
 #[inline]
-pub fn kind_bit(kind: Sym) -> u64 {
+pub fn kind_bit(kind: Sym) -> u32 {
     let mixed = (kind.0[0] ^ kind.0[1].rotate_left(31)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    1u64 << (mixed >> 58)
+    1u32 << (mixed >> 59)
 }
 
 #[derive(

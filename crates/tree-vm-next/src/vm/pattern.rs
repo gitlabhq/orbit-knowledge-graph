@@ -299,6 +299,38 @@ impl<'a> Cx<'a> {
         true
     }
 
+    pub(crate) fn match_pat_slots(
+        &mut self,
+        pat_id: u32,
+        bp: usize,
+        caps: usize,
+        at: Loc,
+        bind_root: Option<Loc>,
+        use_up: bool,
+    ) -> Option<PatState> {
+        let pat = &self.plan.program.pats[pat_id as usize];
+        let anc = if use_up {
+            self.up(at, pat.up_depth as usize)?
+        } else {
+            at
+        };
+        let end = bp + pat.locals as usize;
+        if self.s.stack.len() < end {
+            self.s.stack.resize_with(end, Vals::new);
+        } else {
+            self.s.stack[bp + caps..end]
+                .iter_mut()
+                .for_each(Vals::clear);
+        }
+        let mut st = PatState::new(bp, pat.root_slot, caps);
+        if let Some(root) = bind_root
+            && pat.root_slot != u16::MAX
+        {
+            st.set(&mut self.s.stack, pat.root_slot, Val::Node(root).one());
+        }
+        self.match_elem(&pat.elem, anc, &mut st).then_some(st)
+    }
+
     pub(crate) fn match_pat_direct(&mut self, pat_id: u32, caps: &[Vals], at: Loc) -> bool {
         let bp = self.s.stack.len();
         self.s.stack.extend_from_slice(caps);
@@ -306,27 +338,19 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn match_pat_at(&mut self, pat_id: u32, bp: usize, caps: usize, at: Loc) -> bool {
-        let pat = &self.plan.program.pats[pat_id as usize];
-        self.s
-            .stack
-            .resize_with(bp + pat.locals as usize, Vals::new);
-        let mut st = PatState::new(bp, pat.root_slot, caps);
-        let ok = self.match_elem(&pat.elem, at, &mut st);
+        let ok = self
+            .match_pat_slots(pat_id, bp, caps, at, None, false)
+            .is_some();
         self.s.stack.truncate(bp);
         ok
     }
 
     pub(crate) fn match_pat_in_frame(&mut self, pat_id: u32, cand: Option<Val>, bp: usize) -> bool {
         let pat = &self.plan.program.pats[pat_id as usize];
-        let caps = pat.caps as usize;
-        self.s.stack[bp + caps..bp + pat.locals as usize]
-            .iter_mut()
-            .for_each(Vals::clear);
-        let mut st = PatState::new(bp, pat.root_slot, caps);
         match cand.and_then(Val::loc) {
             Some(loc) => self
-                .up(loc, pat.up_depth as usize)
-                .is_some_and(|anc| self.match_elem(&pat.elem, anc, &mut st)),
+                .match_pat_slots(pat_id, bp, pat.caps as usize, loc, None, true)
+                .is_some(),
             None => matches!(pat.elem, PatElem::Any),
         }
     }

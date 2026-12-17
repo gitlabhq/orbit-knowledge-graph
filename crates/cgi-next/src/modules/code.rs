@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
-use tree_vm_next::base::symbols::{ROOT, Sym};
+use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
@@ -261,25 +261,12 @@ fn collapse_index<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
     s.into()
 }
 
-fn file_loc(cx: &mut Cx<'_>, l: Loc) -> Loc {
-    cx.read_key(DepKey::Tree(l.tree));
-    let t = cx.tree(l.tree);
-    let r = if t.mounts.is_empty() {
-        t.root
-    } else {
-        t.ancestors(l.node)
-            .find(|&n| t.tag(n, ROOT).is_some())
-            .unwrap_or(t.root)
-    };
-    Loc::new(l.tree, r)
-}
-
 fn file_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     dedup(
         args.arg(0)
             .iter()
             .filter_map(|v| v.loc())
-            .map(|l| Val::Node(file_loc(cx, l)))
+            .map(|l| Val::Node(cx.file_root(l)))
             .collect(),
     )
 }
@@ -303,9 +290,9 @@ fn filter_files(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
             .filter(|v| {
                 v.loc().is_some_and(|l| {
                     let hit = match (&set, &trees) {
-                        (Some(s), Some(t)) => t.contains(&l.tree) && s.contains(&file_loc(cx, l)),
+                        (Some(s), Some(t)) => t.contains(&l.tree) && s.contains(&cx.file_root(l)),
                         _ => {
-                            locs.iter().any(|f| f.tree == l.tree) && locs.contains(&file_loc(cx, l))
+                            locs.iter().any(|f| f.tree == l.tree) && locs.contains(&cx.file_root(l))
                         }
                     };
                     hit == keep

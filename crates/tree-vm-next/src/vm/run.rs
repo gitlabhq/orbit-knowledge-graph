@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::symbols::Sym;
-use crate::base::val::{Loc, Val, Vals, kind_bit, live};
+use crate::base::val::{Loc, Vals, kind_bit, live};
 use crate::program::{Pass, PassCase, Phase};
 use crate::session::{DepKey, Edge, Session};
 use crate::sink::{Event, Signals};
@@ -202,18 +202,25 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
     session.memo.reset_gate(plan.func_count());
     let wave_size = session.store.budget().wave_size.max(256);
     let mut phase_wrote_tree = false;
+    let has_candidates = session
+        .items
+        .iter()
+        .any(|entry| entry.alive && phase.walks.contains(&entry.set));
 
-    while !session.aborted() {
+    while has_candidates && !session.aborted() {
         let lap_started = Instant::now();
         laps += 1;
-        sync_stale_lookups(plan, phase_idx, session);
+        let cold_phase = (phase_idx as u16) >= session.phase_limit;
+        if !cold_phase {
+            sync_stale_lookups(plan, phase_idx, session);
+        }
         let mut stale: Vec<u32> = (0..item_count as u32)
             .into_par_iter()
             .filter(|&item_id| {
                 let entry = &session.items[item_id as usize];
                 entry.alive
                     && phase.walks.contains(&entry.set)
-                    && session.item_is_stale(phase_idx as u16, item_id)
+                    && (cold_phase || session.item_is_stale(phase_idx as u16, item_id))
             })
             .collect();
         if stale.is_empty() {
@@ -222,6 +229,7 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
         stale.sort_unstable_by_key(|&id| (Reverse(session.items[id as usize].nodes), id));
         total_items += stale.len();
         let mut deltas = Vec::new();
+        let (mut read_edges, mut lap_non_edge) = (0u64, false);
         let parallel = stale.len() >= 16;
 
         let chunk_size = if phase.exclusive {
@@ -235,54 +243,54 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                 break;
             }
             let t_eval = profiling.then(Instant::now);
-            let results: Vec<ItemResult> = if parallel {
-                if let Some(acc) = phase_prof.as_mut() {
-                    let (res, wave_prof) = chunk
+            let results: Vec<ItemResult> = match (parallel, phase_prof.as_mut()) {
+                (true, Some(acc)) => {
+                    let (res, wp) = chunk
                         .par_iter()
                         .fold(
                             || (Vec::new(), None::<ProfAcc>),
-                            |(mut out, mut prof), &item_id| {
-                                let p = prof.get_or_insert_with(|| {
+                            |(mut out, mut p), &id| {
+                                let slot = p.get_or_insert_with(|| {
                                     ProfAcc::new(
                                         func_slots,
                                         native_slots,
                                         seed_ctr.fetch_add(17, Ordering::Relaxed),
                                     )
                                 });
-                                out.push(run_one(plan, phase_idx, session, item_id, Some(p)));
-                                (out, prof)
+                                out.push(run_one(plan, phase_idx, session, id, Some(slot)));
+                                (out, p)
                             },
                         )
                         .reduce(
                             || (Vec::new(), None),
-                            |(mut a_out, a_prof), (b_out, b_prof)| {
-                                a_out.extend(b_out);
-                                let merged = match (a_prof, b_prof) {
-                                    (Some(mut a), Some(b)) => {
-                                        a.merge(b);
-                                        Some(a)
-                                    }
-                                    (a, b) => a.or(b),
-                                };
-                                (a_out, merged)
+                            |(mut ao, ap), (bo, bp)| {
+                                ao.extend(bo);
+                                (
+                                    ao,
+                                    match (ap, bp) {
+                                        (Some(mut a), Some(b)) => {
+                                            a.merge(b);
+                                            Some(a)
+                                        }
+                                        (a, b) => a.or(b),
+                                    },
+                                )
                             },
                         );
-                    if let Some(wp) = wave_prof {
+                    if let Some(wp) = wp {
                         acc.merge(wp);
                     }
                     res
-                } else {
-                    chunk
-                        .par_iter()
-                        .map(|&item_id| run_one(plan, phase_idx, session, item_id, None))
-                        .collect()
                 }
-            } else {
-                chunk
+                (true, None) => chunk
+                    .par_iter()
+                    .map(|&id| run_one(plan, phase_idx, session, id, None))
+                    .collect(),
+                (false, mut prof) => chunk
                     .iter()
                     .take_while(|_| !session.aborted())
-                    .map(|&item_id| run_one(plan, phase_idx, session, item_id, phase_prof.as_mut()))
-                    .collect()
+                    .map(|&id| run_one(plan, phase_idx, session, id, prof.as_deref_mut()))
+                    .collect(),
             };
             eval_ns += dt(t_eval);
             let t_apply = profiling.then(Instant::now);
@@ -293,6 +301,7 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                     let (tree, cold) = *boxed;
                     phase_wrote_tree = true;
                     if result.mutated {
+                        lap_non_edge = true;
                         session.items[item_id as usize].version += 1;
                         let set = session.items[item_id as usize].set;
                         session.rel.bump(DepKey::Tree(item_id));
@@ -309,7 +318,17 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                     });
                 }
                 for &tag_key in &result.tagged {
+                    lap_non_edge = true;
                     session.rel.bump(DepKey::Tag(item_id, tag_key));
+                }
+                if cold_phase {
+                    for &(dep, _) in &result.deps {
+                        match dep {
+                            DepKey::Edge(s, _) if s.kind < 64 => read_edges |= 1u64 << s.kind,
+                            DepKey::Edge(..) => lap_non_edge = true,
+                            _ => {}
+                        }
+                    }
                 }
                 for (dst, src) in counts.iter_mut().zip(result.counts) {
                     *dst += src;
@@ -349,17 +368,30 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
             flips,
             ns: lap_started.elapsed().as_nanos() as u64,
         });
-        if flips == 0 {
+        let written = deltas.iter().try_fold(0u64, |m, (e, _)| {
+            (e.kind < 64).then_some(m | (1u64 << e.kind))
+        });
+        let no_conflict = cold_phase
+            && !lap_non_edge
+            && written.is_some_and(|w| (read_edges & w) == 0)
+            && !session
+                .rel
+                .lookup_tables
+                .read()
+                .expect("lookup_tables")
+                .values()
+                .any(|s| s.read().expect("lookup_table").has_extra);
+        if flips == 0 || no_conflict {
             break;
         }
         if phase_wrote_tree {
-            session.clear_ephemeral();
+            session.ephemeral.clear();
             phase_wrote_tree = false;
         }
         session.memo.clear();
     }
     if phase_wrote_tree {
-        session.clear_ephemeral();
+        session.ephemeral.clear();
     }
 
     if let Some(prof) = phase_prof {
@@ -454,14 +486,12 @@ fn run_pass_group(cx: &mut Cx<'_>, group: &[PassCase], run: &[(u16, u16)], loc: 
     let bp = cx.s.stack.len();
     for &(_, case_idx) in run {
         let case = &group[case_idx as usize];
-        let pat = &cx.plan.program.pats[case.pat as usize];
-        let locals = pat.locals as usize;
+        let locals = cx.plan.program.pats[case.pat as usize].locals as usize;
         cx.s.stack.truncate(bp);
-        cx.s.stack.resize_with(bp + locals, Vals::new);
-        if pat.root_slot != u16::MAX {
-            cx.s.stack[bp + pat.root_slot as usize] = Val::Node(loc).one();
-        }
-        if cx.match_pat_in_frame(case.pat, Some(Val::Node(loc)), bp) {
+        if cx
+            .match_pat_slots(case.pat, bp, 0, loc, Some(loc), true)
+            .is_some()
+        {
             let vals = cx.run_in_place(case.body, bp, locals);
             if !vals.is_empty() {
                 return live(vals);

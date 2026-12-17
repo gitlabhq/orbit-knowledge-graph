@@ -9,7 +9,7 @@ use cpu_time::ThreadTime;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::base::symbols::{LABELLED, NAMED, Sym, SymStr};
+use crate::base::symbols::{LABELLED, NAMED, ROOT, Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals};
 use crate::program::{Outcome, Program};
 use crate::session::{DepKey, Edge, MemoEntry, MemoKey, Session, SubtreeSlice};
@@ -159,13 +159,8 @@ impl BoundPlan {
     }
 }
 
-pub(crate) struct Closure {
-    pub func: u32,
-    pub caps: SmallVec<[Vals; 2]>,
-}
-
-pub(crate) struct BoundPat {
-    pub pat: u32,
+pub(crate) struct Capture {
+    pub id: u32,
     pub caps: SmallVec<[Vals; 2]>,
 }
 
@@ -243,8 +238,8 @@ pub(crate) struct Scratch {
     pub stack: Vec<Vals>,
     pub frames: Vec<Frame>,
     pub batches: Vec<Batch>,
-    pub closures: Vec<Closure>,
-    pub pats: Vec<BoundPat>,
+    pub closures: Vec<Capture>,
+    pub pats: Vec<Capture>,
     pub l1: [Option<L1Entry>; 8],
     pub reentry_depth: u32,
     pub busy_hash: Vec<u64>,
@@ -307,12 +302,17 @@ impl TreeAccess {
     }
 
     #[inline]
+    fn cached_tree(&mut self, session: &Session, id: u32) -> &Arc<Tree> {
+        if !self.last_tree.as_ref().is_some_and(|&(k, _)| k == id) {
+            self.last_tree = Some((id, session.tree(id)));
+        }
+        &self.last_tree.as_ref().expect("last_tree").1
+    }
+
+    #[inline]
     pub(crate) fn tree(&mut self, session: &Session, id: u32) -> &Tree {
         if id != self.cur_item || matches!(self.cur, CurTree::None) {
-            if !self.last_tree.as_ref().is_some_and(|&(k, _)| k == id) {
-                self.last_tree = Some((id, session.tree(id)));
-            }
-            return &self.last_tree.as_ref().expect("last_tree").1;
+            return self.cached_tree(session, id);
         }
         self.cur_tree_ref()
     }
@@ -324,10 +324,7 @@ impl TreeAccess {
         {
             return Arc::clone(arc);
         }
-        if !self.last_tree.as_ref().is_some_and(|&(k, _)| k == id) {
-            self.last_tree = Some((id, session.tree(id)));
-        }
-        Arc::clone(&self.last_tree.as_ref().expect("last_tree").1)
+        Arc::clone(self.cached_tree(session, id))
     }
 
     #[inline]
@@ -662,8 +659,7 @@ impl<'a> Cx<'a> {
         self.s.dk_tree = frame.prev_dk_tree;
         if self.s.dep_memos.len() > frame.dep_memos_mark {
             let mut visited = FxHashSet::default();
-            let mut stack: Vec<Arc<MemoEntry>> =
-                self.s.dep_memos.drain(frame.dep_memos_mark..).collect();
+            let mut stack: Vec<_> = self.s.dep_memos.drain(frame.dep_memos_mark..).collect();
             while let Some(entry) = stack.pop() {
                 if !visited.insert(Arc::as_ptr(&entry) as usize) {
                     continue;
@@ -701,6 +697,25 @@ impl<'a> Cx<'a> {
     pub fn node_kind(&mut self, at: Loc) -> Sym {
         self.read_key(DepKey::Tree(at.tree));
         self.tree(at.tree).kind(at.node)
+    }
+
+    pub fn file_root(&mut self, loc: Loc) -> Loc {
+        self.read_key(DepKey::Tree(loc.tree));
+        if (loc.tree != self.cur_item || self.local_clean())
+            && let Some(meta) = self.session.items.get(loc.tree as usize)
+            && !meta.has_mounts
+        {
+            return Loc::new(loc.tree, meta.root);
+        }
+        let tree = self.tree(loc.tree);
+        let root = if tree.mounts.is_empty() {
+            tree.root
+        } else {
+            tree.ancestors(loc.node)
+                .find(|&n| tree.tag(n, ROOT).is_some())
+                .unwrap_or(tree.root)
+        };
+        Loc::new(loc.tree, root)
     }
 
     pub fn local_tree_mut(&mut self, tree_id: u32) -> &mut Tree {

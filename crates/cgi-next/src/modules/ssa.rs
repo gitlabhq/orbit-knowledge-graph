@@ -166,9 +166,23 @@ impl Roles {
     }
 }
 
+const SSA_FREE: u32 = u32::MAX;
+const SSA_PHI: u32 = u32::MAX - 1;
+const SSA_OPAQUE: u32 = u32::MAX - 2;
+
+#[inline]
+fn decode_ssa_val(tree: u32, raw: u32) -> Val {
+    match raw {
+        SSA_FREE => Val::Str(Roles::CONST.ssa_free),
+        SSA_PHI => Val::Str(Roles::CONST.ssa_phi),
+        SSA_OPAQUE => Val::Str(Roles::CONST.opaque),
+        node => Val::Node(Loc::new(tree, node)),
+    }
+}
+
 struct FileSsa {
     read_sites: Box<[(u32, u32)]>,
-    read_vals: Box<[Val]>,
+    read_vals: Box<[u32]>,
     phi_prev: Box<[(u32, u32)]>,
     wildcards: Box<[(u32, SmallVec<[u32; 2]>)]>,
 }
@@ -214,9 +228,12 @@ fn ssa_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .and_then(|(site, ssa)| {
             let pos = sorted_find(&ssa.read_sites, site.node)?;
             let start = pos.checked_sub(1).map_or(0, |p| ssa.read_sites[p].1) as usize;
-            Some(Vals::from_slice(
-                &ssa.read_vals[start..ssa.read_sites[pos].1 as usize],
-            ))
+            Some(
+                ssa.read_vals[start..ssa.read_sites[pos].1 as usize]
+                    .iter()
+                    .map(|&raw| decode_ssa_val(site.tree, raw))
+                    .collect(),
+            )
         })
         .unwrap_or_default()
 }
@@ -575,7 +592,7 @@ impl<'t> Builder<'t> {
     fn run(mut self) -> FileSsa {
         self.walk();
 
-        let (r, tree_id) = (self.r, self.root.ti);
+        let r = self.r;
         let mut phi_head: FxHashMap<PhiId, u32> = FxHashMap::default();
         let mut phi_prev: FxHashMap<u32, u32> = FxHashMap::default();
         for idx in 0..self.graph.phis.len() {
@@ -609,7 +626,7 @@ impl<'t> Builder<'t> {
 
         let is_kept = |p: PhiId| phi_head.contains_key(&p);
         let raw_reads = std::mem::take(&mut self.reads);
-        let mut entries: Vec<(u32, Vals)> = Vec::with_capacity(raw_reads.len());
+        let mut entries: Vec<(u32, SmallVec<[u32; 2]>)> = Vec::with_capacity(raw_reads.len());
         for (site, read) in raw_reads {
             let found = read
                 .into_iter()
@@ -617,26 +634,23 @@ impl<'t> Builder<'t> {
                 .find(|leaves| !leaves.is_empty());
             let Some(leaves) = found else {
                 if self.unbound.contains(&site) {
-                    entries.push((site, Val::Str(r.ssa_free).one()));
+                    entries.push((site, smallvec![SSA_FREE]));
                 }
                 continue;
             };
             if let [Value::Phi(phi)] = leaves.as_slice()
                 && let Some(&head) = phi_head.get(phi)
             {
-                entries.push((
-                    site,
-                    Vals::from_slice(&[Val::Str(r.ssa_phi), Val::Node(Loc::new(tree_id, head))]),
-                ));
+                entries.push((site, smallvec![SSA_PHI, head]));
                 continue;
             }
-            let mut vals = Vals::new();
+            let mut vals: SmallVec<[u32; 2]> = SmallVec::new();
             for leaf in leaves {
                 let val = match leaf {
-                    Value::Of(n) => Val::Node(Loc::new(tree_id, n)),
-                    Value::Opaque(_) => Val::Str(r.opaque),
+                    Value::Of(n) => n,
+                    Value::Opaque(_) => SSA_OPAQUE,
                     Value::Phi(phi) => match phi_head.get(&phi) {
-                        Some(&head) => Val::Node(Loc::new(tree_id, head)),
+                        Some(&head) => head,
                         None => continue,
                     },
                     Value::Undefined => continue,

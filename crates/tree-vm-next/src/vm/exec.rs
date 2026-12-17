@@ -7,11 +7,11 @@ use crate::base::val::{Loc, Val, Vals, dedup, dedup_by, hash_vals_128};
 use crate::program::{Op, Outcome};
 use crate::session::{DepKey, MemoEntry, MemoKey};
 use crate::vm::cx::{
-    ActiveCall, Args, Batch, BoundPat, Closure, Cx, Frame, MAX_REENTRY_DEPTH, Memo, ProfAcc,
+    ActiveCall, Args, Batch, Capture, Cx, Frame, MAX_REENTRY_DEPTH, Memo, ProfAcc,
 };
 
 fn memo_key(func: u32, scope: usize, phase: u16, batch: bool, args: &[Vals]) -> MemoKey {
-    let mut arg_vals: SmallVec<[Val; 8]> = SmallVec::new();
+    let mut arg_vals: SmallVec<[Val; 2]> = SmallVec::new();
     for arg in args {
         if arg.len() <= 4 {
             arg_vals.extend_from_slice(arg);
@@ -44,7 +44,7 @@ impl<'a> Cx<'a> {
             return Vals::new();
         }
         let c = &self.s.closures[h as usize];
-        let (func, caps_len) = (c.func, c.caps.len());
+        let (func, caps_len) = (c.id, c.caps.len());
         let bp = self.s.stack.len();
         self.s.stack.extend_from_slice(&c.caps);
         self.s.stack.extend_from_slice(args);
@@ -58,7 +58,7 @@ impl<'a> Cx<'a> {
             return false;
         }
         let b = &self.s.pats[h as usize];
-        let (pat_id, caps_len) = (b.pat, b.caps.len());
+        let (pat_id, caps_len) = (b.id, b.caps.len());
         let bp = self.s.stack.len();
         self.s.stack.extend_from_slice(&b.caps);
         self.s.reentry_depth += 1;
@@ -160,9 +160,6 @@ impl<'a> Cx<'a> {
         if func >= self.s.busy_counts.len() {
             self.s.busy_counts.resize(func + 1, 0);
         }
-        if self.s.busy_counts[func] > 0 {
-            self.session.memo.pin(key.func);
-        }
         self.s.busy_counts[func] += 1;
         let depth = self.s.busy.len();
         if depth == 64 && self.s.busy_head.is_empty() {
@@ -241,6 +238,7 @@ impl<'a> Cx<'a> {
         );
         let call_hash = hash(&key);
         if let Some(pos) = self.find_busy(func, call_hash, &key) {
+            self.session.memo.pin(func);
             self.s.busy[pos].reentered = true;
             self.s.low = self.s.low.min(pos);
             self.record(func, Outcome::Cycle, 0);
@@ -626,25 +624,22 @@ impl<'a> Cx<'a> {
                     }
                     self.s.stack.push(res);
                 }
-                Op::Closure { func, caps } => {
+                Op::Closure { func: id, caps } | Op::BindPat { pat: id, caps } => {
                     let start = self.s.stack.len() - caps as usize;
-                    let captured: SmallVec<[Vals; 2]> = self.s.stack.drain(start..).collect();
-                    let h = self.s.closures.len() as u32;
-                    self.s.closures.push(Closure {
-                        func,
-                        caps: captured,
-                    });
-                    self.s.stack.push(Val::Code(h).one());
-                }
-                Op::BindPat { pat, caps } => {
-                    let start = self.s.stack.len() - caps as usize;
-                    let captured: SmallVec<[Vals; 2]> = self.s.stack.drain(start..).collect();
-                    let h = self.s.pats.len() as u32;
-                    self.s.pats.push(BoundPat {
-                        pat,
-                        caps: captured,
-                    });
-                    self.s.stack.push(Val::Pat(h).one());
+                    let cap = Capture {
+                        id,
+                        caps: self.s.stack.drain(start..).collect(),
+                    };
+                    let val = if matches!(op, Op::Closure { .. }) {
+                        let h = self.s.closures.len() as u32;
+                        self.s.closures.push(cap);
+                        Val::Code(h)
+                    } else {
+                        let h = self.s.pats.len() as u32;
+                        self.s.pats.push(cap);
+                        Val::Pat(h)
+                    };
+                    self.s.stack.push(val.one());
                 }
                 Op::Match { pat, fail } => {
                     let cand = self.s.stack.pop().and_then(|v| v.first().copied());

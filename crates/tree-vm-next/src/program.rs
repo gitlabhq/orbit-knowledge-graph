@@ -139,7 +139,7 @@ pub struct Pass {
     pub groups: Vec<Vec<PassCase>>,
     pub by_kind: FxHashMap<Sym, Vec<(u16, u16)>>,
     pub any_kind: Vec<(u16, u16)>,
-    pub kind_mask: u64,
+    pub kind_mask: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

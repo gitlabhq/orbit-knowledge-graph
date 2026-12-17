@@ -299,7 +299,6 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
             + budget.ephemeral_bytes()
             + budget.memtable_bytes()
             + budget.block_cache_bytes()
-            + budget.subtree_cache_bytes()
             + budget.string_cache_bytes()
             <= budget.total_bytes
     );

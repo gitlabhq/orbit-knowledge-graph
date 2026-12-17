@@ -78,24 +78,22 @@ impl Signals {
         Self::default()
     }
 
-    pub fn channel() -> (Self, Receiver<Event>) {
+    fn open(profiling: bool) -> (Self, Receiver<Event>) {
         let (tx, rx) = unbounded();
         (
             Self {
-                tx: Some((tx, false)),
+                tx: Some((tx, profiling)),
             },
             rx,
         )
     }
 
+    pub fn channel() -> (Self, Receiver<Event>) {
+        Self::open(false)
+    }
+
     pub fn profiling() -> (Self, Receiver<Event>) {
-        let (tx, rx) = unbounded();
-        (
-            Self {
-                tx: Some((tx, true)),
-            },
-            rx,
-        )
+        Self::open(true)
     }
 
     pub fn is_noop(&self) -> bool {

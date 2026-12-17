@@ -837,7 +837,7 @@ pub fn load_plan(
                         let field = |key: &str| pass_val.get(key).map(|v| as_str(v).to_owned());
                         let (by_kind, any_kind) = build_kind_table(&groups, root, &scope.data);
                         let kind_mask =
-                            by_kind.keys().fold(0u64, |acc, &kind| acc | kind_bit(kind));
+                            by_kind.keys().fold(0u32, |acc, &kind| acc | kind_bit(kind));
                         scheduled.push((
                             RawPass {
                                 name: field("name").unwrap_or_default(),

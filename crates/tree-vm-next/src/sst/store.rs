@@ -17,7 +17,7 @@ use crate::sst::file::{
 };
 
 const MEM_ENTRY_OVERHEAD: usize = 48;
-const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN06";
+const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN07";
 const MANIFEST_FILE: &str = "MANIFEST";
 const AUTO_COMPACT_LEVELS: usize = 8;
 
@@ -86,7 +86,7 @@ impl MemoryBudget {
     }
 
     pub fn ephemeral_bytes(&self) -> usize {
-        self.total_bytes * 10 / 100
+        self.total_bytes * 13 / 100
     }
 
     pub fn memtable_bytes(&self) -> usize {
@@ -95,10 +95,6 @@ impl MemoryBudget {
 
     pub fn block_cache_bytes(&self) -> usize {
         self.total_bytes * 5 / 100
-    }
-
-    pub fn subtree_cache_bytes(&self) -> usize {
-        self.total_bytes * 3 / 100
     }
 
     pub fn string_cache_bytes(&self) -> usize {

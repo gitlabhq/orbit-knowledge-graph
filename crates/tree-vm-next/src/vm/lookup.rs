@@ -1,3 +1,4 @@
+use std::any::{Any, TypeId};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
@@ -14,7 +15,6 @@ use crate::session::{
 };
 use crate::tree::Tree;
 use crate::vm::cx::{BoundPlan, Cx, DepFrame};
-use crate::vm::pattern::PatState;
 
 const BATCH_CHUNK: usize = 16;
 
@@ -46,7 +46,6 @@ fn collect_buckets<S: AsRef<[Loc]>>(
 
 struct Matcher<'a> {
     query: &'a LookupQuery,
-    up_depth: usize,
     expected_kinds: Option<&'a [Sym]>,
     keyed: bool,
     buckets: FxHashMap<Sym, Vec<Loc>>,
@@ -54,16 +53,13 @@ struct Matcher<'a> {
 
 impl<'a> Matcher<'a> {
     fn halted(&self, cx: &mut Cx<'_>, loc: Loc, root_loc: Loc, kind: Sym) -> bool {
-        if loc == root_loc {
-            return false;
-        }
-        if self.query.stop_kinds.contains(&kind) {
-            return true;
-        }
-        self.query
-            .stop
-            .as_ref()
-            .is_some_and(|(sp, caps)| cx.match_pat_direct(*sp, caps, loc))
+        loc != root_loc
+            && (self.query.stop_kinds.contains(&kind)
+                || self
+                    .query
+                    .stop
+                    .as_ref()
+                    .is_some_and(|(sp, caps)| cx.match_pat_direct(*sp, caps, loc)))
     }
 
     fn collect(&mut self, cx: &mut Cx<'_>, loc: Loc, kind: Sym) {
@@ -73,24 +69,22 @@ impl<'a> Matcher<'a> {
         {
             return;
         }
-        let Some(anc) = cx.up(loc, self.up_depth) else {
-            return;
-        };
         let pat = &cx.plan.program.pats[self.query.pat as usize];
         let bp = cx.s.stack.len();
         let caps_len = self.query.pat_caps.len();
         let locals = pat.locals as usize;
         cx.s.stack.extend_from_slice(&self.query.pat_caps);
-        cx.s.stack.resize_with(bp + locals, Vals::new);
-        let mut st = PatState::new(bp, pat.root_slot, caps_len);
-        if self.up_depth > 0 && pat.root_slot != u16::MAX {
-            cx.s.stack[bp + pat.root_slot as usize] = Val::Node(loc).one();
-            st.bound |= 1u128 << pat.root_slot;
-        }
-        if !cx.match_elem(&pat.elem, anc, &mut st) {
+        let Some(st) = cx.match_pat_slots(
+            self.query.pat,
+            bp,
+            caps_len,
+            loc,
+            (pat.up_depth > 0).then_some(loc),
+            true,
+        ) else {
             cx.s.stack.truncate(bp);
             return;
-        }
+        };
         if !self.keyed {
             cx.s.stack.truncate(bp);
             self.buckets.entry(Sym::EMPTY).or_default().push(loc);
@@ -131,7 +125,7 @@ fn scan_subtree(
 ) -> FxHashMap<Sym, Vec<Loc>> {
     let pat = &cx.plan.program.pats[query.pat as usize];
     let expected_kinds = pat.expected_kinds.as_deref();
-    let kind_mask = expected_kinds.map_or(0, |ks| ks.iter().fold(0u64, |a, &k| a | kind_bit(k)));
+    let kind_mask = expected_kinds.map_or(0, |ks| ks.iter().fold(0u32, |a, &k| a | kind_bit(k)));
     let might_match = |tree: &Tree, id: u32| {
         kind_mask == 0
             || tree
@@ -147,7 +141,6 @@ fn scan_subtree(
         .filter(|t| t.is_frozen());
     let mut matcher = Matcher {
         query,
-        up_depth: pat.up_depth as usize,
         expected_kinds,
         keyed,
         buckets: FxHashMap::default(),
@@ -213,21 +206,21 @@ impl<'a> Cx<'a> {
         };
         let bp = &self.s.pats[pat_h as usize];
         let by = spec.by.and_then(|v| match v {
-            Val::Code(h) => Some((
-                self.s.closures[h as usize].func,
-                self.s.closures[h as usize].caps.clone(),
-            )),
+            Val::Code(h) => {
+                let c = &self.s.closures[h as usize];
+                Some((c.id, c.caps.clone()))
+            }
             _ => None,
         });
         let stop = spec.stop.and_then(|v| match v {
-            Val::Pat(h) => Some((
-                self.s.pats[h as usize].pat,
-                self.s.pats[h as usize].caps.clone(),
-            )),
+            Val::Pat(h) => {
+                let p = &self.s.pats[h as usize];
+                Some((p.id, p.caps.clone()))
+            }
             _ => None,
         });
         Some(LookupQuery {
-            pat: bp.pat,
+            pat: bp.id,
             pat_caps: bp.caps.clone(),
             by,
             stop,
@@ -292,10 +285,12 @@ impl<'a> Cx<'a> {
             let cache_id = query_signature(self.scope, spec.site, Val::Node(root_loc), &query);
             let tree_ver = self.dep_version(DepKey::Tree(root_loc.tree));
             let tree_dirty = root_loc.tree == self.cur_item && self.s.mutated;
+            let eph_key = (TypeId::of::<SubtreeSlice>(), cache_id);
             let hit = self.s.local_subtrees.get(&cache_id).cloned().or_else(|| {
                 (!tree_dirty)
-                    .then(|| self.session.rel.subtrees.get(cache_id))
+                    .then(|| self.session.ephemeral.get(eph_key))
                     .flatten()
+                    .and_then(|hit| hit.downcast::<SubtreeSlice>().ok())
                     .filter(|slice| {
                         slice.ver == tree_ver
                             && slice.deps.iter().all(|&(dep_key, ver)| {
@@ -320,17 +315,14 @@ impl<'a> Cx<'a> {
                             .collect(),
                         deps: deps.into_iter().collect(),
                     });
-                    let stored = if tainted {
+                    if tainted {
                         self.s.local_subtrees.insert(cache_id, Arc::clone(&built));
-                        built
                     } else {
                         let bytes = built.approx_bytes();
-                        self.session
-                            .rel
-                            .subtrees
-                            .insert_clean(cache_id, built, bytes)
-                    };
-                    (stored, Outcome::Miss)
+                        let any: Arc<dyn Any + Send + Sync> = built.clone();
+                        let _ = self.session.ephemeral.insert_clean(eph_key, any, bytes);
+                    }
+                    (built, Outcome::Miss)
                 }
             };
             self.record(stat_slot, outcome, 0);
@@ -462,6 +454,23 @@ fn finish_batch(
     res
 }
 
+fn drain_batch(cx: &Cx<'_>, batch: &SyncBatch) -> (Vec<SyncRow>, usize) {
+    let (mut out, mut count, total) = (Vec::new(), 0, batch.todo.len());
+    loop {
+        let start = batch.next.fetch_add(BATCH_CHUNK, Ordering::Relaxed);
+        if start >= total {
+            return (out, count);
+        }
+        let end = (start + BATCH_CHUNK).min(total);
+        for entry in &batch.todo[start..end] {
+            if !cx.session.aborted() {
+                out.push(scan_one(cx, batch, entry));
+            }
+        }
+        count += end - start;
+    }
+}
+
 fn run_batch(
     cx: &Cx<'_>,
     slot: &RwLock<LookupTable>,
@@ -469,60 +478,32 @@ fn run_batch(
 ) -> (usize, FxHashSet<Sym>) {
     let _wake = PanicWake(batch);
     let total = batch.todo.len();
-    let session = cx.session;
-
     if rayon::current_thread_index().is_none() {
-        let built: Vec<SyncRow> = if total >= 256 {
+        let built = if total >= 256 {
             batch
                 .todo
                 .par_iter()
-                .filter_map(|entry| (!session.aborted()).then(|| scan_one(cx, batch, entry)))
+                .filter_map(|e| (!cx.session.aborted()).then(|| scan_one(cx, batch, e)))
                 .collect()
         } else {
-            batch
-                .todo
-                .iter()
-                .take_while(|_| !session.aborted() && !cx.is_cut())
-                .map(|entry| scan_one(cx, batch, entry))
-                .collect()
+            drain_batch(cx, batch).0
         };
         return finish_batch(slot, batch, built);
     }
-
-    let mut local_results = Vec::new();
-    let mut local_count = 0usize;
-    loop {
-        let start = batch.next.fetch_add(BATCH_CHUNK, Ordering::Relaxed);
-        if start >= total {
-            break;
-        }
-        let end = (start + BATCH_CHUNK).min(total);
-        for entry in &batch.todo[start..end] {
-            if !session.aborted() {
-                local_results.push(scan_one(cx, batch, entry));
-            }
-        }
-        local_count += end - start;
-    }
-
+    let (local_results, local_count) = drain_batch(cx, batch);
     if local_count > 0 {
         if !local_results.is_empty() {
-            batch
-                .results
-                .lock()
-                .expect("sync_batch results")
-                .extend(local_results);
+            batch.results.lock().expect("results").extend(local_results);
         }
         if batch.done.fetch_add(local_count, Ordering::AcqRel) + local_count == total {
-            let built = std::mem::take(&mut *batch.results.lock().expect("sync_batch results"));
+            let built = std::mem::take(&mut *batch.results.lock().expect("results"));
             return finish_batch(slot, batch, built);
         }
     }
-
     let (lock, cv) = &batch.finished;
-    let mut done = lock.lock().expect("sync_batch finished");
+    let mut done = lock.lock().expect("finished");
     while !*done {
-        done = cv.wait(done).expect("sync_batch finished");
+        done = cv.wait(done).expect("finished");
     }
     (1, FxHashSet::default())
 }
