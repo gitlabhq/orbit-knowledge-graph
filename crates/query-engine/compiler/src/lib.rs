@@ -40,7 +40,9 @@ pub use passes::hydrate::{
 };
 pub use passes::plan::HydrationCompileOptions;
 pub use passes::result_contract::{EdgeMeta, RedactionNode, ResultContext};
-pub use types::{AccessLevel, AuthorizedPath, DEFAULT_PATH_ACCESS_LEVEL, Realm, SecurityContext};
+pub use types::{
+    AccessLevel, AuthorizedPath, DEFAULT_PATH_ACCESS_LEVEL, PathMatch, Realm, SecurityContext,
+};
 
 use std::sync::Arc;
 

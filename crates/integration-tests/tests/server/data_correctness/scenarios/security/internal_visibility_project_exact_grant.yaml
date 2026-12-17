@@ -1,0 +1,20 @@
+description: A project exact grant opens that project's row beside the member prefix, never its siblings, its children or a private project under the same group
+
+config:
+  security:
+    org_id: 1
+    authorized_paths:
+      - { path: "1/101/", access_level: 20 }
+      - { path: "1/100/1002/", access_level: 20, exact_visibility: [project] }
+      - { path: "1/100/", access_level: 20, exact_visibility: [group] }
+
+query:
+  gql: |
+    MATCH (p:Project) WHERE p.id >= 1 AND p.id <= 10000 RETURN p.name LIMIT 20
+
+expect:
+  node_count: 3
+  nodes:
+    Project:
+      ids: [1001, 1002, 1003]
+      absent: [1000, 1004, 1010]
