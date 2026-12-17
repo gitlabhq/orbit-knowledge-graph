@@ -269,6 +269,12 @@ impl Mapping<Relational<ClickHouse>> for ClickHouseBindings {
             materialized_joins,
             reordered_layouts: storage.copies().to_vec(),
             default_edge_table: storage.metadata.default_edge_table.clone(),
+            edge_internal_visibility: storage
+                .metadata
+                .edge_internal_visibility
+                .clone()
+                .into_iter()
+                .collect(),
             entities,
             relationships,
             variant_routes,

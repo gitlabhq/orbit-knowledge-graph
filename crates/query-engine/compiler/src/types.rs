@@ -1,4 +1,5 @@
 use crate::error::{QueryError, Result};
+use ontology::InternalVisibility;
 use orbit_utils::traversal_path::TraversalPath;
 use serde::Deserialize;
 
@@ -40,10 +41,19 @@ impl AccessLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PathMatch {
+    #[default]
+    Prefix,
+    Exact,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedPath {
     pub path: TraversalPath,
     pub access_levels: Vec<u32>,
+    pub match_kind: PathMatch,
+    pub exact_scopes: Vec<InternalVisibility>,
 }
 
 impl AuthorizedPath {
@@ -59,7 +69,27 @@ impl AuthorizedPath {
         Self {
             path: path.into(),
             access_levels,
+            match_kind: PathMatch::Prefix,
+            exact_scopes: Vec::new(),
         }
+    }
+
+    pub fn exact(
+        path: impl Into<TraversalPath>,
+        access_level: u32,
+        exact_scopes: Vec<InternalVisibility>,
+    ) -> Self {
+        Self {
+            match_kind: PathMatch::Exact,
+            exact_scopes,
+            ..Self::new(path, access_level)
+        }
+    }
+
+    fn grants(&self, required_access_level: u32) -> bool {
+        self.access_levels
+            .iter()
+            .any(|level| *level >= required_access_level)
     }
 }
 
@@ -121,10 +151,30 @@ impl SecurityContext {
     pub fn paths_at_least(&self, required_access_level: u32) -> Vec<&TraversalPath> {
         self.traversal_paths
             .iter()
+            .filter(|tp| tp.grants(required_access_level))
+            .map(|tp| &tp.path)
+            .collect()
+    }
+
+    pub fn prefix_paths_at_least(&self, required_access_level: u32) -> Vec<&TraversalPath> {
+        self.traversal_paths
+            .iter()
+            .filter(|tp| tp.match_kind == PathMatch::Prefix && tp.grants(required_access_level))
+            .map(|tp| &tp.path)
+            .collect()
+    }
+
+    pub fn exact_paths_for(
+        &self,
+        visibility: InternalVisibility,
+        required_access_level: u32,
+    ) -> Vec<&TraversalPath> {
+        self.traversal_paths
+            .iter()
             .filter(|tp| {
-                tp.access_levels
-                    .iter()
-                    .any(|level| *level >= required_access_level)
+                tp.match_kind == PathMatch::Exact
+                    && tp.exact_scopes.contains(&visibility)
+                    && tp.grants(required_access_level)
             })
             .map(|tp| &tp.path)
             .collect()

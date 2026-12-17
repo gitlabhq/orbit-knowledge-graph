@@ -22,7 +22,7 @@ use super::repository::{
     ArchiveLeases, EmptyRepositoryReason, LeaseSettings, RepositoryResolver, ResolveError,
 };
 use super::stale_data_cleaner::StaleDataCleaner;
-use crate::clickhouse::{ClickHouseWriter, WriteError, WriteReport};
+use crate::clickhouse::{CODE_INSERT_DEFAULTS, ClickHouseWriter, WriteError, WriteReport};
 use crate::handler::{HandlerContext, HandlerError};
 use crate::locking::LockGuard;
 use crate::nats::ProgressNotifier;
@@ -174,7 +174,7 @@ impl CodeIndexer {
         let big = pipeline_config.big_indexing_slots();
         Self {
             resolver,
-            writer,
+            writer: Arc::new(writer.with_default_insert_settings(CODE_INSERT_DEFAULTS)),
             checkpoint_store,
             stale_data_cleaner,
             metrics,

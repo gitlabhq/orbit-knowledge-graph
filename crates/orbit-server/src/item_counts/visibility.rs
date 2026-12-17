@@ -41,7 +41,7 @@ pub fn get_visibility(
                 .map(|redaction| redaction.required_role.as_access_level())
                 .unwrap_or(DEFAULT_PATH_ACCESS_LEVEL);
             let scope_group = *group_by_role.entry(required_role).or_insert_with(|| {
-                let paths_with_role = security_context.paths_at_least(required_role);
+                let paths_with_role = security_context.prefix_paths_at_least(required_role);
                 scope_groups.push(
                     (0..scopes.len())
                         .filter(|&index| scopes[index].is_within_scope(&paths_with_role))

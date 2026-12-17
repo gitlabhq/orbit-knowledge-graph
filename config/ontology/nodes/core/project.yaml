@@ -16,6 +16,7 @@ redaction:
   # don't emit two (resource_type=project, ability=...) redaction entries that
   # Rails then 400s on as duplicate.
   ability: read_code
+  internal_visibility: project
 
 properties:
   id:

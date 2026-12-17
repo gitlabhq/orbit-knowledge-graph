@@ -29,6 +29,8 @@ pub(super) struct EdgeTableYaml {
     pub columns: Vec<EdgeColumnYaml>,
     #[serde(default)]
     pub storage: Option<EdgeTableStorageYaml>,
+    #[serde(default)]
+    pub internal_visibility: Option<crate::InternalVisibility>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
