@@ -752,7 +752,7 @@ impl OrbitServiceImpl {
             .map(|cache| cache.visible_paths())
             .unwrap_or_default();
         build_security_context(claims, &visible_paths)
-            .map_err(|e| Status::unauthenticated(e.to_string()))
+            .map_err(|e| Status::permission_denied(e.to_string()))
     }
 
     fn build_structured_schema(ontology: &Ontology, expand_nodes: &[String]) -> StructuredSchema {
@@ -1612,6 +1612,19 @@ mod tests {
                 "expected PermissionDenied for {path}"
             );
         }
+    }
+
+    #[test]
+    fn status_security_context_denies_callers_without_visible_paths() {
+        let claims = Claims {
+            internal_access: true,
+            deployment_type: Some("self-managed".into()),
+            ..test_claims()
+        };
+        let status = test_service()
+            .build_status_security_context(&claims)
+            .unwrap_err();
+        assert_eq!(status.code(), tonic::Code::PermissionDenied);
     }
 
     #[test]

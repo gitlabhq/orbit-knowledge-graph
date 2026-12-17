@@ -118,7 +118,7 @@
   lines: 4
 "crates/orbit-server/src/grpc/service.rs":
 - category: invariant
-  reason: "Authorization admits any organization path for internal-access callers, so a status query that skips the security-context filter would leak private projects."
+  reason: "The status services already take a SecurityContext, but nothing in a type or a test stops a new query from ignoring it, and no test drives the gRPC handlers as an internal-access outsider; the container tests only call the services."
   preview: "// Internal-access callers pass for any path in their organization, so"
   hash: 0b1dd7331ef7d276
   lines: 2
