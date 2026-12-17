@@ -370,6 +370,10 @@ impl HasRules for ScalaRules {
             excluded_ambient_imported_symbol_names: &["println", "print"],
             ..Default::default()
         })
+        .with_settings(crate::v2::linker::ResolveSettings {
+            nearest_fqn_copy: true,
+            ..Default::default()
+        })
     }
 }
 

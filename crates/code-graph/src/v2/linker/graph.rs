@@ -16,6 +16,16 @@ use orbit_utils::markdown::FRONT_MATTER_FIELDS;
 fn common_prefix_len(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
+
+fn shared_dir_depth(a: &str, b: &str) -> usize {
+    let a_dir = a.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let b_dir = b.rsplit_once('/').map_or("", |(dir, _)| dir);
+    a_dir
+        .split('/')
+        .zip(b_dir.split('/'))
+        .take_while(|(x, y)| x == y)
+        .count()
+}
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::{Bfs, EdgeFiltered, VisitMap, Visitable};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -1143,16 +1153,22 @@ impl CodeGraph {
                     targets.retain(|t| *t != idx);
                     if targets.len() > 1 {
                         let child_prefix = format!("{}.", child_fqn);
+                        let child_path = self.graph[idx].path();
                         targets.sort_by(|&a, &b| {
                             let a_fqn = self.def_fqn(a);
                             let b_fqn = self.def_fqn(b);
                             let a_nested = a_fqn.starts_with(&child_prefix);
                             let b_nested = b_fqn.starts_with(&child_prefix);
-                            a_nested.cmp(&b_nested).then_with(|| {
-                                let a_common = common_prefix_len(a_fqn, &child_fqn);
-                                let b_common = common_prefix_len(b_fqn, &child_fqn);
-                                b_common.cmp(&a_common)
-                            })
+                            let a_depth = shared_dir_depth(self.graph[a].path(), child_path);
+                            let b_depth = shared_dir_depth(self.graph[b].path(), child_path);
+                            a_nested
+                                .cmp(&b_nested)
+                                .then_with(|| {
+                                    let a_common = common_prefix_len(a_fqn, &child_fqn);
+                                    let b_common = common_prefix_len(b_fqn, &child_fqn);
+                                    b_common.cmp(&a_common)
+                                })
+                                .then_with(|| b_depth.cmp(&a_depth))
                         });
                         targets.truncate(1);
                     }
@@ -1190,6 +1206,28 @@ impl CodeGraph {
                 ),
             );
         }
+    }
+
+    /// Among definitions that share an FQN, keeps those whose file shares the most directories with `from`.
+    pub fn retain_nearest_fqn_copies(&self, from: NodeIndex, targets: &mut Vec<NodeIndex>) {
+        if targets.len() < 2 {
+            return;
+        }
+        let from_path = self.graph[from].path();
+        let fqn_and_depth = |target: NodeIndex| {
+            let id = self.graph[target].def_id()?;
+            let depth = shared_dir_depth(from_path, self.graph[target].path());
+            Some((self.defs[id.0 as usize].fqn, depth))
+        };
+        let mut nearest: FxHashMap<StrId, usize> = FxHashMap::default();
+        for (fqn, depth) in targets.iter().filter_map(|&t| fqn_and_depth(t)) {
+            let best = nearest.entry(fqn).or_insert(depth);
+            *best = (*best).max(depth);
+        }
+        if nearest.len() == targets.len() {
+            return;
+        }
+        targets.retain(|&t| fqn_and_depth(t).is_none_or(|(fqn, depth)| nearest[&fqn] == depth));
     }
 
     pub fn resolve_scope_nodes(&self, name: &str) -> SmallVec<[NodeIndex; 8]> {

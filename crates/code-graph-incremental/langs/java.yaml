@@ -38,6 +38,7 @@ config:
           nonNull, requireNonNull, requireNonNullElse, requireNonNullElseGet, toString] }
     ]
   resolve:
+    nearest_copy: true
     lookup_from:
       - __source_root
 

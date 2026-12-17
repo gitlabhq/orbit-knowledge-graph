@@ -150,7 +150,12 @@ impl<'a> FileResolver<'a> {
             reaching,
             enclosing_def,
         };
-        let targets = self.ctx.resolve_single(&ref_data)?;
+        let mut targets = self.ctx.resolve_single(&ref_data)?;
+        if self.ctx.settings.nearest_fqn_copy {
+            self.ctx
+                .graph
+                .retain_nearest_fqn_copies(self.ctx.file_node, &mut targets);
+        }
         if targets.is_empty() {
             self.emit_imported_symbol_edges(&ref_data);
             return Ok(());

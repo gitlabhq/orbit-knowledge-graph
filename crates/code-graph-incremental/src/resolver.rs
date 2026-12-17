@@ -68,13 +68,26 @@ pub struct ResolveResult {
 pub struct FileIndex {
     keys: FxHashMap<String, Loc>,
     dirs: FxHashMap<String, Vec<u32>>,
+    /// Every location of a key that more than one file defines; `keys` holds only the first.
+    copies: FxHashMap<String, Vec<Loc>>,
 }
 
 impl FileIndex {
     fn insert(&mut self, key: String, loc: Loc) {
         let dir = key.rsplit_once(PATH_SEP).map_or("", |(d, _)| d);
         self.dirs.entry(dir.to_string()).or_default().push(loc.fi);
-        self.keys.entry(key).or_insert(loc);
+        match self.keys.get(&key).copied() {
+            None => {
+                self.keys.insert(key, loc);
+            }
+            Some(first) if first.fi != loc.fi => {
+                self.copies
+                    .entry(key)
+                    .or_insert_with(|| vec![first])
+                    .push(loc);
+            }
+            Some(_) => {}
+        }
     }
 
     fn get(&self, key: &str) -> Option<Loc> {
@@ -206,6 +219,16 @@ impl Resolver {
                     && let Some(fallback) = &req.fallback_path
                 {
                     found = resolve_glob(fallback, &self.file_index, own_root, &lookup.prefixes);
+                }
+                if env.resolve.config.nearest_copy {
+                    let importer = &trees[req.fi as usize].label;
+                    keep_nearest_copies(
+                        &mut found,
+                        &req.target_path,
+                        importer,
+                        trees,
+                        &self.file_index,
+                    );
                 }
                 !found.contains(&Loc::new(req.target_fi as usize, req.anchor))
             })
@@ -1029,6 +1052,15 @@ fn gather_imports_for(
                     {
                         direct = resolve_glob(bare, file_index, own_root, prefixes);
                         fallback_path = Some(bare.to_owned());
+                    }
+                    if config.nearest_copy {
+                        keep_nearest_copies(
+                            &mut direct,
+                            &target_path,
+                            &tree.label,
+                            trees,
+                            file_index,
+                        );
                     }
                     direct.retain(|loc| loc.fi != fi);
                     if direct.is_empty() && stdlib {
@@ -2462,6 +2494,49 @@ fn resolve_glob(
         .unique()
         .map(|&fi| Loc { fi, node: 0 })
         .collect()
+}
+
+fn shared_dir_depth(a: &str, b: &str) -> usize {
+    let a_dir = a.rsplit_once(PATH_SEP).map_or("", |(dir, _)| dir);
+    let b_dir = b.rsplit_once(PATH_SEP).map_or("", |(dir, _)| dir);
+    a_dir
+        .split(PATH_SEP)
+        .zip(b_dir.split(PATH_SEP))
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// Among same-named files from different directories, keeps the ones sharing the most directories with `importer`.
+fn keep_nearest_copies(
+    found: &mut Vec<Loc>,
+    target: &str,
+    importer: &str,
+    trees: &[Tree],
+    idx: &FileIndex,
+) {
+    if let [only] = found.as_slice()
+        && let Some(copies) = idx.copies.get(target)
+        && copies.contains(only)
+    {
+        found.clone_from(copies);
+    }
+    if found.len() < 2 {
+        return;
+    }
+    let file_name = |loc: &Loc| {
+        let label = trees[loc.fi as usize].label.as_str();
+        label.rsplit_once(PATH_SEP).map_or(label, |(_, name)| name)
+    };
+    let depth = |loc: &Loc| shared_dir_depth(importer, &trees[loc.fi as usize].label);
+    let mut nearest: FxHashMap<&str, usize> = FxHashMap::default();
+    for loc in found.iter() {
+        let best = nearest.entry(file_name(loc)).or_insert(0);
+        *best = (*best).max(depth(loc));
+    }
+    if nearest.len() == found.len() {
+        return;
+    }
+    found.retain(|loc| nearest[file_name(loc)] == depth(loc));
 }
 
 fn resolve_in_root(

@@ -33,6 +33,7 @@ config:
           tanh, truncate] }
     ]
   resolve:
+    nearest_copy: true
     lookup_from:
       - __source_root
 

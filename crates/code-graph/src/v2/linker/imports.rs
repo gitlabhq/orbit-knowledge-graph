@@ -15,6 +15,8 @@ pub struct ResolveSettings {
     pub implicit_scope_on_base: bool,
     pub global_name_max_results: usize,
     pub same_directory_scope: bool,
+    /// Same-FQN definitions in different files are build-time alternatives (one per module); keep the nearest.
+    pub nearest_fqn_copy: bool,
 }
 
 impl Default for ResolveSettings {
@@ -27,6 +29,7 @@ impl Default for ResolveSettings {
             implicit_scope_on_base: true,
             global_name_max_results: 5,
             same_directory_scope: false,
+            nearest_fqn_copy: false,
         }
     }
 }

@@ -387,6 +387,7 @@ impl HasRules for JavaRules {
             ..Default::default()
         })
         .with_settings(ResolveSettings {
+            nearest_fqn_copy: true,
             ..ResolveSettings::default()
         })
     }
