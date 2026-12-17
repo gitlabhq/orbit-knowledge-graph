@@ -2023,8 +2023,10 @@ fn basic_backend_retries_empty_combined_chunk_and_stays_within_max_searches() {
     let requests = handle.join().expect("join mock");
     assert_eq!(requests.len(), 5);
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stdout.contains("g/p/a.rs"), "{stdout}");
     assert!(stdout.contains("g/p/z.rs"), "{stdout}");
+    assert!(stderr.contains("skipped delta, epsilon"), "{stderr}");
 
     let (base_url_cap, handle_cap) = serve_routes(vec![
         ("search=%28aa+bb%29", empty_basic),

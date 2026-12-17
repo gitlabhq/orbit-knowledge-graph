@@ -579,6 +579,13 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
             }
         }
         let fallback_budget = MAX_SEARCHES.saturating_sub(sent_requests);
+        if retry_terms.len() > fallback_budget {
+            let skipped = &retry_terms[fallback_budget..];
+            eprintln!(
+                "orbit: skipped {} after reaching the {MAX_SEARCHES}-request search limit",
+                skipped.join(", ")
+            );
+        }
         if !retry_terms.is_empty() && fallback_budget > 0 {
             let individual: Vec<String> = retry_terms.into_iter().take(fallback_budget).collect();
             sent_requests += individual.len();
