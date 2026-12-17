@@ -1,5 +1,5 @@
 use super::operator::Operator;
-use super::terms::{self, Captures};
+use super::terms::{self, Captures, Guards};
 use std::fmt;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,16 +211,16 @@ pub fn matches(
     pattern: &Expression,
     actual: &Expression,
     captures: &Captures,
-    strict: bool,
+    guards: &Guards,
 ) -> Option<Captures> {
-    matches_then(pattern, actual, captures, strict, &mut Some)
+    matches_then(pattern, actual, captures, guards, &mut Some)
 }
 
 fn matches_then(
     pattern: &Expression,
     actual: &Expression,
     captures: &Captures,
-    strict: bool,
+    guards: &Guards,
     next: terms::Next,
 ) -> Option<Captures> {
     if pattern.label == Operator::Hole
@@ -228,25 +228,23 @@ fn matches_then(
         && pattern.items.is_empty()
         && pattern.children.is_empty()
     {
-        return (!(strict && hides_access(actual)))
-            .then(|| next(captures.clone()))
-            .flatten();
+        return next(captures.clone());
     }
     if pattern.label != Operator::Hole && pattern.label != actual.label {
         return None;
     }
     let mut rest = |captures: Captures| {
-        let guard = if strict && actual.label == Operator::Filter {
-            terms::guards_access
-        } else {
-            terms::unguarded
-        };
+        let none = Guards::new();
         terms::match_items(
             &pattern.items,
             &actual.items,
-            guard,
+            if actual.label == Operator::Filter {
+                guards
+            } else {
+                &none
+            },
             &captures,
-            &mut |captures| children(&pattern.children, &actual.children, &captures, strict, next),
+            &mut |captures| children(&pattern.children, &actual.children, &captures, guards, next),
         )
     };
     if pattern.head.is_empty() || pattern.head == "_" {
@@ -259,38 +257,21 @@ fn children(
     patterns: &[Expression],
     nodes: &[Expression],
     captures: &Captures,
-    strict: bool,
+    guards: &Guards,
     next: terms::Next,
 ) -> Option<Captures> {
     match patterns.split_first() {
         None if nodes.is_empty() => next(captures.clone()),
         None => None,
         Some((first, rest)) if first.label == Operator::Sequence => (0..=nodes.len())
-            .take_while(|&offset| offset == 0 || !(strict && hides_access(&nodes[offset - 1])))
-            .find_map(|offset| children(rest, &nodes[offset..], captures, strict, next)),
+            .find_map(|offset| children(rest, &nodes[offset..], captures, guards, next)),
         Some((first, rest)) => {
             let (node, remaining) = nodes.split_first()?;
-            matches_then(first, node, captures, strict, &mut |captures| {
-                children(rest, remaining, &captures, strict, next)
+            matches_then(first, node, captures, guards, &mut |captures| {
+                children(rest, remaining, &captures, guards, next)
             })
         }
     }
-}
-
-fn hides_access(node: &Expression) -> bool {
-    matches!(
-        node.label,
-        Operator::NodeScan
-            | Operator::EdgeScan
-            | Operator::Scan
-            | Operator::Deduplicate
-            | Operator::Join
-            | Operator::SemiJoin
-            | Operator::Limit
-            | Operator::Offset
-    ) || (node.label == Operator::Filter
-        && node.items.iter().any(|item| terms::guards_access(item)))
-        || node.children.iter().any(hides_access)
 }
 
 pub fn equivalent(expected: &Expression, actual: &Expression) -> bool {
@@ -312,7 +293,7 @@ fn same_items(expected: &Expression, actual: &Expression) -> bool {
         return terms::match_items(
             &expected.items,
             &actual.items,
-            terms::unguarded,
+            &Guards::new(),
             &none,
             &mut Some,
         )
@@ -329,7 +310,7 @@ fn same_items(expected: &Expression, actual: &Expression) -> bool {
     terms::match_items(
         &expected_groups,
         &actual_groups,
-        terms::unguarded,
+        &Guards::new(),
         &none,
         &mut Some,
     )
@@ -347,15 +328,15 @@ pub fn find(
     actual: &Expression,
     pattern: &Expression,
     captures: &Captures,
-    strict: bool,
+    guards: &Guards,
 ) -> Vec<Captures> {
-    matches(pattern, actual, captures, strict)
+    matches(pattern, actual, captures, guards)
         .into_iter()
         .chain(
             actual
                 .children
                 .iter()
-                .flat_map(|child| find(child, pattern, captures, strict)),
+                .flat_map(|child| find(child, pattern, captures, guards)),
         )
         .collect()
 }

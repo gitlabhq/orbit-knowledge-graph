@@ -434,7 +434,12 @@ impl Assertions {
             && self.exact.is_none()
     }
 
-    fn check(&self, actual: &pattern::Expression, label: &str) -> Result<(), String> {
+    fn check(
+        &self,
+        actual: &pattern::Expression,
+        label: &str,
+        guards: &terms::Guards,
+    ) -> Result<(), String> {
         let cte_order = match &self.ctes {
             None => None,
             Some(CteAssertions {
@@ -480,7 +485,7 @@ impl Assertions {
             {
                 return Err(format!("{label}.{path}: binding must introduce a capture"));
             }
-            let found = pattern::find(actual, &parsed, &captures, true);
+            let found = pattern::find(actual, &parsed, &captures, guards);
             if found.len() != 1 {
                 return Err(format!(
                     "{label}.{path}: binding must match exactly one subtree, found {}\npattern: {text}",
@@ -503,7 +508,9 @@ impl Assertions {
             for (index, text) in patterns.iter().enumerate() {
                 let path = format!("{kind}[{index}]");
                 let parsed = parse(text, &path, &captures, false)?;
-                if !pattern::find(actual, &parsed, &captures, expected).is_empty() != expected {
+                let loose = terms::Guards::new();
+                let guards = if expected { guards } else { &loose };
+                if !pattern::find(actual, &parsed, &captures, guards).is_empty() != expected {
                     return Err(format!(
                         "{label}.{path}: {}\npattern: {text}\nfirst subtree with matching operator:\n{}",
                         if expected {
@@ -519,7 +526,7 @@ impl Assertions {
         for (index, item) in self.occurrences.iter().enumerate() {
             let path = format!("occurrences[{index}]");
             let parsed = parse(&item.pattern, &path, &captures, false)?;
-            let count = pattern::find(actual, &parsed, &captures, false).len();
+            let count = pattern::find(actual, &parsed, &captures, &terms::Guards::new()).len();
             if count != item.count {
                 return Err(format!(
                     "{label}.{path}: expected {} matches, found {count}\npattern: {}",
@@ -536,7 +543,7 @@ impl Assertions {
                 }
             }
             let names = defined_ctes(actual);
-            if terms::match_items(order, &names, terms::unguarded, &captures, &mut Some)
+            if terms::match_items(order, &names, &terms::Guards::new(), &captures, &mut Some)
                 .is_none_or(|result| result != captures)
             {
                 return Err(format!("{label}.ctes: expected {order:?}, found {names:?}"));
@@ -595,10 +602,12 @@ struct Models {
     local: Arc<DuckDbDataModel>,
     local_database: DuckDbClient,
     reads_other_cte: std::cell::Cell<bool>,
+    guards: terms::Guards,
 }
 
 impl Models {
     fn derive(ontology: Arc<ontology::Ontology>) -> Self {
+        let guards = guard_columns(&ontology);
         let local_database = DuckDbClient::open(OpenMode::InMemory).unwrap();
         local_database
             .initialize_schema(&compiler::generate_local_ddl(&ontology, ""))
@@ -614,8 +623,33 @@ impl Models {
             local: Arc::new(DuckDbDataModel::derive(ontology, settings::DuckDbSettings).unwrap()),
             local_database,
             reads_other_cte: std::cell::Cell::default(),
+            guards,
         }
     }
+}
+
+fn guard_columns(ontology: &ontology::Ontology) -> terms::Guards {
+    let tables = ontology
+        .nodes()
+        .map(|node| node.destination_table.as_str())
+        .chain(ontology.edge_tables());
+    let mut columns: terms::Guards = [ontology::DELETED_COLUMN.to_string()].into();
+    for table in tables {
+        columns.extend(
+            ontology
+                .sort_key_for_table(table)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+        columns.extend(
+            ontology
+                .traversal_path_columns(table)
+                .into_iter()
+                .map(|(column, _)| column),
+        );
+    }
+    columns
 }
 
 fn check(scenario: &Scenario, models: &Models, path: &Path) -> Vec<String> {
@@ -883,7 +917,11 @@ impl Expectations<'_> {
             check(
                 "input",
                 ctx.input().as_ref().map(|input| {
-                    assertions.check(&explain::logical(input), &format!("{label}.input"))
+                    assertions.check(
+                        &explain::logical(input),
+                        &format!("{label}.input"),
+                        &self.models.guards,
+                    )
                 }),
             );
         }
@@ -893,7 +931,11 @@ impl Expectations<'_> {
                 ctx.query_plan().as_ref().map(|plan| {
                     let label = format!("{label}.query_plan");
                     if !assertions.shape.is_empty() {
-                        assertions.shape.check(&explain::planned(plan), &label)?;
+                        assertions.shape.check(
+                            &explain::planned(plan),
+                            &label,
+                            &self.models.guards,
+                        )?;
                     }
                     match assertions.point_lookup {
                         Some(expected) if plan.is_point_lookup() != expected => {
@@ -909,7 +951,7 @@ impl Expectations<'_> {
                 "node",
                 ctx.node().as_ref().map(|node| {
                     let label = format!("{label}.node");
-                    assertions.check(&explain::emitted(node), &label)?;
+                    assertions.check(&explain::emitted(node), &label, &self.models.guards)?;
                     check_ctes_defined_before_use(node, &label)
                 }),
             );
@@ -1625,30 +1667,21 @@ fn empty_state_field_contracts_are_rejected() {
 }
 
 #[test]
-fn strict_wildcards_never_hide_access_nodes() {
-    let actual = pattern::parse("(Join ON a.x = b.y (Filter a.p = 1, a._deleted = false (Scan Table(t) AS a)) (Scan Table(u) AS b))").unwrap();
-    for (text, strict) in [
-        ("(Join ON a.x = b.y (_) (_))", false),
-        (
-            "(Join ON a.x = b.y (Filter ... (Scan Table(t) AS a)) (...) (Scan Table(u) AS b))",
-            false,
-        ),
-        ("(Filter a.p = 1, ... (Scan Table(t) AS a))", false),
-        ("(Filter a.p = 1, ? (Scan Table(t) AS a))", true),
-        (
-            "(Filter a.p = 1, a._deleted = false, ... (Scan Table(t) AS a))",
-            true,
-        ),
+fn filter_open_items_never_absorb_guard_columns() {
+    let actual =
+        pattern::parse("(Filter a.p = 1, a._deleted = false (Scan Table(t) AS a))").unwrap();
+    let guards: terms::Guards = ["_deleted".to_string()].into();
+    for (text, guarded) in [
+        ("(Filter a.p = 1, ... (_))", false),
+        ("(Filter a.p = 1, ? (_))", true),
+        ("(Filter a._deleted = false, ... (_))", true),
     ] {
         let parsed = pattern::parse(text).unwrap();
         let none = terms::Captures::new();
-        assert!(
-            !pattern::find(&actual, &parsed, &none, false).is_empty(),
-            "{text}"
-        );
+        assert!(!pattern::find(&actual, &parsed, &none, &terms::Guards::new()).is_empty());
         assert_eq!(
-            !pattern::find(&actual, &parsed, &none, true).is_empty(),
-            strict,
+            !pattern::find(&actual, &parsed, &none, &guards).is_empty(),
+            guarded,
             "{text}"
         );
     }
@@ -1674,7 +1707,7 @@ fn patterns_match_structure_and_reject_malformed_input() {
                 &actual,
                 &pattern::parse(text).unwrap(),
                 &terms::Captures::new(),
-                false,
+                &terms::Guards::new(),
             )
             .is_empty(),
             expected,
@@ -1712,7 +1745,7 @@ fn patterns_on_operators_with_children_need_a_child_list() {
             reject: vec![reject.into()],
             ..Default::default()
         }
-        .check(&actual, "childless")
+        .check(&actual, "childless", &terms::Guards::new())
     };
     check(
         "(Union ALL (Filter a.p = 1 (Scan Table(t) AS a)) (...))",
@@ -1757,7 +1790,11 @@ reject:
     let check = |yaml: &str| {
         orbit_utils::yaml::from_str::<Assertions>(yaml)
             .unwrap()
-            .check(&actual, "fixture.physical.clickhouse.planned")
+            .check(
+                &actual,
+                "fixture.physical.clickhouse.planned",
+                &terms::Guards::new(),
+            )
     };
     check(yaml).unwrap();
     for (before, after, location) in [
@@ -1792,7 +1829,7 @@ fn yaml_expression_patterns_preserve_groups_literals_and_capture_consistency() {
             expect: vec![text.into()],
             ..Default::default()
         }
-        .check(&actual, "expressions")
+        .check(&actual, "expressions", &terms::Guards::new())
     };
     check("(Project concat('a  b', '$literal', '?') AS text (_))").unwrap();
     check("(Filter (a.x = ? OR a.y = 2) AND a.z = 3, ... (_))").unwrap();
@@ -1805,10 +1842,16 @@ expect: ["(Filter a.second = $value, ... (_))"]
 "#,
     )
     .unwrap();
-    bound.check(&actual, "capture").unwrap();
+    bound
+        .check(&actual, "capture", &terms::Guards::new())
+        .unwrap();
     let different =
         pattern::parse(&actual.to_string().replace("a.second = 7", "a.second = 8")).unwrap();
-    assert!(bound.check(&different, "capture").is_err());
+    assert!(
+        bound
+            .check(&different, "capture", &terms::Guards::new())
+            .is_err()
+    );
 }
 
 #[test]
@@ -1897,9 +1940,15 @@ fn expression_matching_ignores_commutative_order_but_not_meaning() {
     }
     let pattern = pattern::parse("(Filter $x = 1, ? (Scan Table(t) AS $x))").unwrap();
     let actual = pattern::parse("(Filter a = 1, b = 1 (Scan Table(t) AS b))").unwrap();
-    assert_eq!(pattern::find(&actual, &pattern, &none, false)[0]["$x"], b);
+    assert_eq!(
+        pattern::find(&actual, &pattern, &none, &terms::Guards::new())[0]["$x"],
+        b
+    );
     let actual = pattern::parse("(Filter c + 1 = 2, b = 1 (Scan Table(t) AS b))").unwrap();
-    assert_eq!(pattern::find(&actual, &pattern, &none, false).len(), 1);
+    assert_eq!(
+        pattern::find(&actual, &pattern, &none, &terms::Guards::new()).len(),
+        1
+    );
 }
 
 #[test]
@@ -1911,7 +1960,15 @@ fn equal_bag_operands_do_not_backtrack_through_permutations() {
         items(&|index| format!("a.c{index} = {index}"))
     ))
     .unwrap();
-    assert!(pattern::matches(&pattern, &actual, &terms::Captures::new(), false).is_none());
+    assert!(
+        pattern::matches(
+            &pattern,
+            &actual,
+            &terms::Captures::new(),
+            &terms::Guards::new()
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -1927,7 +1984,7 @@ fn yaml_exact_assertions_compare_canonical_forms_and_reject_holes() {
             exact: Some(text.into()),
             ..Default::default()
         }
-        .check(&actual, "exact")
+        .check(&actual, "exact", &terms::Guards::new())
     };
     check(&format!(
         "{head} (Filter 3 = a.z,   a.y IN [2, 1] AND 1 = a.x {tail}))"
@@ -1971,7 +2028,9 @@ reject:
 "#,
     )
     .unwrap();
-    assertions.check(&actual, "backtracking").unwrap();
+    assertions
+        .check(&actual, "backtracking", &terms::Guards::new())
+        .unwrap();
 }
 
 #[test]
@@ -1989,10 +2048,22 @@ node:
     let emitted = pattern::parse("(Scan Table(emitted) AS e)").unwrap();
     let planned_checks = assertions.query_plan.unwrap().shape;
     let emitted_checks = assertions.node.unwrap();
-    planned_checks.check(&planned, "planned").unwrap();
-    emitted_checks.check(&emitted, "emitted").unwrap();
-    assert!(planned_checks.check(&emitted, "planned").is_err());
-    assert!(emitted_checks.check(&planned, "emitted").is_err());
+    planned_checks
+        .check(&planned, "planned", &terms::Guards::new())
+        .unwrap();
+    emitted_checks
+        .check(&emitted, "emitted", &terms::Guards::new())
+        .unwrap();
+    assert!(
+        planned_checks
+            .check(&emitted, "planned", &terms::Guards::new())
+            .is_err()
+    );
+    assert!(
+        emitted_checks
+            .check(&planned, "emitted", &terms::Guards::new())
+            .is_err()
+    );
 }
 
 #[test]
@@ -2033,7 +2104,7 @@ fn yaml_cte_assertions_check_absence_and_defined() {
     let check = |yaml: &str, tree: &pattern::Expression| {
         orbit_utils::yaml::from_str::<Assertions>(yaml)
             .unwrap()
-            .check(tree, "definition-order")
+            .check(tree, "definition-order", &terms::Guards::new())
     };
     check("ctes: {defined: [first, second]}", &actual).unwrap();
     check("ctes: {defined: [second, first]}", &actual).unwrap();
@@ -2101,7 +2172,9 @@ reject:
 "#,
     )
     .unwrap();
-    assertions.check(&actual, "uppercase-groups").unwrap();
+    assertions
+        .check(&actual, "uppercase-groups", &terms::Guards::new())
+        .unwrap();
     assert_eq!(pattern::parse(&actual.to_string()).unwrap(), actual);
 }
 
@@ -2168,7 +2241,7 @@ fn hydration_planning_selects_paths_before_sql_rendering() {
             )],
             ..Default::default()
         }
-        .check(&planned, "hydration.planned")
+        .check(&planned, "hydration.planned", &terms::Guards::new())
         .unwrap();
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 pub type Captures = BTreeMap<String, Expr>;
+pub type Guards = std::collections::BTreeSet<String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Term {
@@ -401,18 +402,28 @@ fn bag(
 pub fn match_items(
     pattern: &[String],
     actual: &[String],
-    guard: fn(&str) -> bool,
+    guards: &Guards,
     captures: &Captures,
     next: Next,
 ) -> Option<Captures> {
+    let guarded: Vec<bool> = actual
+        .iter()
+        .map(|item| names_any(&parse(item).unwrap_or_default(), guards))
+        .collect();
     let parse = |texts: &[String]| -> Option<Vec<Expr>> {
         texts
             .iter()
             .map(|text| operand(&parse(text).ok()?).ok())
             .collect()
     };
-    let guarded: Vec<bool> = actual.iter().map(|item| guard(item)).collect();
     bag(&parse(pattern)?, &parse(actual)?, &guarded, captures, next)
+}
+
+fn names_any(terms: &[Term], columns: &Guards) -> bool {
+    terms.iter().any(|term| match term {
+        Term::Atom(value) => columns.contains(value),
+        Term::Group(_, inner) => names_any(inner, columns),
+    })
 }
 
 pub fn match_text(
@@ -438,30 +449,6 @@ pub fn match_text(
         false,
         next,
     )
-}
-
-pub fn guards_access(text: &str) -> bool {
-    const COLUMNS: [&str; 6] = [
-        "_deleted",
-        "traversal_path",
-        "project_id",
-        "id",
-        "source_id",
-        "target_id",
-    ];
-    parse(text).is_ok_and(|terms| {
-        fn any(terms: &[Term]) -> bool {
-            terms.iter().any(|term| match term {
-                Term::Atom(value) => COLUMNS.contains(&value.as_str()),
-                Term::Group(_, inner) => any(inner),
-            })
-        }
-        any(&terms)
-    })
-}
-
-pub fn unguarded(_: &str) -> bool {
-    false
 }
 
 pub struct Scan {

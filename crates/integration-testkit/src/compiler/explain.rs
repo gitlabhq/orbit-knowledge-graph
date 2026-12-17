@@ -1015,6 +1015,7 @@ fn exact_assertions_preserve_nested_filter_order() {
         .check(
             &relation_node(source, &graph, &Default::default(), None),
             "planned",
+            &Default::default(),
         )
         .unwrap();
     let emitted = query_filter(
@@ -1025,5 +1026,7 @@ fn exact_assertions_preserve_nested_filter_order() {
         .unwrap(),
         scan("gl_project", "p", false),
     );
-    assertions.check(&emitted, "emitted").unwrap();
+    assertions
+        .check(&emitted, "emitted", &Default::default())
+        .unwrap();
 }
