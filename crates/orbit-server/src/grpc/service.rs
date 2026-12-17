@@ -9,6 +9,8 @@ use ontology::Ontology;
 use ontology::introspection::SchemaResponse;
 use orbit_log_fields::{info, warn};
 use orbit_server_config::{AnalyticsConfig, GrpcConfig};
+use orbit_utils::traversal_path::TraversalPath;
+use query_engine::compiler::SecurityContext;
 use query_engine::pipeline::PipelineError;
 use query_engine::shared::content::ColumnResolverRegistry;
 use tokio::sync::mpsc;
@@ -19,9 +21,8 @@ use tracing::Instrument;
 use super::auth::extract_request_context;
 use crate::active_schema::ActiveSchema;
 use crate::analytics::AnalyticsTracker;
-use crate::auth::{
-    Claims, JwtValidator, SourceType, StatusAuthorization, authorize_status_request,
-};
+use crate::auth::authz::authorize_status_request;
+use crate::auth::{Claims, JwtValidator, SourceType};
 use crate::cluster_health::ClusterHealthChecker;
 use crate::graph_status::GraphStatusService;
 use crate::indexing_status::{IndexingStatusService, build_indexing_status_response};
@@ -678,10 +679,8 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let claims = ctx.claims;
 
         let req = request.get_ref();
-        let StatusAuthorization {
-            paths,
-            security_context,
-        } = self.authorize_status(&claims, slice::from_ref(&req.traversal_path))?;
+        let (paths, security_context) =
+            self.authorize_status(&claims, slice::from_ref(&req.traversal_path))?;
         let traversal_path = &paths[0];
 
         info!(
@@ -703,10 +702,8 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         request: Request<GetIndexingStatusRequest>,
     ) -> Result<Response<GetIndexingStatusResponse>, Status> {
         let ctx = extract_request_context(&request, &self.validator)?;
-        let StatusAuthorization {
-            paths,
-            security_context,
-        } = self.authorize_status(&ctx.claims, &request.get_ref().traversal_paths)?;
+        let (paths, security_context) =
+            self.authorize_status(&ctx.claims, &request.get_ref().traversal_paths)?;
 
         info!(
             safe(COUNT) = paths.len(),
@@ -726,10 +723,8 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
     ) -> Result<Response<GetItemCountsResponse>, Status> {
         let ctx = extract_request_context(&request, &self.validator)?;
         let req = request.get_ref();
-        let StatusAuthorization {
-            paths,
-            security_context,
-        } = self.authorize_status(&ctx.claims, read_item_count_paths(req)?)?;
+        let (paths, security_context) =
+            self.authorize_status(&ctx.claims, read_item_count_paths(req)?)?;
 
         info!(
             safe(COUNT) = paths.len(),
@@ -753,7 +748,7 @@ impl OrbitServiceImpl {
         &self,
         claims: &Claims,
         paths: &[String],
-    ) -> Result<StatusAuthorization, Status> {
+    ) -> Result<(Vec<TraversalPath>, SecurityContext), Status> {
         let visible_paths = self
             .path_visibility
             .as_ref()

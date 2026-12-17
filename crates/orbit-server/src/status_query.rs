@@ -4,6 +4,8 @@ use ontology::InternalVisibility;
 use orbit_log_fields::debug;
 use orbit_utils::traversal_path::{TraversalPath, TraversalPathTrie, chunk_for_array_param};
 use query_engine::compiler::SecurityContext;
+
+use crate::auth::authz::status_exact_paths;
 use serde::Serialize;
 use settings::{QueryConfig, QuerySettings};
 use tonic::Status;
@@ -119,58 +121,34 @@ impl AuthorizedEntityPaths {
         required_role: u32,
     ) -> Self {
         let granted = security_context.prefix_paths_at_least(required_role);
-        let exacts = match visibility {
-            Some(visibility @ (InternalVisibility::Group | InternalVisibility::Project)) => {
-                security_context.exact_paths_for(visibility, required_role)
-            }
-            _ => Vec::new(),
-        };
         Self {
             prefixes: TraversalPathTrie::from_paths(&granted).to_minimal_prefixes(),
-            exacts: exacts.into_iter().cloned().collect(),
+            exacts: status_exact_paths(security_context, visibility, required_role)
+                .into_iter()
+                .cloned()
+                .collect(),
         }
     }
 
-    pub fn filter_for_single_path(&self, scope: &TraversalPath) -> PathFilterPlan {
-        self.plan(
-            std::slice::from_ref(scope),
-            |prefix| prefix.is_descendant_of(scope),
-            |exact| exact.is_descendant_of(scope),
-        )
-    }
-
-    pub fn filter_across_paths(&self, scopes: &[TraversalPath]) -> PathFilterPlan {
-        self.plan(
-            scopes,
-            |prefix| scopes.iter().any(|scope| scope.overlaps(prefix)),
-            |exact| scopes.iter().any(|scope| exact.is_descendant_of(scope)),
-        )
-    }
-
-    fn plan(
-        &self,
-        scopes: &[TraversalPath],
-        keep_prefix: impl Fn(&TraversalPath) -> bool,
-        keep_exact: impl Fn(&TraversalPath) -> bool,
-    ) -> PathFilterPlan {
-        let prefix_refs: Vec<&TraversalPath> = self.prefixes.iter().collect();
-        if scopes
-            .iter()
-            .all(|scope| scope.is_within_scope(&prefix_refs))
-        {
+    pub fn filter_for_paths(&self, scopes: &[TraversalPath]) -> PathFilterPlan {
+        if scopes.iter().all(|scope| {
+            self.prefixes
+                .iter()
+                .any(|prefix| scope.is_descendant_of(prefix))
+        }) {
             return PathFilterPlan::Unfiltered;
         }
         let filter = PathFilter {
             prefixes: self
                 .prefixes
                 .iter()
-                .filter(|prefix| keep_prefix(prefix))
+                .filter(|prefix| scopes.iter().any(|scope| scope.overlaps(prefix)))
                 .cloned()
                 .collect(),
             exacts: self
                 .exacts
                 .iter()
-                .filter(|exact| keep_exact(exact))
+                .filter(|exact| scopes.iter().any(|scope| exact.is_descendant_of(scope)))
                 .cloned()
                 .collect(),
         };
@@ -238,18 +216,18 @@ mod tests {
         let paths = project_paths(&context);
 
         assert_eq!(
-            paths.filter_for_single_path(&tp("1/100/200/")),
+            paths.filter_for_paths(&[tp("1/100/200/")]),
             PathFilterPlan::Unfiltered
         );
         assert_eq!(
-            paths.filter_for_single_path(&tp("1/300/")),
+            paths.filter_for_paths(&[tp("1/300/")]),
             PathFilterPlan::Filtered(PathFilter {
                 prefixes: vec![tp("1/300/400/")],
                 exacts: vec![tp("1/300/500/")],
             })
         );
         assert_eq!(
-            paths.filter_for_single_path(&tp("1/999/")),
+            paths.filter_for_paths(&[tp("1/999/")]),
             PathFilterPlan::NoVisiblePaths
         );
     }
@@ -264,7 +242,7 @@ mod tests {
         let paths = AuthorizedEntityPaths::new(&context, Some(InternalVisibility::Code), 20);
 
         assert_eq!(
-            paths.filter_for_single_path(&tp("1/300/")),
+            paths.filter_for_paths(&[tp("1/300/")]),
             PathFilterPlan::NoVisiblePaths
         );
     }
@@ -275,18 +253,18 @@ mod tests {
         let paths = project_paths(&context);
 
         assert_eq!(
-            paths.filter_across_paths(&[tp("1/100/200/"), tp("1/100/")]),
+            paths.filter_for_paths(&[tp("1/100/200/"), tp("1/100/")]),
             PathFilterPlan::Unfiltered
         );
         assert_eq!(
-            paths.filter_across_paths(&[tp("1/"), tp("1/100/200/")]),
+            paths.filter_for_paths(&[tp("1/"), tp("1/100/200/")]),
             PathFilterPlan::Filtered(PathFilter {
                 prefixes: vec![tp("1/100/")],
                 exacts: vec![],
             })
         );
         assert_eq!(
-            paths.filter_across_paths(&[tp("1/999/")]),
+            paths.filter_for_paths(&[tp("1/999/")]),
             PathFilterPlan::NoVisiblePaths
         );
     }

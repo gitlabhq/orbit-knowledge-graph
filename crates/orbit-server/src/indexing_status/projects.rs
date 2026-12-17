@@ -87,7 +87,7 @@ pub async fn read_project_coverage(
             Some(InternalVisibility::Project),
             DEFAULT_PATH_ACCESS_LEVEL,
         )
-        .filter_across_paths(scopes);
+        .filter_for_paths(scopes);
         match plan {
             PathFilterPlan::NoVisiblePaths => return Ok(HashMap::new()),
             PathFilterPlan::Unfiltered => None,

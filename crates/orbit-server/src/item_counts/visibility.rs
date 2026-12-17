@@ -15,10 +15,6 @@ pub struct VisibleEntity {
 }
 
 impl VisibleEntity {
-    pub fn is_visible_in(&self, index: usize) -> bool {
-        self.scope_plans[index] != PathFilterPlan::NoVisiblePaths
-    }
-
     pub fn filter_in(&self, index: usize) -> Option<&PathFilter> {
         match &self.scope_plans[index] {
             PathFilterPlan::Filtered(filter) => Some(filter),
@@ -31,7 +27,7 @@ impl Visibility {
     pub fn entities_in_scope(&self, index: usize) -> Vec<&VisibleEntity> {
         self.entities
             .iter()
-            .filter(|entity| entity.is_visible_in(index))
+            .filter(|entity| entity.scope_plans[index] != PathFilterPlan::NoVisiblePaths)
             .collect()
     }
 }
@@ -57,7 +53,7 @@ pub fn get_visibility(
             let paths = AuthorizedEntityPaths::new(security_context, visibility, required_role);
             let scope_plans: Vec<PathFilterPlan> = scopes
                 .iter()
-                .map(|scope| paths.filter_for_single_path(scope))
+                .map(|scope| paths.filter_for_paths(std::slice::from_ref(*scope)))
                 .collect();
             scope_plans
                 .iter()

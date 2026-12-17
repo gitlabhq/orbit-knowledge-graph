@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::auth::{Claims, build_security_context, restrict_exact_grants};
+use crate::auth::{Claims, build_security_context, scope_exact_grants};
 use crate::path_visibility::PathVisibilityCache;
 
 use query_engine::compiler::gql::ParsedQuery;
@@ -37,7 +37,7 @@ impl PipelineStage for SecurityStage {
             .phases
             .get::<ParsedQuery>()
             .map(|parsed| parsed.input.query_type);
-        ctx.security_context = Some(restrict_exact_grants(result, query_type));
+        ctx.security_context = Some(scope_exact_grants(result, query_type));
         Ok(())
     }
 }
