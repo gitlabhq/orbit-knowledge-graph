@@ -1855,7 +1855,8 @@ fn value_type<'a>(ctx: &'a ResolveCtx, d: Cursor<'a>) -> Option<Cursor<'a>> {
             None => Some(d),
         }
     } else if d.has(C::FieldDef) || d.has(C::Property) {
-        let declared = d.child(C::Binding).and_then(Cursor::typed);
+        let sibling = || d.annotation().filter(|_| d.has(C::Property));
+        let declared = d.child(C::Binding).or_else(sibling).and_then(Cursor::typed);
         match declared.or_else(|| d.child(C::SsaReturnType)) {
             Some(ty) => resolve_chain(ctx, ty),
             None => Some(d),
