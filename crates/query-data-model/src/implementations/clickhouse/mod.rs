@@ -62,6 +62,7 @@ pub struct EntityLayout {
 #[derive(Debug)]
 pub struct ClickHouseBindings {
     default_edge_table: String,
+    edge_internal_visibility: HashMap<String, ontology::InternalVisibility>,
     entities: Vec<Option<EntityLayout>>,
     relationships: Vec<Vec<String>>,
     variant_routes: Vec<Option<VariantRoute>>,
@@ -220,6 +221,10 @@ impl RelationalMapping for ClickHouseBindings {
     fn table_path_columns(&self, table: &str) -> Option<&[PathColumn]> {
         self.table(table)
             .map(|layout| layout.path_columns.as_slice())
+    }
+
+    fn edge_table_internal_visibility(&self, table: &str) -> Option<ontology::InternalVisibility> {
+        self.edge_internal_visibility.get(table).copied()
     }
 
     fn default_edge_table(&self) -> &str {

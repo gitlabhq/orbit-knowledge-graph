@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crate::checkpoint::CheckpointError as StoreError;
-use crate::clickhouse::{ArrowClickHouseClient, TIMESTAMP_FORMAT, insert_overrides};
+use crate::clickhouse::{
+    ArrowClickHouseClient, CODE_INSERT_DEFAULTS, TIMESTAMP_FORMAT, insert_overrides,
+};
 use crate::durability::WriteDurability;
 use crate::handler::HandlerError;
 use crate::observer::IndexingMode;
@@ -118,7 +120,9 @@ pub struct ClickHouseCodeCheckpointStore {
 
 impl ClickHouseCodeCheckpointStore {
     pub fn new(client: CheckpointClient) -> Self {
-        Self { client }
+        Self {
+            client: Arc::new(client.with_default_insert_settings(CODE_INSERT_DEFAULTS)),
+        }
     }
 
     fn extract_checkpoint(

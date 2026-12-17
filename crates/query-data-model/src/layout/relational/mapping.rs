@@ -139,6 +139,9 @@ pub trait RelationalMapping: Send + Sync {
     fn property_unique(&self, property: PropertyId) -> bool;
     fn property_mutable(&self, property: PropertyId) -> bool;
     fn table_path_columns(&self, table: &str) -> Option<&[PathColumn]>;
+    fn edge_table_internal_visibility(&self, _table: &str) -> Option<ontology::InternalVisibility> {
+        None
+    }
     fn default_edge_table(&self) -> &str;
     fn relationship_table(&self, relationship: RelationshipId) -> Option<&str>;
     fn edge_tables(&self, relationships: &[RelationshipId]) -> Vec<String>;

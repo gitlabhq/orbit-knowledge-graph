@@ -19,11 +19,11 @@ pub use entities::{
     AuxiliaryColumn, AuxiliaryDictionary, AuxiliaryTable, DataType, DenormDirection,
     DenormalizedProperty, DerivedEntity, DictionaryLayout, DictionaryLifetime, DictionarySource,
     DomainInfo, EdgeColumn, EdgeEntity, EdgeTableStorage, EdgeVariantScope, EnumType, Field,
-    FieldSelectivity, FieldSource, MaterializedViewDefinition, NodeEntity, NodeStorage, NodeStyle,
-    PartitionConfig, PartitionStrategy, RedactionConfig, RefreshableMaterializedViewDefinition,
-    RequiredRole, StatisticsConfig, StatisticsExclude, StorageColumn, StorageIndex,
-    StorageProjection, TraversalPathKind, TraversalPathLookup, TraversalPathLookupSpec,
-    VirtualSource,
+    FieldSelectivity, FieldSource, InternalVisibility, MaterializedViewDefinition, NodeEntity,
+    NodeStorage, NodeStyle, PartitionConfig, PartitionStrategy, RedactionConfig,
+    RefreshableMaterializedViewDefinition, RequiredRole, StatisticsConfig, StatisticsExclude,
+    StorageColumn, StorageIndex, StorageProjection, TraversalPathKind, TraversalPathLookup,
+    TraversalPathLookupSpec, VirtualSource,
 };
 pub use etl::{
     ClickHouseExtract, ClickHouseExtractLookup, ClickHouseExtractLookupSource, DEFAULT_TRANSFORM,
@@ -89,6 +89,7 @@ pub struct EdgeTableConfig {
     pub sort_key: Vec<String>,
     pub columns: Vec<EdgeColumn>,
     pub storage: EdgeTableStorage,
+    pub internal_visibility: Option<InternalVisibility>,
 }
 
 impl EdgeTableConfig {
@@ -155,6 +156,7 @@ impl Ontology {
             sort_key: default_sort_key,
             columns: Vec::new(),
             storage: EdgeTableStorage::default(),
+            internal_visibility: None,
         };
         Self {
             schema_version: String::new(),
@@ -306,6 +308,7 @@ impl Ontology {
                 sort_key,
                 columns: Vec::new(),
                 storage: EdgeTableStorage::default(),
+                internal_visibility: None,
             },
         );
         self
@@ -487,6 +490,7 @@ impl Ontology {
             id_column: id_column.into(),
             ability: "read".to_string(),
             required_role: RequiredRole::Reporter,
+            internal_visibility: None,
         });
         self
     }

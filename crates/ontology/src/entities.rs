@@ -253,6 +253,14 @@ impl RequiredRole {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InternalVisibility {
+    Group,
+    Project,
+    Code,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RedactionConfig {
     /// Rails resource type (e.g., "projects", "merge_requests", "groups", "users").
@@ -262,6 +270,8 @@ pub struct RedactionConfig {
     pub ability: String,
     #[serde(default = "RedactionConfig::default_required_role")]
     pub required_role: RequiredRole,
+    #[serde(default)]
+    pub internal_visibility: Option<InternalVisibility>,
 }
 
 impl RedactionConfig {
