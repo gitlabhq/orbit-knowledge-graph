@@ -480,7 +480,7 @@ impl Assertions {
             {
                 return Err(format!("{label}.{path}: binding must introduce a capture"));
             }
-            let found = pattern::find(actual, &parsed, &captures);
+            let found = pattern::find(actual, &parsed, &captures, true);
             if found.len() != 1 {
                 return Err(format!(
                     "{label}.{path}: binding must match exactly one subtree, found {}\npattern: {text}",
@@ -503,7 +503,7 @@ impl Assertions {
             for (index, text) in patterns.iter().enumerate() {
                 let path = format!("{kind}[{index}]");
                 let parsed = parse(text, &path, &captures, false)?;
-                if !pattern::find(actual, &parsed, &captures).is_empty() != expected {
+                if !pattern::find(actual, &parsed, &captures, expected).is_empty() != expected {
                     return Err(format!(
                         "{label}.{path}: {}\npattern: {text}\nfirst subtree with matching operator:\n{}",
                         if expected {
@@ -519,7 +519,7 @@ impl Assertions {
         for (index, item) in self.occurrences.iter().enumerate() {
             let path = format!("occurrences[{index}]");
             let parsed = parse(&item.pattern, &path, &captures, false)?;
-            let count = pattern::find(actual, &parsed, &captures).len();
+            let count = pattern::find(actual, &parsed, &captures, false).len();
             if count != item.count {
                 return Err(format!(
                     "{label}.{path}: expected {} matches, found {count}\npattern: {}",
@@ -536,7 +536,7 @@ impl Assertions {
                 }
             }
             let names = defined_ctes(actual);
-            if terms::match_items(order, &names, &captures, &mut Some)
+            if terms::match_items(order, &names, terms::unguarded, &captures, &mut Some)
                 .is_none_or(|result| result != captures)
             {
                 return Err(format!("{label}.ctes: expected {order:?}, found {names:?}"));
@@ -1625,6 +1625,36 @@ fn empty_state_field_contracts_are_rejected() {
 }
 
 #[test]
+fn strict_wildcards_never_hide_access_nodes() {
+    let actual = pattern::parse("(Join ON a.x = b.y (Filter a.p = 1, a._deleted = false (Scan Table(t) AS a)) (Scan Table(u) AS b))").unwrap();
+    for (text, strict) in [
+        ("(Join ON a.x = b.y (_) (_))", false),
+        (
+            "(Join ON a.x = b.y (Filter ... (Scan Table(t) AS a)) (...) (Scan Table(u) AS b))",
+            false,
+        ),
+        ("(Filter a.p = 1, ... (Scan Table(t) AS a))", false),
+        ("(Filter a.p = 1, ? (Scan Table(t) AS a))", true),
+        (
+            "(Filter a.p = 1, a._deleted = false, ... (Scan Table(t) AS a))",
+            true,
+        ),
+    ] {
+        let parsed = pattern::parse(text).unwrap();
+        let none = terms::Captures::new();
+        assert!(
+            !pattern::find(&actual, &parsed, &none, false).is_empty(),
+            "{text}"
+        );
+        assert_eq!(
+            !pattern::find(&actual, &parsed, &none, true).is_empty(),
+            strict,
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn patterns_match_structure_and_reject_malformed_input() {
     let actual = pattern::parse("(Join ON a.x = b.y (Filter a.p = 1, !deleted(a) (Scan Table(t) AS a)) (Scan Table(u) AS b))").unwrap();
     for (text, expected) in [
@@ -1643,7 +1673,8 @@ fn patterns_match_structure_and_reject_malformed_input() {
             !pattern::find(
                 &actual,
                 &pattern::parse(text).unwrap(),
-                &terms::Captures::new()
+                &terms::Captures::new(),
+                false,
             )
             .is_empty(),
             expected,
@@ -1866,9 +1897,9 @@ fn expression_matching_ignores_commutative_order_but_not_meaning() {
     }
     let pattern = pattern::parse("(Filter $x = 1, ? (Scan Table(t) AS $x))").unwrap();
     let actual = pattern::parse("(Filter a = 1, b = 1 (Scan Table(t) AS b))").unwrap();
-    assert_eq!(pattern::find(&actual, &pattern, &none)[0]["$x"], b);
+    assert_eq!(pattern::find(&actual, &pattern, &none, false)[0]["$x"], b);
     let actual = pattern::parse("(Filter c + 1 = 2, b = 1 (Scan Table(t) AS b))").unwrap();
-    assert_eq!(pattern::find(&actual, &pattern, &none).len(), 1);
+    assert_eq!(pattern::find(&actual, &pattern, &none, false).len(), 1);
 }
 
 #[test]
@@ -1880,7 +1911,7 @@ fn equal_bag_operands_do_not_backtrack_through_permutations() {
         items(&|index| format!("a.c{index} = {index}"))
     ))
     .unwrap();
-    assert!(pattern::matches(&pattern, &actual, &terms::Captures::new()).is_none());
+    assert!(pattern::matches(&pattern, &actual, &terms::Captures::new(), false).is_none());
 }
 
 #[test]

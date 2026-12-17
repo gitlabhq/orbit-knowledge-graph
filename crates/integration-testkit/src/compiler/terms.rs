@@ -272,7 +272,7 @@ fn matches(
             positional(pattern, actual, captures, next)
         }
         (Expr::Set(tag, pattern), Expr::Set(other, actual)) if tag == other => {
-            bag(pattern, actual, captures, next)
+            bag(pattern, actual, &[], captures, next)
         }
         (Expr::Compare(operator, left, right), Expr::Compare(other, actual_left, actual_right))
             if operator == other =>
@@ -313,7 +313,13 @@ fn positional(
     })
 }
 
-fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, next: Next) -> Option<Captures> {
+fn bag(
+    pattern: &[Expr],
+    actual: &[Expr],
+    guarded: &[bool],
+    captures: &Captures,
+    next: Next,
+) -> Option<Captures> {
     let open = Expr::Atom(OPEN.into());
     let mut candidates: Vec<(&Expr, Vec<usize>)> = pattern
         .iter()
@@ -338,12 +344,20 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, next: Next) -> Op
     fn assign(
         candidates: &[(&Expr, Vec<usize>)],
         actual: &[Expr],
+        guarded: &[bool],
         used: &mut [bool],
         floor: usize,
         captures: &Captures,
         next: Next,
     ) -> Option<Captures> {
         let Some(((value, fits), rest)) = candidates.split_first() else {
+            if guarded
+                .iter()
+                .zip(used.iter())
+                .any(|(guarded, used)| *guarded && !used)
+            {
+                return None;
+            }
             return next(captures.clone());
         };
         for &index in fits {
@@ -357,7 +371,7 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, next: Next) -> Op
             };
             used[index] = true;
             let result = matches(value, &actual[index], captures, true, &mut |captures| {
-                assign(rest, actual, used, floor, &captures, next)
+                assign(rest, actual, guarded, used, floor, &captures, next)
             });
             used[index] = false;
             if result.is_some() {
@@ -370,6 +384,7 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, next: Next) -> Op
     assign(
         &candidates,
         actual,
+        guarded,
         &mut vec![false; actual.len()],
         0,
         captures,
@@ -386,6 +401,7 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, next: Next) -> Op
 pub fn match_items(
     pattern: &[String],
     actual: &[String],
+    guard: fn(&str) -> bool,
     captures: &Captures,
     next: Next,
 ) -> Option<Captures> {
@@ -395,7 +411,8 @@ pub fn match_items(
             .map(|text| operand(&parse(text).ok()?).ok())
             .collect()
     };
-    bag(&parse(pattern)?, &parse(actual)?, captures, next)
+    let guarded: Vec<bool> = actual.iter().map(|item| guard(item)).collect();
+    bag(&parse(pattern)?, &parse(actual)?, &guarded, captures, next)
 }
 
 pub fn match_text(
@@ -421,6 +438,30 @@ pub fn match_text(
         false,
         next,
     )
+}
+
+pub fn guards_access(text: &str) -> bool {
+    const COLUMNS: [&str; 6] = [
+        "_deleted",
+        "traversal_path",
+        "project_id",
+        "id",
+        "source_id",
+        "target_id",
+    ];
+    parse(text).is_ok_and(|terms| {
+        fn any(terms: &[Term]) -> bool {
+            terms.iter().any(|term| match term {
+                Term::Atom(value) => COLUMNS.contains(&value.as_str()),
+                Term::Group(_, inner) => any(inner),
+            })
+        }
+        any(&terms)
+    })
+}
+
+pub fn unguarded(_: &str) -> bool {
+    false
 }
 
 pub struct Scan {

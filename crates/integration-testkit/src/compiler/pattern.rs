@@ -207,14 +207,20 @@ fn split_items(text: &str) -> Vec<String> {
     items
 }
 
-pub fn matches(pattern: &Expression, actual: &Expression, captures: &Captures) -> Option<Captures> {
-    matches_then(pattern, actual, captures, &mut Some)
+pub fn matches(
+    pattern: &Expression,
+    actual: &Expression,
+    captures: &Captures,
+    strict: bool,
+) -> Option<Captures> {
+    matches_then(pattern, actual, captures, strict, &mut Some)
 }
 
 fn matches_then(
     pattern: &Expression,
     actual: &Expression,
     captures: &Captures,
+    strict: bool,
     next: terms::Next,
 ) -> Option<Captures> {
     if pattern.label == Operator::Hole
@@ -222,15 +228,26 @@ fn matches_then(
         && pattern.items.is_empty()
         && pattern.children.is_empty()
     {
-        return next(captures.clone());
+        return (!(strict && hides_access(actual)))
+            .then(|| next(captures.clone()))
+            .flatten();
     }
     if pattern.label != Operator::Hole && pattern.label != actual.label {
         return None;
     }
     let mut rest = |captures: Captures| {
-        terms::match_items(&pattern.items, &actual.items, &captures, &mut |captures| {
-            children(&pattern.children, &actual.children, &captures, next)
-        })
+        let guard = if strict && actual.label == Operator::Filter {
+            terms::guards_access
+        } else {
+            terms::unguarded
+        };
+        terms::match_items(
+            &pattern.items,
+            &actual.items,
+            guard,
+            &captures,
+            &mut |captures| children(&pattern.children, &actual.children, &captures, strict, next),
+        )
     };
     if pattern.head.is_empty() || pattern.head == "_" {
         return rest(captures.clone());
@@ -242,21 +259,38 @@ fn children(
     patterns: &[Expression],
     nodes: &[Expression],
     captures: &Captures,
+    strict: bool,
     next: terms::Next,
 ) -> Option<Captures> {
     match patterns.split_first() {
         None if nodes.is_empty() => next(captures.clone()),
         None => None,
-        Some((first, rest)) if first.label == Operator::Sequence => {
-            (0..=nodes.len()).find_map(|offset| children(rest, &nodes[offset..], captures, next))
-        }
+        Some((first, rest)) if first.label == Operator::Sequence => (0..=nodes.len())
+            .take_while(|&offset| offset == 0 || !(strict && hides_access(&nodes[offset - 1])))
+            .find_map(|offset| children(rest, &nodes[offset..], captures, strict, next)),
         Some((first, rest)) => {
             let (node, remaining) = nodes.split_first()?;
-            matches_then(first, node, captures, &mut |captures| {
-                children(rest, remaining, &captures, next)
+            matches_then(first, node, captures, strict, &mut |captures| {
+                children(rest, remaining, &captures, strict, next)
             })
         }
     }
+}
+
+fn hides_access(node: &Expression) -> bool {
+    matches!(
+        node.label,
+        Operator::NodeScan
+            | Operator::EdgeScan
+            | Operator::Scan
+            | Operator::Deduplicate
+            | Operator::Join
+            | Operator::SemiJoin
+            | Operator::Limit
+            | Operator::Offset
+    ) || (node.label == Operator::Filter
+        && node.items.iter().any(|item| terms::guards_access(item)))
+        || node.children.iter().any(hides_access)
 }
 
 pub fn equivalent(expected: &Expression, actual: &Expression) -> bool {
@@ -275,7 +309,14 @@ pub fn equivalent(expected: &Expression, actual: &Expression) -> bool {
 fn same_items(expected: &Expression, actual: &Expression) -> bool {
     let none = Captures::new();
     if expected.label == Operator::Filter {
-        return terms::match_items(&expected.items, &actual.items, &none, &mut Some).is_some();
+        return terms::match_items(
+            &expected.items,
+            &actual.items,
+            terms::unguarded,
+            &none,
+            &mut Some,
+        )
+        .is_some();
     }
     let split = |node: &Expression| -> (Vec<String>, Vec<String>) {
         node.items
@@ -285,7 +326,14 @@ fn same_items(expected: &Expression, actual: &Expression) -> bool {
     };
     let ((expected_groups, expected_outputs), (actual_groups, actual_outputs)) =
         (split(expected), split(actual));
-    terms::match_items(&expected_groups, &actual_groups, &none, &mut Some).is_some()
+    terms::match_items(
+        &expected_groups,
+        &actual_groups,
+        terms::unguarded,
+        &none,
+        &mut Some,
+    )
+    .is_some()
         && expected_outputs.len() == actual_outputs.len()
         && expected_outputs
             .iter()
@@ -295,14 +343,19 @@ fn same_items(expected: &Expression, actual: &Expression) -> bool {
             })
 }
 
-pub fn find(actual: &Expression, pattern: &Expression, captures: &Captures) -> Vec<Captures> {
-    matches(pattern, actual, captures)
+pub fn find(
+    actual: &Expression,
+    pattern: &Expression,
+    captures: &Captures,
+    strict: bool,
+) -> Vec<Captures> {
+    matches(pattern, actual, captures, strict)
         .into_iter()
         .chain(
             actual
                 .children
                 .iter()
-                .flat_map(|child| find(child, pattern, captures)),
+                .flat_map(|child| find(child, pattern, captures, strict)),
         )
         .collect()
 }
