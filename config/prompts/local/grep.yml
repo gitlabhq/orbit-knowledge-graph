@@ -1,5 +1,5 @@
 name: grep
-version: 3.1.0
+version: 3.2.0
 short: Search every line in local code, tests, config, and docs
 description: >-
   Search every line in local code, tests, config, and docs, like ripgrep.
