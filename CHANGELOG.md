@@ -1,3 +1,32 @@
+## [1.15.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.14.0...v1.15.0) (2026-12-16)
+
+### Features
+
+* **billing:** show a message when the GitLab Orbit seat limit is reached ([35bbea3](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/35bbea3e4279e9332d3a190e8af752c7f2bd039f)) by Gabriel Engel
+* **ontology:** declare observability virtual columns on CI nodes ([74a05c1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/74a05c18378bee56e24f5c0abd78ca4ff434182d)) by Renée Hendricksen
+* **ontology:** declare path visibility dictionary and enabled_namespaces mirror ([8d428f4](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8d428f46a9d615180a4151946ef4d1540dd9f350)) by Dmitry Gruzd
+
+### Fixes
+
+* **code-graph-incremental:** bind Kotlin lambda parameters inside the lambda ([daa7968](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/daa79687719ff4232ec271af524081435569219d)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Kotlin val assigned from run, let or with ([54acfff](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/54acfff9f6ab5051f7ccf6f2cc692cb293bb9ef0)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Kotlin val delegated to lazy ([67ff0a8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/67ff0a8123c2ffbce6fa109ae418055d18551a1a)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Python attribute from a class-level annotation ([5f81881](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/5f81881cc03179965e4e876d485dbc93083d5db6)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a TypeScript local assigned from an as or angle-bracket cast ([bd63d63](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/bd63d6333a5c08e356d1f664f528373969e94796)) by ANBUCHELVAN GANESAN CSE
+* **code-graph:** resolve .js imports to TypeScript sources and crate:: paths in their own crate ([bd0e22d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/bd0e22db81e13aaf349f1e7e752f4d6b16bd34d0)) by Bohdan Parkhomchuk
+* **schema:** drop the edge depth field that no response carries ([bd6c27b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/bd6c27b7f9853eb6940a8d08c352a75c6b797e74)) by Michael Usachenko
+
+### Other
+
+* add testing placement guidance to AGENTS.md ([0c42bb0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/0c42bb027d52ca348a3246ab6d52b629816156af)) by Dmitry Gruzd
+* bump skill-sync to 2.0.0 and simplify .gitignore ([b2015be](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b2015be94773ff81018df2566ac706b598477423)) by Dmitry Gruzd
+* **code-graph-incremental:** cover a nested Python class rebound in its outer class ([b77c3be](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b77c3bef5ea88726952b2e30723c608960bd9f2d)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** drop three Rust known gaps that pass on main ([b98d190](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/b98d190297e4cc2110167a939fdd8c8299df89e0)) by ANBUCHELVAN GANESAN CSE
+* **compiler:** drop the server config and metrics dependencies ([875602a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/875602ade94c6680b01354239bcc43008231ec16)) by Michael Usachenko
+* **mr-template:** skip CI-run checks in Testing section ([432f895](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/432f895b3d44fdc0dc3ca3132a5c5260c249ff5b)) by Dmitry Gruzd
+* **query-engine:** own query settings in the data model ([54db038](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/54db038fd0016b24dcc0ba35420d0c55ff0973f2)) by Michael Usachenko
+* sync externally-managed skills ([3b5428f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3b5428fd5e9eaa800e3f269cc22780e0523821b4)) by Orbit Automation Bot
+
 ## [1.14.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.13.0...v1.14.0) (2026-12-11)
 
 ### Features

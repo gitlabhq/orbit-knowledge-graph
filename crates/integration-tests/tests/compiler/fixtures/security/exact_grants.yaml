@@ -1,0 +1,104 @@
+cases:
+  - name: A group exact grant opens only the group table, as an IN list beside the member prefix
+    security:
+      authorized_paths:
+        - { path: "1/200/", access_level: 20 }
+        - { path: "1/100/", access_level: 20, exact_visibility: [group] }
+    query:
+      gql: |
+        MATCH (g:Group {id: 1}) RETURN g LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter StartsWith(g.traversal_path, '1/200/') OR g.traversal_path IN ['1/100/'], ... (_))"
+        sql: { contains: ["startsWith(g.traversal_path, '1/200/')", "g.traversal_path IN"] }
+
+  - name: A group exact grant leaves the project table on the member prefix only
+    security:
+      authorized_paths:
+        - { path: "1/200/", access_level: 20 }
+        - { path: "1/100/", access_level: 20, exact_visibility: [group] }
+    query:
+      gql: |
+        MATCH (p:Project {id: 1000}) RETURN p LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter StartsWith(p.traversal_path, '1/200/'), ... (_))"
+        sql: { not_contains: ["1/100/"] }
+
+  - name: A project grant opens the project table and not the code tables
+    security:
+      authorized_paths:
+        - { path: "1/100/10/", access_level: 20, exact_visibility: [project] }
+    query:
+      gql: |
+        MATCH (p:Project {id: 1000})<-[:IN_PROJECT]-(b:Branch) RETURN p, b LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter p.traversal_path IN ['1/100/10/'], ... (_))"
+            - "(Filter false, ... (_))"
+        sql: { contains: ["p.traversal_path IN"] }
+
+  - name: A code grant opens the code tables and the code edge table
+    security:
+      authorized_paths:
+        - { path: "1/100/10/", access_level: 20, exact_visibility: [code] }
+    query:
+      gql: |
+        MATCH (d:Definition {id: 1})-[:CALLS]->(c:Definition) RETURN d, c LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter d.traversal_path IN ['1/100/10/'], ... (_))"
+        sql: { contains: ["FROM gl_code_edge AS _orbit_edge_0 WHERE (_orbit_edge_0.traversal_path IN ['1/100/10/']"] }
+
+  - name: Exact grants never open entities without an internal visibility
+    security:
+      authorized_paths:
+        - { path: "1/200/", access_level: 20 }
+        - { path: "1/100/10/", access_level: 20, exact_visibility: [group, project, code] }
+    query:
+      gql: |
+        MATCH (wi:WorkItem {id: 1}) RETURN wi LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter StartsWith(wi.traversal_path, '1/200/'), ... (_))"
+        sql: { not_contains: ["1/100/10/"] }
+
+  - name: Exact paths are never collapsed into the member prefixes
+    security:
+      authorized_paths:
+        - { path: "1/100/", access_level: 20 }
+        - { path: "1/100/10/", access_level: 20, exact_visibility: [project] }
+        - { path: "1/200/", access_level: 20, exact_visibility: [project] }
+    query:
+      gql: |
+        MATCH (p:Project {id: 1000}) RETURN p LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter StartsWith(p.traversal_path, '1/100/') OR p.traversal_path IN ['1/100/10/', '1/200/'], ... (_))"
+
+  - name: Vulnerability stays rejected with exact grants
+    security:
+      authorized_paths:
+        - { path: "1/200/", access_level: 20 }
+        - { path: "1/100/10/", access_level: 20, exact_visibility: [group, project, code] }
+    query:
+      gql: |
+        MATCH (p:Project {id: 1000})<-[:IN_PROJECT]-(v:Vulnerability) RETURN p, v LIMIT 10
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: authorization
+          contains: ["Vulnerability requires access level 25 on at least one authorized path"]

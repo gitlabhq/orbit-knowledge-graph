@@ -17,6 +17,7 @@ use crate::active_schema::ActiveSchema;
 use crate::analytics::AnalyticsTracker;
 use crate::auth::JwtValidator;
 use crate::cluster_health::ClusterHealthChecker;
+use crate::path_visibility::PathVisibilityCache;
 use crate::proto::orbit_service_server::OrbitServiceServer;
 use orbit_billing::{BillingTracker, QuotaService};
 
@@ -71,6 +72,11 @@ impl GrpcServer {
 
     pub fn with_billing(mut self, tracker: Arc<dyn BillingTracker>) -> Self {
         self.service = self.service.with_billing(tracker);
+        self
+    }
+
+    pub fn with_path_visibility(mut self, cache: Arc<PathVisibilityCache>) -> Self {
+        self.service = self.service.with_path_visibility(cache);
         self
     }
 

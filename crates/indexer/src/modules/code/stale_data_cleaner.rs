@@ -7,7 +7,9 @@ use orbit_log_fields::debug;
 use thiserror::Error;
 
 use super::config::CodeTableNames;
-use crate::clickhouse::{ArrowClickHouseClient, TIMESTAMP_FORMAT, insert_overrides};
+use crate::clickhouse::{
+    ArrowClickHouseClient, CODE_INSERT_DEFAULTS, TIMESTAMP_FORMAT, insert_overrides,
+};
 use crate::durability::WriteDurability;
 use orbit_utils::traversal_path::TraversalPath;
 
@@ -70,7 +72,7 @@ impl ClickHouseStaleDataCleaner {
             .collect();
 
         Self {
-            client,
+            client: Arc::new(client.with_default_insert_settings(CODE_INSERT_DEFAULTS)),
             node_queries,
             edge_queries,
         }

@@ -1,0 +1,19 @@
+description: A group exact grant opens the group row itself, not the subgroups beneath it
+
+config:
+  security:
+    org_id: 1
+    authorized_paths:
+      - { path: "1/101/", access_level: 20 }
+      - { path: "1/100/", access_level: 20, exact_visibility: [group] }
+
+query:
+  gql: |
+    MATCH (g:Group) WHERE g.id >= 1 AND g.id <= 10000 RETURN g.name LIMIT 20
+
+expect:
+  node_count: 2
+  nodes:
+    Group:
+      ids: [100, 101]
+      absent: [102, 200, 300]

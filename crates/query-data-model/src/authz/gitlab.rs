@@ -15,6 +15,7 @@ pub trait GitLabPolicy: Send + Sync {
     fn entity_auth(&self) -> &HashMap<String, EntityAuthConfig>;
     fn redaction_id_column(&self, entity: EntityId) -> Option<&str>;
     fn required_access_level(&self, entity: EntityId) -> Option<u32>;
+    fn internal_visibility(&self, entity: EntityId) -> Option<ontology::InternalVisibility>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub struct EntityAuthorization {
     pub id_column: String,
     pub owner_entity: Option<EntityId>,
     pub required_access_level: u32,
+    pub internal_visibility: Option<ontology::InternalVisibility>,
 }
 
 #[derive(Debug)]
@@ -113,6 +115,10 @@ impl GitLabPolicy for GitLabAuthzCatalog {
         self.entity(entity)
             .map(|policy| policy.required_access_level)
     }
+
+    fn internal_visibility(&self, entity: EntityId) -> Option<ontology::InternalVisibility> {
+        self.entity(entity)?.internal_visibility
+    }
 }
 
 impl GitLabAuthzCatalog {
@@ -154,6 +160,7 @@ impl GitLabAuthzCatalog {
                         .then(|| owners.get(redaction.resource_type.as_str()).copied())
                         .flatten(),
                     required_access_level: redaction.required_role.as_access_level(),
+                    internal_visibility: redaction.internal_visibility,
                 });
                 entity_auth.insert(
                     node.name.clone(),
