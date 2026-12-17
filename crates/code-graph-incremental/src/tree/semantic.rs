@@ -166,7 +166,7 @@ impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
     pub fn annotation(self) -> Option<Self> {
         let name = self
             .child_sym(C::DefName)
-            .filter(|_| self.has(C::FieldDef))?;
+            .filter(|_| self.has(C::FieldDef) || self.has(C::Property))?;
         self.next_sibling()
             .filter(|n| n.is(C::Binding) && n.sym_opt() == Some(name))
     }

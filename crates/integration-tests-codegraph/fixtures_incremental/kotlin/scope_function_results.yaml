@@ -111,7 +111,6 @@ tests:
       - { empty: true }
 
   - name: "a lambda with a named parameter types the val"
-    known_gap: "the rule moves the lambda's statements into the binding, so a lambda with named parameters is left alone to keep them in scope."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = "namedParameter" AND callee.name = "get"

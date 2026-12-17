@@ -1522,12 +1522,12 @@ impl<'t> Fold<'t> {
                     .filter(|n| n.is(C::Binding))
                     .filter_map(|n| Some((n.child_sym(C::Ivar)?, n)))
             };
-            let typed = ivars().filter(|(_, n)| n.typed().is_some());
             let declared = nodes()
                 .filter(|d| d.is(C::Def) && d.is_member_of(owner))
                 .filter_map(|d| Some((d.child_sym(C::DefName)?, d.annotation()?)));
+            let typed = ivars().chain(declared).filter(|(_, n)| n.typed().is_some());
             let stored = ivars().filter_map(|(iv, n)| Some((iv, n.stored_param()?)));
-            for (iv, n) in typed.chain(declared).chain(stored) {
+            for (iv, n) in typed.chain(stored) {
                 m.entry(iv).or_insert(n.index());
             }
             m
