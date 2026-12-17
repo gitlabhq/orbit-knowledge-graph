@@ -154,8 +154,7 @@ struct FailedChain {
 fn dedupe_edge_triples(edges: &mut Vec<EdgeTriple>) {
     let mut seen = FxHashSet::default();
     edges.retain(|(source, target, edge)| {
-        edge.relationship.target_node != crate::v2::types::NodeKind::ImportedSymbol
-            || seen.insert((source.index(), target.index(), edge.relationship.edge_kind))
+        seen.insert((source.index(), target.index(), edge.relationship.edge_kind))
     });
 }
 
@@ -436,33 +435,14 @@ impl<'a> BatchTx<'a> {
 }
 
 impl BatchTx<'_> {
-    pub fn send_graph(&self, mut graph: CodeGraph) {
-        graph.release_resolution_state();
-        self.stats.record_graph(&graph);
-        let batches = match self.converter.convert(graph) {
-            Ok(batches) => batches,
-            Err(error) => {
-                self.errors.lock().unwrap().push(
-                    crate::v2::error::CodeGraphError::ArrowConversion {
-                        message: error.to_string(),
-                    }
-                    .into(),
-                );
-                return;
-            }
-        };
-        for (table, batch) in batches {
-            if let Err(error) = (self.on_batch)(&table, batch) {
-                self.errors.lock().unwrap().push(
-                    crate::v2::error::CodeGraphError::SinkWrite {
-                        table,
-                        message: error.to_string(),
-                    }
-                    .into(),
-                );
-                return;
-            }
-        }
+    pub fn send_graph(&self, graph: CodeGraph) {
+        write_graph_direct(
+            graph,
+            self.converter,
+            self.on_batch,
+            self.errors,
+            self.stats,
+        );
     }
 
     pub fn send_raw(&self, table: String, batch: RecordBatch) {
@@ -487,30 +467,24 @@ fn write_graph_direct(
 ) {
     graph.release_resolution_state();
     stats.record_graph(&graph);
-    let batches = match converter.convert(graph) {
-        Ok(batches) => batches,
-        Err(error) => {
-            errors.lock().unwrap().push(
-                crate::v2::error::CodeGraphError::ArrowConversion {
-                    message: error.to_string(),
-                }
-                .into(),
-            );
-            return;
+    let mut sink_failure = None;
+    let converted = converter.convert_streaming(graph, &mut |table, batch| {
+        on_batch(&table, batch).map_err(|error| {
+            let message = error.to_string();
+            sink_failure = Some((table, message.clone()));
+            crate::v2::sink::SinkError(message)
+        })
+    });
+    let error = match (sink_failure, converted) {
+        (Some((table, message)), _) => {
+            crate::v2::error::CodeGraphError::SinkWrite { table, message }
         }
+        (None, Err(error)) => crate::v2::error::CodeGraphError::ArrowConversion {
+            message: error.to_string(),
+        },
+        (None, Ok(())) => return,
     };
-    for (table, batch) in batches {
-        if let Err(error) = on_batch(&table, batch) {
-            errors.lock().unwrap().push(
-                crate::v2::error::CodeGraphError::SinkWrite {
-                    table,
-                    message: error.to_string(),
-                }
-                .into(),
-            );
-            return;
-        }
-    }
+    errors.lock().unwrap().push(error.into());
 }
 
 pub trait LanguagePipeline {
