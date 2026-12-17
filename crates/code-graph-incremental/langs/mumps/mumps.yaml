@@ -1,0 +1,47 @@
+module:
+  name: mumps
+  layer: languages
+  applies: { scope: mumps }
+  imports: [canonical, display_fragments, shapes]
+  files: { extensions: [m], grammar: mumps, aliases: [mumps, m] }
+
+define:
+  override modules(ROOT):
+    '(__import)': >-
+      locate("roots", $ROOT | attr(tag: resolved_source))
+      or reach(files, '(__source_file)' by $ROOT | stem | text(regex, "(?s)^.*/", ""), key: $ROOT | child("__source"))
+
+stages:
+  canonicalize:
+    - stage: imports
+      rewrite:
+        - '$R:mumps_import': '(__import (__source @$R) (__source_path @$R | text(regex, "^", "./")) (__name "*" (__alias @$R)))'
+    - stage: retag-calls
+      rewrite:
+        - '(mumps_local_call $T:mumps_target)': '(__call (__callee @$T $T))'
+        - '(mumps_ext_call $R:mumps_routine_ref $T:mumps_target)': '(__call (__callee (__member @$T (__object @$R $R))))'
+    - stage: classify
+      rewrite:
+        - '$P:mumps_param': '(__binding @$P)'
+        - '$G:mumps_global': '(__def (__defname @$G) (__variable))'
+        - '(mumps_routine $N:mumps_label $$$B)': '(__def (__defname @$N) (__function) $$$B)'
+    - stage: tag-defs
+      rewrite:
+        - use: function_def_tags
+    - use: tag_file_dir
+    - use: resolve_paths
+
+  display:
+    - stage: fqn
+      before: language
+      rewrite:
+        - use: stem_file_fqn
+        - use: def_fqn_except_impl
+    - use: def_types
+    - stage: def_type_names
+      rewrite:
+        - '(__def (__function))': '#def_type=Routine'
+    - stage: imports
+      rewrite:
+        - use: import_entity
+        - '(__import)': '#import_type=RoutineImport'

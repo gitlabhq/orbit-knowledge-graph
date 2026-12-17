@@ -1,0 +1,99 @@
+name: "MUMPS: intra-routine and cross-routine DO, GOTO, and extrinsic calls"
+
+fixtures:
+  - path: mumps/GMVUTL.m
+    content: |
+      GMVUTL ;HOIFO/FT-UTILITIES
+       ;;5.0;VITALS
+       ;
+      FMT(VAL) ; Format value
+       Q $$TRIM(VAL)
+      TRIM(S) ; Trim string
+       Q S
+      GETREC(OUT,IEN) ; Fetch record
+       S OUT=$G(^GMR(120.5,IEN,0))
+       Q
+
+  - path: mumps/GMVBP1.m
+    content: |
+      GMVBP1 ;HOIFO/YH-BP GRAPH
+       ;;5.0;VITALS
+       ;
+      GRAPH ; Entry via fall-through from GMVBP1
+       D GETREC^GMVUTL(.RES,1)
+       Q
+
+  - path: extra/GMVEXT.m
+    content: |
+      GMVEXT ;EXTRA DIR ROUTINE
+       ;
+      HELPER(X) ; Cross-directory helper
+       Q X+1
+
+  - path: mumps/GMVMAIN.m
+    content: |
+      GMVMAIN ;MAIN DISPATCHER
+       ;;5.0;VITALS
+       ;
+      EN(DFN) ; Main entry point
+       N X,RES
+       S X=$$FMT^GMVUTL(DFN)
+       D:X'="" GETREC^GMVUTL(.RES,DFN),^GMVBP1
+       S X=$$HELPER^GMVEXT(X)
+       D LOCAL
+       G DONE:X>0
+       Q
+      LOCAL ; Local subroutine
+       D DONE^GMVMAIN
+       Q
+      DONE ; Exit label
+       Q
+
+tests:
+  - name: "Extrinsic cross-routine call resolves: GMVMAIN.EN -> GMVUTL.FMT"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'GMVMAIN.EN' AND callee.fqn = 'GMVUTL.FMT'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+
+  - name: "Multi-target DO resolves both cross-routine and bare routine entry calls"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'GMVMAIN.EN'
+        AND callee.fqn IN ['GMVUTL.GETREC', 'GMVBP1.GMVBP1']
+      RETURN callee.fqn AS callee
+      ORDER BY callee
+    assert:
+      - { row_count: 2 }
+      - { row: { callee: "GMVBP1.GMVBP1" } }
+      - { row: { callee: "GMVUTL.GETREC" } }
+
+  - name: "Fall-through from comment-only header connects GMVBP1 -> GRAPH -> GMVUTL.GETREC"
+    query: |
+      MATCH (a:Definition)-[:CALLS]->(b:Definition)-[:CALLS]->(c:Definition)
+      WHERE a.fqn = 'GMVBP1.GMVBP1' AND b.fqn = 'GMVBP1.GRAPH' AND c.fqn = 'GMVUTL.GETREC'
+      RETURN a.fqn AS a, b.fqn AS b, c.fqn AS c
+    assert:
+      - { row_count: 1 }
+
+  - name: "Cross-directory routine call resolves: GMVMAIN.EN -> GMVEXT.HELPER"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'GMVMAIN.EN' AND callee.fqn = 'GMVEXT.HELPER'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+
+  - name: "Intra-routine DO, GOTO, and self-routine TAG^SELF calls resolve"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'mumps/GMVMAIN.m' AND callee.file_path = 'mumps/GMVMAIN.m'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+      ORDER BY caller, callee
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: "GMVMAIN.EN", callee: "GMVMAIN.DONE" } }
+      - { row: { caller: "GMVMAIN.EN", callee: "GMVMAIN.LOCAL" } }
+      - { row: { caller: "GMVMAIN.LOCAL", callee: "GMVMAIN.DONE" } }

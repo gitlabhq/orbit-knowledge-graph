@@ -1,5 +1,6 @@
 pub mod graphql;
 pub mod markdown;
+pub mod mumps;
 pub mod project;
 pub mod treesitter;
 
@@ -75,6 +76,7 @@ static GRAMMARS: LazyLock<Vec<(&str, Grammar)>> = LazyLock::new(|| {
         ts("zig", tree_sitter_zig::LANGUAGE.into()),
         ("markdown", Grammar::Native(markdown::parse)),
         ("graphql", Grammar::Native(graphql::parse)),
+        ("mumps", Grammar::Native(mumps::parse)),
     ]
 });
 

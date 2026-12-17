@@ -1,0 +1,63 @@
+name: "MUMPS: routine label definitions and global references"
+
+fixtures:
+  - path: mumps/GMVGETVT.m
+    content: |
+      GMVGETVT ;HOIFO/FT-GET VITAL TYPE INFORMATION ;2/26/07  15:35
+       ;;5.0;GEN. MED. REC. - VITALS;**23**;Oct 31, 2002;Build 25
+       ;
+      FIELD(GMVIEN,GMVFIELD,GMVFMT) ; Returns vital type values
+       I $G(GMVIEN)="" Q -1
+       S GMVFMT=$$UPPER(GMVFMT)
+       I $T(QRYOBS^MDCLIO1)="" Q -1
+       S X=GMVIEN_"^"_GMVFIELD
+       Q $G(^GMRD(120.51,+GMVIEN,0))
+       ;
+      GETIEN(GMVX,GMVY) ; Returns vital type IEN
+       I GMVY=1 Q $O(^GMRD(120.51,"B",GMVX,0))
+       S ^TMP($J,"VIT",GMVX)=GMVY
+       Q -1
+       ;
+      UPPER(X) ; Convert to uppercase
+       Q $TR(X,"abcdefghijklmnopqrstuvwxyz","ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+tests:
+  - name: "MUMPS file gets mumps language"
+    query: |
+      MATCH (f:File)
+      WHERE f.path = 'mumps/GMVGETVT.m'
+      RETURN f.language AS language
+    assert:
+      - { row: { language: "mumps" } }
+
+  - name: "Routine labels are Routine definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'mumps/GMVGETVT.m' AND d.definition_type = 'Routine'
+      RETURN d.fqn AS fqn
+      ORDER BY d.fqn
+    assert:
+      - { row_count: 4 }
+      - { row: { fqn: "GMVGETVT.FIELD" } }
+      - { row: { fqn: "GMVGETVT.GETIEN" } }
+      - { row: { fqn: "GMVGETVT.GMVGETVT" } }
+      - { row: { fqn: "GMVGETVT.UPPER" } }
+
+  - name: "Global references become Variable definitions without false positives from strings or $TEXT"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'mumps/GMVGETVT.m' AND d.definition_type = 'Variable'
+      RETURN d.name AS name
+      ORDER BY d.name
+    assert:
+      - { row_count: 2 }
+      - { row: { name: "^GMRD" } }
+      - { row: { name: "^TMP" } }
+
+  - name: "Forward intra-routine extrinsic call resolves: FIELD -> UPPER"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'GMVGETVT.FIELD' AND callee.fqn = 'GMVGETVT.UPPER'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
