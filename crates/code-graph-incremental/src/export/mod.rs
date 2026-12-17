@@ -416,7 +416,7 @@ fn write_entity(
 
 type Enclosing = FxHashMap<(usize, (u32, u32)), Option<(u32, u32)>>;
 
-/// Plan indexes instead of strings keep a row at 24 bytes; large repositories hold millions before writing.
+/// Holds plan indexes instead of strings, because large repositories keep millions of rows before writing.
 struct EdgeRow {
     source: i64,
     target: i64,

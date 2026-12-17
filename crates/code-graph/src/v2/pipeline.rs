@@ -1647,7 +1647,10 @@ impl FamilyPipeline {
             for edges in phase3_results {
                 phase3_edges += edges.len();
                 for (src, tgt, edge) in edges {
-                    add_edge_if_missing(&mut graph, src, tgt, edge);
+                    // Phase 2 may already hold this edge; phase 3 re-resolves the same files.
+                    if !graph_has_edge_kind(&graph, src, tgt, &edge) {
+                        graph.graph.add_edge(src, tgt, edge);
+                    }
                 }
             }
             if phase3_edges > 0 {
