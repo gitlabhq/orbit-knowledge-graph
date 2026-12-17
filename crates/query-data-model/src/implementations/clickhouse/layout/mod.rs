@@ -211,6 +211,7 @@ pub struct Metadata {
     dependencies: BTreeMap<String, BTreeSet<String>>,
     pub(crate) entities: Vec<crate::implementations::EntityFacts>,
     pub(crate) default_edge_table: String,
+    pub(crate) edge_internal_visibility: BTreeMap<String, ontology::InternalVisibility>,
     pub(crate) denormalized: Vec<ontology::DenormalizedProperty>,
     pub(crate) traversal_path_lookups: Vec<ontology::TraversalPathLookup>,
     auxiliary_tables: Vec<AuxiliaryTable>,

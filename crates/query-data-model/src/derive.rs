@@ -461,4 +461,29 @@ mod tests {
         ));
         assert!(remote.property_column(content).is_none());
     }
+
+    #[test]
+    fn a_table_whose_entities_disagree_on_internal_visibility_has_none() {
+        let overlay =
+            std::env::temp_dir().join(format!("visibility-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&overlay).unwrap();
+        std::fs::write(
+            overlay.join("schema.yaml"),
+            "settings:\n  denormalized_joins:\n    - name: group_projects\n      hops:\n        - {relationship: CONTAINS, from: Group, to: Project}\n",
+        )
+        .unwrap();
+        let ontology = Arc::new(ontology::Ontology::load_embedded_with_overlay(&overlay).unwrap());
+        std::fs::remove_dir_all(&overlay).unwrap();
+        let model =
+            ClickHouseDataModel::derive(ontology, settings::QuerySettings::default()).unwrap();
+
+        assert_eq!(
+            model.table_internal_visibility("gl_group"),
+            Some(ontology::InternalVisibility::Group)
+        );
+        assert_eq!(
+            model.table_internal_visibility("gl_denorm_group_projects"),
+            None
+        );
+    }
 }

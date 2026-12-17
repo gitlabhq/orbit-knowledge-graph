@@ -55,6 +55,14 @@ impl ClickHouseWriter {
         }
     }
 
+    pub(crate) fn with_default_insert_settings(&self, defaults: &[(&str, &str)]) -> Self {
+        Self {
+            client: self.client.with_default_insert_settings(defaults),
+            metrics: Arc::clone(&self.metrics),
+            noop: self.noop,
+        }
+    }
+
     #[cfg(any(test, feature = "testkit"))]
     pub fn noop() -> Self {
         use clickhouse_client::ClickHouseConfigurationExt;
@@ -68,6 +76,11 @@ impl ClickHouseWriter {
         }
     }
 }
+
+pub(crate) const CODE_INSERT_DEFAULTS: &[(&str, &str)] = &[
+    ("async_insert_busy_timeout_min_ms", "1000"),
+    ("async_insert_busy_timeout_max_ms", "1000"),
+];
 
 pub(crate) fn insert_overrides(
     durability: WriteDurability,
@@ -208,15 +221,50 @@ mod tests {
         };
         assert_eq!(
             durable_sql(&graph),
-            "INSERT INTO t SETTINGS async_insert=1, async_insert_busy_timeout_max_ms=1000, \
-             async_insert_busy_timeout_min_ms=1000, optimize_on_insert=0, \
+            "INSERT INTO t SETTINGS async_insert=1, optimize_on_insert=0, \
              wait_for_async_insert=1 FORMAT ArrowStream"
         );
         graph.replicated = true;
         assert_eq!(
             durable_sql(&graph),
+            "INSERT INTO t SETTINGS optimize_on_insert=0 FORMAT ArrowStream"
+        );
+    }
+
+    #[test]
+    fn code_insert_defaults_apply_busy_timeout_without_overriding_config() {
+        use clickhouse_client::ClickHouseConfigurationExt;
+
+        let mut graph = orbit_server_config::AppConfig::embedded_defaults().graph;
+        let code_sql = |graph: &orbit_server_config::ClickHouseConfiguration| {
+            graph
+                .build_client("graph")
+                .with_default_insert_settings(CODE_INSERT_DEFAULTS)
+                .build_insert_sql_with_overrides("t", insert_overrides(WriteDurability::Durable))
+        };
+        assert_eq!(
+            code_sql(&graph),
+            "INSERT INTO t SETTINGS async_insert=1, async_insert_busy_timeout_max_ms=1000, \
+             async_insert_busy_timeout_min_ms=1000, optimize_on_insert=0, \
+             wait_for_async_insert=1 FORMAT ArrowStream"
+        );
+
+        graph.insert_settings.insert(
+            "async_insert_busy_timeout_min_ms".to_string(),
+            "250".to_string(),
+        );
+        assert_eq!(
+            code_sql(&graph),
+            "INSERT INTO t SETTINGS async_insert=1, async_insert_busy_timeout_max_ms=1000, \
+             async_insert_busy_timeout_min_ms=250, optimize_on_insert=0, \
+             wait_for_async_insert=1 FORMAT ArrowStream"
+        );
+
+        graph.replicated = true;
+        assert_eq!(
+            code_sql(&graph),
             "INSERT INTO t SETTINGS async_insert_busy_timeout_max_ms=1000, \
-             async_insert_busy_timeout_min_ms=1000, optimize_on_insert=0 FORMAT ArrowStream"
+             async_insert_busy_timeout_min_ms=250, optimize_on_insert=0 FORMAT ArrowStream"
         );
     }
 

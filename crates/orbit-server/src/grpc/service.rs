@@ -25,6 +25,7 @@ use crate::cluster_health::ClusterHealthChecker;
 use crate::graph_status::GraphStatusService;
 use crate::indexing_status::{IndexingStatusService, build_indexing_status_response};
 use crate::item_counts::{ItemCountService, build_item_counts_response};
+use crate::path_visibility::PathVisibilityCache;
 use crate::pipeline::{
     QueryPipelineService, QueryServiceOutput, RawQuery, ResultChunking, receive_query_request,
     result_messages, send_invalid_request_error, send_query_error,
@@ -204,6 +205,11 @@ impl OrbitServiceImpl {
             quota: Arc::new(QuotaService::disabled()),
             result_chunking: ResultChunking::from(grpc),
         }
+    }
+
+    pub fn with_path_visibility(mut self, cache: Arc<PathVisibilityCache>) -> Self {
+        self.pipeline = self.pipeline.with_path_visibility(cache);
+        self
     }
 
     pub fn with_quota(mut self, quota: Arc<QuotaService>) -> Self {
@@ -670,8 +676,8 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let req = request.get_ref();
         let traversal_path = parse_authorized_path(&claims, &req.traversal_path)?;
 
-        let security_context =
-            build_security_context(&claims).map_err(|e| Status::unauthenticated(e.to_string()))?;
+        let security_context = build_security_context(&claims, &[])
+            .map_err(|e| Status::unauthenticated(e.to_string()))?;
 
         info!(
             safe(TRAVERSAL_PATH) = traversal_path.as_str(),
@@ -713,7 +719,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let ctx = extract_request_context(&request, &self.validator)?;
         let req = request.get_ref();
         let paths = parse_authorized_paths(&ctx.claims, read_item_count_paths(req)?)?;
-        let security_context = build_security_context(&ctx.claims)
+        let security_context = build_security_context(&ctx.claims, &[])
             .map_err(|e| Status::unauthenticated(e.to_string()))?;
 
         info!(
@@ -1519,6 +1525,7 @@ mod tests {
             billing_entity_id: None,
             deployment_type: None,
             realm: None,
+            internal_access: false,
             is_gitlab_team_member: None,
             orbit_quota_exempt: None,
             user_type: None,

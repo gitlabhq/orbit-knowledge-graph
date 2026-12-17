@@ -10,6 +10,24 @@ pub use trie::TraversalPathTrie;
 static ANY_DEPTH_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+/)+$").expect("valid regex"));
 
+const FORM_FIELD_SAFE_CHUNK_BYTES: usize = 64 * 1024;
+const ARRAY_ELEMENT_OVERHEAD_BYTES: usize = 4;
+
+pub fn chunk_for_array_param<'a>(paths: &[&'a TraversalPath]) -> Vec<Vec<&'a TraversalPath>> {
+    let mut chunks: Vec<Vec<&TraversalPath>> = Vec::new();
+    let mut chunk_bytes = 0;
+    for path in paths {
+        let element_bytes = path.as_str().len() + ARRAY_ELEMENT_OVERHEAD_BYTES;
+        if chunks.is_empty() || chunk_bytes + element_bytes > FORM_FIELD_SAFE_CHUNK_BYTES {
+            chunks.push(Vec::new());
+            chunk_bytes = 0;
+        }
+        chunks.last_mut().expect("chunk was just pushed").push(path);
+        chunk_bytes += element_bytes;
+    }
+    chunks
+}
+
 pub fn prune_to_leaves(paths: &[TraversalPath]) -> Vec<TraversalPath> {
     if paths.len() <= 1 {
         return paths.to_vec();

@@ -16,6 +16,7 @@ redaction:
   resource_type: project
   id_column: project_id
   ability: read_code
+  internal_visibility: code
 
 properties:
   id:

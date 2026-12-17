@@ -184,6 +184,7 @@ mod tests {
             billing_entity_id: None,
             deployment_type: Some(".com".into()),
             realm: Some("SaaS".into()),
+            internal_access: false,
             is_gitlab_team_member: None,
             orbit_quota_exempt: None,
             user_type: None,
