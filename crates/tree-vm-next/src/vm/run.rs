@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -6,12 +7,13 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, kind_bit, live};
 use crate::program::{Pass, PassCase, Phase};
-use crate::session::{DepKey, Session};
+use crate::session::{DepKey, Edge, Session};
 use crate::sink::{Event, Signals};
 use crate::tree::{ColdData, NONE, Tree};
-use crate::vm::cx::{BoundPlan, Cx, DepFrame, EvalStats, OutcomeCounts, ProfAcc, Scratch};
+use crate::vm::cx::{BoundPlan, Cx, DepFrame, EvalStats, OutcomeCounts, ProfAcc};
 use crate::vm::lookup::sync_stale_lookups;
 
 struct WalkRegion {
@@ -22,9 +24,14 @@ struct WalkRegion {
 
 struct ItemResult {
     item_id: u32,
-    tree: Option<(Tree, Option<ColdData>)>,
-    deps: FxHashMap<DepKey, u32>,
-    scratch: Scratch,
+    tree: Option<Box<(Tree, Option<ColdData>)>>,
+    deps: Vec<(DepKey, u32)>,
+    wrote: Vec<Edge>,
+    out: Vec<u8>,
+    tagged: Vec<Sym>,
+    counts: OutcomeCounts,
+    mutated: bool,
+    cut_reason: &'static str,
     ns: u64,
 }
 
@@ -132,20 +139,33 @@ fn run_one(
         }
     }
 
-    let deps = cx.take_deps(DepFrame::default());
-    let tree = if cx.is_cut() {
-        cx.s.wrote.clear();
-        cx.s.out.clear();
+    let mut deps = cx.take_deps(DepFrame::default());
+    let (tree, wrote, out, tagged) = if cx.is_cut() {
         cx.s.tagged.clear();
-        None
+        (None, Vec::new(), Vec::new(), Vec::new())
     } else {
-        cx.local_tree.map(|mut modified_tree| {
+        let tree = cx.t.take_local().map(|mut modified_tree| {
             let allow_remap = cx.s.mutated && !session.rel.edge_trees.contains(&item_id);
             let cold = modified_tree.freeze(item_id, allow_remap);
-            (modified_tree, cold)
-        })
+            Box::new((modified_tree, cold))
+        });
+        let wrote = std::mem::take(&mut cx.s.wrote);
+        let out = std::mem::take(&mut cx.s.out);
+        let tagged = if cx.s.tagged.is_empty() {
+            Vec::new()
+        } else {
+            cx.s.tagged.iter().copied().collect()
+        };
+        (tree, wrote, out, tagged)
     };
-    cx.s.l1 = Default::default();
+    deps.retain(|key, _| match *key {
+        DepKey::Tree(tree_id) if tree_id == item_id => !phase.exclusive,
+        DepKey::Tag(tree_id, tag) if tree_id == item_id => {
+            !phase.exclusive && !cx.s.tagged.contains(&tag)
+        }
+        _ => true,
+    });
+    let deps: Vec<_> = deps.into_iter().collect();
     let ns = started.map_or(0, |t| t.elapsed().as_nanos() as u64);
     if let Some(p) = cx.prof.as_deref_mut() {
         p.push_slow(item_id, ns);
@@ -154,7 +174,12 @@ fn run_one(
         item_id,
         tree,
         deps,
-        scratch: cx.s,
+        wrote,
+        out,
+        tagged,
+        counts: cx.s.counts,
+        mutated: cx.s.mutated,
+        cut_reason: cx.s.cut_reason,
         ns,
     }
 }
@@ -182,7 +207,7 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
         let lap_started = Instant::now();
         laps += 1;
         sync_stale_lookups(plan, phase_idx, session);
-        let stale: Vec<u32> = (0..item_count as u32)
+        let mut stale: Vec<u32> = (0..item_count as u32)
             .into_par_iter()
             .filter(|&item_id| {
                 let entry = &session.items[item_id as usize];
@@ -194,11 +219,17 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
         if stale.is_empty() {
             break;
         }
+        stale.sort_unstable_by_key(|&id| (Reverse(session.items[id as usize].nodes), id));
         total_items += stale.len();
         let mut deltas = Vec::new();
         let parallel = stale.len() >= 16;
 
-        let mut chunks = stale.chunks(wave_size).peekable();
+        let chunk_size = if phase.exclusive {
+            wave_size
+        } else {
+            wave_size * 4
+        };
+        let mut chunks = stale.chunks(chunk_size).peekable();
         while let Some(chunk) = chunks.next() {
             if session.aborted() {
                 break;
@@ -256,11 +287,12 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
             eval_ns += dt(t_eval);
             let t_apply = profiling.then(Instant::now);
             let rev_before = session.rel.rev;
-            for mut result in results {
+            for result in results {
                 let item_id = result.item_id;
-                if let Some((tree, cold)) = result.tree {
+                if let Some(boxed) = result.tree {
+                    let (tree, cold) = *boxed;
                     phase_wrote_tree = true;
-                    if result.scratch.mutated {
+                    if result.mutated {
                         session.items[item_id as usize].version += 1;
                         let set = session.items[item_id as usize].set;
                         session.rel.bump(DepKey::Tree(item_id));
@@ -268,41 +300,28 @@ fn run_phase(plan: &BoundPlan, phase_idx: usize, session: &mut Session, signals:
                     }
                     session.store_frozen_tree(item_id, tree, cold);
                 }
-                if !result.scratch.cut_reason.is_empty() && result.scratch.cut_reason != "abort" {
+                if !result.cut_reason.is_empty() && result.cut_reason != "abort" {
                     signals.send(Event::ItemCut {
                         phase: phase.name.clone(),
                         item: session.items[item_id as usize].name.clone(),
-                        reason: result.scratch.cut_reason,
+                        reason: result.cut_reason,
                         ms: result.ns / 1_000_000,
                     });
                 }
-                for &tag_key in &result.scratch.tagged {
+                for &tag_key in &result.tagged {
                     session.rel.bump(DepKey::Tag(item_id, tag_key));
                 }
-                result.deps.retain(|key, _| match *key {
-                    DepKey::Tree(tree_id) if tree_id == item_id => !phase.exclusive,
-                    DepKey::Tag(tree_id, tag) if tree_id == item_id => {
-                        !phase.exclusive && !result.scratch.tagged.contains(&tag)
-                    }
-                    _ => true,
-                });
-                for (dst, src) in counts.iter_mut().zip(result.scratch.counts) {
+                for (dst, src) in counts.iter_mut().zip(result.counts) {
                     *dst += src;
                 }
-                session.set_item_out(phase_idx as u16, item_id, &result.scratch.out);
+                session.set_item_out(phase_idx as u16, item_id, &result.out);
                 deltas.extend(
                     session
                         .rel
-                        .diff_item(
-                            &mut session.store,
-                            phase_idx as u16,
-                            item_id,
-                            &result.scratch.wrote,
-                        )
+                        .diff_item(&mut session.store, phase_idx as u16, item_id, &result.wrote)
                         .expect("diff edges"),
                 );
-                let deps: Vec<_> = result.deps.into_iter().collect();
-                session.set_item_deps(phase_idx as u16, item_id, &deps);
+                session.set_item_deps(phase_idx as u16, item_id, &result.deps);
             }
             if chunks.peek().is_some() && session.rel.rev != rev_before {
                 session.memo.clear();
@@ -456,7 +475,7 @@ fn run_pass_group(cx: &mut Cx<'_>, group: &[PassCase], run: &[(u16, u16)], loc: 
 fn run_pass(cx: &mut Cx<'_>, at: Loc, pass: &Pass, phase: &Phase) -> bool {
     let item_id = at.tree;
     let top_down = !phase.bottom_up;
-    let (start, mut node_id) = {
+    let (start, mut node_id, born_cutoff) = {
         let tree = cx.cur_tree_ref();
         if pass.any_kind.is_empty()
             && ((tree.kind_mask & pass.kind_mask) == 0
@@ -469,23 +488,14 @@ fn run_pass(cx: &mut Cx<'_>, at: Loc, pass: &Pass, phase: &Phase) -> bool {
         }
         let start = if at.node == NONE { tree.root } else { at.node };
         let first = tree.begin(start, top_down);
-        (start, first)
+        (start, first, tree.nodes.len() as u32)
     };
     let mut changed = false;
-    if let Some(ref mut local_tree) = cx.local_tree {
-        local_tree.born.clear();
-        local_tree.born.resize(local_tree.nodes.len() / 64 + 1, 0);
-    }
 
     while node_id != NONE && !cx.is_cut() {
         let tree = cx.cur_tree_ref();
         let kind = tree.kind(node_id);
-        let skip = tree.mounted(node_id)
-            || (cx.local_tree.is_some()
-                && tree
-                    .born
-                    .get(node_id as usize / 64)
-                    .is_none_or(|word| (word >> (node_id % 64)) & 1 == 1));
+        let skip = node_id >= born_cutoff || tree.mounted(node_id);
         let candidates = if skip {
             &[][..]
         } else if (pass.kind_mask & kind_bit(kind)) != 0 {

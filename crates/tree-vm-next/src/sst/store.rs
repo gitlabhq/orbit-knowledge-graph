@@ -17,7 +17,7 @@ use crate::sst::file::{
 };
 
 const MEM_ENTRY_OVERHEAD: usize = 48;
-const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN05";
+const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN06";
 const MANIFEST_FILE: &str = "MANIFEST";
 const AUTO_COMPACT_LEVELS: usize = 8;
 

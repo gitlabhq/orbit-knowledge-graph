@@ -108,6 +108,8 @@ pub struct TreeMeta {
     pub scope: u32,
     pub version: u32,
     pub root: u32,
+    #[serde(skip)]
+    pub nodes: u32,
     pub alive: bool,
     pub frozen: bool,
     pub fingerprint: Fingerprint,
@@ -518,6 +520,7 @@ impl Session {
         }
         if let Some(meta) = self.items.get_mut(id as usize) {
             meta.root = tree.root;
+            meta.nodes = tree.nodes.len() as u32;
             meta.frozen = tree.is_frozen();
         }
         let tree_bytes = std::mem::size_of::<Tree>() + tree.hot_bytes();
@@ -750,6 +753,7 @@ impl Session {
             scope,
             version: item.version + 1,
             root: tree.root,
+            nodes: tree.nodes.len() as u32,
             alive: true,
             frozen: false,
             fingerprint,
@@ -776,6 +780,7 @@ impl Session {
         meta.alive = false;
         meta.version += 1;
         meta.root = 0;
+        meta.nodes = 0;
         meta.frozen = false;
         self.trees.remove(id);
         self.cold.remove(id);

@@ -874,9 +874,12 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
         let tag_val = Val::Str(tree.intern_str(&format!("v{i}")));
         tree.set_tag(tok_id, meta_tag, tag_val);
 
-        let before_text = tree.cold.as_ref().unwrap().source_text(tok_id).to_owned();
+        let before_cold = tree.cold.as_ref().unwrap();
+        let before_text = before_cold.source_text(tok_id).to_owned();
         let before_span = tree.span(tok_id);
-        let before_line = tree.position(before_span.0, false)[0];
+        let before_lines = before_cold.line_starts();
+        let before_line =
+            before_cold.position_with_lines(&before_lines, tree.trim, before_span.0, false)[0];
         let before_tag = tree.tag(tok_id, meta_tag);
         assert_eq!(before_text, format!("tok_{i}"));
         assert_eq!(before_line, 2);
@@ -891,7 +894,6 @@ fn hot_trees_cold_sst_lazy_load_and_budget_eviction() {
         );
         let frozen = session.tree(id);
         assert!(frozen.is_frozen());
-        assert!(!frozen.has_links());
         assert!(frozen.cold.is_none());
         let cold = session.cold(id);
         assert_eq!(cold.spans[1], before_span);

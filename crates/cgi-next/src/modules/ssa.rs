@@ -194,15 +194,16 @@ fn load_file(cx: &mut Cx<'_>, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
                 + std::mem::size_of_val(&*f.wildcards)
         },
         |cx| {
+            let session = cx.session;
             let (tree, cold) = (cx.tree(site.tree), OnceCell::new());
             let root = NodeRef {
-                tree: &tree,
-                session: cx.session,
+                tree,
+                session,
                 cold: &cold,
                 ti: site.tree,
                 id: tree.root,
             };
-            Builder::new(root, cx.session).run()
+            Builder::new(root, session).run()
         },
     );
     Some((site, ssa))

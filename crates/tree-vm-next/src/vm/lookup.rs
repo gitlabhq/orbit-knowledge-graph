@@ -139,10 +139,10 @@ fn scan_subtree(
                 .get(id as usize)
                 .is_none_or(|&m| m & kind_mask != 0)
     };
-    if !might_match(&cx.tree(root_loc.tree), root_loc.node) {
+    if !might_match(cx.tree(root_loc.tree), root_loc.node) {
         return FxHashMap::default();
     }
-    let frozen_tree = (!(root_loc.tree == cx.cur_item && cx.local_tree.is_some()))
+    let frozen_tree = (!(root_loc.tree == cx.cur_item && !cx.local_clean()))
         .then(|| cx.tree_arc(root_loc.tree))
         .filter(|t| t.is_frozen());
     let mut matcher = Matcher {
@@ -188,7 +188,7 @@ fn scan_subtree(
             let tree = cx.tree(loc.tree);
             stack.extend(
                 tree.kids(loc.node)
-                    .filter(|&kid| might_match(&tree, kid))
+                    .filter(|&kid| might_match(tree, kid))
                     .map(|kid| Loc::new(loc.tree, kid)),
             );
             stack[mark..].reverse();

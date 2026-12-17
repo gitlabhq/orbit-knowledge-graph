@@ -26,7 +26,7 @@ pub struct Node {
     pub end: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Links {
     first: u32,
     next: u32,
@@ -133,12 +133,8 @@ pub struct Tree {
     pub subtree_mask: Vec<u64>,
     #[serde(skip)]
     sym_map: FxHashMap<Sym, u32>,
-    #[serde(skip)]
+    #[serde(default)]
     links: Vec<Links>,
-    #[serde(skip)]
-    free: Vec<u32>,
-    #[serde(skip)]
-    pub(crate) born: Vec<u64>,
     #[serde(skip)]
     pub cold: Option<ColdData>,
 }
@@ -276,11 +272,6 @@ impl Tree {
         !self.nodes.is_empty() && self.links.is_empty()
     }
 
-    #[inline]
-    pub fn has_links(&self) -> bool {
-        !self.links.is_empty()
-    }
-
     pub fn set_source(&mut self, source: Arc<[u8]>) {
         self.cold_mut().source = source;
     }
@@ -402,24 +393,15 @@ impl Tree {
     pub fn add_raw(&mut self, parent: u32, mut node: Node, span: (u32, u32)) -> u32 {
         self.mark_structure_dirty();
         self.kind_mask |= kind_bit(self.vocab_sym(node.kind));
-        let id = self.free.pop().unwrap_or(self.nodes.len() as u32);
-        if let Some(word) = self.born.get_mut(id as usize / 64) {
-            *word |= 1 << (id % 64);
-        }
+        let id = self.nodes.len() as u32;
         node.parent = NONE;
         node.end = 0;
-        let link = Links {
+        self.nodes.push(node);
+        self.links.push(Links {
             first: NONE,
             next: NONE,
             prev: id,
-        };
-        if (id as usize) < self.nodes.len() {
-            self.nodes[id as usize] = node;
-            self.links[id as usize] = link;
-        } else {
-            self.nodes.push(node);
-            self.links.push(link);
-        }
+        });
         let spans = &mut self.cold_mut().spans;
         if id as usize >= spans.len() {
             spans.resize(id as usize + 1, (0, 0));
@@ -486,7 +468,6 @@ impl Tree {
         self.splice(old, NONE, NONE);
         for dead in self.order(old) {
             self.tags.remove(&dead);
-            self.free.push(dead);
         }
     }
 
@@ -733,17 +714,13 @@ impl Tree {
     }
 
     pub fn freeze(&mut self, tree_id: u32, allow_remap: bool) -> Option<ColdData> {
-        self.born = Vec::new();
         self.sym_map = FxHashMap::default();
         let mut cold = self.cold.take();
         let already_compact = self.nodes.is_empty()
             || self.links.is_empty()
-            || (self.free.is_empty()
-                && self.root == 0
-                && self.nodes[0].end == self.nodes.len() as u32);
+            || (self.root == 0 && self.nodes[0].end == self.nodes.len() as u32);
         if already_compact {
             self.links = Vec::new();
-            self.free = Vec::new();
         } else if allow_remap {
             self.compact_frozen(tree_id, cold.as_mut());
         }
@@ -755,6 +732,21 @@ impl Tree {
 
     fn compact_frozen(&mut self, tree_id: u32, cold: Option<&mut ColdData>) {
         let live = preorder(self.root, |node, stack| stack.extend(self.kids(node)));
+        if self.root == 0
+            && live.len() == self.nodes.len()
+            && live.iter().enumerate().all(|(i, &id)| i as u32 == id)
+        {
+            for pos in 0..self.nodes.len() {
+                self.nodes[pos].end = pos as u32 + 1;
+            }
+            for pos in (1..self.nodes.len()).rev() {
+                let parent = self.nodes[pos].parent as usize;
+                self.nodes[parent].end = self.nodes[parent].end.max(self.nodes[pos].end);
+            }
+            self.links = Vec::new();
+            self.invalidate_cache();
+            return;
+        }
         let mut remap = vec![NONE; self.nodes.len()];
         for (new_pos, &old_pos) in live.iter().enumerate() {
             remap[old_pos as usize] = new_pos as u32;
@@ -807,7 +799,6 @@ impl Tree {
         self.nodes = new_nodes;
         self.root = 0;
         self.links = Vec::new();
-        self.free = Vec::new();
         self.invalidate_cache();
     }
 
@@ -831,21 +822,12 @@ impl Tree {
             .map(|entry| entry.1)
     }
 
-    pub fn position(&self, offset: u32, is_end: bool) -> [i64; 2] {
-        self.cold.as_ref().map_or([1, 1], |cold| {
-            let lines = cold.line_starts();
-            cold.position_with_lines(&lines, self.trim, offset, is_end)
-        })
-    }
-
     pub fn hot_bytes(&self) -> usize {
         cap_bytes(&self.vocab)
             + cap_bytes(&self.syms)
             + cap_bytes(&self.nodes)
             + cap_bytes(&self.links)
             + cap_bytes(&self.mounts)
-            + cap_bytes(&self.free)
-            + cap_bytes(&self.born)
             + cap_bytes(&self.subtree_mask)
             + map_bytes(&self.sym_map)
             + map_spill_bytes(&self.tags)

@@ -283,13 +283,107 @@ impl Scratch {
     }
 }
 
+pub(crate) enum CurTree {
+    None,
+    Shared(Arc<Tree>),
+    Local(Box<Tree>),
+}
+
+pub(crate) struct TreeAccess {
+    pub(crate) cur_item: u32,
+    pub(crate) cur: CurTree,
+    pub(crate) last_tree: Option<(u32, Arc<Tree>)>,
+    pub(crate) last_cold: Option<(u32, Arc<ColdData>)>,
+}
+
+impl TreeAccess {
+    #[inline]
+    pub(crate) fn cur_tree_ref(&self) -> &Tree {
+        match &self.cur {
+            CurTree::Local(t) => t,
+            CurTree::Shared(t) => t,
+            CurTree::None => unreachable!("cur_tree"),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn tree(&mut self, session: &Session, id: u32) -> &Tree {
+        if id != self.cur_item || matches!(self.cur, CurTree::None) {
+            if !self.last_tree.as_ref().is_some_and(|&(k, _)| k == id) {
+                self.last_tree = Some((id, session.tree(id)));
+            }
+            return &self.last_tree.as_ref().expect("last_tree").1;
+        }
+        self.cur_tree_ref()
+    }
+
+    #[inline]
+    pub(crate) fn tree_arc(&mut self, session: &Session, id: u32) -> Arc<Tree> {
+        if id == self.cur_item
+            && let CurTree::Shared(ref arc) = self.cur
+        {
+            return Arc::clone(arc);
+        }
+        if !self.last_tree.as_ref().is_some_and(|&(k, _)| k == id) {
+            self.last_tree = Some((id, session.tree(id)));
+        }
+        Arc::clone(&self.last_tree.as_ref().expect("last_tree").1)
+    }
+
+    #[inline]
+    pub(crate) fn cold(&mut self, session: &Session, id: u32) -> &ColdData {
+        let has_local =
+            id == self.cur_item && matches!(&self.cur, CurTree::Local(t) if t.cold.is_some());
+        if !has_local {
+            if !self.last_cold.as_ref().is_some_and(|&(k, _)| k == id) {
+                self.last_cold = Some((id, session.cold(id)));
+            }
+            return &self.last_cold.as_ref().expect("last_cold").1;
+        }
+        match &self.cur {
+            CurTree::Local(t) => t.cold.as_ref().expect("local_cold"),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn node_text(&mut self, session: &Session, loc: Loc) -> Result<Sym, &str> {
+        let tree = self.tree(session, loc.tree);
+        let node = &tree.nodes[loc.node as usize];
+        if node.sym != 0 || node.flags & SYNTH != 0 {
+            return Ok(tree.sym(loc.node));
+        }
+        Err(self.cold(session, loc.tree).source_text(loc.node))
+    }
+
+    pub(crate) fn ensure_local(&mut self, session: &Session, id: u32) -> &mut Tree {
+        debug_assert_eq!(id, self.cur_item);
+        if !matches!(self.cur, CurTree::Local(_)) {
+            let owned = match std::mem::replace(&mut self.cur, CurTree::None) {
+                CurTree::Shared(arc) => Arc::unwrap_or_clone(arc),
+                CurTree::None => Arc::unwrap_or_clone(session.tree(id)),
+                CurTree::Local(_) => unreachable!(),
+            };
+            self.cur = CurTree::Local(Box::new(owned));
+        }
+        match &mut self.cur {
+            CurTree::Local(t) => t,
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn take_local(&mut self) -> Option<Tree> {
+        match std::mem::replace(&mut self.cur, CurTree::None) {
+            CurTree::Local(t) => Some(*t),
+            _ => None,
+        }
+    }
+}
+
 pub struct Cx<'a> {
     pub plan: &'a BoundPlan,
     pub session: &'a Session,
-    pub(crate) local_tree: Option<Tree>,
-    pub(crate) cur_tree: Option<Arc<Tree>>,
-    pub(crate) last_tree: Option<(u32, Arc<Tree>)>,
-    pub(crate) last_cold: Option<(u32, Arc<ColdData>)>,
+    pub(crate) t: TreeAccess,
     pub cur_item: u32,
     pub(crate) cur_tree_ver: u32,
     pub phase_idx: u16,
@@ -301,45 +395,7 @@ pub struct Cx<'a> {
     pub(crate) s: Scratch,
 }
 
-pub enum TreeRef<'a> {
-    Borrowed(&'a Tree),
-    Owned(Arc<Tree>),
-}
-
-impl Deref for TreeRef<'_> {
-    type Target = Tree;
-
-    #[inline]
-    fn deref(&self) -> &Tree {
-        match self {
-            Self::Borrowed(tree) => tree,
-            Self::Owned(tree) => tree,
-        }
-    }
-}
-
 struct LineStarts(Box<[u32]>);
-
-#[inline]
-fn cold_node_text<'a>(
-    cur_item: u32,
-    local_tree: &'a Option<Tree>,
-    last_cold: &'a Option<(u32, Arc<ColdData>)>,
-    loc: Loc,
-) -> &'a str {
-    match local_tree
-        .as_ref()
-        .filter(|_| loc.tree == cur_item)
-        .and_then(|local| local.cold.as_ref())
-    {
-        Some(cold) => cold.source_text(loc.node),
-        None => last_cold
-            .as_ref()
-            .expect("last_cold")
-            .1
-            .source_text(loc.node),
-    }
-}
 
 impl<'a> Cx<'a> {
     pub(crate) fn new(
@@ -353,7 +409,11 @@ impl<'a> Cx<'a> {
         let cfg = &session.cfg;
         let deadline =
             (cfg.budget_ms > 0).then(|| Instant::now() + Duration::from_millis(cfg.budget_ms));
-        let cur_tree = (cur_item != u32::MAX).then(|| session.tree(cur_item));
+        let cur = if cur_item != u32::MAX {
+            CurTree::Shared(session.tree(cur_item))
+        } else {
+            CurTree::None
+        };
         let cur_tree_ver = if cur_item != u32::MAX {
             session.rel.version(DepKey::Tree(cur_item))
         } else {
@@ -368,10 +428,12 @@ impl<'a> Cx<'a> {
         Self {
             plan,
             session,
-            local_tree: None,
-            cur_tree,
-            last_tree: None,
-            last_cold: None,
+            t: TreeAccess {
+                cur_item,
+                cur,
+                last_tree: None,
+                last_cold: None,
+            },
             cur_item,
             cur_tree_ver,
             phase_idx,
@@ -441,7 +503,7 @@ impl<'a> Cx<'a> {
         &mut self,
         key: u64,
         approx_bytes: impl FnOnce(&T) -> usize,
-        init: impl FnOnce(&Self) -> T,
+        init: impl FnOnce(&mut Self) -> T,
     ) -> Arc<T> {
         let tid = TypeId::of::<T>();
         for pos in 0..self.s.l1.len() {
@@ -456,7 +518,8 @@ impl<'a> Cx<'a> {
                 return typed;
             }
         }
-        let val = self.session.cached(key, approx_bytes, || init(self));
+        let session = self.session;
+        let val = session.cached(key, approx_bytes, || init(self));
         self.s.l1.rotate_right(1);
         self.s.l1[0] = Some((tid, key, val.clone()));
         val
@@ -519,7 +582,7 @@ impl<'a> Cx<'a> {
 
     #[inline]
     pub fn local_clean(&self) -> bool {
-        self.local_tree.is_none()
+        !matches!(self.t.cur, CurTree::Local(_))
     }
 
     #[inline]
@@ -621,112 +684,33 @@ impl<'a> Cx<'a> {
     }
 
     #[inline]
-    fn local(&self, tree_id: u32) -> Option<&Tree> {
-        self.local_tree
-            .as_ref()
-            .filter(|_| tree_id == self.cur_item)
-    }
-
-    #[inline]
-    fn cache_tree(&mut self, tree_id: u32) -> &Arc<Tree> {
-        if !self
-            .last_tree
-            .as_ref()
-            .is_some_and(|&(id, _)| id == tree_id)
-        {
-            self.last_tree = Some((tree_id, self.session.tree(tree_id)));
-        }
-        &self.last_tree.as_ref().expect("last_tree").1
-    }
-
-    #[inline]
     pub(crate) fn cur_tree_ref(&self) -> &Tree {
-        match &self.local_tree {
-            Some(local) => local,
-            None => self.cur_tree.as_deref().expect("cur_tree"),
-        }
+        self.t.cur_tree_ref()
     }
 
     #[inline]
-    pub fn tree(&self, tree_id: u32) -> TreeRef<'_> {
-        if let Some(local) = self.local(tree_id) {
-            return TreeRef::Borrowed(local);
-        }
-        if tree_id == self.cur_item
-            && let Some(ref cur) = self.cur_tree
-        {
-            return TreeRef::Borrowed(cur);
-        }
-        match &self.last_tree {
-            Some((id, last)) if *id == tree_id => TreeRef::Borrowed(last),
-            _ => TreeRef::Owned(self.session.tree(tree_id)),
-        }
+    pub fn tree(&mut self, tree_id: u32) -> &Tree {
+        self.t.tree(self.session, tree_id)
     }
 
     #[inline]
     pub(crate) fn tree_arc(&mut self, tree_id: u32) -> Arc<Tree> {
-        if tree_id == self.cur_item
-            && let Some(ref cur) = self.cur_tree
-        {
-            return Arc::clone(cur);
-        }
-        Arc::clone(self.cache_tree(tree_id))
-    }
-
-    #[inline]
-    fn ensure_tree(&mut self, tree_id: u32) -> &Tree {
-        if tree_id == self.cur_item {
-            if let Some(ref local) = self.local_tree {
-                return local;
-            }
-            if let Some(ref cur) = self.cur_tree {
-                return cur;
-            }
-        }
-        self.cache_tree(tree_id)
-    }
-
-    #[inline]
-    fn ensure_cold(&mut self, tree_id: u32) -> &ColdData {
-        if !self
-            .last_cold
-            .as_ref()
-            .is_some_and(|&(id, _)| id == tree_id)
-        {
-            self.last_cold = Some((tree_id, self.session.cold(tree_id)));
-        }
-        &self.last_cold.as_ref().expect("last_cold").1
+        self.t.tree_arc(self.session, tree_id)
     }
 
     pub fn node_kind(&mut self, at: Loc) -> Sym {
         self.read_key(DepKey::Tree(at.tree));
-        self.ensure_tree(at.tree).kind(at.node)
-    }
-
-    fn ensure_local_tree(&mut self, tree_id: u32) -> &mut Tree {
-        debug_assert_eq!(tree_id, self.cur_item);
-        self.local_tree.get_or_insert_with(|| {
-            let mut cloned = match &self.cur_tree {
-                Some(cur) => (**cur).clone(),
-                None => (*self.session.tree(tree_id)).clone(),
-            };
-            cloned.born = vec![0; cloned.nodes.len() / 64 + 1];
-            cloned
-        })
+        self.tree(at.tree).kind(at.node)
     }
 
     pub fn local_tree_mut(&mut self, tree_id: u32) -> &mut Tree {
         let session = self.session;
-        let tree = self.ensure_local_tree(tree_id);
+        let tree = self.t.ensure_local(session, tree_id);
         if tree.cold.is_none() {
             tree.cold = Some((*session.cold(tree_id)).clone());
         }
         tree.unfreeze();
         tree
-    }
-
-    pub fn raw_tag(&self, at: Loc, key: Sym) -> Option<Val> {
-        self.tree(at.tree).tag(at.node, key)
     }
 
     pub fn node_tag(&mut self, at: Loc, key: Sym) -> Option<Val> {
@@ -736,33 +720,25 @@ impl<'a> Cx<'a> {
             DepKey::Tag(at.tree, key)
         };
         self.read_key(dep);
-        self.ensure_tree(at.tree).tag(at.node, key)
+        self.tree(at.tree).tag(at.node, key)
     }
 
     pub fn span(&mut self, at: Loc) -> (u32, u32) {
         self.read_key(DepKey::Tree(at.tree));
-        match self.local(at.tree).and_then(|local| local.cold.as_ref()) {
-            Some(cold) => cold.span(at.node),
-            None => self.ensure_cold(at.tree).span(at.node),
-        }
+        self.t.cold(self.session, at.tree).span(at.node)
     }
 
     pub fn position(&mut self, at: Loc, offset: u32, is_end: bool) -> [i64; 2] {
         self.read_key(DepKey::Tree(at.tree));
-        if let Some(local) = self.local(at.tree)
-            && let Some(cold) = local.cold.as_ref()
-        {
-            let lines = cold.line_starts();
-            return cold.position_with_lines(&lines, local.trim, offset, is_end);
-        }
-        let trim = self.ensure_tree(at.tree).trim;
+        let trim = self.tree(at.tree).trim;
         let key = ((at.tree as u64) << 32) | (self.dep_version(DepKey::Tree(at.tree)) as u64);
         let lines: Arc<LineStarts> = self.cached(
             key,
             |l: &LineStarts| l.0.len() * 4 + 64,
-            |cx| LineStarts(cx.session.cold(at.tree).line_starts()),
+            |cx| LineStarts(cx.t.cold(cx.session, at.tree).line_starts()),
         );
-        self.ensure_cold(at.tree)
+        self.t
+            .cold(self.session, at.tree)
             .position_with_lines(&lines.0, trim, offset, is_end)
     }
 
@@ -777,10 +753,12 @@ impl<'a> Cx<'a> {
         } else {
             val
         };
-        if self.raw_tag(at, key) == Some(val) {
+        if self.tree(at.tree).tag(at.node, key) == Some(val) {
             return;
         }
-        self.ensure_local_tree(at.tree).set_tag(at.node, key, val);
+        self.t
+            .ensure_local(self.session, at.tree)
+            .set_tag(at.node, key, val);
         self.s.tagged.insert(key);
         self.s.local_subtrees.clear();
     }
@@ -825,37 +803,17 @@ impl<'a> Cx<'a> {
         if depth == 0 {
             return Some(at);
         }
-        self.ensure_tree(at.tree)
+        self.tree(at.tree)
             .ancestors(at.node)
             .nth(depth)
             .map(|node_id| Loc::new(at.tree, node_id))
     }
 
-    fn resolve_node_sym(&mut self, loc: Loc) -> Option<Sym> {
-        self.read_key(DepKey::Tree(loc.tree));
-        let tree = self.ensure_tree(loc.tree);
-        let node = &tree.nodes[loc.node as usize];
-        if node.sym != 0 || node.flags & SYNTH != 0 {
-            return Some(tree.sym(loc.node));
-        }
-        let has_local_cold = loc.tree == self.cur_item
-            && self
-                .local_tree
-                .as_ref()
-                .is_some_and(|local| local.cold.is_some());
-        if !has_local_cold {
-            self.ensure_cold(loc.tree);
-        }
-        None
-    }
-
     pub(crate) fn node_text_eq(&mut self, loc: Loc, lit_sym: Sym) -> bool {
-        match self.resolve_node_sym(loc) {
-            Some(sym) => sym == lit_sym,
-            None => {
-                let text = cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc);
-                *self.session.resolve(lit_sym) == *text
-            }
+        self.read_key(DepKey::Tree(loc.tree));
+        match self.t.node_text(self.session, loc) {
+            Ok(sym) => sym == lit_sym,
+            Err(text) => *self.session.resolve(lit_sym) == *text,
         }
     }
 
@@ -866,15 +824,13 @@ impl<'a> Cx<'a> {
                 TextVal::Borrowed(std::str::from_utf8(self.s.tmp_bytes(tmp_id)).unwrap_or(""))
             }
             Val::Int(num) => TextVal::Owned(num.to_string()),
-            Val::Node(loc) | Val::Marked(loc) => match self.resolve_node_sym(loc) {
-                Some(sym) => TextVal::Resolved(self.session.resolve(sym)),
-                None => TextVal::Borrowed(cold_node_text(
-                    self.cur_item,
-                    &self.local_tree,
-                    &self.last_cold,
-                    loc,
-                )),
-            },
+            Val::Node(loc) | Val::Marked(loc) => {
+                self.read_key(DepKey::Tree(loc.tree));
+                match self.t.node_text(self.session, loc) {
+                    Ok(sym) => TextVal::Resolved(self.session.resolve(sym)),
+                    Err(text) => TextVal::Borrowed(text),
+                }
+            }
             Val::Stop | Val::Code(_) | Val::Pat(_) => TextVal::Borrowed(""),
         }
     }
@@ -894,16 +850,16 @@ impl<'a> Cx<'a> {
                     .out
                     .extend_from_slice(&self.s.tmp_buf[o as usize..(o + l) as usize]);
             }
-            Val::Node(loc) | Val::Marked(loc) => match self.resolve_node_sym(loc) {
-                Some(sym) => self
-                    .s
-                    .out
-                    .extend_from_slice(self.session.resolve(sym).as_bytes()),
-                None => {
-                    let t = cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc);
-                    self.s.out.extend_from_slice(t.as_bytes());
+            Val::Node(loc) | Val::Marked(loc) => {
+                self.read_key(DepKey::Tree(loc.tree));
+                match self.t.node_text(self.session, loc) {
+                    Ok(sym) => self
+                        .s
+                        .out
+                        .extend_from_slice(self.session.resolve(sym).as_bytes()),
+                    Err(text) => self.s.out.extend_from_slice(text.as_bytes()),
                 }
-            },
+            }
             Val::Stop | Val::Code(_) | Val::Pat(_) => {}
         }
     }
@@ -913,14 +869,14 @@ impl<'a> Cx<'a> {
             Val::Str(sym) => (!sym.is_empty()).then_some(val),
             Val::Tmp(tmp_id) => (!self.s.tmp_bytes(tmp_id).is_empty()).then_some(val),
             Val::Int(num) => self.s.str_val(self.session, &num.to_string()),
-            Val::Node(loc) | Val::Marked(loc) => match self.resolve_node_sym(loc) {
-                Some(sym) if !self.s.in_emit => (!sym.is_empty()).then_some(Val::Str(sym)),
-                Some(sym) => self.s.str_val(self.session, &self.session.resolve(sym)),
-                None => self.s.str_val(
-                    self.session,
-                    cold_node_text(self.cur_item, &self.local_tree, &self.last_cold, loc),
-                ),
-            },
+            Val::Node(loc) | Val::Marked(loc) => {
+                self.read_key(DepKey::Tree(loc.tree));
+                match self.t.node_text(self.session, loc) {
+                    Ok(sym) if !self.s.in_emit => (!sym.is_empty()).then_some(Val::Str(sym)),
+                    Ok(sym) => self.s.str_val(self.session, &self.session.resolve(sym)),
+                    Err(text) => self.s.str_val(self.session, text),
+                }
+            }
             Val::Stop | Val::Code(_) | Val::Pat(_) => None,
         }
     }
@@ -932,14 +888,13 @@ impl<'a> Cx<'a> {
     pub fn symbol(&mut self, val: Val) -> Sym {
         match val {
             Val::Str(sym) => sym,
-            Val::Node(loc) | Val::Marked(loc) => self.resolve_node_sym(loc).unwrap_or_else(|| {
-                self.session.intern(cold_node_text(
-                    self.cur_item,
-                    &self.local_tree,
-                    &self.last_cold,
-                    loc,
-                ))
-            }),
+            Val::Node(loc) | Val::Marked(loc) => {
+                self.read_key(DepKey::Tree(loc.tree));
+                match self.t.node_text(self.session, loc) {
+                    Ok(sym) => sym,
+                    Err(text) => self.session.intern(text),
+                }
+            }
             Val::Stop | Val::Code(_) | Val::Pat(_) => Sym::EMPTY,
             other => {
                 let session = self.session;

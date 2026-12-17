@@ -241,7 +241,6 @@ impl<'a> Cx<'a> {
             }
             let done = kid == NONE || kid == stop_at;
             let next = if done { NONE } else { tree.next_sibling(kid) };
-            drop(tree);
             if !self.tick(skipped + u64::from(!done)) {
                 return (NONE, Vals::new());
             }
@@ -470,7 +469,10 @@ impl<'a> Cx<'a> {
                     if item.quant == Quant::Opt
                         && matches!(elem, PatElem::Node(_, inner) if inner.iter().any(|i| !is_flat(i)))
                         && !kids.is_empty()
-                        && kids.iter().all(|&k| !self.tree(anchor.tree).has_kids(k))
+                        && {
+                            let tree = self.tree(anchor.tree);
+                            kids.iter().all(|&k| !tree.has_kids(k))
+                        }
                     {
                         continue;
                     }

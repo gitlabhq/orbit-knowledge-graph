@@ -268,7 +268,7 @@ fn file_loc(cx: &mut Cx<'_>, l: Loc) -> Loc {
         t.root
     } else {
         t.ancestors(l.node)
-            .find(|&n| cx.raw_tag(Loc::new(l.tree, n), ROOT).is_some())
+            .find(|&n| t.tag(n, ROOT).is_some())
             .unwrap_or(t.root)
     };
     Loc::new(l.tree, r)
