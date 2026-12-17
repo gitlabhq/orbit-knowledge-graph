@@ -745,7 +745,14 @@ pub(crate) fn build_security(overrides: &Option<SecurityOverride>) -> SecurityCo
             "specify either paths/access_level or authorized_paths, not both"
         );
         ap.iter()
-            .map(|a| AuthorizedPath::new(a.path.as_str(), a.access_level))
+            .map(|a| match a.exact_visibility.is_empty() {
+                true => AuthorizedPath::new(a.path.as_str(), a.access_level),
+                false => AuthorizedPath::exact(
+                    a.path.as_str(),
+                    a.access_level,
+                    a.exact_visibility.clone(),
+                ),
+            })
             .collect()
     } else {
         let paths: Vec<String> = ov.paths.clone().unwrap_or_else(|| vec!["1/".into()]);

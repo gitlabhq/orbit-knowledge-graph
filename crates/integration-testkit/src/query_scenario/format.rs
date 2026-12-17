@@ -131,6 +131,8 @@ pub struct SecurityOverride {
 pub struct AuthorizedPathSpec {
     pub path: String,
     pub access_level: u32,
+    #[serde(default)]
+    pub exact_visibility: Vec<ontology::InternalVisibility>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
