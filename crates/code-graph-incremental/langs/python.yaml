@@ -292,7 +292,7 @@ stages:
   - name: tag-defs
     rules:
       - match: '(__source_file)'
-        tag: { scoped: "module" }
+        tag: { scoped: "module", explicit_self: "true" }
       - match: '(__def (__function))'
         tag: { callable: "true", value: "true", scoped: "function" }
       - match: '(__def (__method))'

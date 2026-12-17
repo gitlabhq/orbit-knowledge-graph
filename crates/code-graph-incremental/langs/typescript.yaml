@@ -490,6 +490,7 @@ stages:
     rules:
       - match: '$M:__source_file'
         tag:
+          explicit_self: "true"
           file_dir: '@$M|regex_replace("[^/]*$", "")|regex_replace("/$", "")'
 
   - name: resolve-paths

@@ -1,0 +1,37 @@
+name: "Python: a bare name in a method does not read the instance attribute"
+
+fixtures:
+  - path: app.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
+
+      class Holder:
+          def __init__(self):
+              self.client = Client()
+
+          def through_self(self):
+              self.client.get()
+
+          def bare(self):
+              client.get()
+
+          def parameter(self, client):
+              client.get()
+
+          def local(self):
+              client = Client()
+              client.get()
+
+tests:
+  - name: "a bare name is not typed from the attribute of that name, a read through self is"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: through_self, target: app.Client.get } }
+      - { row: { caller: local, target: app.Client.get } }
