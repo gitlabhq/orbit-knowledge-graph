@@ -57,9 +57,9 @@
   lines: 2
 "crates/orbit-cli/src/remote/retry.rs":
 - category: invariant
-  reason: "QUERY must never retry 503: the server may already have run the query, and graph queries are billed."
-  preview: "/// Only 429, connect failures other than timeouts, and (when opted in)…"
-  hash: e75721896ffe676a
+  reason: "QUERY must never retry 503 (graph queries are billed); BEST_EFFORT must never retry 429 (grep coordinates 429 via RateLimitGate)."
+  preview: "/// Only connect failures other than timeouts and opted-in 429/503 stat…"
+  hash: d64bd8f08f6f4be2
   lines: 3
 "crates/orbit-cli/src/skill.rs":
 - category: invariant

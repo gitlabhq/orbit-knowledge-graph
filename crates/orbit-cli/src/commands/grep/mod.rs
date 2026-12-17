@@ -434,6 +434,15 @@ fn resolve_kinds(backend: &LocalBackend, requested: &[String]) -> Result<kind::K
         "{hosted} isn't searchable here; read CI with `{launcher} context` (the current branch's MR \
          and CI), `{launcher} context branch:name`, `pipeline:ID`, or `job:ID`{graph}"
     );
+    let blobs_only = kinds
+        .hosted
+        .iter()
+        .all(|kind| kind.eq_ignore_ascii_case(crate::remote::grep::BLOBS));
+    anyhow::ensure!(
+        !blobs_only || kinds.hosted.is_empty() || kinds.hosted.len() < requested.len(),
+        "{hosted} searches GitLab code; `{launcher} grep` searches GitLab blobs only without \
+         local paths, file filters, or local-only flags"
+    );
     anyhow::ensure!(
         kinds.hosted.is_empty() || kinds.hosted.len() < requested.len(),
         "{hosted} lives in the hosted graph; `{launcher} grep` searches GitLab for work items, \

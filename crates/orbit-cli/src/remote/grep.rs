@@ -37,6 +37,7 @@ const MAX_SEARCHES: usize = 5;
 const MAX_SEARCH_BYTES: usize = 256;
 const MAX_TERM_CHARS: usize = 99;
 const MAX_PIPE_PARTS: usize = 5;
+const MAX_OR_PARTS: usize = MAX_SEARCHES - 1;
 const MAX_CONCURRENT_REMOTE: usize = 2;
 const MIN_SEARCH_CHARS: usize = 2;
 
@@ -173,6 +174,31 @@ impl RateLimitGate {
             other => other,
         }
     }
+
+    async fn run_optional<T, E, F>(&self, fut: F) -> Option<T>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.tripped().is_some() {
+            return None;
+        }
+        let _permit = tokio::select! {
+            biased;
+            () = &mut notified => return None,
+            permit = self.semaphore.acquire() => permit.ok()?,
+        };
+        if self.tripped().is_some() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = &mut notified => None,
+            result = fut => result.ok(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +244,13 @@ impl Budget {
                 |error| error,
             )
             .await
+    }
+
+    async fn run_optional<T, E, F>(&self, fut: F) -> Option<T>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        self.gate.run_optional(fut).await
     }
 
     async fn run_gated_graph<T, F>(&self, fut: F) -> Result<T, GraphFailure>
@@ -471,6 +504,7 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
         let gate_budget = &request.budget;
         async move {
             let mut ordered: Vec<(usize, Response)> = Vec::with_capacity(total);
+            let mut rate_limit_error: Option<RemoteError> = None;
             while let Some(joined) = tasks.join_next().await {
                 let (index, result) = match joined {
                     Ok(item) => item,
@@ -481,13 +515,12 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
                 };
                 let body = match result {
                     Ok(body) => body,
+                    Err(error) if error.exit_code == EXIT_RATE_LIMITED => {
+                        rate_limit_error.get_or_insert(error);
+                        continue;
+                    }
                     Err(error) => {
                         tasks.abort_all();
-                        if error.exit_code == EXIT_RATE_LIMITED
-                            && ordered.iter().any(|(_, r)| !r.results.is_empty())
-                        {
-                            break;
-                        }
                         return Err(outcome_for(target, &error));
                     }
                 };
@@ -497,11 +530,7 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
                         ordered.push((index, response));
                         if scope_throttled {
                             let error = gate_budget.trip_rate_limit(grep_scope_rate_limit_error());
-                            tasks.abort_all();
-                            if ordered.iter().all(|(_, r)| r.results.is_empty()) {
-                                return Err(Outcome::RateLimited(error));
-                            }
-                            break;
+                            rate_limit_error.get_or_insert(error);
                         }
                     }
                     Err(error) => {
@@ -509,6 +538,11 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
                         return Err(Outcome::Failed(format!("unreadable response: {error}")));
                     }
                 }
+            }
+            if let Some(error) = rate_limit_error
+                && ordered.iter().all(|(_, r)| r.results.is_empty())
+            {
+                return Err(Outcome::RateLimited(error));
             }
             ordered.sort_by_key(|(index, _)| *index);
             Ok(ordered
@@ -713,6 +747,17 @@ fn format_blob_chunk(chunk: &[&str]) -> String {
 }
 
 fn chunk_fits(chunk: &[&str]) -> bool {
+    let has_whitespace = chunk
+        .iter()
+        .any(|term| term.chars().any(char::is_whitespace));
+    let max_parts = if has_whitespace {
+        MAX_OR_PARTS
+    } else {
+        MAX_PIPE_PARTS
+    };
+    if chunk.len() > max_parts {
+        return false;
+    }
     let formatted = format_blob_chunk(chunk);
     formatted.len() <= MAX_SEARCH_BYTES
         && formatted.split('|').count() <= MAX_PIPE_PARTS
@@ -946,8 +991,8 @@ async fn inline(
         );
     }
     let client = client.clone().without_retries();
-    let Ok(body) = budget
-        .run_gated(super::context::fetch(
+    let Some(body) = budget
+        .run_optional(super::context::fetch(
             client,
             std::slice::from_ref(&winner.token),
         ))
@@ -1419,9 +1464,11 @@ async fn graph_hits<'a>(
 ) -> Result<GraphHits<'a>, Outcome> {
     let mut hits = GraphHits::default();
     let mut seen = std::collections::HashSet::new();
+    let mut rate_limited: Option<RemoteError> = None;
     loop {
         if let Some(error) = budget.rate_limited() {
-            return Err(Outcome::RateLimited(error));
+            rate_limited.get_or_insert(error);
+            break;
         }
         let granted = budget.take(pending.len());
         if granted == 0 {
@@ -1444,8 +1491,8 @@ async fn graph_hits<'a>(
             if let Err(GraphFailure::Failed(error)) = &result
                 && error.exit_code == EXIT_RATE_LIMITED
             {
-                tasks.abort_all();
-                return Err(Outcome::RateLimited(error.clone()));
+                rate_limited.get_or_insert_with(|| error.clone());
+                continue;
             }
             results.push((index, result));
         }
@@ -1479,6 +1526,14 @@ async fn graph_hits<'a>(
                 }
             }
         }
+        if rate_limited.is_some() {
+            break;
+        }
+    }
+    if hits.rows.is_empty()
+        && let Some(error) = rate_limited.or_else(|| budget.rate_limited())
+    {
+        return Err(Outcome::RateLimited(error));
     }
     hits.skipped = pending;
     Ok(hits)
@@ -1953,10 +2008,70 @@ mod tests {
             vec!["(rate limit) or throttle"]
         );
 
-        let long: Vec<String> = (0..4).map(|i| format!("{}{i}", "a".repeat(60))).collect();
-        let chunks = combine_blob_keywords(&long);
-        assert_eq!(chunks.len(), 4);
-        assert!(chunks.iter().all(|chunk| chunk.len() <= MAX_SEARCH_BYTES));
+        let five_words_and_phrase: Vec<String> =
+            ["alpha", "beta", "gamma", "delta", "epsilon", "rate limit"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+        assert_eq!(
+            combine_blob_keywords(&five_words_and_phrase),
+            vec!["alpha|beta|gamma|delta|epsilon", "rate limit"]
+        );
+
+        let twelve_phrases: Vec<String> = (0..12).map(|i| format!("aa{i} bb{i}")).collect();
+        let phrase_chunks = combine_blob_chunks(&twelve_phrases);
+        assert_eq!(phrase_chunks.len(), 3);
+        assert!(
+            phrase_chunks
+                .iter()
+                .all(|(_, terms)| terms.len() <= MAX_OR_PARTS)
+        );
+
+        let long_terms: Vec<String> = (0..4).map(|i| format!("{}{i}", "a".repeat(60))).collect();
+        let term_chunks = combine_blob_keywords(&long_terms);
+        assert_eq!(term_chunks.len(), 4);
+        assert!(term_chunks.iter().all(|chunk| {
+            chunk
+                .split_whitespace()
+                .all(|t| t.chars().count() <= MAX_TERM_CHARS)
+        }));
+
+        let long_phrases: Vec<String> = (0..4)
+            .map(|i| format!("alpha{i} beta{i} gamma{i} delta{i} epsilon{i} zeta{i} eta{i} theta{i} iota{i} kappa{i}"))
+            .collect();
+        let byte_chunks = combine_blob_keywords(&long_phrases);
+        assert!(byte_chunks.len() >= 2);
+        assert!(
+            byte_chunks
+                .iter()
+                .all(|chunk| chunk.len() <= MAX_SEARCH_BYTES)
+        );
+        assert!(byte_chunks.iter().all(|chunk| {
+            chunk
+                .split_whitespace()
+                .all(|t| t.chars().count() <= MAX_TERM_CHARS)
+        }));
+    }
+
+    #[tokio::test]
+    async fn run_optional_does_not_trip_gate_on_429_but_cancels_when_gate_is_tripped() {
+        let budget = Budget::with_concurrency(2);
+        let optional: Option<()> = budget
+            .run_optional(async {
+                Err::<(), RemoteError>(
+                    RemoteError::new(EXIT_RATE_LIMITED, "rate limited")
+                        .with_retry_after(Some("15".into())),
+                )
+            })
+            .await;
+        assert!(optional.is_none());
+        assert!(budget.rate_limited().is_none());
+
+        budget.trip_rate_limit(grep_rate_limit_error(Some("20")));
+        let skipped: Option<()> = budget
+            .run_optional(async { Ok::<(), RemoteError>(()) })
+            .await;
+        assert!(skipped.is_none());
     }
 
     #[test]
