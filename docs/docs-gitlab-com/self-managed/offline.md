@@ -25,9 +25,10 @@ The steps on this page replace them.
 
 Prerequisites:
 
-- A host that can reach your registry, `registry.gitlab.com`, `gitlab.com`, and `docker.io` for the NATS and Gateway images.
+- A host that can reach your registry, `registry.gitlab.com`, `gitlab.com`, `nats-io.github.io`, `github.com` and `release-assets.githubusercontent.com` for the NATS chart, and `docker.io` for the NATS and Gateway images.
   With `splitTables.volumeMode: initCopy` in the Siphon chart, the host must also reach `gcr.io`.
 - [Helm](https://helm.sh/docs/intro/install/) 3.8 or later and [skopeo](https://github.com/containers/skopeo/blob/main/install.md).
+- S3-compatible object storage inside the offline network.
 - A registry that serves HTTPS.
   Over HTTP, the chart that Helm downloads can differ from the one that `cosign` verified.
   If its certificate comes from a private certificate authority, add the authority's certificate to the host's trust store.
@@ -39,14 +40,18 @@ Prerequisites:
 
 To mirror the images and charts:
 
-1. Pull both charts.
+1. Pull the charts.
    For the GitLab Orbit chart version, see [Helm chart](version-requirements.md#helm-chart).
-   To list Siphon chart versions, run `helm search repo siphon/siphon --versions` after `helm repo add`:
+   To list Siphon chart versions, run `helm search repo siphon/siphon --versions` after `helm repo add`.
+   The GitLab Orbit chart does not depend on NATS, so it pins no NATS chart version.
+   To list NATS chart versions, run `helm search repo nats/nats --versions` after `helm repo add`:
 
    ```shell
    helm pull oci://registry.gitlab.com/gitlab-org/orbit/orbit-helm-charts/orbit --version <orbit_chart_version>
    helm repo add siphon https://gitlab.com/api/v4/projects/76780115/packages/helm/stable
    helm pull siphon/siphon --version <siphon_chart_version>
+   helm repo add nats https://nats-io.github.io/k8s/helm/charts/
+   helm pull nats/nats --version <nats_chart_version>
    ```
 
 1. List the images that your values use.
@@ -64,9 +69,7 @@ To mirror the images and charts:
    Do the same for the [NATS Helm chart](https://github.com/nats-io/k8s/tree/main/helm/charts/nats) with your NATS values, and for any object storage chart that you deploy.
    The NATS chart images print without a registry, such as `nats:2.15.3-alpine`, and come from `docker.io`.
    Prefix them with `docker.io/library/` or `docker.io/` when you run `skopeo copy`.
-   Pull the NATS chart from its [Helm repository](https://github.com/nats-io/k8s/tree/main/helm/charts/nats) in the same way as the Siphon chart, and copy it into the network.
-   Object storage must be an S3-compatible service that your network can reach.
-   To point them at your mirror, set `global.image.registry` in the NATS values.
+   To point the NATS images at your mirror, set `global.image.registry` in the NATS values.
    With `splitTables.volumeMode: initCopy`, the command does not list every Siphon image. See [Siphon with `splitTables.volumeMode: initCopy`](#siphon-with-splittablesvolumemode-initcopy).
 
 1. Copy each listed image to your registry.
@@ -88,7 +91,7 @@ To mirror the images and charts:
    skopeo copy --all --preserve-digests docker://registry.gitlab.com/$CHART:sha256-$DIGEST docker://<mirror>/$CHART:sha256-$DIGEST
    ```
 
-1. Copy `siphon-<siphon_chart_version>.tgz` into the offline network.
+1. Copy `siphon-<siphon_chart_version>.tgz` and `nats-<nats_chart_version>.tgz` into the offline network.
 
 1. Point each image setting in your values files at the mirror:
 
@@ -148,6 +151,9 @@ To verify and install the charts:
    helm upgrade --install siphon ./siphon-<siphon_chart_version>.tgz --namespace siphon --values siphon-values.yaml
    ```
 
+1. [Verify replication](data-replication.md#verify-replication).
+   [Set up GitLab Orbit](orbit-setup.md) requires replication to run before you install GitLab Orbit.
+
 1. Install GitLab Orbit from the mirror:
 
    ```shell
@@ -155,15 +161,26 @@ To verify and install the charts:
      --version <orbit_chart_version> --namespace gitlab-orbit --values orbit-values.yaml
    ```
 
-Then continue with [Verify replication](data-replication.md#verify-replication) and [Turn on indexing for a group](orbit-setup.md#turn-on-indexing-for-a-group).
+Then complete these steps in order:
+
+1. [Add a license with the GitLab Orbit add-on](#add-a-license-with-the-gitlab-orbit-add-on).
+1. [Turn on indexing for a group](orbit-setup.md#turn-on-indexing-for-a-group).
+1. [Verify the installation](orbit-setup.md#verify-the-installation).
 
 ## Add a license with the GitLab Orbit add-on
 
-For an offline instance, the license file must include the GitLab Orbit add-on.
-Instance trials require an online cloud license.
+Add a license file that includes the GitLab Orbit add-on.
+You can't use a trial on an offline instance, because instance trials require an online cloud license.
 
-Add the license in the **Admin** area or with the [license API](https://docs.gitlab.com/api/license/#create-a-license).
-GitLab provisions the add-on on upload.
+Prerequisites:
+
+- Administrator access.
+
+To add the license:
+
+- Add the license in the **Admin** area or with the [license API](https://docs.gitlab.com/api/license/#create-a-license).
+  GitLab provisions the add-on when you add the license, and the GitLab Orbit page in the **Admin** area no longer shows **Get GitLab Orbit for this instance**.
+
 If you add the license from the Rails console, see [Provision add-on purchases](https://docs.gitlab.com/administration/license_file/#provision-add-on-purchases-for-an-offline-cloud-license).
 
 ## Run the GitLab Orbit CLI offline
@@ -174,11 +191,14 @@ To use the local graph offline:
 1. Set the binary path and turn off telemetry:
 
    ```shell
-   export GLAB_ORBIT_CLI_BINARY_PATH=/opt/orbit/orbit
+   export GLAB_ORBIT_CLI_BINARY_PATH=<orbit_binary_path>
    export ORBIT_TELEMETRY_ENABLED=false
    export GLAB_CHECK_UPDATE=false
    export GLAB_SEND_TELEMETRY=false
    ```
+
+   Replace `<orbit_binary_path>` with the path where you copied `orbit`.
+   `glab` runs this binary and does not download one.
 
    `GLAB_SEND_TELEMETRY=false` turns off `glab` usage data only.
    `ORBIT_TELEMETRY_ENABLED=false` turns off GitLab Orbit CLI telemetry.
@@ -193,7 +213,8 @@ It does not include hosts that GitLab connects to.
 | Host | Used for | Offline |
 |------|----------|---------|
 | `registry.gitlab.com` | Images and the GitLab Orbit chart | Use a mirror. |
-| `gitlab.com` | Siphon chart, the `orbit` binary download, the `glab` update check, and `glab` usage data, which goes to the host that `glab` uses | Copy the files in. Set `GLAB_CHECK_UPDATE=false` and `GLAB_SEND_TELEMETRY=false`. |
+| `gitlab.com` | Siphon chart, the `orbit` binary download, and the `glab` update check | Copy the files in. Set `GLAB_CHECK_UPDATE=false`. |
+| `nats-io.github.io`, `github.com`, `release-assets.githubusercontent.com` | NATS chart | Copy the file in. |
 | `docker.io` | NATS chart images, the Gateway image, and `busybox` with `initCopy` | Use a mirror. |
 | `gcr.io` | `crane`, with `initCopy` only | Use a mirror. |
 | `tuf-repo-cdn.sigstore.dev` | `cosign verify` | Use `--trusted-root`. |
@@ -205,8 +226,9 @@ It does not include hosts that GitLab connects to.
 
 ### Error: `403 Forbidden` on queries
 
-The **Admin** area GitLab Orbit page shows **Get GitLab Orbit for this instance**.
-The instance has no active GitLab Orbit add-on.
+Queries fail with `403 Forbidden`, and the GitLab Orbit page in the **Admin** area shows **Get GitLab Orbit for this instance**.
+
+This issue occurs when the instance has no active GitLab Orbit add-on.
 
 To resolve this issue, confirm that the license file has an unexpired add-on, then add the license again.
 
@@ -225,7 +247,6 @@ Error: setting trusted material: getting trusted root from TUF for new bundle ve
 ```
 
 The root number changes between `cosign` releases.
-For example, it is `15` in 3.1.3 and `17` in 3.1.6.
 
 To resolve this issue, add `--trusted-root trusted_root.json` to the command.
 The deprecated `--offline` flag does not prevent the connection.

@@ -40,9 +40,7 @@ To resolve this issue, turn on cross-zone load balancing in the webserver Servic
 
 ## Error: `Unable to verify GitLab credits`
 
-This issue occurs when the GitLab Orbit webserver cannot verify your subscription with `customers.gitlab.com`, for example when a firewall blocks the connection.
-
-This applies to online cloud licenses. With an offline cloud license that includes the GitLab Orbit add-on, the webserver does not contact `customers.gitlab.com`.
+This issue occurs only with an online cloud license, when the GitLab Orbit webserver cannot verify your subscription with `customers.gitlab.com`, for example when a firewall blocks the connection.
 
 To resolve this issue, allow outbound HTTPS from the webserver to `customers.gitlab.com`.
 For more information, see [Billing connections](networking.md#billing-connections).
