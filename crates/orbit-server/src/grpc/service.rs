@@ -1618,9 +1618,10 @@ mod tests {
     fn status_security_context_denies_callers_without_visible_paths() {
         let claims = Claims {
             internal_access: true,
-            deployment_type: Some("self-managed".into()),
+            realm: Some("self-managed".into()),
             ..test_claims()
         };
+        assert!(has_internal_access(&claims));
         let status = test_service()
             .build_status_security_context(&claims)
             .unwrap_err();
