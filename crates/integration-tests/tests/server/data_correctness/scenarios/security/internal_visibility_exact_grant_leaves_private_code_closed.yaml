@@ -1,0 +1,14 @@
+description: A project-only exact grant opens the project row and keeps the project's code closed
+
+config:
+  security:
+    org_id: 1
+    authorized_paths:
+      - { path: "1/100/1000/", access_level: 20, exact_visibility: [project] }
+
+query:
+  gql: |
+    MATCH (d:Definition) WHERE d.project_id = 1000 RETURN d.name LIMIT 20
+
+expect:
+  node_count: 0

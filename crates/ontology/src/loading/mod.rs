@@ -202,6 +202,7 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
                     })
                     .collect(),
                 storage: storage.unwrap_or_default(),
+                internal_visibility: cfg.internal_visibility,
             };
             (name, config)
         })

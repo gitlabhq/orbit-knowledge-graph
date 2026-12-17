@@ -19,6 +19,7 @@ mod server {
     pub mod graph_formatter;
     pub mod grpc_tls;
     pub mod http_tls;
+    pub mod internal_visibility;
     pub mod observability_resolver;
     pub mod performance;
     pub mod query_cache;

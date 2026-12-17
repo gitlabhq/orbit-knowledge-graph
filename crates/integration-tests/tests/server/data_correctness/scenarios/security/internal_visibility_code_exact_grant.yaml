@@ -1,0 +1,21 @@
+description: A code exact grant opens the code rows and the code edges of that project and nothing else
+
+config:
+  security:
+    org_id: 1
+    authorized_paths:
+      - { path: "1/100/1000/", access_level: 20, exact_visibility: [code] }
+
+query:
+  gql: |
+    MATCH (d:Definition {id: 12000})-[:CALLS]->(c:Definition) RETURN d, c LIMIT 10
+
+expect:
+  node_count: 2
+  nodes:
+    Definition:
+      ids: [12000, 12001]
+      absent: [12002, 12100, 12102]
+  edges:
+    CALLS:
+      - [12000, 12001]

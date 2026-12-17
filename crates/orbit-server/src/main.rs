@@ -22,6 +22,7 @@ use orbit_server::cluster_health::ClusterHealthChecker;
 use orbit_server::content;
 use orbit_server::grpc::GrpcServer;
 use orbit_server::health_check as health_check_mode;
+use orbit_server::path_visibility::PathVisibilityCache;
 use orbit_server::probes;
 use orbit_server::shutdown;
 use orbit_server_config::{AnalyticsConsent, AppConfig};
@@ -240,6 +241,15 @@ async fn run_webserver(
         shutdown.clone(),
     );
 
+    let path_visibility = PathVisibilityCache::new();
+    PathVisibilityCache::spawn_refresh(
+        Arc::clone(&path_visibility),
+        Arc::new(graph.clone()),
+        Arc::clone(&active_schema),
+        config.analytics.deployment.kind,
+        shutdown.clone(),
+    );
+
     let grpc_listener = tokio::net::TcpListener::bind(config.grpc_bind_address).await?;
     info!(
         // ast-grep-ignore: log-safe-field-is-plain -- a socket address from the Orbit config
@@ -259,6 +269,7 @@ async fn run_webserver(
         Arc::new(config.analytics.clone()),
     )
     .with_resolver_registry(Arc::new(resolver_registry))
+    .with_path_visibility(path_visibility)
     .with_shutdown(shutdown);
 
     orbit_billing::register_metrics();
