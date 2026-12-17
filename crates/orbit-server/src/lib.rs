@@ -17,6 +17,7 @@ pub mod health_check;
 pub mod health_client;
 pub mod indexing_status;
 pub mod item_counts;
+pub mod path_visibility;
 pub mod pipeline;
 pub mod probes;
 pub mod proto;
