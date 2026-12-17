@@ -20,7 +20,7 @@ use tracing::Instrument;
 use super::auth::extract_request_context;
 use crate::active_schema::ActiveSchema;
 use crate::analytics::AnalyticsTracker;
-use crate::auth::{Claims, JwtValidator, SourceType, build_security_context};
+use crate::auth::{Claims, JwtValidator, SourceType, build_security_context, has_internal_access};
 use crate::cluster_health::ClusterHealthChecker;
 use crate::graph_status::GraphStatusService;
 use crate::indexing_status::{IndexingStatusService, build_indexing_status_response};
@@ -172,6 +172,7 @@ pub struct OrbitServiceImpl {
     item_counts: ItemCountService,
     quota: Arc<QuotaService>,
     result_chunking: ResultChunking,
+    path_visibility: Option<Arc<PathVisibilityCache>>,
 }
 
 impl OrbitServiceImpl {
@@ -204,11 +205,13 @@ impl OrbitServiceImpl {
             item_counts,
             quota: Arc::new(QuotaService::disabled()),
             result_chunking: ResultChunking::from(grpc),
+            path_visibility: None,
         }
     }
 
     pub fn with_path_visibility(mut self, cache: Arc<PathVisibilityCache>) -> Self {
-        self.pipeline = self.pipeline.with_path_visibility(cache);
+        self.pipeline = self.pipeline.with_path_visibility(Arc::clone(&cache));
+        self.path_visibility = Some(cache);
         self
     }
 
@@ -676,8 +679,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let req = request.get_ref();
         let traversal_path = parse_authorized_path(&claims, &req.traversal_path)?;
 
-        let security_context = build_security_context(&claims, &[])
-            .map_err(|e| Status::unauthenticated(e.to_string()))?;
+        let security_context = self.build_status_security_context(&claims)?;
 
         info!(
             safe(TRAVERSAL_PATH) = traversal_path.as_str(),
@@ -699,6 +701,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
     ) -> Result<Response<GetIndexingStatusResponse>, Status> {
         let ctx = extract_request_context(&request, &self.validator)?;
         let paths = parse_authorized_paths(&ctx.claims, &request.get_ref().traversal_paths)?;
+        let security_context = self.build_status_security_context(&ctx.claims)?;
 
         info!(
             safe(COUNT) = paths.len(),
@@ -707,7 +710,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let schema = self.active_schema.snapshot()?;
         let statuses = self
             .indexing_status
-            .read_scope_statuses(&schema, &paths)
+            .read_scope_statuses(&schema, &paths, &security_context)
             .await;
         Ok(Response::new(build_indexing_status_response(&statuses)))
     }
@@ -719,8 +722,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let ctx = extract_request_context(&request, &self.validator)?;
         let req = request.get_ref();
         let paths = parse_authorized_paths(&ctx.claims, read_item_count_paths(req)?)?;
-        let security_context = build_security_context(&ctx.claims, &[])
-            .map_err(|e| Status::unauthenticated(e.to_string()))?;
+        let security_context = self.build_status_security_context(&ctx.claims)?;
 
         info!(
             safe(COUNT) = paths.len(),
@@ -740,6 +742,19 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
 }
 
 impl OrbitServiceImpl {
+    fn build_status_security_context(
+        &self,
+        claims: &Claims,
+    ) -> Result<query_engine::compiler::SecurityContext, Status> {
+        let visible_paths = self
+            .path_visibility
+            .as_ref()
+            .map(|cache| cache.visible_paths())
+            .unwrap_or_default();
+        build_security_context(claims, &visible_paths)
+            .map_err(|e| Status::permission_denied(e.to_string()))
+    }
+
     fn build_structured_schema(ontology: &Ontology, expand_nodes: &[String]) -> StructuredSchema {
         let domains: Vec<SchemaDomain> = ontology
             .domains()
@@ -949,7 +964,13 @@ fn authorize_traversal_path(claims: &Claims, requested_path: &TraversalPath) -> 
         .map(|tp| &tp.path)
         .collect();
 
-    let is_authorized = requested_path.is_within_scope(&authorized_paths);
+    let in_callers_organization = claims
+        .organization_id
+        .is_some_and(|org| requested_path.organization_id() == i64::try_from(org).ok());
+    // Internal-access callers pass for any path in their organization, so
+    // every query behind this check must filter by the security context.
+    let is_authorized = requested_path.is_within_scope(&authorized_paths)
+        || (has_internal_access(claims) && in_callers_organization);
 
     if !is_authorized {
         return Err(Status::permission_denied(
@@ -1553,6 +1574,13 @@ mod tests {
             ..test_claims()
         };
 
+        let internal = |org, realm: &str| Claims {
+            organization_id: Some(org),
+            realm: Some(realm.into()),
+            internal_access: true,
+            ..test_claims()
+        };
+
         for (claims, path) in [
             (admin(42), "42/"),
             (admin(42), "42/100/200/"),
@@ -1560,6 +1588,8 @@ mod tests {
             (user(1, vec!["1/22/", "1/33/"]), "1/22/"),
             (user(1, vec!["1/22/", "1/33/"]), "1/22/44/"),
             (user(1, vec!["1/22/", "1/33/"]), "1/33/55/"),
+            (internal(1, "self-managed"), "1/99/"),
+            (internal(1, "dedicated"), "1/99/5/"),
         ] {
             assert!(
                 authorize_traversal_path(&claims, &TraversalPath::new_unchecked(path)).is_ok(),
@@ -1571,6 +1601,8 @@ mod tests {
             (user(1, vec!["1/22/"]), "1/99/"),
             (user(1, vec!["1/22/33/"]), "1/22/"),
             (user(1, vec![]), "1/22/"),
+            (internal(1, "self-managed"), "2/99/"),
+            (internal(1, "saas"), "1/99/"),
         ] {
             assert_eq!(
                 authorize_traversal_path(&claims, &TraversalPath::new_unchecked(path))
@@ -1580,6 +1612,20 @@ mod tests {
                 "expected PermissionDenied for {path}"
             );
         }
+    }
+
+    #[test]
+    fn status_security_context_denies_callers_without_visible_paths() {
+        let claims = Claims {
+            internal_access: true,
+            realm: Some("self-managed".into()),
+            ..test_claims()
+        };
+        assert!(has_internal_access(&claims));
+        let status = test_service()
+            .build_status_security_context(&claims)
+            .unwrap_err();
+        assert_eq!(status.code(), tonic::Code::PermissionDenied);
     }
 
     #[test]

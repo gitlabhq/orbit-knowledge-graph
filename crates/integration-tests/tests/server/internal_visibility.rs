@@ -13,7 +13,7 @@ use crate::common::DummyClaims;
 
 const PATH_VISIBILITY_DICT: &str = "gl_path_visibility_dict";
 
-fn caller_context(
+pub(crate) fn caller_context(
     cache: &PathVisibilityCache,
     internal_access: bool,
     member_paths: &[&str],
@@ -302,7 +302,9 @@ async fn count_total(
         .sum()
 }
 
-async fn seed_internal_group_with_private_repo(ctx: &TestContext) -> Arc<ontology::Ontology> {
+pub(crate) async fn seed_internal_group_with_private_repo(
+    ctx: &TestContext,
+) -> Arc<ontology::Ontology> {
     let client = ctx.create_client();
     ensure_version_table(&client).await.unwrap();
     mark_version_active(&client, *SCHEMA_VERSION).await.unwrap();
