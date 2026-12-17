@@ -23,6 +23,8 @@ impl Source for Directory<'_> {
                 .get_or_insert(error);
             WalkState::Quit
         };
+        let root_ref = &root;
+        let fail_ref = &fail;
         WalkBuilder::new(&root)
             .hidden(false)
             .git_ignore(true)
@@ -34,7 +36,8 @@ impl Source for Directory<'_> {
             .filter_entry(|entry| entry.file_name() != ".git")
             .build_parallel()
             .run(|| {
-                Box::new(|entry| {
+                let mut cache = safe_fs::DirCache::default();
+                Box::new(move |entry| {
                     let entry = match entry {
                         Ok(entry) => entry,
                         Err(e)
@@ -48,12 +51,12 @@ impl Source for Directory<'_> {
                             );
                             return WalkState::Continue;
                         }
-                        Err(e) => return fail(SourceError::Io(std::io::Error::other(e))),
+                        Err(e) => return fail_ref(SourceError::Io(std::io::Error::other(e))),
                     };
                     let is_file_or_link = entry
                         .file_type()
                         .is_some_and(|kind| kind.is_file() || kind.is_symlink());
-                    let Ok(path) = entry.path().strip_prefix(&root) else {
+                    let Ok(path) = entry.path().strip_prefix(root_ref) else {
                         return WalkState::Continue;
                     };
                     if !is_file_or_link {
@@ -61,11 +64,11 @@ impl Source for Directory<'_> {
                     }
                     let key = match virtual_path(path) {
                         Ok(key) => key,
-                        Err(error) => return fail(error.into()),
+                        Err(error) => return fail_ref(error.into()),
                     };
-                    match put(entry.into_path(), &key, into) {
+                    match put_cached(&mut cache, entry.into_path(), &key, into) {
                         Ok(()) => WalkState::Continue,
-                        Err(e) => fail(e),
+                        Err(e) => fail_ref(e),
                     }
                 })
             });
@@ -81,7 +84,16 @@ pub(super) fn put<T: Tag>(
     path: &str,
     into: &Loading<T>,
 ) -> Result<(), SourceError> {
-    let entry = match safe_fs::inspect(&on_disk) {
+    put_cached(&mut safe_fs::DirCache::default(), on_disk, path, into)
+}
+
+fn put_cached<T: Tag>(
+    cache: &mut safe_fs::DirCache,
+    on_disk: PathBuf,
+    path: &str,
+    into: &Loading<T>,
+) -> Result<(), SourceError> {
+    let entry = match safe_fs::inspect_cached(cache, &on_disk) {
         Ok(entry) => entry,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),

@@ -50,7 +50,7 @@ impl File {
         if !metadata.is_file() || metadata.len() != self.size {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "file changed"));
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(self.size as usize);
         file.take(self.size.saturating_add(1))
             .read_to_end(&mut bytes)?;
         check_size(bytes.len() as u64, max_bytes)?;
@@ -61,14 +61,24 @@ impl File {
     }
 }
 
+#[derive(Default)]
+pub struct DirCache(Option<(PathBuf, std::fs::File)>);
+
 pub fn inspect(path: &Path) -> io::Result<Option<Entry>> {
+    inspect_cached(&mut DirCache::default(), path)
+}
+
+pub fn inspect_cached(cache: &mut DirCache, path: &Path) -> io::Result<Option<Entry>> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let parent = syscalls::open(parent, true)?;
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    inspect_in(path, &parent, name)
+    if cache.0.as_ref().is_none_or(|(dir, _)| dir != parent) {
+        cache.0 = Some((parent.to_path_buf(), syscalls::open(parent, true)?));
+    }
+    let (_, dir) = cache.0.as_ref().expect("dir cache populated");
+    inspect_in(path, dir, name)
 }
 
 #[cfg(unix)]

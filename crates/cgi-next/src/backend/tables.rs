@@ -611,6 +611,7 @@ impl Exporter<'_> {
             Ok(())
         })?;
         let mut seen = FxHashSet::default();
+        let mut intern: FxHashMap<String, i64> = FxHashMap::default();
         self.lines(session, |line| {
             let shape = &shapes[line.shape];
             if shape.id.is_some() {
@@ -620,26 +621,29 @@ impl Exporter<'_> {
             let Some(nodes) = self.endpoints(&tables[at], shape, &line, &ids) else {
                 return Ok(());
             };
-            let content: Vec<String> = shape
+            let content: smallvec::SmallVec<[i64; 6]> = shape
                 .columns
                 .iter()
-                .map(|&(i, _)| {
-                    let value = line.values[i].as_deref().unwrap_or_default();
-                    ids.get(value)
-                        .map_or_else(|| value.to_string(), |node| node.id.to_string())
+                .map(|&(i, _)| match nodes.iter().find(|&&(c, _)| c == i) {
+                    Some(&(_, node)) => node.id,
+                    None => {
+                        let v = line.values[i].as_deref().unwrap_or_default();
+                        intern.get(v).copied().unwrap_or_else(|| {
+                            let k = -(intern.len() as i64) - 1;
+                            intern.insert(v.to_string(), k);
+                            k
+                        })
+                    }
                 })
                 .collect();
             if !seen.insert((at, content)) {
                 return Ok(());
             }
             let written = match shape.follows {
-                Some(column) => nodes
-                    .iter()
-                    .find(|(c, _)| *c == column)
-                    .is_some_and(|(_, at)| ids[*at].written),
+                Some(column) => nodes.iter().any(|&(c, node)| c == column && node.written),
                 None => scope
                     .only
-                    .is_none_or(|only| nodes.iter().any(|(_, at)| only.contains(&ids[*at].tree))),
+                    .is_none_or(|only| nodes.iter().any(|(_, node)| only.contains(&node.tree))),
             };
             if written {
                 self.row(&mut builders[at], &tables[at], shape, &line, None, &ids)?;
@@ -659,10 +663,10 @@ impl Exporter<'_> {
         &self,
         table: &Table,
         shape: &Shape,
-        line: &'l Line<'_>,
-        ids: &Ids,
-    ) -> Option<Vec<(usize, &'l str)>> {
-        let mut nodes = Vec::new();
+        line: &Line<'_>,
+        ids: &'l Ids,
+    ) -> Option<smallvec::SmallVec<[(usize, &'l NodeRow); 2]>> {
+        let mut nodes = smallvec::SmallVec::new();
         for &(i, ref name) in &shape.columns {
             let is_int = table
                 .specs
@@ -671,13 +675,12 @@ impl Exporter<'_> {
             if !is_int {
                 continue;
             }
-            let at = line.values[i].as_deref()?;
-            let table_idx = ids.get(at)?.table;
+            let node = ids.get(line.values[i].as_deref()?)?;
             let expected = shape.expect.iter().find(|(c, _)| *c == i);
-            if expected.is_some_and(|(_, want)| self.tables.tables[table_idx].name != *want) {
+            if expected.is_some_and(|(_, want)| self.tables.tables[node.table].name != *want) {
                 return None;
             }
-            nodes.push((i, at));
+            nodes.push((i, node));
         }
         Some(nodes)
     }

@@ -113,8 +113,17 @@ impl Project<'_> {
     /// place once the rows are written.
     fn index_all(&self) -> Result<Vec<FamilyOutput>> {
         let t_scan = self.profile.map(|_| Instant::now());
-        let repository = input::directory(&self.git.repo_path)?;
-        let print = input::print(&self.git.repo_path, &self.working)?;
+        let (repo_path, working) = (&self.git.repo_path, &self.working);
+        let (repository, print) = std::thread::scope(|scope| {
+            let print = scope.spawn(|| input::print(repo_path, working));
+            let repository = input::directory(repo_path);
+            let print = print
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("git_index_blobs panicked")));
+            (repository, print)
+        });
+        let repository = repository?;
+        let print = print?;
         let families = input::split(&repository, None);
         if let (Some(p), Some(t)) = (self.profile, t_scan) {
             let n = families.values().map(|(_, p)| p.len()).sum();

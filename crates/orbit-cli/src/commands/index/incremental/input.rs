@@ -21,12 +21,7 @@ const MEMORY_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) type Repository = Arc<Vfs<()>>;
 
 pub(super) fn directory(root: &Path) -> Result<Repository> {
-    let mut tracked_ignored = workspace::git_tracked_ignored(root)?;
-    tracked_ignored.retain(|path| under_real_directories(root, path));
-    load(WorkingTree {
-        root,
-        tracked_ignored,
-    })
+    load(WorkingTree { root })
 }
 
 /// The per-path load fails on a parent that is no longer a real directory, and
@@ -41,15 +36,25 @@ fn under_real_directories(root: &Path, path: &str) -> bool {
 
 struct WorkingTree<'a> {
     root: &'a Path,
-    tracked_ignored: Vec<String>,
 }
 
 impl Source for WorkingTree<'_> {
     fn fill<T: Tag>(self, into: &Loading<T>) -> Result<(), SourceError> {
-        Directory(self.root).fill(into)?;
+        let (walk, tracked_ignored) = std::thread::scope(|scope| {
+            let ignored = scope.spawn(|| workspace::git_tracked_ignored(self.root));
+            let walk = Directory(self.root).fill(into);
+            let tracked = ignored
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("git_tracked_ignored panicked")));
+            (walk, tracked)
+        });
+        walk?;
+        let mut tracked_ignored =
+            tracked_ignored.map_err(|err| SourceError::Io(std::io::Error::other(err)))?;
+        tracked_ignored.retain(|path| under_real_directories(self.root, path));
         Diff {
             root: self.root,
-            paths: self.tracked_ignored,
+            paths: tracked_ignored,
         }
         .fill(into)
     }

@@ -116,24 +116,23 @@ fn looks_binary(prefix: &[u8]) -> bool {
     if TEXT_BOMS.iter().any(|bom| prefix.starts_with(bom)) {
         return false;
     }
-    prefix.contains(&0)
+    memchr::memchr(0, prefix).is_some()
 }
 
 fn minified_skip(content: &[u8]) -> Option<&'static str> {
     let mut line_count = 0usize;
-    let mut current_line_len = 0usize;
-    for &byte in content {
-        if byte == b'\n' || byte == b'\r' {
-            current_line_len = 0;
-            line_count += 1;
-        } else {
-            current_line_len += 1;
-            if current_line_len > MAX_LINE_LENGTH {
-                return Some("line_too_long");
-            }
+    let mut start = 0usize;
+    for pos in memchr::memchr2_iter(b'\n', b'\r', content) {
+        if pos - start > MAX_LINE_LENGTH {
+            return Some("line_too_long");
         }
+        start = pos + 1;
+        line_count += 1;
     }
-    if current_line_len > 0 {
+    if content.len() - start > MAX_LINE_LENGTH {
+        return Some("line_too_long");
+    }
+    if content.len() > start {
         line_count += 1;
     }
     let line_count = line_count.max(1);
