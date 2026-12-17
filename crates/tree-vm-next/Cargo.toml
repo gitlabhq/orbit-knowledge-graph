@@ -14,7 +14,9 @@ all = { level = "warn", priority = -1 }
 cpu-time = { workspace = true }
 crossbeam-channel = { workspace = true }
 lz4_flex = { workspace = true }
+parking_lot = { workspace = true }
 postcard = { workspace = true }
+quick_cache = { workspace = true }
 rayon = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
