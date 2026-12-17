@@ -288,6 +288,21 @@ pub trait OrbitQueryModel {
             .unwrap_or(ontology::RequiredRole::Reporter.as_access_level())
     }
 
+    fn table_internal_visibility(&self, table: &str) -> Option<ontology::InternalVisibility> {
+        let mut visibilities =
+            self.query_backend()
+                .table_path_columns(table)?
+                .iter()
+                .map(|column| match column.entity {
+                    Some(entity) => self.query_authorization().internal_visibility(entity),
+                    None => self.query_backend().edge_table_internal_visibility(table),
+                });
+        let first = visibilities.next()??;
+        visibilities
+            .all(|visibility| visibility == Some(first))
+            .then_some(first)
+    }
+
     fn table_path_columns(&self, table: &str) -> Option<&[crate::PathColumn]> {
         self.query_backend().table_path_columns(table)
     }

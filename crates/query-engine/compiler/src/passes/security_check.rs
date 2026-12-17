@@ -1,10 +1,13 @@
 use query_data_model::GitLabPolicy;
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::ast::visit::{visit_queries, visit_relations};
 use crate::ast::{Expr, Function, Node, Op, Query, TableRef};
 use crate::error::{QueryError, Result};
 use crate::types::SecurityContext;
+use orbit_utils::traversal_path::TraversalPath;
 
 pub fn verify(
     node: &Node,
@@ -40,13 +43,16 @@ fn check_query(
                     .entity
                     .and_then(|entity| model.query_authorization().required_access_level(entity))
                     .unwrap_or(ontology::RequiredRole::Reporter.as_access_level());
-                let eligible_paths = ctx.paths_at_least(access_level);
-                if !has_valid_path_filter(
-                    q.where_clause.as_ref(),
-                    alias,
-                    &column.name,
-                    &eligible_paths,
-                ) {
+                let eligible = EligiblePaths {
+                    prefixes: ctx.prefix_paths_at_least(access_level),
+                    exacts: model
+                        .table_internal_visibility(table)
+                        .into_iter()
+                        .flat_map(|visibility| ctx.exact_paths_for(visibility, access_level))
+                        .map(TraversalPath::as_str)
+                        .collect(),
+                };
+                if !has_valid_path_filter(q.where_clause.as_ref(), alias, &column.name, &eligible) {
                     error = Some(QueryError::Security(format!(
                         "post-check failed: column '{alias}.{}' missing valid traversal_path filter at access level {access_level}",
                         column.name
@@ -59,11 +65,16 @@ fn check_query(
     error.map_or(Ok(()), Err)
 }
 
+struct EligiblePaths<'a> {
+    prefixes: Vec<&'a TraversalPath>,
+    exacts: HashSet<&'a str>,
+}
+
 fn has_valid_path_filter(
     expr: Option<&Expr>,
     alias: &str,
     column: &str,
-    eligible_paths: &[&orbit_utils::traversal_path::TraversalPath],
+    eligible: &EligiblePaths,
 ) -> bool {
     let Some(expr) = expr else { return false };
     match expr {
@@ -77,16 +88,16 @@ fn has_valid_path_filter(
             left,
             right,
         } => {
-            has_valid_path_filter(Some(left), alias, column, eligible_paths)
-                || has_valid_path_filter(Some(right), alias, column, eligible_paths)
+            has_valid_path_filter(Some(left), alias, column, eligible)
+                || has_valid_path_filter(Some(right), alias, column, eligible)
         }
         Expr::BinaryOp {
             op: Op::Or,
             left,
             right,
         } => {
-            has_valid_path_filter(Some(left), alias, column, eligible_paths)
-                && has_valid_path_filter(Some(right), alias, column, eligible_paths)
+            has_valid_path_filter(Some(left), alias, column, eligible)
+                && has_valid_path_filter(Some(right), alias, column, eligible)
         }
         Expr::FuncCall {
             name: Function::StartsWith,
@@ -110,11 +121,38 @@ fn has_valid_path_filter(
                 | Expr::Param {
                     value: Value::String(path),
                     ..
-                } => eligible_paths
+                } => eligible
+                    .prefixes
                     .iter()
                     .any(|authorized| path.starts_with(authorized.as_str())),
                 _ => false,
             }
+        }
+        Expr::BinaryOp {
+            op: Op::In,
+            left,
+            right,
+        } => {
+            let (
+                Expr::Column {
+                    table,
+                    column: actual,
+                },
+                Expr::Param {
+                    value: Value::Array(values),
+                    ..
+                },
+            ) = (left.as_ref(), right.as_ref())
+            else {
+                return false;
+            };
+            table == alias
+                && actual == column
+                && values.iter().all(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|path| eligible.exacts.contains(path))
+                })
         }
         _ => false,
     }
@@ -303,6 +341,85 @@ mod tests {
             let node = project_query(Some(predicate));
             assert_eq!(check(&node, &context, model()).is_ok(), valid, "{node:?}");
         }
+    }
+
+    #[test]
+    // unit-test: the check must reject a hand-built IN predicate that lists a path outside the context, or an exact path used as a prefix; the injector never emits either
+    fn exact_paths_are_checked_by_equality_not_prefix() {
+        let context = SecurityContext::new_with_roles(
+            1,
+            vec![
+                crate::AuthorizedPath::exact(
+                    "1/100/",
+                    20,
+                    vec![ontology::InternalVisibility::Project],
+                ),
+                crate::AuthorizedPath::exact(
+                    "1/101/",
+                    20,
+                    vec![ontology::InternalVisibility::Project],
+                ),
+            ],
+        )
+        .unwrap();
+        let in_list = |paths: &[&str]| {
+            Expr::binary(
+                Op::In,
+                Expr::col("p", TRAVERSAL_PATH_COLUMN),
+                Expr::Param {
+                    data_type: crate::ast::SqlType::String.to_array(),
+                    value: serde_json::json!(paths),
+                },
+            )
+        };
+        let starts_with = |path: &str| {
+            Expr::func(
+                Function::StartsWith,
+                vec![Expr::col("p", TRAVERSAL_PATH_COLUMN), Expr::string(path)],
+            )
+        };
+
+        for (predicate, valid) in [
+            (in_list(&["1/100/", "1/101/"]), true),
+            (in_list(&["1/100/", "1/100/5/"]), false),
+            (in_list(&["1/102/"]), false),
+            (starts_with("1/100/"), false),
+        ] {
+            let node = project_query(Some(predicate));
+            assert_eq!(check(&node, &context, model()).is_ok(), valid, "{node:?}");
+        }
+
+        let mut node = project_query(None);
+        apply_security(&mut node, &context, model());
+        assert!(check(&node, &context, model()).is_ok());
+    }
+
+    #[test]
+    // unit-test: pins that an exact grant opens only tables in its scopes: a Group-only grant must leave gl_project closed, and the check must reject an IN list on a table the grant does not scope
+    fn exact_paths_open_only_tables_in_their_scope() {
+        let context = SecurityContext::new_with_roles(
+            1,
+            vec![crate::AuthorizedPath::exact(
+                "1/100/",
+                20,
+                vec![ontology::InternalVisibility::Group],
+            )],
+        )
+        .unwrap();
+        let in_list = Expr::binary(
+            Op::In,
+            Expr::col("p", TRAVERSAL_PATH_COLUMN),
+            Expr::Param {
+                data_type: crate::ast::SqlType::String.to_array(),
+                value: serde_json::json!(["1/100/"]),
+            },
+        );
+        assert!(check(&project_query(Some(in_list)), &context, model()).is_err());
+
+        let mut node = project_query(None);
+        apply_security(&mut node, &context, model());
+        assert!(!format!("{node:?}").contains("1/100/"));
+        assert!(check(&node, &context, model()).is_ok());
     }
 
     #[test]
