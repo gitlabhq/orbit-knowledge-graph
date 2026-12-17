@@ -20,6 +20,51 @@ use super::helpers::*;
 use orbit_utils::traversal_path::TraversalPath;
 
 #[tokio::test]
+async fn repeated_call_sites_write_one_edge_row() {
+    let mut clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+    // As in production; otherwise ClickHouse merges the duplicate rows inside the insert.
+    clickhouse
+        .config
+        .insert_settings
+        .insert("optimize_on_insert".to_string(), "0".to_string());
+    let mock = MockGitlabServer::start().await;
+    let project = 2791;
+    mock.add_project(
+        project,
+        "main",
+        &[(
+            "main.py",
+            "def helper():\n    pass\n\ndef caller():\n    try:\n        helper()\n    finally:\n        helper()\n",
+        )],
+    );
+    let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+    index_code(
+        &deps.code_indexing_task_handler(),
+        &clickhouse,
+        project,
+        "first",
+        1,
+        "1/2791/",
+    )
+    .await;
+
+    let rows: usize = clickhouse
+        .query(&format!(
+            "SELECT source_id FROM {} WHERE project_id = {project} AND relationship_kind = 'CALLS'",
+            t("gl_code_edge")
+        ))
+        .await
+        .iter()
+        .map(|batch| batch.num_rows())
+        .sum();
+    assert_eq!(rows, 1, "two calls to helper() are one edge");
+}
+
+#[tokio::test]
 async fn incremental_flag_indexes_archives_and_replaces_stale_definitions() {
     enable_incremental("1/2790/");
     let clickhouse = integration_testkit::TestContext::new(&[

@@ -154,7 +154,8 @@ struct FailedChain {
 fn dedupe_edge_triples(edges: &mut Vec<EdgeTriple>) {
     let mut seen = FxHashSet::default();
     edges.retain(|(source, target, edge)| {
-        seen.insert((source.index(), target.index(), edge.relationship.edge_kind))
+        edge.relationship.target_node != crate::v2::types::NodeKind::ImportedSymbol
+            || seen.insert((source.index(), target.index(), edge.relationship.edge_kind))
     });
 }
 
@@ -1647,10 +1648,7 @@ impl FamilyPipeline {
             for edges in phase3_results {
                 phase3_edges += edges.len();
                 for (src, tgt, edge) in edges {
-                    // Phase 2 may already hold this edge; phase 3 re-resolves the same files.
-                    if !graph_has_edge_kind(&graph, src, tgt, &edge) {
-                        graph.graph.add_edge(src, tgt, edge);
-                    }
+                    add_edge_if_missing(&mut graph, src, tgt, edge);
                 }
             }
             if phase3_edges > 0 {

@@ -8,6 +8,7 @@ use ontology::Ontology;
 use ontology::constants::{RELATIONSHIP_KIND_COLUMN, SOURCE_KIND_COLUMN, TARGET_KIND_COLUMN};
 use orbit_arrow::{AsRecordBatch, BatchBuilder, ColumnSpec, ColumnType, RowEnvelope};
 use orbit_utils::traversal_path::TraversalPath;
+use petgraph::visit::EdgeRef;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -708,11 +709,18 @@ impl IndexerConverter {
         for row in &structure {
             chunks.push(row)?;
         }
-        for ei in graph.graph.edge_indices() {
-            if !complete && graph.graph[ei].relationship.edge_kind.as_ref() == "CONTAINS" {
-                continue;
+        let mut seen = rustc_hash::FxHashSet::default();
+        for node in graph.graph.node_indices() {
+            seen.clear();
+            for edge in graph.graph.edges(node) {
+                let kind = edge.weight().relationship.edge_kind;
+                let skipped = !complete && kind.as_ref() == "CONTAINS";
+                // Repeated call sites repeat an edge; storage keeps one row per source, target and kind.
+                if skipped || !seen.insert((edge.target(), kind)) {
+                    continue;
+                }
+                chunks.push(&graph_edge_row(&graph, &ids, env, &tag_cache, edge.id()))?;
             }
-            chunks.push(&graph_edge_row(&graph, &ids, env, &tag_cache, ei))?;
         }
         chunks.finish()
     }

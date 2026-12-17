@@ -18,19 +18,13 @@ fixtures:
       def comprehension_caller():
           result = [global_func() for x in range(10)]
 
-      def except_func():
-          pass
-
-      def finally_func():
-          pass
-
       def try_caller():
           try:
               global_func()
           except:
-              except_func()
+              global_func()
           finally:
-              finally_func()
+              global_func()
 
 tests:
   - name: Nested function shadows global
@@ -64,10 +58,8 @@ tests:
   - name: Calls in try/except/finally resolve
     query: |
       MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
-      WHERE caller.name = 'try_caller'
+      WHERE caller.name = 'try_caller' AND callee.name = 'global_func'
       RETURN callee.fqn AS fqn
     assert:
       - { row_count: 3 }
       - { row: { fqn: "main.global_func" } }
-      - { row: { fqn: "main.except_func" } }
-      - { row: { fqn: "main.finally_func" } }
