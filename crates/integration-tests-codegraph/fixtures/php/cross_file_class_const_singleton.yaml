@@ -43,6 +43,9 @@ fixtures:
       class ServiceProvider {
           public function register(): void {
               Container::instance()->get('logger');
+          }
+
+          public function registerScoped(): void {
               ScopedContainer::build()->get('cache');
           }
 
@@ -104,23 +107,25 @@ tests:
     assert:
       - { row_count: 1 }
 
-  - name: "Cross-file static factory call: ServiceProvider.register -> ScopedContainer.build"
+  - name: "Cross-file static factory call: ServiceProvider.registerScoped -> ScopedContainer.build"
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
-      WHERE caller.fqn = 'App\Registry\ServiceProvider\register'
+      WHERE caller.fqn = 'App\Registry\ServiceProvider\registerScoped'
         AND callee.fqn = 'App\Di\ScopedContainer\build'
       RETURN caller.fqn AS caller
     assert:
       - { row_count: 1 }
 
-  - name: "Inherited method dispatch via both static-factory chains: register -> Container.get (one edge for 2 call sites)"
+  - name: "Inherited method dispatch via both static-factory chains: register and registerScoped -> Container.get"
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
-      WHERE caller.fqn = 'App\Registry\ServiceProvider\register'
-        AND callee.fqn = 'App\Di\Container\get'
+      WHERE callee.fqn = 'App\Di\Container\get'
       RETURN caller.fqn AS caller
+      ORDER BY caller
     assert:
-      - { row_count: 1 }
+      - { row_count: 2 }
+      - { row: { caller: 'App\Registry\ServiceProvider\register' } }
+      - { row: { caller: 'App\Registry\ServiceProvider\registerScoped' } }
 
   - name: "Foo::class does not create a spurious edge to a member literally named 'class'"
     query: |

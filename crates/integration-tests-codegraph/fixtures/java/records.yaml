@@ -376,7 +376,7 @@ tests:
         AND callee.fqn = 'com.example.records.Point'
       RETURN callee.fqn AS callee
     assert:
-      # Two edges: the Point return-type reference and the new Point(...) call.
+      # The Point return-type reference and the new Point(...) call share one edge.
       - { row_count: 1 }
 
   - name: "RangeUser.span() calls explicit record method Range.length"
@@ -426,7 +426,7 @@ tests:
         AND callee.fqn = 'com.example.records.Outer.Inner'
       RETURN callee.fqn AS callee
     assert:
-      # Two edges: the Inner return-type reference and the new Inner(...) call.
+      # The Inner return-type reference and the new Inner(...) call share one edge.
       - { row_count: 1 }
 
   - name: "Outer.use() calls nested record method Inner.doubled"

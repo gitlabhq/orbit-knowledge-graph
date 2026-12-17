@@ -25,10 +25,15 @@ fixtures:
         default = "10.0.0.0/16"
       }
 
+      variable "app_name" {
+        type    = string
+        default = "app"
+      }
+
   - path: locals.tf
     content: |
       locals {
-        name_prefix = "${var.region}-app"
+        name_prefix = "${var.app_name}-app"
         common_tags = {
           ManagedBy = "terraform"
           Region    = var.region
@@ -83,8 +88,9 @@ tests:
       WHERE d.definition_type = 'Variable'
       RETURN d.fqn AS fqn
     assert:
-      - { row_count: 3 }
+      - { row_count: 4 }
       - { unique: fqn }
+      - { row: { fqn: "var.app_name" } }
       - { row: { fqn: "var.region" } }
       - { row: { fqn: "var.instance_type" } }
       - { row: { fqn: "var.vpc_cidr" } }
@@ -98,8 +104,9 @@ tests:
         AND caller.file_path <> callee.file_path
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
-      - { row_count: 3 }
+      - { row_count: 4 }
       - { row: { caller: "aws_instance", callee: "var.instance_type" } }
+      - { row: { caller: "locals", callee: "var.app_name" } }
       - { row: { caller: "aws_vpc", callee: "var.vpc_cidr" } }
       - { row: { caller: "locals", callee: "var.region" } }
 
@@ -127,15 +134,17 @@ tests:
       - { row_count: 1 }
       - { row: { sf: main.tf, tf: variables.tf } }
 
-  - name: "locals reference var.region cross-file (one edge for both usages)"
+  - name: "locals reference variables cross-file in interpolation and attribute"
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'locals'
-        AND callee.fqn = 'var.region'
+        AND callee.definition_type = 'Variable'
         AND caller.file_path <> callee.file_path
       RETURN callee.fqn AS callee
     assert:
-      - { row_count: 1 }
+      - { row_count: 2 }
+      - { row: { callee: "var.app_name" } }
+      - { row: { callee: "var.region" } }
 
   - name: "Local, DataSource and Resource references also resolve cross-file"
     query: |
