@@ -41,15 +41,11 @@ pub fn get_visibility(
         .nodes()
         .filter(|node| node.has_traversal_path)
         .filter_map(|node| {
-            let required_role = node
-                .redaction
-                .as_ref()
+            let redaction = node.redaction.as_ref();
+            let required_role = redaction
                 .map(|redaction| redaction.required_role.as_access_level())
                 .unwrap_or(DEFAULT_PATH_ACCESS_LEVEL);
-            let visibility = node
-                .redaction
-                .as_ref()
-                .and_then(|redaction| redaction.internal_visibility);
+            let visibility = redaction.and_then(|redaction| redaction.internal_visibility);
             let paths = AuthorizedEntityPaths::new(security_context, visibility, required_role);
             let scope_plans: Vec<PathFilterPlan> = scopes
                 .iter()

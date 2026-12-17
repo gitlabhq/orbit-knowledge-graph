@@ -21,8 +21,7 @@ use tracing::Instrument;
 use super::auth::extract_request_context;
 use crate::active_schema::ActiveSchema;
 use crate::analytics::AnalyticsTracker;
-use crate::auth::authz::authorize_status_request;
-use crate::auth::{Claims, JwtValidator, SourceType};
+use crate::auth::{Claims, JwtValidator, SourceType, authorize_status_request};
 use crate::cluster_health::ClusterHealthChecker;
 use crate::graph_status::GraphStatusService;
 use crate::indexing_status::{IndexingStatusService, build_indexing_status_response};
@@ -1579,6 +1578,7 @@ mod tests {
             realm: Some("self-managed".into()),
             ..test_claims()
         };
+        assert!(crate::auth::authz::has_internal_access(&claims));
         let status = test_service()
             .authorize_status(&claims, &["1/99/".to_string()])
             .unwrap_err();

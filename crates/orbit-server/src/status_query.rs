@@ -4,11 +4,11 @@ use ontology::InternalVisibility;
 use orbit_log_fields::debug;
 use orbit_utils::traversal_path::{TraversalPath, TraversalPathTrie, chunk_for_array_param};
 use query_engine::compiler::SecurityContext;
-
-use crate::auth::authz::status_exact_paths;
 use serde::Serialize;
 use settings::{QueryConfig, QuerySettings};
 use tonic::Status;
+
+use crate::auth::authz::status_exact_paths;
 
 pub(crate) async fn fetch_status_query_batches(
     client: &ArrowClickHouseClient,
@@ -109,24 +109,21 @@ pub(crate) enum PathFilterPlan {
     NoVisiblePaths,
 }
 
-pub(crate) struct AuthorizedEntityPaths {
+pub(crate) struct AuthorizedEntityPaths<'a> {
     prefixes: Vec<TraversalPath>,
-    exacts: Vec<TraversalPath>,
+    exacts: Vec<&'a TraversalPath>,
 }
 
-impl AuthorizedEntityPaths {
+impl<'a> AuthorizedEntityPaths<'a> {
     pub fn new(
-        security_context: &SecurityContext,
+        security_context: &'a SecurityContext,
         visibility: Option<InternalVisibility>,
         required_role: u32,
     ) -> Self {
         let granted = security_context.prefix_paths_at_least(required_role);
         Self {
             prefixes: TraversalPathTrie::from_paths(&granted).to_minimal_prefixes(),
-            exacts: status_exact_paths(security_context, visibility, required_role)
-                .into_iter()
-                .cloned()
-                .collect(),
+            exacts: status_exact_paths(security_context, visibility, required_role),
         }
     }
 
@@ -149,7 +146,7 @@ impl AuthorizedEntityPaths {
                 .exacts
                 .iter()
                 .filter(|exact| scopes.iter().any(|scope| exact.is_descendant_of(scope)))
-                .cloned()
+                .map(|exact| (*exact).clone())
                 .collect(),
         };
         if filter.is_empty() {
@@ -201,7 +198,7 @@ mod tests {
         SecurityContext::new_with_roles(1, paths).unwrap()
     }
 
-    fn project_paths(context: &SecurityContext) -> AuthorizedEntityPaths {
+    fn project_paths(context: &SecurityContext) -> AuthorizedEntityPaths<'_> {
         AuthorizedEntityPaths::new(context, Some(InternalVisibility::Project), 20)
     }
 
