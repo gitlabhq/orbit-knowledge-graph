@@ -1,4 +1,3 @@
-use ontology::InternalVisibility;
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{AuthorizedPath, QueryType, Realm, SecurityContext};
 use query_engine::pipeline::PipelineError;
@@ -27,35 +26,19 @@ impl From<SecurityContextError> for PipelineError {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum ExactGrantPolicy {
-    Query(Option<QueryType>),
-    Status,
-}
-
 pub fn restrict_exact_grants(
     mut security_context: SecurityContext,
-    policy: ExactGrantPolicy,
+    query_type: Option<QueryType>,
 ) -> SecurityContext {
-    match policy {
-        ExactGrantPolicy::Query(Some(query_type)) if query_type != QueryType::Aggregation => {}
-        ExactGrantPolicy::Query(_) => {
+    match query_type {
+        Some(query_type) if query_type != QueryType::Aggregation => security_context,
+        _ => {
             for path in &mut security_context.traversal_paths {
                 path.exact_scopes.clear();
             }
-        }
-        ExactGrantPolicy::Status => {
-            for path in &mut security_context.traversal_paths {
-                path.exact_scopes.retain(|visibility| {
-                    matches!(
-                        visibility,
-                        InternalVisibility::Group | InternalVisibility::Project
-                    )
-                });
-            }
+            security_context
         }
     }
-    security_context
 }
 
 fn parse_realm(claims: &Claims) -> Option<Realm> {
@@ -163,7 +146,7 @@ pub fn authorize_status_request(
         .map_err(|e| Status::permission_denied(e.to_string()))?;
     Ok(StatusAuthorization {
         paths,
-        security_context: restrict_exact_grants(security_context, ExactGrantPolicy::Status),
+        security_context,
     })
 }
 
@@ -185,6 +168,8 @@ fn authorize_path(
         .organization_id
         .is_some_and(|org| requested_path.organization_id() == i64::try_from(org).ok());
 
+    // Internal-access callers pass for any path in their organization, so
+    // every query behind this check must filter by the security context.
     if requested_path.is_within_scope(&authorized_paths)
         || (internal_access && in_callers_organization)
     {
@@ -440,47 +425,17 @@ mod tests {
         assert_eq!(
             exact_count(&restrict_exact_grants(
                 context(),
-                ExactGrantPolicy::Query(Some(QueryType::Traversal))
+                Some(QueryType::Traversal)
             )),
             1
         );
         assert_eq!(
             exact_count(&restrict_exact_grants(
                 context(),
-                ExactGrantPolicy::Query(Some(QueryType::Aggregation))
+                Some(QueryType::Aggregation)
             )),
             0
         );
-        assert_eq!(
-            exact_count(&restrict_exact_grants(
-                context(),
-                ExactGrantPolicy::Query(None)
-            )),
-            0
-        );
-    }
-
-    #[test]
-    fn status_policy_keeps_only_group_and_project_exact_grants() {
-        let context = SecurityContext::new_with_roles(
-            1,
-            vec![AuthorizedPath::exact(
-                "1/100/",
-                20,
-                vec![
-                    InternalVisibility::Group,
-                    InternalVisibility::Project,
-                    InternalVisibility::Code,
-                ],
-            )],
-        )
-        .unwrap();
-
-        let restricted = restrict_exact_grants(context, ExactGrantPolicy::Status);
-
-        assert_eq!(
-            restricted.traversal_paths[0].exact_scopes,
-            [InternalVisibility::Group, InternalVisibility::Project]
-        );
+        assert_eq!(exact_count(&restrict_exact_grants(context(), None)), 0);
     }
 }

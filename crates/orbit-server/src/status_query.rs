@@ -119,9 +119,12 @@ impl AuthorizedEntityPaths {
         required_role: u32,
     ) -> Self {
         let granted = security_context.prefix_paths_at_least(required_role);
-        let exacts = visibility
-            .map(|visibility| security_context.exact_paths_for(visibility, required_role))
-            .unwrap_or_default();
+        let exacts = match visibility {
+            Some(visibility @ (InternalVisibility::Group | InternalVisibility::Project)) => {
+                security_context.exact_paths_for(visibility, required_role)
+            }
+            _ => Vec::new(),
+        };
         Self {
             prefixes: TraversalPathTrie::from_paths(&granted).to_minimal_prefixes(),
             exacts: exacts.into_iter().cloned().collect(),
@@ -247,6 +250,21 @@ mod tests {
         );
         assert_eq!(
             paths.filter_for_single_path(&tp("1/999/")),
+            PathFilterPlan::NoVisiblePaths
+        );
+    }
+
+    #[test]
+    fn code_exact_grants_never_widen_the_filter() {
+        let context = context(vec![AuthorizedPath::exact(
+            "1/300/500/",
+            20,
+            vec![InternalVisibility::Code],
+        )]);
+        let paths = AuthorizedEntityPaths::new(&context, Some(InternalVisibility::Code), 20);
+
+        assert_eq!(
+            paths.filter_for_single_path(&tp("1/300/")),
             PathFilterPlan::NoVisiblePaths
         );
     }
