@@ -53,8 +53,15 @@ static ALIASES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
         aliases.insert(node.to_ascii_lowercase(), node.to_string());
         aliases.insert(snake(node), node.to_string());
     }
+    for kind in crate::remote::grep::searched_kinds() {
+        aliases
+            .entry(kind.to_ascii_lowercase())
+            .or_insert_with(|| (*kind).to_string());
+    }
     for (node, names) in declared {
-        if ontology.get_node(&node).is_some() && searchable(&node) {
+        let valid = ontology.get_node(&node).is_some()
+            || crate::remote::grep::searched_kind(&node).is_some();
+        if valid && searchable(&node) {
             aliases.extend(names.into_iter().map(|name| (name, node.clone())));
         }
     }
@@ -76,9 +83,12 @@ fn provider_kind(provider: &str, kind: &str) -> Option<String> {
     let flat = kind.replace('_', "").to_ascii_lowercase();
     let alias = ALIASES
         .get(&kind.to_ascii_lowercase())
-        .filter(|node| crate::remote::grep::searched_kind(node).is_some());
+        .and_then(|node| crate::remote::grep::searched_kind(node));
     if let Some(node) = alias {
-        return Some(node.clone());
+        return Some(node.to_string());
+    }
+    if let Some(node) = crate::remote::grep::searched_kind(kind) {
+        return Some(node.to_string());
     }
     let names = |nodes: &[String]| nodes.iter().any(|node| node.eq_ignore_ascii_case(&flat));
     (names(&ONTOLOGY_NODES) || names(&SERVER_ENTITIES)).then(|| format!("{provider}:{kind}"))
@@ -358,5 +368,30 @@ mod tests {
         ] {
             assert_eq!(parse(literal, true), None, "{literal}");
         }
+    }
+
+    #[test]
+    fn blob_qualifiers_map_to_blobs_while_code_stays_literal_and_file_stays_local_kind() {
+        for query in [
+            "blob:ci",
+            "blobs:ci",
+            "gitlab:file:ci",
+            "gitlab:blob:ci",
+            "gitlab:blobs:ci",
+        ] {
+            assert_eq!(
+                sections(query),
+                vec![(strings(&["blobs"]), "ci".into())],
+                "{query}"
+            );
+        }
+        assert_eq!(parse("code:rate_limited", true), None);
+        assert_eq!(
+            sections("rate limit file:"),
+            vec![(strings(&["File"]), "rate limit".into())]
+        );
+        let globbed = parse("rate limit file:src", true).unwrap();
+        assert_eq!(globbed.sections[0].kinds, Vec::<String>::new());
+        assert_eq!(globbed.globs, strings(&["*src*", "**/*src*/**"]));
     }
 }

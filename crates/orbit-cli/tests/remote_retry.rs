@@ -224,7 +224,16 @@ fn remote_grep_gives_up_instead_of_waiting_out_a_long_retry_after() {
 
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     assert!(started.elapsed() < Duration::from_secs(10));
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(5));
+}
+
+#[test]
+fn remote_grep_does_not_retry_short_429_independently() {
+    let server = serve(&[(429, Some("0")), (200, None)]);
+    let output = run_remote_grep(&server);
+
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(output.status.code(), Some(5));
 }
 
 #[test]
@@ -239,7 +248,7 @@ fn remote_grep_graph_lookup_gives_up_instead_of_waiting_out_a_long_retry_after()
 
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     assert!(started.elapsed() < Duration::from_secs(10));
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(5));
 }
 
 #[test]
