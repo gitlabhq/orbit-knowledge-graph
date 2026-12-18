@@ -85,7 +85,7 @@ pub(super) fn route(
     if let Some(kind) = kinds.iter().find(|kind| graph_kind(kind).is_some()) {
         return graph_route(query, repo, targets, local_paths, kind, options, budget);
     }
-    let searchable = searchable(query, kinds, options);
+    let searchable = searchable(query, kinds, &gitlab_text_options(kinds, options));
     let remote_only = searchable.is_some() && !kinds.is_empty() && every_kind_hosted(kinds);
     let explicit = !targets.is_empty();
     if targets.is_empty() && local_paths.is_empty() && !searched_kinds(kinds).is_empty() {
@@ -191,6 +191,13 @@ fn target_name(target: &Target) -> String {
     }
 }
 
+fn gitlab_text_options(kinds: &[String], options: &Options) -> Options {
+    Options {
+        fixed: options.fixed || !searched_kinds(kinds).is_empty(),
+        ..options.clone()
+    }
+}
+
 fn searchable(query: Option<&str>, kinds: &[String], options: &Options) -> Option<Vec<String>> {
     let filtered =
         !options.globs.is_empty() || !options.types.is_empty() || !options.types_not.is_empty();
@@ -225,4 +232,79 @@ fn every_kind_hosted(kinds: &[String]) -> bool {
     kinds.iter().all(|kind| {
         searched_kind(kind).is_some() || hosted.iter().any(|node| node.eq_ignore_ascii_case(kind))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(list: &[&str]) -> Vec<String> {
+        list.iter().map(|kind| kind.to_string()).collect()
+    }
+
+    fn routed(query: &str, kind_list: &[&str], options: &Options) -> Route {
+        let checkouts = Checkouts {
+            exists: &|_| false,
+            indexed: &Vec::new,
+        };
+        route(
+            Some(query),
+            None,
+            Vec::new(),
+            &kinds(kind_list),
+            options,
+            checkouts,
+            &Budget::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn dotted_terms_search_gitlab_kinds_literally() {
+        for (query, kind, searched) in [
+            ("jest.mock", "WorkItem", "WorkItem"),
+            ("v1.13", "MergeRequest", "MergeRequest"),
+            ("README.md", "MergeRequest", "MergeRequest"),
+        ] {
+            let route = routed(query, &[kind], &Options::default());
+            assert!(route.local.is_empty(), "{query}");
+            assert_eq!(route.remote.len(), 1, "{query}");
+            assert_eq!(route.remote[0].keywords, vec![query.to_string()]);
+            assert_eq!(route.remote[0].kinds, vec![searched]);
+        }
+    }
+
+    #[test]
+    fn regex_without_a_kind_stays_local() {
+        let route = routed("jest.mock", &[], &Options::default());
+        assert!(route.remote.is_empty());
+        assert_eq!(route.local.len(), 1);
+    }
+
+    #[test]
+    fn code_kind_with_a_dot_stays_local() {
+        let route = routed("foo.bar", &["Definition"], &Options::default());
+        assert!(route.remote.is_empty());
+        assert_eq!(route.local.len(), 1);
+    }
+
+    #[test]
+    fn file_filters_and_output_modes_still_block_gitlab_search() {
+        let kind_list = kinds(&["WorkItem"]);
+        let globbed = Options {
+            globs: vec!["*.js".into()],
+            ..Options::default()
+        };
+        let counting = Options {
+            output: Output::Count,
+            ..Options::default()
+        };
+        let inverted = Options {
+            invert: true,
+            ..Options::default()
+        };
+        for options in [globbed, counting, inverted] {
+            assert_eq!(searchable(Some("jest"), &kind_list, &options), None);
+        }
+    }
 }
