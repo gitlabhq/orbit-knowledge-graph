@@ -1,10 +1,11 @@
 use petgraph::graph::NodeIndex;
+use petgraph::visit::EdgeRef;
 use rustc_hash::FxHashMap;
 
-use super::graph::CodeGraph;
+use super::graph::{CodeGraph, DefId};
 use super::rules::ImportStrategy;
 use super::state::ScratchBuf;
-use crate::v2::types::ImportBindingKind;
+use crate::v2::types::{EdgeKind, ImportBindingKind};
 
 #[derive(Debug, Clone)]
 pub struct ResolveSettings {
@@ -29,6 +30,32 @@ impl Default for ResolveSettings {
             same_directory_scope: false,
         }
     }
+}
+
+fn top_level_fqns<'g>(graph: &'g CodeGraph, defs: &'g [DefId]) -> impl Iterator<Item = &'g str> {
+    defs.iter()
+        .map(|def_id| &graph.defs[def_id.0 as usize])
+        .filter(|def| def.is_top_level)
+        .map(|def| graph.str(def.fqn))
+}
+
+fn scope_prefixes<'g>(
+    graph: &'g CodeGraph,
+    defs: &'g [DefId],
+    sep: &'g str,
+) -> impl Iterator<Item = &'g str> {
+    let scopes = defs.iter().flat_map(move |def_id| {
+        crate::utils::fqn_scopes(graph.str(graph.defs[def_id.0 as usize].fqn), sep)
+    });
+    top_level_fqns(graph, defs).chain(scopes)
+}
+
+fn package_prefixes<'g>(
+    graph: &'g CodeGraph,
+    defs: &'g [DefId],
+    sep: &'g str,
+) -> impl Iterator<Item = &'g str> {
+    top_level_fqns(graph, defs).filter_map(move |fqn| fqn.rfind(sep).map(|pos| &fqn[..pos]))
 }
 
 pub(crate) fn dir_of(path: &str) -> &str {
@@ -175,41 +202,13 @@ impl<'a> ImportResolver<'a> {
     }
 
     fn scope_fqn_walk(&mut self, name: &str) -> Vec<NodeIndex> {
-        let sep = self.sep();
-        let def_ids: Vec<_> = self
-            .graph
-            .graph
-            .neighbors_directed(self.file_node, petgraph::Direction::Outgoing)
-            .filter_map(|idx| self.graph.graph[idx].def_id())
-            .collect();
-
-        for &did in &def_ids {
-            let def = &self.graph.defs[did.0 as usize];
-            if def.is_top_level {
-                let fqn = self.graph.str(def.fqn);
-                let key = self.scratch.set_fmt(format_args!("{fqn}{sep}{name}"));
-                let matches = self.graph.lookup_fqn(key);
-                if !matches.is_empty() {
-                    return matches.to_vec();
-                }
-            }
+        let (graph, sep) = (self.graph, self.sep());
+        let (own, called) = self.file_definitions();
+        let own_match = self.first_match(scope_prefixes(graph, &own, sep), name);
+        if !own_match.is_empty() {
+            return own_match;
         }
-        for &did in &def_ids {
-            let def = &self.graph.defs[did.0 as usize];
-            let fqn_str = self.graph.str(def.fqn);
-            for prefix in crate::utils::fqn_scopes(fqn_str, sep) {
-                self.scratch.clear();
-                self.scratch.push_str(prefix);
-                self.scratch.push_str(sep);
-                self.scratch.push_str(name);
-                let key = self.scratch.as_str();
-                let matches = self.graph.lookup_fqn(key);
-                if !matches.is_empty() {
-                    return matches.to_vec();
-                }
-            }
-        }
-        vec![]
+        self.unambiguous_match(scope_prefixes(graph, &called, sep), name)
     }
 
     fn explicit_import(&self, name: &str) -> Vec<NodeIndex> {
@@ -246,29 +245,71 @@ impl<'a> ImportResolver<'a> {
     }
 
     fn same_package(&mut self, name: &str) -> Vec<NodeIndex> {
-        let sep = self.sep();
-        for neighbor in self
+        let (graph, sep) = (self.graph, self.sep());
+        let (own, called) = self.file_definitions();
+        let own_match = self.first_match(package_prefixes(graph, &own, sep), name);
+        if !own_match.is_empty() {
+            return own_match;
+        }
+        self.unambiguous_match(package_prefixes(graph, &called, sep), name)
+    }
+
+    fn file_definitions(&self) -> (Vec<DefId>, Vec<DefId>) {
+        let mut own = Vec::new();
+        let mut called = Vec::new();
+        for edge in self
             .graph
             .graph
-            .neighbors_directed(self.file_node, petgraph::Direction::Outgoing)
+            .edges_directed(self.file_node, petgraph::Direction::Outgoing)
         {
-            if let Some(def_id) = self.graph.graph[neighbor].def_id()
-                && let def = &self.graph.defs[def_id.0 as usize]
-                && def.is_top_level
-            {
-                let fqn_str = self.graph.str(def.fqn);
-                if let Some(sep_pos) = fqn_str.rfind(sep) {
-                    let key = self
-                        .scratch
-                        .set_fmt(format_args!("{}{sep}{name}", &fqn_str[..sep_pos]));
-                    let matches = self.graph.lookup_fqn(key);
-                    if !matches.is_empty() {
-                        return matches.to_vec();
-                    }
-                }
+            let Some(def_id) = self.graph.graph[edge.target()].def_id() else {
+                continue;
+            };
+            if edge.weight().relationship.edge_kind == EdgeKind::Defines {
+                own.push(def_id);
+            } else {
+                called.push(def_id);
+            }
+        }
+        called.sort_unstable_by_key(|def_id| def_id.0);
+        called.dedup();
+        (own, called)
+    }
+
+    fn first_match<'p>(
+        &mut self,
+        prefixes: impl Iterator<Item = &'p str>,
+        name: &str,
+    ) -> Vec<NodeIndex> {
+        let sep = self.sep();
+        for prefix in prefixes {
+            let key = self.scratch.set_fmt(format_args!("{prefix}{sep}{name}"));
+            let matches = self.graph.lookup_fqn(key);
+            if !matches.is_empty() {
+                return matches.to_vec();
             }
         }
         vec![]
+    }
+
+    fn unambiguous_match<'p>(
+        &mut self,
+        prefixes: impl Iterator<Item = &'p str>,
+        name: &str,
+    ) -> Vec<NodeIndex> {
+        let (graph, sep) = (self.graph, self.sep());
+        let mut found: Option<&[NodeIndex]> = None;
+        for prefix in prefixes {
+            let key = self.scratch.set_fmt(format_args!("{prefix}{sep}{name}"));
+            let matches = graph.lookup_fqn(key);
+            match found {
+                _ if matches.is_empty() => {}
+                None => found = Some(matches),
+                Some(previous) if previous == matches => {}
+                Some(_) => return vec![],
+            }
+        }
+        found.map(<[NodeIndex]>::to_vec).unwrap_or_default()
     }
 
     pub fn global_name(&self, name: &str) -> Vec<NodeIndex> {
