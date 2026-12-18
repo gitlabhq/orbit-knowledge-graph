@@ -17,6 +17,7 @@ pub struct ReservedTags {
     pub visible_from: u32,
     pub implicit_self: u32,
     pub explicit_self: u32,
+    pub lexical_scope: u32,
 }
 
 impl ReservedTags {
@@ -38,6 +39,7 @@ impl ReservedTags {
             visible_from: k("visible_from"),
             implicit_self: k("implicit_self"),
             explicit_self: k("explicit_self"),
+            lexical_scope: k("lexical_scope"),
         }
     }
 }

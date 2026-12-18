@@ -425,7 +425,7 @@ stages:
         tag: { flavor: union }
       - match: '(mod_item name: $N body: $B)'
         replace: '(__def (__defname @$N) (__class) $B)'
-        tag: { flavor: module }
+        tag: { flavor: module, lexical_scope: "true" }
       - match: '(enum_variant name: $N body: $B:ordered_field_declaration_list)'
         replace: '(__def (__defname @$N) (__enum_variant) $B)'
       - match: '(enum_variant name: $N body: $B)'

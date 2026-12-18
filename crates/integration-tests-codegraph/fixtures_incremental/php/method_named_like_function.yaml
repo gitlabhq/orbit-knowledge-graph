@@ -1,0 +1,55 @@
+name: "PHP: methods named like functions"
+
+fixtures:
+  - path: app.php
+    content: |
+      <?php
+      function load() {}
+
+      class Holder {
+          function load() {
+              load();
+          }
+
+          function sibling() {
+              load();
+          }
+
+          function onlyMethod() {}
+
+          function callsOnlyMethod() {
+              onlyMethod();
+          }
+
+          function throughThis() {
+              $this->load();
+          }
+      }
+
+tests:
+  - name: "a bare call in a method skips the method of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder\load', 'Holder\sibling']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: 'Holder\load', callee: "load" } }
+      - { row: { caller: 'Holder\sibling', callee: "load" } }
+
+  - name: "a bare call to a name that is only a method links to nothing"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder\callsOnlyMethod']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "this still reaches the members"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder\throughThis']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: 'Holder\throughThis', callee: 'Holder\load' } }
