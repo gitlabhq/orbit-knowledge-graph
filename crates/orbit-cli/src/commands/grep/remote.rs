@@ -209,7 +209,7 @@ fn target_name(target: &Target) -> String {
 
 fn gitlab_text_options(kinds: &[String], options: &Options) -> Options {
     Options {
-        fixed: options.fixed || !searched_kinds(kinds).is_empty(),
+        fixed: options.fixed || searched_kinds(kinds).iter().any(|kind| *kind != BLOBS),
         ..options.clone()
     }
 }
@@ -294,18 +294,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn regex_without_a_kind_stays_local() {
-        let route = routed("jest.mock", &[], &Options::default());
-        assert!(route.remote.is_empty());
-        assert_eq!(route.local.len(), 1);
+    fn routed_to_project(query: &str, kind_list: &[&str]) -> Result<Route> {
+        let checkouts = Checkouts {
+            exists: &|_| false,
+            indexed: &Vec::new,
+        };
+        route(
+            Some(query),
+            None,
+            vec!["my-group/my-project".into()],
+            &kinds(kind_list),
+            &Options::default(),
+            checkouts,
+            &Budget::default(),
+        )
     }
 
     #[test]
-    fn code_kind_with_a_dot_stays_local() {
-        let route = routed("foo.bar", &["Definition"], &Options::default());
-        assert!(route.remote.is_empty());
-        assert_eq!(route.local.len(), 1);
+    fn regex_without_a_kind_is_not_sent_to_gitlab() {
+        let err = routed_to_project("jest.mock", &[]).unwrap_err();
+        assert!(err.to_string().contains("needs a plain search"), "{err}");
+    }
+
+    #[test]
+    fn code_kind_with_a_dot_is_not_sent_to_gitlab() {
+        let err = routed_to_project("foo.bar", &["Definition"]).unwrap_err();
+        assert!(err.to_string().contains("needs a plain search"), "{err}");
+    }
+
+    #[test]
+    fn only_gitlab_kinds_force_literal_matching() {
+        let options = Options::default();
+        assert!(!gitlab_text_options(&[], &options).fixed);
+        assert!(!gitlab_text_options(&kinds(&["Definition"]), &options).fixed);
+        assert!(!gitlab_text_options(&kinds(&["blobs"]), &options).fixed);
+        assert!(!gitlab_text_options(&kinds(&["File"]), &options).fixed);
+        assert!(gitlab_text_options(&kinds(&["WorkItem"]), &options).fixed);
     }
 
     #[test]
