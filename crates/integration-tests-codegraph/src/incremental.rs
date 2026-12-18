@@ -194,6 +194,7 @@ fn check(
         fixtures: Vec::new(),
         fixture_tree: None,
         trace: false,
+        dedupe_repeated_edges: false,
         limits: None,
         max_tree_depth: None,
         skipped: Vec::new(),
