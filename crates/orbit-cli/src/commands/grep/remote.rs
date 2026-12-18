@@ -290,7 +290,6 @@ mod tests {
 
     #[test]
     fn file_filters_and_output_modes_still_block_gitlab_search() {
-        let kind_list = kinds(&["WorkItem"]);
         let globbed = Options {
             globs: vec!["*.js".into()],
             ..Options::default()
@@ -299,12 +298,17 @@ mod tests {
             output: Output::Count,
             ..Options::default()
         };
+        let quiet = Options {
+            output: Output::Quiet,
+            ..Options::default()
+        };
         let inverted = Options {
             invert: true,
             ..Options::default()
         };
-        for options in [globbed, counting, inverted] {
-            assert_eq!(searchable(Some("jest"), &kind_list, &options), None);
+        for options in [globbed, counting, quiet, inverted] {
+            let route = routed("jest", &["WorkItem"], &options);
+            assert!(route.remote.is_empty());
         }
     }
 }

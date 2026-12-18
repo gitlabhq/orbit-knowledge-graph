@@ -1,5 +1,5 @@
 name: grep
-version: 3.1.0
+version: 3.1.1
 short: Search every line in local code, tests, config, and docs
 description: >-
   Search every line in local code, tests, config, and docs, like ripgrep.
@@ -40,5 +40,6 @@ description: >-
   Code entities such as `definition:` need a project, not a group. Entities
   outside projects, such as runners, are refused; use `query` for them.
   `-F` reads `gitlab:x:y` as literal text.
+  GitLab kinds search plain text, so `issue:fix.*crash` looks for those characters, not a regex.
   `branch:` finds branches by words from their names, with their merge requests
   and pipelines.
