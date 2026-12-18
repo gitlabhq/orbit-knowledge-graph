@@ -416,7 +416,6 @@ fn write_entity(
 
 type Enclosing = FxHashMap<(usize, (u32, u32)), Option<(u32, u32)>>;
 
-/// Holds entity indexes instead of names, because large repositories keep millions of rows before writing.
 struct EdgeRow<'a> {
     source: i64,
     target: i64,

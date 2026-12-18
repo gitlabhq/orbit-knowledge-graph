@@ -665,7 +665,6 @@ impl code_graph::v2::GraphConverter for IndexerConverter {
         if !graph.output.writes_repository_structure() {
             graph.release_node_payloads();
         }
-        // Each chunk goes to the sink before the next is built, so a large graph never holds all its edges as Arrow.
         let chunk_rows = self.edge_chunk_rows;
         let capacity = (graph.node_count() + graph.edge_count()).min(chunk_rows);
         let mut builder = BatchBuilder::new(&specs.edge, capacity)?;

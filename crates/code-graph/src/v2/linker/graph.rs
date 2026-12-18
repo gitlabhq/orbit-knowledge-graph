@@ -1128,20 +1128,18 @@ impl CodeGraph {
         self.graph.edge_count()
     }
 
-    /// Visits the edges storage keeps: containment only for complete graphs, and one edge per source, target and kind.
     pub fn try_for_each_stored_edge<E>(
         &self,
         mut visit: impl FnMut(EdgeIndex) -> Result<(), E>,
     ) -> Result<(), E> {
         let complete = self.output.writes_repository_structure();
-        let mut seen = FxHashSet::default();
+        let mut stored_keys = FxHashSet::default();
         for node in self.graph.node_indices() {
-            seen.clear();
+            stored_keys.clear();
             for edge in self.graph.edges(node) {
                 let kind = edge.weight().relationship.edge_kind;
                 let skipped = !complete && kind.as_ref() == "CONTAINS";
-                // Repeated call sites repeat an edge; storage merges them into one row.
-                if skipped || !seen.insert((edge.target(), kind)) {
+                if skipped || !stored_keys.insert((edge.target(), kind)) {
                     continue;
                 }
                 visit(edge.id())?;

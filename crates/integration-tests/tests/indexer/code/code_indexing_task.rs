@@ -26,7 +26,6 @@ async fn repeated_call_sites_write_one_edge_row() {
         *integration_testkit::GRAPH_SCHEMA_SQL,
     ])
     .await;
-    // As in production; otherwise ClickHouse merges the duplicate rows inside the insert.
     clickhouse
         .config
         .insert_settings
