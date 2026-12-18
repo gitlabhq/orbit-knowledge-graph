@@ -1,0 +1,51 @@
+name: "Go: unresolved method call ignores the packages of package-level call targets"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module example.com/m
+
+      go 1.22
+
+  - path: a/a.go
+    content: |
+      package a
+
+      func F() int { return 1 }
+
+      func Helper() {}
+
+  - path: b/b.go
+    content: |
+      package b
+
+      func G() int { return 1 }
+
+      func Helper() {}
+
+  - path: main/main.go
+    content: |
+      package main
+
+      import (
+      	"example.com/m/a"
+      	"example.com/m/b"
+      )
+
+      var x = a.F()
+      var y = b.G()
+      var z = a.F()
+
+      func use() {
+      	v := unknownFactory()
+      	v.Helper()
+      }
+
+tests:
+  - name: Method call does not borrow a package from call targets
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'use'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
