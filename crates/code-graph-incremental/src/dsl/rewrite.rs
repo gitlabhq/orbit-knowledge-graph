@@ -9,6 +9,8 @@ use super::matching::matches;
 use super::rules::RewriteStage;
 use super::types::{Cap, EdgeCtx, Out, Pat, Rewrite, TagEntry, Text, Tf};
 
+const REWRITE_CANDIDATES_PER_BUDGET_CHECK: usize = 64;
+
 pub(crate) struct Placement {
     pub(crate) mv: bool,
     pub(crate) target: NodeId,
@@ -361,8 +363,10 @@ fn apply_rewrites_inner<S: Storage<Node = Node>>(
         candidates.reverse();
     }
 
-    for target in candidates {
-        sentinels.iter().try_for_each(|s| s.check())?;
+    for (seen, target) in candidates.into_iter().enumerate() {
+        if seen.is_multiple_of(REWRITE_CANDIDATES_PER_BUDGET_CHECK) {
+            sentinels.iter().try_for_each(|s| s.check())?;
+        }
         if t.storage.is_removed(target) {
             continue;
         }

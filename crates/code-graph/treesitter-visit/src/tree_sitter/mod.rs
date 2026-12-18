@@ -5,8 +5,9 @@ use crate::node::{KindId, Position, Root};
 use crate::source::{Doc, SgNode};
 use cpu_time::ThreadTime;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::num::NonZero;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 pub use traversal::TsPre;
@@ -48,10 +49,15 @@ const DEFAULT_MAX_STALL: u64 = 100_000;
 
 const PARSE_STACK_RED_ZONE: usize = 256 * 1024;
 
-#[derive(Clone, Copy)]
+const CHECKS_PER_CPU_CLOCK_READ: u32 = 256;
+
+#[derive(Clone)]
 pub struct CpuBudget {
     start: ThreadTime,
     budget: Duration,
+    started: Instant,
+    checks: Cell<u32>,
+    cannot_run_out_before: Cell<Duration>,
 }
 
 impl CpuBudget {
@@ -59,11 +65,28 @@ impl CpuBudget {
         Self {
             start: ThreadTime::now(),
             budget,
+            started: Instant::now(),
+            checks: Cell::new(0),
+            cannot_run_out_before: Cell::new(budget),
         }
     }
 
     pub fn expired(&self) -> bool {
-        self.start.elapsed() >= self.budget
+        let checks = self.checks.get();
+        self.checks.set(checks.wrapping_add(1));
+        if !checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ) {
+            return false;
+        }
+        let wall = self.started.elapsed();
+        if wall < self.cannot_run_out_before.get() {
+            return false;
+        }
+        let spent = self.start.elapsed();
+        if spent >= self.budget {
+            return true;
+        }
+        self.cannot_run_out_before.set(wall + (self.budget - spent));
+        false
     }
 }
 
@@ -100,7 +123,7 @@ impl<L: LanguageExt> StrDoc<L> {
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 let max_stall = guard.max_stall;
-                let budget = guard.budget;
+                let budget = guard.budget.clone();
                 let stall_count = AtomicU64::new(0);
                 let last_offset = AtomicU64::new(u64::MAX);
 
@@ -110,7 +133,7 @@ impl<L: LanguageExt> StrDoc<L> {
                         orbit_log_fields::warn!("tree-sitter parse aborted: stack near exhaustion");
                         return ControlFlow::Break(());
                     }
-                    if let Some(budget) = budget
+                    if let Some(budget) = &budget
                         && budget.expired()
                     {
                         orbit_log_fields::warn!("tree-sitter parse aborted: CPU budget exceeded");
@@ -141,7 +164,7 @@ impl<L: LanguageExt> StrDoc<L> {
             ts_lang,
         )
         .map_err(|e| {
-            if guard.budget.is_some_and(|b| b.expired()) {
+            if guard.budget.as_ref().is_some_and(|b| b.expired()) {
                 "per-file CPU budget exceeded".to_string()
             } else {
                 e.to_string()
@@ -445,6 +468,18 @@ mod tests {
             "Valid Python should parse: {:?}",
             result.err()
         );
+    }
+
+    #[test]
+    fn cpu_budget_expires_after_its_cpu_time_is_spent() {
+        use std::time::{Duration, Instant};
+        let started = cpu_time::ThreadTime::now();
+        let budget = super::CpuBudget::start(Duration::from_millis(20));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !budget.expired() {
+            assert!(Instant::now() < deadline, "the budget never expired");
+        }
+        assert!(started.elapsed() >= Duration::from_millis(20));
     }
 
     #[cfg(feature = "builtin-parser")]

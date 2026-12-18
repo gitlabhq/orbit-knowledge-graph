@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
@@ -108,28 +109,83 @@ impl std::fmt::Display for Killed {
 
 impl std::error::Error for Killed {}
 
-#[derive(Clone, Copy)]
+const CHECKS_PER_CPU_CLOCK_READ: u32 = 256;
+
+#[derive(Clone)]
 enum Clock {
     Wall(Instant),
-    Thread(Instant, Duration),
+    Thread(ThreadClock),
 }
 
 impl Clock {
     fn elapsed(&self) -> Duration {
         match self {
-            Self::Wall(started) | Self::Thread(started, _) => started.elapsed(),
+            Self::Wall(started) => started.elapsed(),
+            Self::Thread(clock) => clock.started.elapsed(),
         }
     }
 
     fn over(&self, budget: Duration) -> Option<Duration> {
-        let wall = self.elapsed();
-        let spent = match self {
-            _ if wall <= budget => return None,
-            Self::Wall(_) => wall,
-            Self::Thread(_, cpu) => ThreadTime::now().as_duration().saturating_sub(*cpu),
-        };
-        (spent > budget).then_some(spent)
+        match self {
+            Self::Wall(started) => Some(started.elapsed()).filter(|wall| *wall > budget),
+            Self::Thread(clock) => clock.over(budget),
+        }
     }
+}
+
+struct ThreadClock {
+    started: Instant,
+    cpu: Duration,
+    checks: AtomicU32,
+    cannot_run_out_before_nanos: AtomicU64,
+}
+
+impl ThreadClock {
+    fn start(budget: Duration) -> Self {
+        Self {
+            started: Instant::now(),
+            cpu: ThreadTime::now().as_duration(),
+            checks: AtomicU32::new(0),
+            cannot_run_out_before_nanos: AtomicU64::new(nanos(budget)),
+        }
+    }
+
+    fn over(&self, budget: Duration) -> Option<Duration> {
+        let checks = self.checks.load(Ordering::Relaxed);
+        self.checks.store(checks.wrapping_add(1), Ordering::Relaxed);
+        if !checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ) {
+            return None;
+        }
+        let wall = self.started.elapsed();
+        if nanos(wall) < self.cannot_run_out_before_nanos.load(Ordering::Relaxed) {
+            return None;
+        }
+        let spent = ThreadTime::now().as_duration().saturating_sub(self.cpu);
+        if spent > budget {
+            return Some(spent);
+        }
+        let cannot_run_out_before = wall + budget.saturating_sub(spent);
+        self.cannot_run_out_before_nanos
+            .store(nanos(cannot_run_out_before), Ordering::Relaxed);
+        None
+    }
+}
+
+impl Clone for ThreadClock {
+    fn clone(&self) -> Self {
+        Self {
+            started: self.started,
+            cpu: self.cpu,
+            checks: AtomicU32::new(self.calls.load(Ordering::Relaxed)),
+            cannot_run_out_before_nanos: AtomicU64::new(
+                self.next_read_nanos.load(Ordering::Relaxed),
+            ),
+        }
+    }
+}
+
+fn nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
 #[derive(Clone)]
@@ -169,7 +225,7 @@ impl Sentinel {
     }
 
     pub fn on_thread_cpu(mut self) -> Self {
-        self.started = Clock::Thread(Instant::now(), ThreadTime::now().as_duration());
+        self.started = Clock::Thread(ThreadClock::start(self.budget));
         self
     }
 
@@ -240,6 +296,19 @@ mod tests {
         std::thread::sleep(Duration::from_millis(3));
         let k = s.check().unwrap_err();
         assert_eq!((k.label.as_ref(), k.path.as_str()), ("link", "a.py"));
+    }
+
+    #[test]
+    fn thread_budget_trips_after_its_cpu_time_is_spent() {
+        let s = Sentinel::new("link", "a.py", 20).on_thread_cpu();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let killed = loop {
+            if let Err(killed) = s.check() {
+                break killed;
+            }
+            assert!(Instant::now() < deadline, "the budget never tripped");
+        };
+        assert!(killed.elapsed > Duration::from_millis(20));
     }
 
     #[test]

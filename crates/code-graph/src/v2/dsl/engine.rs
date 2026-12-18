@@ -864,7 +864,7 @@ impl LanguageSpec {
         if state.timed_out {
             return;
         }
-        if state.budget.is_some_and(|b| b.expired()) {
+        if state.budget.as_ref().is_some_and(|b| b.expired()) {
             orbit_log_fields::warn!(
                 expanded(FILE_PATH) = state.file_path,
                 "AST walk aborted: per-file CPU budget exceeded"

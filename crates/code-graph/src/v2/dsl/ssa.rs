@@ -141,7 +141,7 @@ impl<'a> SsaEngine<'a> {
     }
 
     fn deadline_tripped(&mut self) -> bool {
-        if !self.timed_out && self.budget.is_some_and(|b| b.expired()) {
+        if !self.timed_out && self.budget.as_ref().is_some_and(|b| b.expired()) {
             self.timed_out = true;
         }
         self.timed_out
