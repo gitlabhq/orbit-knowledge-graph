@@ -179,8 +179,11 @@ impl<'a> ImportResolver<'a> {
         let def_ids: Vec<_> = self
             .graph
             .graph
-            .neighbors_directed(self.file_node, petgraph::Direction::Outgoing)
-            .filter_map(|idx| self.graph.graph[idx].def_id())
+            .edges_directed(self.file_node, petgraph::Direction::Outgoing)
+            .filter(|edge| {
+                edge.weight().relationship.edge_kind == crate::v2::types::EdgeKind::Defines
+            })
+            .filter_map(|edge| self.graph.graph[petgraph::visit::EdgeRef::target(&edge)].def_id())
             .collect();
 
         for &did in &def_ids {
@@ -250,7 +253,11 @@ impl<'a> ImportResolver<'a> {
         for neighbor in self
             .graph
             .graph
-            .neighbors_directed(self.file_node, petgraph::Direction::Outgoing)
+            .edges_directed(self.file_node, petgraph::Direction::Outgoing)
+            .filter(|edge| {
+                edge.weight().relationship.edge_kind == crate::v2::types::EdgeKind::Defines
+            })
+            .map(|edge| petgraph::visit::EdgeRef::target(&edge))
         {
             if let Some(def_id) = self.graph.graph[neighbor].def_id()
                 && let def = &self.graph.defs[def_id.0 as usize]
