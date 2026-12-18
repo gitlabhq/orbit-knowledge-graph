@@ -1,18 +1,25 @@
 use std::fmt::Write as _;
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use cynic::QueryBuilder;
 use orbit_cli_graphql::queries::grep_schema::GrepSchema;
 use orbit_cli_graphql::queries::namespace_kind::{NamespaceKind, NamespaceKindVariables};
 use serde::Deserialize;
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::JoinSet;
 
 use super::client::OrbitClient;
-use super::error::{EXIT_FORBIDDEN, EXIT_GENERIC, EXIT_UNAVAILABLE, RemoteError};
+use super::error::{
+    EXIT_FORBIDDEN, EXIT_GENERIC, EXIT_RATE_LIMITED, EXIT_UNAVAILABLE, RemoteError,
+};
 use super::retry::Policy;
 use super::server_schema::{Anchor, Entities, Entity};
 
+pub(crate) const BLOBS: &str = "blobs";
+const FILE: &str = "File";
 const SEARCHED_KINDS: &[&str] = &[
     "WorkItem",
     "MergeRequest",
@@ -23,9 +30,15 @@ const SEARCHED_KINDS: &[&str] = &[
     "Project",
     "Group",
     "Branch",
+    BLOBS,
 ];
 const BRANCH: &str = "Branch";
 const MAX_SEARCHES: usize = 5;
+const MAX_SEARCH_BYTES: usize = 256;
+const MAX_TERM_CHARS: usize = 99;
+const MAX_PIPE_PARTS: usize = 5;
+const MAX_OR_PARTS: usize = MAX_SEARCHES - 1;
+const MAX_CONCURRENT_REMOTE: usize = 2;
 const MIN_SEARCH_CHARS: usize = 2;
 
 pub(crate) fn provider(name: &str) -> Option<&'static str> {
@@ -44,6 +57,12 @@ pub(crate) fn searched_kinds() -> &'static [&'static str] {
 
 pub(crate) fn searched_kind(kind: &str) -> Option<&'static str> {
     let flat = kind.replace('_', "");
+    if flat.eq_ignore_ascii_case(FILE)
+        || flat.eq_ignore_ascii_case("blob")
+        || flat.eq_ignore_ascii_case(BLOBS)
+    {
+        return Some(BLOBS);
+    }
     SEARCHED_KINDS
         .iter()
         .find(|node| node.eq_ignore_ascii_case(&flat))
@@ -74,28 +93,198 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Budget(Arc<AtomicUsize>);
+#[derive(Debug)]
+struct RateLimitGate {
+    semaphore: Semaphore,
+    tripped: OnceLock<RemoteError>,
+    notify: Notify,
+}
+
+impl RateLimitGate {
+    fn new(max_concurrent: usize) -> Self {
+        Self {
+            semaphore: Semaphore::new(max_concurrent),
+            tripped: OnceLock::new(),
+            notify: Notify::new(),
+        }
+    }
+
+    fn tripped(&self) -> Option<RemoteError> {
+        self.tripped.get().cloned()
+    }
+
+    fn trip(&self, error: RemoteError) -> RemoteError {
+        let _ = self.tripped.set(error);
+        self.notify.notify_waiters();
+        self.tripped
+            .get()
+            .cloned()
+            .unwrap_or_else(|| grep_rate_limit_error(None))
+    }
+
+    async fn run<T, E, F>(
+        &self,
+        fut: F,
+        rate_limit_of: impl Fn(&E) -> Option<Option<&str>>,
+        from_rate_limit: impl Fn(RemoteError) -> E,
+    ) -> Result<T, E>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(error) = self.tripped() {
+            return Err(from_rate_limit(error));
+        }
+        let _permit = tokio::select! {
+            biased;
+            () = &mut notified => {
+                return Err(from_rate_limit(
+                    self.tripped().unwrap_or_else(|| grep_rate_limit_error(None)),
+                ));
+            }
+            permit = self.semaphore.acquire() => match permit {
+                Ok(permit) => permit,
+                Err(_) => {
+                    return Err(from_rate_limit(
+                        self.tripped().unwrap_or_else(|| grep_rate_limit_error(None)),
+                    ));
+                }
+            }
+        };
+        if let Some(error) = self.tripped() {
+            return Err(from_rate_limit(error));
+        }
+        let result = tokio::select! {
+            biased;
+            () = &mut notified => {
+                return Err(from_rate_limit(
+                    self.tripped().unwrap_or_else(|| grep_rate_limit_error(None)),
+                ));
+            }
+            result = fut => result,
+        };
+        match result {
+            Err(ref error) if rate_limit_of(error).is_some() => {
+                let retry_after = rate_limit_of(error).flatten();
+                let tripped = self.trip(grep_rate_limit_error(retry_after));
+                Err(from_rate_limit(tripped))
+            }
+            other => other,
+        }
+    }
+
+    async fn run_optional<T, E, F>(&self, fut: F) -> Option<T>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.tripped().is_some() {
+            return None;
+        }
+        let _permit = tokio::select! {
+            biased;
+            () = &mut notified => return None,
+            permit = self.semaphore.acquire() => permit.ok()?,
+        };
+        if self.tripped().is_some() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = &mut notified => None,
+            result = fut => result.ok(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Budget {
+    queries: Arc<AtomicUsize>,
+    gate: Arc<RateLimitGate>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self::with_concurrency(MAX_CONCURRENT_REMOTE)
+    }
+}
 
 impl Budget {
     const QUERIES: usize = 4;
 
+    fn with_concurrency(max_concurrent: usize) -> Self {
+        Self {
+            queries: Arc::new(AtomicUsize::new(0)),
+            gate: Arc::new(RateLimitGate::new(max_concurrent)),
+        }
+    }
+
+    pub(crate) fn rate_limited(&self) -> Option<RemoteError> {
+        self.gate.tripped()
+    }
+
+    fn trip_rate_limit(&self, error: RemoteError) -> RemoteError {
+        self.gate.trip(error)
+    }
+
+    async fn run_gated<T, F>(&self, fut: F) -> Result<T, RemoteError>
+    where
+        F: Future<Output = Result<T, RemoteError>>,
+    {
+        self.gate
+            .run(
+                fut,
+                |error| {
+                    (error.exit_code == EXIT_RATE_LIMITED).then_some(error.retry_after.as_deref())
+                },
+                |error| error,
+            )
+            .await
+    }
+
+    async fn run_optional<T, E, F>(&self, fut: F) -> Option<T>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        self.gate.run_optional(fut).await
+    }
+
+    async fn run_gated_graph<T, F>(&self, fut: F) -> Result<T, GraphFailure>
+    where
+        F: Future<Output = Result<T, GraphFailure>>,
+    {
+        self.gate
+            .run(
+                fut,
+                |error| match error {
+                    GraphFailure::Failed(err) if err.exit_code == EXIT_RATE_LIMITED => {
+                        Some(err.retry_after.as_deref())
+                    }
+                    _ => None,
+                },
+                GraphFailure::Failed,
+            )
+            .await
+    }
+
     fn take(&self, wanted: usize) -> usize {
         let mut granted = 0;
         let _ = self
-            .0
+            .queries
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |sent| {
                 granted = wanted.min(Self::QUERIES.saturating_sub(sent));
                 Some(sent + granted)
             });
         granted
     }
-}
 
-impl Budget {
     fn refund(&self) {
         let _ = self
-            .0
+            .queries
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |sent| {
                 sent.checked_sub(1)
             });
@@ -126,6 +315,7 @@ pub(crate) enum Outcome {
     NoMatches(String),
     Skipped(String),
     Failed(String),
+    RateLimited(RemoteError),
 }
 
 #[derive(Deserialize)]
@@ -152,6 +342,8 @@ struct ScopeStatus {
     name: String,
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    backend: Option<String>,
     #[serde(default)]
     reason: Option<Reason>,
 }
@@ -238,6 +430,9 @@ impl Resolved {
 }
 
 pub(crate) async fn search(request: Request, query: String) -> Outcome {
+    if let Some(error) = request.budget.rate_limited() {
+        return Outcome::RateLimited(error);
+    }
     let resolved = match Resolved::new(&request.target) {
         Ok(resolved) => resolved,
         Err(outcome) => return outcome,
@@ -258,7 +453,11 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
         (Target::GroupId(id), _, _) => ("namespace_id", id.to_string()),
         _ => return Outcome::Skipped("no GitLab `origin` remote".into()),
     };
-    let api_scopes: Vec<String> = request.kinds.iter().map(|kind| kind.to_string()).collect();
+    let api_scopes: Vec<String> = match request.kinds.is_empty() {
+        true => vec![BLOBS.to_string()],
+        false => request.kinds.iter().map(|kind| kind.to_string()).collect(),
+    };
+    let blobs_only = api_scopes.len() == 1 && api_scopes[0] == BLOBS;
     let branch_project = home_project
         .as_ref()
         .filter(|_| request.kinds.contains(&BRANCH))
@@ -279,56 +478,130 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
         None => vec![(scope.clone(), api_scopes.clone())],
     };
     let fetch = |keywords: Vec<String>| {
-        let tasks: Vec<_> = keywords
+        let mut tasks = JoinSet::new();
+        let planned: Vec<Vec<(&'static str, String)>> = keywords
             .into_iter()
-            .flat_map(|keywords| {
+            .flat_map(|keyword| {
                 searches.iter().map(move |(target, scopes)| {
-                    let mut params = vec![("search", keywords.clone()), target.clone()];
+                    let mut params = vec![("search", keyword.clone()), target.clone()];
                     if !scopes.is_empty() {
                         params.push(("scopes", scopes.join(",")));
                     }
                     params
                 })
             })
-            .map(|params| {
-                let client = client.clone();
-                tokio::spawn(async move { client.get_grep(&params).await })
-            })
-            .collect::<Vec<_>>();
-        async {
-            let mut responses = Vec::new();
-            for task in tasks {
-                let body = match task.await {
-                    Ok(Ok(body)) => body,
-                    Ok(Err(error)) => return Err(outcome_for(&request.target, &error)),
-                    Err(error) => return Err(Outcome::Failed(error.to_string())),
+            .collect();
+        let total = planned.len();
+        for (index, params) in planned.into_iter().enumerate() {
+            let client = client.clone();
+            let budget = request.budget.clone();
+            tasks.spawn(async move {
+                let result = budget.run_gated(client.get_grep(&params)).await;
+                (index, result)
+            });
+        }
+        let target = &request.target;
+        let gate_budget = &request.budget;
+        async move {
+            let mut ordered: Vec<(usize, Response)> = Vec::with_capacity(total);
+            let mut rate_limit_error: Option<RemoteError> = None;
+            while let Some(joined) = tasks.join_next().await {
+                let (index, result) = match joined {
+                    Ok(item) => item,
+                    Err(error) => {
+                        tasks.abort_all();
+                        return Err(Outcome::Failed(error.to_string()));
+                    }
+                };
+                let body = match result {
+                    Ok(body) => body,
+                    Err(error) if error.exit_code == EXIT_RATE_LIMITED => {
+                        rate_limit_error.get_or_insert(error);
+                        continue;
+                    }
+                    Err(error) => {
+                        tasks.abort_all();
+                        return Err(outcome_for(target, &error));
+                    }
                 };
                 match serde_json::from_slice::<Response>(&body) {
-                    Ok(response) => responses.push(response),
+                    Ok(response) => {
+                        let scope_throttled = response_has_rate_limited_scope(&response);
+                        ordered.push((index, response));
+                        if scope_throttled {
+                            let error = gate_budget.trip_rate_limit(grep_scope_rate_limit_error());
+                            rate_limit_error.get_or_insert(error);
+                        }
+                    }
                     Err(error) => {
+                        tasks.abort_all();
                         return Err(Outcome::Failed(format!("unreadable response: {error}")));
                     }
                 }
             }
-            Ok(responses)
+            if let Some(error) = rate_limit_error
+                && ordered.iter().all(|(_, r)| r.results.is_empty())
+            {
+                return Err(Outcome::RateLimited(error));
+            }
+            ordered.sort_by_key(|(index, _)| *index);
+            Ok(ordered
+                .into_iter()
+                .map(|(_, response)| response)
+                .collect::<Vec<Response>>())
         }
     };
-    let keywords: Vec<String> = request
+    let raw_keywords: Vec<String> = request
         .keywords
         .iter()
-        .filter(|k| k.trim().chars().count() >= MIN_SEARCH_CHARS)
-        .take(MAX_SEARCHES)
-        .cloned()
+        .map(|k| k.trim().to_string())
+        .filter(|k| k.chars().count() >= MIN_SEARCH_CHARS)
         .collect();
-    if keywords.is_empty() {
+    let chunks = prepare_chunks(&raw_keywords, blobs_only);
+    let prepared: Vec<String> = chunks.iter().map(|(query, _)| query.clone()).collect();
+    if prepared.is_empty() {
         return Outcome::Empty;
     }
-    let mut responses = match fetch(keywords.to_vec()).await {
+    let mut sent_requests = prepared.len();
+    let mut responses = match fetch(prepared.clone()).await {
         Ok(responses) => responses,
         Err(outcome) => return outcome,
     };
+    if blobs_only && request.budget.rate_limited().is_none() {
+        let mut retry_terms: Vec<String> = Vec::new();
+        for ((query, terms), response) in chunks.iter().zip(&responses) {
+            if terms.len() > 1 && chunk_needs_uncombined_fallback(response, query) {
+                for term in terms {
+                    if !retry_terms.iter().any(|seen| seen == term) {
+                        retry_terms.push(term.clone());
+                    }
+                }
+            }
+        }
+        let fallback_budget = MAX_SEARCHES.saturating_sub(sent_requests);
+        if retry_terms.len() > fallback_budget {
+            let skipped = &retry_terms[fallback_budget..];
+            eprintln!(
+                "orbit: skipped {} after reaching the {MAX_SEARCHES}-request search limit",
+                skipped.join(", ")
+            );
+        }
+        if !retry_terms.is_empty() && fallback_budget > 0 {
+            let individual: Vec<String> = retry_terms.into_iter().take(fallback_budget).collect();
+            sent_requests += individual.len();
+            match fetch(individual).await {
+                Ok(wider) => responses.extend(wider),
+                Err(Outcome::RateLimited(error))
+                    if responses.iter().all(|response| response.results.is_empty()) =>
+                {
+                    return Outcome::RateLimited(error);
+                }
+                _ => {}
+            }
+        }
+    }
     let mut words: Vec<String> = Vec::new();
-    for word in keywords
+    for word in raw_keywords
         .iter()
         .flat_map(|keyword| keyword.split_whitespace())
     {
@@ -336,15 +609,27 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
             words.push(word.to_string());
         }
     }
-    let budget = MAX_SEARCHES.saturating_sub(keywords.len());
+    let budget = MAX_SEARCHES.saturating_sub(sent_requests);
     let mut any_word = false;
-    if words.len() > keywords.len()
+    let scope_rate_limited = has_rate_limited_scope(&responses);
+    if words.len() > raw_keywords.len()
         && budget > 0
+        && !scope_rate_limited
+        && request.budget.rate_limited().is_none()
         && responses.iter().all(|response| response.results.is_empty())
-        && let Ok(wider) = fetch(words.into_iter().take(budget).collect()).await
-        && wider.iter().any(|response| !response.results.is_empty())
     {
-        (responses, any_word) = (wider, true);
+        let combine_fallback = blobs_only && !blob_backend_is(&responses, "basic");
+        let fallback_keywords: Vec<String> = prepare_keywords(&words, combine_fallback)
+            .into_iter()
+            .take(budget)
+            .collect();
+        match fetch(fallback_keywords).await {
+            Ok(wider) if wider.iter().any(|response| !response.results.is_empty()) => {
+                (responses, any_word) = (wider, true);
+            }
+            Err(Outcome::RateLimited(error)) => return Outcome::RateLimited(error),
+            _ => {}
+        }
     }
     let shown = responses
         .iter()
@@ -366,8 +651,12 @@ pub(crate) async fn search(request: Request, query: String) -> Outcome {
         ),
     };
     if let Outcome::Found(mut text) = rendered {
-        if let Some(winner) = winner {
-            text.push_str(&inline(&client, &winner, home_project.as_deref()).await);
+        if request.budget.rate_limited().is_none()
+            && let Some(winner) = winner
+        {
+            text.push_str(
+                &inline(&client, &winner, home_project.as_deref(), &request.budget).await,
+            );
         }
         if any_word {
             found.push(format!(
@@ -424,7 +713,175 @@ fn plural(scope: &str) -> String {
     }
 }
 
+fn prepare_chunks(keywords: &[String], blobs_only: bool) -> Vec<(String, Vec<String>)> {
+    if blobs_only {
+        return combine_blob_chunks(keywords);
+    }
+    keywords
+        .iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| k.chars().count() >= MIN_SEARCH_CHARS)
+        .take(MAX_SEARCHES)
+        .map(|k| (k.clone(), vec![k]))
+        .collect()
+}
+
+fn prepare_keywords(keywords: &[String], blobs_only: bool) -> Vec<String> {
+    prepare_chunks(keywords, blobs_only)
+        .into_iter()
+        .map(|(query, _)| query)
+        .collect()
+}
+
+fn format_blob_chunk(chunk: &[&str]) -> String {
+    if chunk.len() == 1 {
+        return chunk[0].to_string();
+    }
+    let has_whitespace = chunk
+        .iter()
+        .any(|term| term.chars().any(char::is_whitespace));
+    if !has_whitespace {
+        return chunk.join("|");
+    }
+    chunk
+        .iter()
+        .map(|term| match term.chars().any(char::is_whitespace) {
+            true => format!("({term})"),
+            false => (*term).to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+fn chunk_fits(chunk: &[&str]) -> bool {
+    let has_whitespace = chunk
+        .iter()
+        .any(|term| term.chars().any(char::is_whitespace));
+    let max_parts = if has_whitespace {
+        MAX_OR_PARTS
+    } else {
+        MAX_PIPE_PARTS
+    };
+    if chunk.len() > max_parts {
+        return false;
+    }
+    let formatted = format_blob_chunk(chunk);
+    formatted.len() <= MAX_SEARCH_BYTES
+        && formatted.split('|').count() <= MAX_PIPE_PARTS
+        && formatted
+            .split_whitespace()
+            .all(|token| token.chars().count() <= MAX_TERM_CHARS)
+}
+
+fn combine_blob_chunks(keywords: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut combined = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for keyword in keywords {
+        let term = keyword.trim();
+        if term.chars().count() < MIN_SEARCH_CHARS {
+            continue;
+        }
+        if !current.is_empty() {
+            current.push(term);
+            if !chunk_fits(&current) {
+                current.pop();
+                combined.push((
+                    format_blob_chunk(&current),
+                    current.iter().map(|s| (*s).to_string()).collect(),
+                ));
+                current.clear();
+                if combined.len() >= MAX_SEARCHES {
+                    return combined;
+                }
+                current.push(term);
+            }
+        } else {
+            current.push(term);
+        }
+    }
+    if !current.is_empty() && combined.len() < MAX_SEARCHES {
+        combined.push((
+            format_blob_chunk(&current),
+            current.iter().map(|s| (*s).to_string()).collect(),
+        ));
+    }
+    combined
+}
+
+#[cfg(test)]
+fn combine_blob_keywords(keywords: &[String]) -> Vec<String> {
+    combine_blob_chunks(keywords)
+        .into_iter()
+        .map(|(query, _)| query)
+        .collect()
+}
+
+fn response_blob_backend_is(response: &Response, expected: &str) -> bool {
+    response.scopes.iter().any(|scope| {
+        scope.name == BLOBS
+            && scope
+                .backend
+                .as_deref()
+                .is_some_and(|backend| backend.eq_ignore_ascii_case(expected))
+    })
+}
+
+fn blob_backend_is(responses: &[Response], expected: &str) -> bool {
+    responses
+        .iter()
+        .any(|response| response_blob_backend_is(response, expected))
+}
+
+fn chunk_needs_uncombined_fallback(response: &Response, query: &str) -> bool {
+    if response_blob_backend_is(response, "basic") {
+        return true;
+    }
+    response_blob_backend_is(response, "advanced") && query.contains(" or ")
+}
+
+fn response_has_rate_limited_scope(response: &Response) -> bool {
+    response.scopes.iter().any(|scope| {
+        scope
+            .reason
+            .as_ref()
+            .is_some_and(|reason| reason.code == "rate_limited")
+    })
+}
+
+fn has_rate_limited_scope(responses: &[Response]) -> bool {
+    responses.iter().any(response_has_rate_limited_scope)
+}
+
+fn grep_scope_rate_limit_error() -> RemoteError {
+    RemoteError::new(
+        EXIT_RATE_LIMITED,
+        "rate limited by GitLab search; wait before retrying, and search a parent group with an \
+         explicit scope instead of looping per project",
+    )
+}
+
+fn grep_rate_limit_error(retry_after: Option<&str>) -> RemoteError {
+    let detail = match retry_after.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) if value.chars().all(|c| c.is_ascii_digit()) => {
+            format!("rate limited (HTTP 429, Retry-After: {value}s)")
+        }
+        Some(value) => format!("rate limited (HTTP 429, Retry-After: {value})"),
+        None => "rate limited (HTTP 429; check Retry-After)".to_string(),
+    };
+    RemoteError::new(
+        EXIT_RATE_LIMITED,
+        format!(
+            "{detail}; wait before retrying, and search a parent group with an explicit scope \
+             instead of looping per project"
+        ),
+    )
+    .with_retry_after(retry_after.map(str::to_string))
+}
+
 fn outcome_for(target: &Target, error: &RemoteError) -> Outcome {
+    if error.exit_code == EXIT_RATE_LIMITED {
+        return Outcome::RateLimited(error.clone());
+    }
     let missing = first_line(&error.message).ends_with(" not found");
     match error.exit_code {
         EXIT_UNAVAILABLE if missing && target.explicit() => Outcome::NoMatches(missing_target(target)),
@@ -521,7 +978,12 @@ fn remember_inlined(path: &std::path::Path, token: &str, now: u64) {
     }
 }
 
-async fn inline(client: &OrbitClient, winner: &Winner, home: Option<&str>) -> String {
+async fn inline(
+    client: &OrbitClient,
+    winner: &Winner,
+    home: Option<&str>,
+    budget: &Budget,
+) -> String {
     let launcher = crate::commands::setup::spec::launcher();
     let next = format!("next: {launcher} context {}\n", winner.readable);
     let record = inlined_path();
@@ -536,7 +998,13 @@ async fn inline(client: &OrbitClient, winner: &Winner, home: Option<&str>) -> St
         );
     }
     let client = client.clone().without_retries();
-    let Ok(body) = super::context::fetch(client, std::slice::from_ref(&winner.token)).await else {
+    let Some(body) = budget
+        .run_optional(super::context::fetch(
+            client,
+            std::slice::from_ref(&winner.token),
+        ))
+        .await
+    else {
         return next;
     };
     let text = super::context::tidy(&String::from_utf8_lossy(&body), false);
@@ -604,14 +1072,6 @@ fn render(
     let mut files: Vec<(String, std::collections::BTreeMap<u64, String>)> = Vec::new();
     for entry in responses.iter().flat_map(|response| &response.results) {
         if entry.scope == "blobs" {
-            let in_origin = entry
-                .reference
-                .get("project_path")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|path| Some(path) == origin);
-            if in_origin {
-                continue;
-            }
             let heading = blob_heading(entry);
             let index = match files.iter().position(|(name, _)| *name == heading) {
                 Some(index) => index,
@@ -917,7 +1377,7 @@ struct GraphError {
 
 async fn graph_search(request: &Request, resolved: Resolved, kind: &str, query: &str) -> Outcome {
     let launcher = crate::commands::setup::spec::launcher();
-    let entities = match graph_entities(&resolved.client).await {
+    let entities = match graph_entities(&resolved.client, &request.target, &request.budget).await {
         Ok(entities) => entities,
         Err(outcome) => return outcome,
     };
@@ -1011,25 +1471,42 @@ async fn graph_hits<'a>(
 ) -> Result<GraphHits<'a>, Outcome> {
     let mut hits = GraphHits::default();
     let mut seen = std::collections::HashSet::new();
+    let mut rate_limited: Option<RemoteError> = None;
     loop {
+        if let Some(error) = budget.rate_limited() {
+            rate_limited.get_or_insert(error);
+            break;
+        }
         let granted = budget.take(pending.len());
         if granted == 0 {
             break;
         }
         let round: Vec<_> = pending.drain(..granted).collect();
-        let tasks: Vec<_> = round
-            .iter()
-            .map(|(field, term)| {
-                let text = graph_query(name, scope, &entity.columns, field, term);
-                let client = resolved.client.clone();
-                tokio::spawn(async move { graph_nodes(&client, &text).await })
-            })
-            .collect();
-        for (&(field, term), task) in round.iter().zip(tasks) {
-            match task
-                .await
-                .map_err(|error| Outcome::Failed(error.to_string()))?
+        let mut tasks = JoinSet::new();
+        for (index, &(field, term)) in round.iter().enumerate() {
+            let text = graph_query(name, scope, &entity.columns, field, term);
+            let client = resolved.client.clone();
+            let budget = budget.clone();
+            tasks.spawn(async move {
+                let result = budget.run_gated_graph(graph_nodes(&client, &text)).await;
+                (index, result)
+            });
+        }
+        let mut results = Vec::with_capacity(round.len());
+        while let Some(joined) = tasks.join_next().await {
+            let (index, result) = joined.map_err(|error| Outcome::Failed(error.to_string()))?;
+            if let Err(GraphFailure::Failed(error)) = &result
+                && error.exit_code == EXIT_RATE_LIMITED
             {
+                rate_limited.get_or_insert_with(|| error.clone());
+                continue;
+            }
+            results.push((index, result));
+        }
+        results.sort_by_key(|(index, _)| *index);
+        for (index, result) in results {
+            let &(field, term) = &round[index];
+            match result {
                 Ok(result) => {
                     hits.searched.push((field, term));
                     hits.truncated |= result.pagination.has_more;
@@ -1056,6 +1533,14 @@ async fn graph_hits<'a>(
                 }
             }
         }
+        if rate_limited.is_some() {
+            break;
+        }
+    }
+    if hits.rows.is_empty()
+        && let Some(error) = rate_limited.or_else(|| budget.rate_limited())
+    {
+        return Err(Outcome::RateLimited(error));
     }
     hits.skipped = pending;
     Ok(hits)
@@ -1069,7 +1554,11 @@ fn listed(searches: &[(&str, &str)]) -> String {
     listed.join(", ")
 }
 
-async fn graph_entities(client: &OrbitClient) -> Result<Entities, Outcome> {
+async fn graph_entities(
+    client: &OrbitClient,
+    target: &Target,
+    budget: &Budget,
+) -> Result<Entities, Outcome> {
     if let Some(entities) = super::server_schema::cached_entities(client) {
         return Ok(entities);
     }
@@ -1079,10 +1568,10 @@ async fn graph_entities(client: &OrbitClient) -> Result<Entities, Outcome> {
             "this GitLab doesn't list Orbit entities over GraphQL; use `{launcher} query`"
         ))
     };
-    let schema = client
-        .graphql_with_policy(&GrepSchema::build(()), Policy::BEST_EFFORT)
+    let schema = budget
+        .run_gated(client.graphql_with_policy(&GrepSchema::build(()), Policy::BEST_EFFORT))
         .await
-        .map_err(|error| Outcome::Failed(first_line(&error.message)))?
+        .map_err(|error| outcome_for(target, &error))?
         .and_then(|response| response.data)
         .and_then(|data| data.orbit)
         .and_then(|orbit| orbit.schema)
@@ -1191,7 +1680,7 @@ async fn graph_scope(
     };
     let known_project = matches!(request.target, Target::Origin(_) | Target::Project(_));
     let lookup = |path: String| async move {
-        namespace_kind(&resolved.client, &path)
+        namespace_kind(&resolved.client, &request.target, &request.budget, &path)
             .await?
             .map(|named| (path, named))
             .ok_or_else(|| Outcome::NoMatches(missing_target(&request.target)))
@@ -1227,17 +1716,22 @@ enum Named {
     Group,
 }
 
-async fn namespace_kind(client: &OrbitClient, path: &str) -> Result<Option<Named>, Outcome> {
+async fn namespace_kind(
+    client: &OrbitClient,
+    target: &Target,
+    budget: &Budget,
+    path: &str,
+) -> Result<Option<Named>, Outcome> {
     let full_path = cynic::Id::new(path);
-    let data = client
-        .graphql_with_policy(
+    let data = budget
+        .run_gated(client.graphql_with_policy(
             &NamespaceKind::build(NamespaceKindVariables {
                 full_path: &full_path,
             }),
             Policy::BEST_EFFORT,
-        )
+        ))
         .await
-        .map_err(|error| Outcome::Failed(first_line(&error.message)))?
+        .map_err(|error| outcome_for(target, &error))?
         .and_then(|response| response.data);
     let id = |gid: &cynic::Id| gid.inner().rsplit('/').next()?.parse().ok();
     Ok(data.and_then(|data| match (data.project, data.group) {
@@ -1455,5 +1949,196 @@ mod tests {
             "MergeRequest[5]",
             10_000 + INLINE_MEMORY.as_secs()
         ));
+    }
+
+    #[test]
+    fn searched_kind_maps_file_and_blob_to_blobs_without_matching_code() {
+        for name in ["File", "file", "blob", "blobs"] {
+            assert_eq!(searched_kind(name), Some(BLOBS), "{name}");
+        }
+        assert_eq!(searched_kind("code"), None);
+    }
+
+    #[test]
+    fn combine_blob_keywords_respects_term_length_pipe_limit_and_byte_limit() {
+        let single_words: Vec<String> = ["gitlab-ci", "stages", "rules", "include", "artifacts"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            combine_blob_keywords(&single_words),
+            vec!["gitlab-ci|stages|rules|include|artifacts"]
+        );
+
+        let six_words: Vec<String> = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            combine_blob_keywords(&six_words),
+            vec!["alpha|beta|gamma|delta|epsilon", "zeta"]
+        );
+
+        let long_identifiers: Vec<String> = [
+            "search_rate_limit",
+            "query_rate_limit",
+            "application_rate_limit",
+            "global_search_rate_limit",
+            "orbit_grep_service",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let identifier_chunks = combine_blob_keywords(&long_identifiers);
+        assert_eq!(
+            identifier_chunks,
+            vec![
+                "search_rate_limit|query_rate_limit|application_rate_limit|global_search_rate_limit",
+                "orbit_grep_service",
+            ]
+        );
+        assert!(identifier_chunks.iter().all(|chunk| {
+            chunk
+                .split_whitespace()
+                .all(|t| t.chars().count() <= MAX_TERM_CHARS)
+        }));
+
+        let phrases = vec!["rate limit".to_string(), "search budget".to_string()];
+        assert_eq!(
+            combine_blob_keywords(&phrases),
+            vec!["(rate limit) or (search budget)"]
+        );
+
+        let mixed = vec!["rate limit".to_string(), "throttle".to_string()];
+        assert_eq!(
+            combine_blob_keywords(&mixed),
+            vec!["(rate limit) or throttle"]
+        );
+
+        let five_words_and_phrase: Vec<String> =
+            ["alpha", "beta", "gamma", "delta", "epsilon", "rate limit"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+        assert_eq!(
+            combine_blob_keywords(&five_words_and_phrase),
+            vec!["alpha|beta|gamma|delta|epsilon", "rate limit"]
+        );
+
+        let twelve_phrases: Vec<String> = (0..12).map(|i| format!("aa{i} bb{i}")).collect();
+        let phrase_chunks = combine_blob_chunks(&twelve_phrases);
+        assert_eq!(phrase_chunks.len(), 3);
+        assert!(
+            phrase_chunks
+                .iter()
+                .all(|(_, terms)| terms.len() <= MAX_OR_PARTS)
+        );
+
+        let long_terms: Vec<String> = (0..4).map(|i| format!("{}{i}", "a".repeat(60))).collect();
+        let term_chunks = combine_blob_keywords(&long_terms);
+        assert_eq!(term_chunks.len(), 4);
+        assert!(term_chunks.iter().all(|chunk| {
+            chunk
+                .split_whitespace()
+                .all(|t| t.chars().count() <= MAX_TERM_CHARS)
+        }));
+
+        let long_phrases: Vec<String> = (0..4)
+            .map(|i| format!("alpha{i} beta{i} gamma{i} delta{i} epsilon{i} zeta{i} eta{i} theta{i} iota{i} kappa{i}"))
+            .collect();
+        let byte_chunks = combine_blob_keywords(&long_phrases);
+        assert!(byte_chunks.len() >= 2);
+        assert!(
+            byte_chunks
+                .iter()
+                .all(|chunk| chunk.len() <= MAX_SEARCH_BYTES)
+        );
+        assert!(byte_chunks.iter().all(|chunk| {
+            chunk
+                .split_whitespace()
+                .all(|t| t.chars().count() <= MAX_TERM_CHARS)
+        }));
+    }
+
+    #[tokio::test]
+    async fn run_optional_does_not_trip_gate_on_429_but_cancels_when_gate_is_tripped() {
+        let budget = Budget::with_concurrency(2);
+        let optional: Option<()> = budget
+            .run_optional(async {
+                Err::<(), RemoteError>(
+                    RemoteError::new(EXIT_RATE_LIMITED, "rate limited")
+                        .with_retry_after(Some("15".into())),
+                )
+            })
+            .await;
+        assert!(optional.is_none());
+        assert!(budget.rate_limited().is_none());
+
+        budget.trip_rate_limit(grep_rate_limit_error(Some("20")));
+        let skipped: Option<()> = budget
+            .run_optional(async { Ok::<(), RemoteError>(()) })
+            .await;
+        assert!(skipped.is_none());
+    }
+
+    #[test]
+    fn grep_rate_limit_error_points_to_retry_after_and_group_search() {
+        let seconds = grep_rate_limit_error(Some("42"));
+        assert_eq!(seconds.exit_code, EXIT_RATE_LIMITED);
+        assert!(seconds.message.contains("Retry-After: 42s"));
+        assert!(seconds.message.contains("parent group"));
+
+        let missing = grep_rate_limit_error(None);
+        assert_eq!(missing.exit_code, EXIT_RATE_LIMITED);
+        assert!(missing.message.contains("Retry-After"));
+        assert!(missing.message.contains("parent group"));
+    }
+
+    #[tokio::test]
+    async fn rate_limit_gate_caps_concurrency_and_cancels_siblings_on_429() {
+        let budget = Budget::with_concurrency(2);
+        let started = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut tasks = JoinSet::new();
+
+        for idx in 0..5 {
+            let budget = budget.clone();
+            let started = Arc::clone(&started);
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            tasks.spawn(async move {
+                budget
+                    .run_gated(async move {
+                        started.fetch_add(1, Ordering::SeqCst);
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        if idx == 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            Err(RemoteError::new(EXIT_RATE_LIMITED, "rate limited")
+                                .with_retry_after(Some("30".into())))
+                        } else {
+                            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            Ok(())
+                        }
+                    })
+                    .await
+            });
+        }
+
+        let mut errors = Vec::new();
+        while let Some(joined) = tasks.join_next().await {
+            errors.push(joined.unwrap().unwrap_err());
+        }
+        assert_eq!(errors.len(), 5);
+        assert!(peak.load(Ordering::SeqCst) <= 2);
+        assert!(started.load(Ordering::SeqCst) <= 2);
+        for err in errors {
+            assert_eq!(err.exit_code, EXIT_RATE_LIMITED);
+            assert!(err.message.contains("Retry-After: 30s"), "{}", err.message);
+            assert!(err.message.contains("parent group"), "{}", err.message);
+        }
     }
 }
