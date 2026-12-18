@@ -176,9 +176,9 @@ impl Clone for ThreadClock {
         Self {
             started: self.started,
             cpu: self.cpu,
-            checks: AtomicU32::new(self.calls.load(Ordering::Relaxed)),
+            checks: AtomicU32::new(self.checks.load(Ordering::Relaxed)),
             cannot_run_out_before_nanos: AtomicU64::new(
-                self.next_read_nanos.load(Ordering::Relaxed),
+                self.cannot_run_out_before_nanos.load(Ordering::Relaxed),
             ),
         }
     }
