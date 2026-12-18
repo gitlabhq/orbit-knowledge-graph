@@ -101,9 +101,7 @@ pub fn run_incremental_suite(yaml: &str) {
 }
 
 fn index_and_check(yaml: &str) {
-    let Some(suite) = load_suite(yaml) else {
-        return;
-    };
+    let suite = load_suite(yaml);
     let repo = tempfile::tempdir().expect("temp repository");
     let paths: Vec<String> = write_suite_files(&suite, repo.path())
         .into_iter()

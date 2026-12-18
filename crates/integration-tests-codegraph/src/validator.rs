@@ -41,6 +41,13 @@ pub fn run_suite(
             if probe_skipped {
                 failures.extend(probe_test(test, client, ontology));
             }
+            if gap_closed(test, client, ontology) {
+                failures.push(fail(
+                    &test.name,
+                    Severity::Error,
+                    "passes now: drop its `known_gap`".to_string(),
+                ));
+            }
             continue;
         }
         failures.extend(run_test(test, client, ontology));
@@ -111,6 +118,14 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
     }
 
     failures
+}
+
+fn gap_closed(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) -> bool {
+    test.all_queries().iter().all(|block| {
+        run_query(&test.name, test.severity, block, client, ontology).is_ok_and(|batch| {
+            check_assertions(&test.name, test.severity, &block.assert, &batch).is_empty()
+        })
+    })
 }
 
 fn probe_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) -> Vec<Failure> {
@@ -645,17 +660,8 @@ fn fail(test: &str, severity: Severity, message: String) -> Failure {
     }
 }
 
-pub fn load_suite(yaml: &str) -> Option<TestSuite> {
-    let suite: TestSuite = orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite");
-    if suite.tests.iter().all(|t| t.known_gap.is_some()) && suite.steps.is_empty() {
-        eprintln!(
-            "[PASS] Suite: {} ({} tests, all skipped)",
-            suite.name,
-            suite.tests.len()
-        );
-        return None;
-    }
-    Some(suite)
+pub fn load_suite(yaml: &str) -> TestSuite {
+    orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite")
 }
 
 pub fn write_suite_files(suite: &TestSuite, root: &std::path::Path) -> Vec<(String, u64)> {
