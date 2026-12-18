@@ -686,6 +686,7 @@ async fn get_orbit_skill_lists_skills_in_llm_and_raw_formats() {
     assert!(text.contains("skills["));
     assert!(text.contains("orbit,"));
     assert!(text.contains("orbit-package-registry"));
+    assert!(!text.contains("orbit-start"));
 
     let raw = service
         .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
@@ -703,6 +704,7 @@ async fn get_orbit_skill_lists_skills_in_llm_and_raw_formats() {
     let skills = parsed["skills"].as_array().unwrap();
     let orbit = skills.iter().find(|s| s["name"] == "orbit").unwrap();
     assert!(!orbit["version"].as_str().unwrap().is_empty());
+    assert!(!skills.iter().any(|s| s["name"] == "orbit-start"));
 }
 
 #[tokio::test]
@@ -720,8 +722,13 @@ async fn get_orbit_skill_reads_manifest_and_reference_files() {
     let Some(invoke_agent_command_response::Content::FormattedText(text)) = manifest.content else {
         panic!("expected formatted skill manifest");
     };
+    assert!(text.starts_with("MCP caller note:"));
     assert!(text.contains("CALL db.schema()"));
+    assert!(text.contains("Common pitfalls"));
     assert!(!text.contains("<!-- orbit:include "));
+    assert!(!text.contains("references/local/cli.md"));
+    assert!(!text.contains("## Managed CLI"));
+    assert!(!text.contains("## Prerequisites"));
     assert!(text.contains("Available files in `orbit`"));
     assert!(text.contains("references/gql.md"));
 
@@ -791,16 +798,22 @@ async fn get_orbit_skill_validates_arguments_and_unknown_targets() {
     assert_eq!(path_without_name.code(), tonic::Code::InvalidArgument);
     assert!(path_without_name.message().contains("path requires name"));
 
-    let unknown_skill = service
-        .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
-            language: QueryLanguage::Gql as i32,
-            command_name: "get_orbit_skill".into(),
-            parameters_json: r#"{"name":"does-not-exist"}"#.into(),
-        }))
-        .await
-        .unwrap_err();
-    assert_eq!(unknown_skill.code(), tonic::Code::NotFound);
-    assert!(unknown_skill.message().contains("Known skills"));
+    for name in ["does-not-exist", "orbit-start"] {
+        let unknown_skill = service
+            .invoke_agent_command(authed_request(InvokeAgentCommandRequest {
+                language: QueryLanguage::Gql as i32,
+                command_name: "get_orbit_skill".into(),
+                parameters_json: serde_json::json!({"name": name}).to_string(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(unknown_skill.code(), tonic::Code::NotFound, "{name}");
+        let (_, known) = unknown_skill
+            .message()
+            .split_once("Known skills:")
+            .expect("error should list known skills");
+        assert!(!known.contains("orbit-start"), "{name}: {known}");
+    }
 
     let unknown_path = service
         .invoke_agent_command(authed_request(InvokeAgentCommandRequest {

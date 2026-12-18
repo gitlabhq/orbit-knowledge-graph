@@ -281,28 +281,45 @@ impl ToolService {
         path: Option<&str>,
         format: OutputFormat,
     ) -> Result<Value, ExecutorError> {
+        let mcp_skills: Vec<crate::skills::SkillMetadata> = crate::skills::list_skills()
+            .into_iter()
+            .filter(|skill| !MCP_EXCLUDED_SKILLS.contains(&skill.name.as_str()))
+            .collect();
+
         let Some(name) = name else {
-            let skills = crate::skills::list_skills();
             return match format {
                 OutputFormat::Llm => {
                     #[derive(Serialize)]
                     struct SkillsListToon {
                         skills: Vec<crate::skills::SkillMetadata>,
                     }
-                    encode(&SkillsListToon { skills }, &EncodeOptions::default())
-                        .map(Value::String)
-                        .map_err(|e| {
-                            ExecutorError::InvalidArguments(format!(
-                                "Failed to encode skills list as toon: {e}"
-                            ))
-                        })
+                    encode(
+                        &SkillsListToon { skills: mcp_skills },
+                        &EncodeOptions::default(),
+                    )
+                    .map(Value::String)
+                    .map_err(|e| {
+                        ExecutorError::InvalidArguments(format!(
+                            "Failed to encode skills list as toon: {e}"
+                        ))
+                    })
                 }
-                OutputFormat::Raw => Ok(json!({ "skills": skills })),
+                OutputFormat::Raw => Ok(json!({ "skills": mcp_skills })),
             };
         };
 
-        let tree = crate::skills::get_skill(name, false)
-            .map_err(|error| ExecutorError::NotFound(error.to_string()))?;
+        let known_names: Vec<&str> = mcp_skills.iter().map(|skill| skill.name.as_str()).collect();
+        if MCP_EXCLUDED_SKILLS.contains(&name) {
+            return Err(ExecutorError::NotFound(format!(
+                "Unknown skill {name:?}. Known skills: {known_names:?}"
+            )));
+        }
+
+        let tree = crate::skills::get_skill(name, false).map_err(|_| {
+            ExecutorError::NotFound(format!(
+                "Unknown skill {name:?}. Known skills: {known_names:?}"
+            ))
+        })?;
         let files = tree.files.unwrap_or_default();
         let available_paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         let requested = path.map(normalize_skill_path).unwrap_or("SKILL.md");
@@ -316,7 +333,7 @@ impl ToolService {
 
         match format {
             OutputFormat::Llm => {
-                let mut text = strip_cli_include_markers(&file.content);
+                let mut text = adapt_skill_for_mcp(&tree.metadata.name, &file.path, &file.content);
                 if available_paths.len() > 1 {
                     if !text.ends_with('\n') {
                         text.push('\n');
@@ -342,16 +359,51 @@ impl ToolService {
     }
 }
 
-fn strip_cli_include_markers(content: &str) -> String {
+const MCP_EXCLUDED_SKILLS: &[&str] = &["orbit-start"];
+const MCP_EXCLUDED_ORBIT_SECTIONS: &[&str] = &["Prerequisites", "Running a query", "Managed CLI"];
+const MCP_SKILL_PREAMBLE: &str = "MCP caller note: You are using GitLab Orbit through MCP (no Orbit CLI needed). Run GQL queries with `query_graph`, inspect schemas with `get_graph_schema`, and load other skills or reference files with `get_orbit_skill` (`name` and optional `path`).\n\n";
+
+fn adapt_skill_for_mcp(skill_name: &str, path: &str, content: &str) -> String {
+    let composed =
+        orbit_prompts::compose_skill_manifests(content, "").unwrap_or_else(|_| content.to_string());
+    let body = if skill_name == "orbit" && path == "SKILL.md" {
+        let without_cli_sections = strip_markdown_sections(&composed, MCP_EXCLUDED_ORBIT_SECTIONS);
+        strip_paragraphs_containing(&without_cli_sections, "references/local/cli.md")
+    } else {
+        composed
+    };
+
+    let mut out = String::with_capacity(MCP_SKILL_PREAMBLE.len() + body.len());
+    out.push_str(MCP_SKILL_PREAMBLE);
+    out.push_str(body.trim_start_matches('\n'));
+    out
+}
+
+fn strip_markdown_sections(content: &str, headings: &[&str]) -> String {
     let mut out = String::with_capacity(content.len());
+    let mut skipping = false;
+    let mut in_fence = false;
     for line in content.split_inclusive('\n') {
         let trimmed = line.trim();
-        if trimmed.starts_with("<!-- orbit:include ") && trimmed.ends_with("-->") {
-            continue;
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
         }
-        out.push_str(line);
+        if !in_fence && let Some(heading) = trimmed.strip_prefix("## ") {
+            skipping = headings.contains(&heading.trim());
+        }
+        if !skipping {
+            out.push_str(line);
+        }
     }
     out
+}
+
+fn strip_paragraphs_containing(content: &str, needle: &str) -> String {
+    content
+        .split("\n\n")
+        .filter(|paragraph| !paragraph.contains(needle))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn normalize_skill_path(path: &str) -> &str {

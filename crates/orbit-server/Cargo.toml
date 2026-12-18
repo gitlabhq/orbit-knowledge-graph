@@ -30,7 +30,7 @@ orbit-analytics = { workspace = true }
 orbit-billing = { workspace = true }
 orbit-observability = { workspace = true }
 orbit-log-fields = { workspace = true }
-orbit-prompts = { workspace = true }
+orbit-prompts = { workspace = true, features = ["skill-markers"] }
 orbit-server-config = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-arrow = { workspace = true }
