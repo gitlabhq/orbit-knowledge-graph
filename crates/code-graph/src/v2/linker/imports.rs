@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
 use rustc_hash::FxHashMap;
@@ -58,6 +60,34 @@ fn package_prefixes<'g>(
     top_level_fqns(graph, defs).filter_map(move |fqn| fqn.rfind(sep).map(|pos| &fqn[..pos]))
 }
 
+pub(crate) struct FileDefinitions {
+    own: Vec<DefId>,
+    called: Vec<DefId>,
+}
+
+impl FileDefinitions {
+    fn collect(graph: &CodeGraph, file_node: NodeIndex) -> Self {
+        let mut own = Vec::new();
+        let mut called = Vec::new();
+        for edge in graph
+            .graph
+            .edges_directed(file_node, petgraph::Direction::Outgoing)
+        {
+            let Some(def_id) = graph.graph[edge.target()].def_id() else {
+                continue;
+            };
+            if edge.weight().relationship.edge_kind == EdgeKind::Defines {
+                own.push(def_id);
+            } else {
+                called.push(def_id);
+            }
+        }
+        called.sort_unstable_by_key(|def_id| def_id.0);
+        called.dedup();
+        Self { own, called }
+    }
+}
+
 pub(crate) fn dir_of(path: &str) -> &str {
     match path.rfind('/') {
         Some(i) => &path[..i],
@@ -73,6 +103,7 @@ pub(crate) struct ImportResolver<'a> {
     pub settings: &'a ResolveSettings,
     pub include_index: Option<&'a super::graph::IncludeIndex>,
     pub include_reachable: &'a mut Option<rustc_hash::FxHashSet<String>>,
+    pub file_definitions: &'a OnceCell<FileDefinitions>,
     pub reexport_index: Option<&'a super::graph::ReexportIndex>,
     pub import_directories: Option<&'a super::graph::ImportDirectoryIndex>,
 }
@@ -203,12 +234,12 @@ impl<'a> ImportResolver<'a> {
 
     fn scope_fqn_walk(&mut self, name: &str) -> Vec<NodeIndex> {
         let (graph, sep) = (self.graph, self.sep());
-        let (own, called) = self.file_definitions();
-        let own_match = self.first_match(scope_prefixes(graph, &own, sep), name);
+        let defs = self.file_definitions();
+        let own_match = self.first_match(scope_prefixes(graph, &defs.own, sep), name);
         if !own_match.is_empty() {
             return own_match;
         }
-        self.unambiguous_match(scope_prefixes(graph, &called, sep), name)
+        self.unambiguous_match(scope_prefixes(graph, &defs.called, sep), name)
     }
 
     fn explicit_import(&self, name: &str) -> Vec<NodeIndex> {
@@ -246,34 +277,18 @@ impl<'a> ImportResolver<'a> {
 
     fn same_package(&mut self, name: &str) -> Vec<NodeIndex> {
         let (graph, sep) = (self.graph, self.sep());
-        let (own, called) = self.file_definitions();
-        let own_match = self.first_match(package_prefixes(graph, &own, sep), name);
+        let defs = self.file_definitions();
+        let own_match = self.first_match(package_prefixes(graph, &defs.own, sep), name);
         if !own_match.is_empty() {
             return own_match;
         }
-        self.unambiguous_match(package_prefixes(graph, &called, sep), name)
+        self.unambiguous_match(package_prefixes(graph, &defs.called, sep), name)
     }
 
-    fn file_definitions(&self) -> (Vec<DefId>, Vec<DefId>) {
-        let mut own = Vec::new();
-        let mut called = Vec::new();
-        for edge in self
-            .graph
-            .graph
-            .edges_directed(self.file_node, petgraph::Direction::Outgoing)
-        {
-            let Some(def_id) = self.graph.graph[edge.target()].def_id() else {
-                continue;
-            };
-            if edge.weight().relationship.edge_kind == EdgeKind::Defines {
-                own.push(def_id);
-            } else {
-                called.push(def_id);
-            }
-        }
-        called.sort_unstable_by_key(|def_id| def_id.0);
-        called.dedup();
-        (own, called)
+    fn file_definitions(&self) -> &'a FileDefinitions {
+        let (graph, file_node) = (self.graph, self.file_node);
+        self.file_definitions
+            .get_or_init(|| FileDefinitions::collect(graph, file_node))
     }
 
     fn first_match<'p>(
@@ -302,11 +317,13 @@ impl<'a> ImportResolver<'a> {
         for prefix in prefixes {
             let key = self.scratch.set_fmt(format_args!("{prefix}{sep}{name}"));
             let matches = graph.lookup_fqn(key);
+            if matches.is_empty() {
+                continue;
+            }
             match found {
-                _ if matches.is_empty() => {}
                 None => found = Some(matches),
-                Some(previous) if previous == matches => {}
-                Some(_) => return vec![],
+                Some(previous) if previous != matches => return vec![],
+                Some(_) => {}
             }
         }
         found.map(<[NodeIndex]>::to_vec).unwrap_or_default()
