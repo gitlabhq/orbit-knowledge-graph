@@ -151,10 +151,10 @@ struct FailedChain {
     pending_import_edges: Vec<EdgeTriple>,
 }
 
-fn dedupe_edge_triples(edges: &mut Vec<EdgeTriple>) {
+fn dedupe_edge_triples(edges: &mut Vec<EdgeTriple>, all_kinds: bool) {
     let mut seen = FxHashSet::default();
     edges.retain(|(source, target, edge)| {
-        edge.relationship.target_node != crate::v2::types::NodeKind::ImportedSymbol
+        (!all_kinds && edge.relationship.target_node != crate::v2::types::NodeKind::ImportedSymbol)
             || seen.insert((source.index(), target.index(), edge.relationship.edge_kind))
     });
 }
@@ -507,6 +507,7 @@ pub struct PipelineConfig {
     pub per_file_ssa_timeout: Option<std::time::Duration>,
     pub cross_file_resolve_timeout: Option<std::time::Duration>,
     pub emit_file_inventory_graph: bool,
+    pub dedupe_repeated_edges: bool,
     pub progress: Arc<dyn ProgressObserver>,
     pub on_phase_cpu: Option<PhaseCpuObserver>,
 }
@@ -526,6 +527,7 @@ impl Default for PipelineConfig {
             per_file_ssa_timeout: None,
             cross_file_resolve_timeout: None,
             emit_file_inventory_graph: false,
+            dedupe_repeated_edges: true,
             progress: Arc::new(SilentProgress),
             on_phase_cpu: None,
         }
@@ -1087,6 +1089,7 @@ impl FamilyPipeline {
                 .collect();
 
         let progress = ctx.config.progress.as_ref();
+        let dedupe_repeated_edges = ctx.config.dedupe_repeated_edges;
 
         use crate::v2::dsl::engine::ParseFullResult;
         use crate::v2::error::{FaultedFile, FileFault, FileSkip, SkippedFile};
@@ -1512,7 +1515,7 @@ impl FamilyPipeline {
                     language: format!("{}", fwr.language),
                 });
 
-                dedupe_edge_triples(&mut edges);
+                dedupe_edge_triples(&mut edges, dedupe_repeated_edges);
                 edges.shrink_to_fit();
                 failed_chains.shrink_to_fit();
                 total_edges.fetch_add(edges.len(), std::sync::atomic::Ordering::Relaxed);
@@ -1630,7 +1633,7 @@ impl FamilyPipeline {
                             }
                         }
                     }
-                    dedupe_edge_triples(&mut edges);
+                    dedupe_edge_triples(&mut edges, dedupe_repeated_edges);
                     edges.shrink_to_fit();
                     edges
                 })
@@ -1640,7 +1643,9 @@ impl FamilyPipeline {
             for edges in phase3_results {
                 phase3_edges += edges.len();
                 for (src, tgt, edge) in edges {
-                    add_edge_if_missing(&mut graph, src, tgt, edge);
+                    if !dedupe_repeated_edges || !graph_has_edge_kind(&graph, src, tgt, &edge) {
+                        add_edge_if_missing(&mut graph, src, tgt, edge);
+                    }
                 }
             }
             if phase3_edges > 0 {
