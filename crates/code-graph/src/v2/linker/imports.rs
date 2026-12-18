@@ -2,7 +2,7 @@ use std::cell::OnceCell;
 
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::graph::{CodeGraph, DefId};
 use super::rules::ImportStrategy;
@@ -34,39 +34,47 @@ impl Default for ResolveSettings {
     }
 }
 
-fn top_level_fqns<'g>(graph: &'g CodeGraph, defs: &'g [DefId]) -> impl Iterator<Item = &'g str> {
+fn top_level_fqns<'g>(graph: &'g CodeGraph, defs: &[DefId]) -> impl Iterator<Item = &'g str> {
     defs.iter()
         .map(|def_id| &graph.defs[def_id.0 as usize])
         .filter(|def| def.is_top_level)
         .map(|def| graph.str(def.fqn))
 }
 
-fn scope_prefixes<'g>(
-    graph: &'g CodeGraph,
-    defs: &'g [DefId],
-    sep: &'g str,
-) -> impl Iterator<Item = &'g str> {
-    let scopes = defs.iter().flat_map(move |def_id| {
+fn scope_prefixes<'g>(graph: &'g CodeGraph, defs: &[DefId], sep: &'g str) -> Vec<&'g str> {
+    let scopes = defs.iter().flat_map(|def_id| {
         crate::utils::fqn_scopes(graph.str(graph.defs[def_id.0 as usize].fqn), sep)
     });
-    top_level_fqns(graph, defs).chain(scopes)
+    top_level_fqns(graph, defs).chain(scopes).collect()
 }
 
-fn package_prefixes<'g>(
-    graph: &'g CodeGraph,
-    defs: &'g [DefId],
-    sep: &'g str,
-) -> impl Iterator<Item = &'g str> {
-    top_level_fqns(graph, defs).filter_map(move |fqn| fqn.rfind(sep).map(|pos| &fqn[..pos]))
+fn package_prefixes<'g>(graph: &'g CodeGraph, defs: &[DefId], sep: &'g str) -> Vec<&'g str> {
+    top_level_fqns(graph, defs)
+        .filter_map(|fqn| fqn.rfind(sep).map(|pos| &fqn[..pos]))
+        .collect()
 }
 
-pub(crate) struct FileDefinitions {
-    own: Vec<DefId>,
-    called: Vec<DefId>,
+fn unique_in_order(mut prefixes: Vec<&str>) -> Vec<&str> {
+    let mut seen = FxHashSet::default();
+    prefixes.retain(|prefix| seen.insert(*prefix));
+    prefixes
 }
 
-impl FileDefinitions {
-    fn collect(graph: &CodeGraph, file_node: NodeIndex) -> Self {
+fn sorted_unique(mut prefixes: Vec<&str>) -> Vec<&str> {
+    prefixes.sort_unstable();
+    prefixes.dedup();
+    prefixes
+}
+
+pub(crate) struct FilePrefixes<'g> {
+    own_scopes: Vec<&'g str>,
+    called_scopes: Vec<&'g str>,
+    own_packages: Vec<&'g str>,
+    called_packages: Vec<&'g str>,
+}
+
+impl<'g> FilePrefixes<'g> {
+    fn collect(graph: &'g CodeGraph, file_node: NodeIndex, sep: &'g str) -> Self {
         let mut own = Vec::new();
         let mut called = Vec::new();
         for edge in graph
@@ -82,9 +90,12 @@ impl FileDefinitions {
                 called.push(def_id);
             }
         }
-        called.sort_unstable_by_key(|def_id| def_id.0);
-        called.dedup();
-        Self { own, called }
+        Self {
+            own_scopes: unique_in_order(scope_prefixes(graph, &own, sep)),
+            called_scopes: sorted_unique(scope_prefixes(graph, &called, sep)),
+            own_packages: unique_in_order(package_prefixes(graph, &own, sep)),
+            called_packages: sorted_unique(package_prefixes(graph, &called, sep)),
+        }
     }
 }
 
@@ -95,20 +106,20 @@ pub(crate) fn dir_of(path: &str) -> &str {
     }
 }
 
-pub(crate) struct ImportResolver<'a> {
-    pub graph: &'a CodeGraph,
+pub(crate) struct ImportResolver<'a, 'g> {
+    pub graph: &'g CodeGraph,
     pub file_node: NodeIndex,
     pub import_map: &'a FxHashMap<String, Vec<NodeIndex>>,
     pub scratch: &'a mut ScratchBuf,
     pub settings: &'a ResolveSettings,
     pub include_index: Option<&'a super::graph::IncludeIndex>,
     pub include_reachable: &'a mut Option<rustc_hash::FxHashSet<String>>,
-    pub file_definitions: &'a OnceCell<FileDefinitions>,
+    pub file_prefixes: &'a OnceCell<FilePrefixes<'g>>,
     pub reexport_index: Option<&'a super::graph::ReexportIndex>,
     pub import_directories: Option<&'a super::graph::ImportDirectoryIndex>,
 }
 
-impl<'a> ImportResolver<'a> {
+impl<'a, 'g> ImportResolver<'a, 'g> {
     #[inline]
     fn sep(&self) -> &'static str {
         self.graph
@@ -233,13 +244,12 @@ impl<'a> ImportResolver<'a> {
     }
 
     fn scope_fqn_walk(&mut self, name: &str) -> Vec<NodeIndex> {
-        let (graph, sep) = (self.graph, self.sep());
-        let defs = self.file_definitions();
-        let own_match = self.first_match(scope_prefixes(graph, &defs.own, sep), name);
+        let prefixes = self.file_prefixes();
+        let own_match = self.first_match(&prefixes.own_scopes, name);
         if !own_match.is_empty() {
             return own_match;
         }
-        self.unambiguous_match(scope_prefixes(graph, &defs.called, sep), name)
+        self.unambiguous_match(&prefixes.called_scopes, name)
     }
 
     fn explicit_import(&self, name: &str) -> Vec<NodeIndex> {
@@ -276,30 +286,32 @@ impl<'a> ImportResolver<'a> {
     }
 
     fn same_package(&mut self, name: &str) -> Vec<NodeIndex> {
-        let (graph, sep) = (self.graph, self.sep());
-        let defs = self.file_definitions();
-        let own_match = self.first_match(package_prefixes(graph, &defs.own, sep), name);
+        let prefixes = self.file_prefixes();
+        let own_match = self.first_match(&prefixes.own_packages, name);
         if !own_match.is_empty() {
             return own_match;
         }
-        self.unambiguous_match(package_prefixes(graph, &defs.called, sep), name)
+        self.unambiguous_match(&prefixes.called_packages, name)
     }
 
-    fn file_definitions(&self) -> &'a FileDefinitions {
-        let (graph, file_node) = (self.graph, self.file_node);
-        self.file_definitions
-            .get_or_init(|| FileDefinitions::collect(graph, file_node))
+    fn file_prefixes(&self) -> &'a FilePrefixes<'g> {
+        let (graph, file_node, sep) = (self.graph, self.file_node, self.sep());
+        self.file_prefixes
+            .get_or_init(|| FilePrefixes::collect(graph, file_node, sep))
     }
 
-    fn first_match<'p>(
-        &mut self,
-        prefixes: impl Iterator<Item = &'p str>,
-        name: &str,
-    ) -> Vec<NodeIndex> {
-        let sep = self.sep();
+    fn lookup_scoped(&mut self, prefix: &str, name: &str) -> &'g [NodeIndex] {
+        let (graph, sep) = (self.graph, self.sep());
+        self.scratch.clear();
+        self.scratch.push_str(prefix);
+        self.scratch.push_str(sep);
+        self.scratch.push_str(name);
+        graph.lookup_fqn(self.scratch.as_str())
+    }
+
+    fn first_match(&mut self, prefixes: &[&str], name: &str) -> Vec<NodeIndex> {
         for prefix in prefixes {
-            let key = self.scratch.set_fmt(format_args!("{prefix}{sep}{name}"));
-            let matches = self.graph.lookup_fqn(key);
+            let matches = self.lookup_scoped(prefix, name);
             if !matches.is_empty() {
                 return matches.to_vec();
             }
@@ -307,16 +319,10 @@ impl<'a> ImportResolver<'a> {
         vec![]
     }
 
-    fn unambiguous_match<'p>(
-        &mut self,
-        prefixes: impl Iterator<Item = &'p str>,
-        name: &str,
-    ) -> Vec<NodeIndex> {
-        let (graph, sep) = (self.graph, self.sep());
+    fn unambiguous_match(&mut self, prefixes: &[&str], name: &str) -> Vec<NodeIndex> {
         let mut found: Option<&[NodeIndex]> = None;
         for prefix in prefixes {
-            let key = self.scratch.set_fmt(format_args!("{prefix}{sep}{name}"));
-            let matches = graph.lookup_fqn(key);
+            let matches = self.lookup_scoped(prefix, name);
             if matches.is_empty() {
                 continue;
             }
