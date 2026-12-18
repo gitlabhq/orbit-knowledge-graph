@@ -87,7 +87,6 @@ fixtures:
 tests:
   # ── if/else phi ────────────────────────────────────────────
   - name: "if/else: exactly 2 edges, both correct"
-    known_gap: "reason not recorded"
     queries:
       - query: |
           MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
@@ -109,7 +108,6 @@ tests:
 
   # ── try/except phi ────────────────────────────────────────
   - name: "try/except: exactly 2 edges, both correct"
-    known_gap: "reason not recorded"
     queries:
       - query: |
           MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
@@ -141,7 +139,6 @@ tests:
 
   # ── if without else ───────────────────────────────────────
   - name: "no else: exactly 2 edges (pre-branch + if-branch)"
-    known_gap: "reason not recorded"
     queries:
       - query: |
           MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
@@ -181,7 +178,6 @@ tests:
 
   # ── nested if/else ────────────────────────────────────────
   - name: "nested: exactly 3 edges (outer-if + inner-if + inner-else)"
-    known_gap: "reason not recorded"
     queries:
       - query: |
           MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
@@ -203,7 +199,6 @@ tests:
 
   # ── elif chain ─────────────────────────────────────────────
   - name: "elif: exactly 3 edges"
-    known_gap: "reason not recorded"
     queries:
       - query: |
           MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)

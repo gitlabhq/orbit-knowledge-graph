@@ -20,7 +20,6 @@ tests:
   # ── Original targeted queries, hardened ──────────────────────
 
   - name: No self-referencing call edges
-    known_gap: "reason not recorded"
     query: |
       MATCH (d:Definition)-[:CALLS|DEFINES|EXTENDS]->(d2:Definition)
       WHERE d.id = d2.id

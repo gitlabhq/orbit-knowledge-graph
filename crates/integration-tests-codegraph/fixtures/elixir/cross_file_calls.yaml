@@ -48,7 +48,6 @@ fixtures:
 
 tests:
   - name: "Module-qualified call resolves across files: Foo.greet -> Baz.hello"
-    known_gap: "reason not recorded"
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'Foo.greet'
