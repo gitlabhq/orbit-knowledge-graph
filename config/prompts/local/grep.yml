@@ -42,6 +42,7 @@ description: >-
   Code entities such as `definition:` need a project, not a group. Entities
   outside projects, such as runners, are refused; use `query` for them.
   `-F` reads `gitlab:x:y` as literal text.
-  GitLab kinds search plain text, so `issue:fix.*crash` looks for those characters, not a regex.
+  GitLab kinds other than `blob:` search plain text, so `issue:fix.*crash` looks for
+  those characters, not a regex. `blob:` keeps regex matching.
   `branch:` finds branches by words from their names, with their merge requests
   and pipelines.
