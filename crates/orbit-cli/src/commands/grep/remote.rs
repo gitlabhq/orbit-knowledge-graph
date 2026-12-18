@@ -323,6 +323,27 @@ mod tests {
     }
 
     #[test]
+    fn regex_on_blob_kind_is_not_forced_literal() {
+        let route = routed("alpha.*marker", &["blob"], &Options::default());
+        assert!(route.remote.is_empty());
+        assert_eq!(route.local.len(), 1);
+
+        let err = routed_to_project("alpha.*marker", &["blob"]).unwrap_err();
+        assert!(err.to_string().contains("needs a plain search"), "{err}");
+    }
+
+    #[test]
+    fn fixed_flag_searches_blob_kind_as_text() {
+        let options = Options {
+            fixed: true,
+            ..Options::default()
+        };
+        let route = routed("alpha.*marker", &["blob"], &options);
+        assert_eq!(route.remote.len(), 1);
+        assert_eq!(route.remote[0].keywords, vec!["alpha.*marker"]);
+    }
+
+    #[test]
     fn only_gitlab_kinds_force_literal_matching() {
         let options = Options::default();
         assert!(!gitlab_text_options(&[], &options).fixed);
