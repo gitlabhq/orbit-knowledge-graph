@@ -11,6 +11,8 @@ Accepted
 
 Amended by [ADR 022](022_queries_in_rails.md): Rails now runs the query stream, and Workhorse only proxies the request.
 
+Amended for MCP skill parity (`gitlab-org/orbit&24`): the command catalog now exposes `get_orbit_skill` so MCP agents can read embedded skills without the CLI.
+
 ## Date
 
 2026-05-06
@@ -129,11 +131,13 @@ The Orbit agent prompt in GitLab Duo Agent Platform encodes the contract for age
 
 Agents keep one model of the surface, whether a command runs in Orbit, Rails, or Workhorse.
 
-### Skills are not commands
+### Skills delivery and MCP access
 
-Skills are a delivery channel for the command-line interface (CLI), not an agent capability.
-Separate gRPC methods serve the deployed skills to Rails, and the Rails skill endpoints are their only consumer.
-These methods sit outside the command registry, so MCP agents cannot list or invoke skills.
+Originally, skills sat outside the command registry as a CLI-only delivery channel served exclusively through dedicated gRPC methods and Rails skill endpoints.
+
+To bring the GitLab MCP server and standalone Orbit MCP endpoint to feature parity with the CLI (`gitlab-org/orbit&24`), the command catalog now includes a read-only `get_orbit_skill` command backed by the same embedded skills.
+For MCP callers, `get_orbit_skill` omits CLI-only onboarding skills (such as `orbit-start`), strips unresolved CLI composition markers and CLI-only setup sections in `llm` output, and directs callers to `query_graph`, `get_graph_schema`, and `get_orbit_skill`.
+The separate gRPC skill methods and Rails skill endpoints remain unchanged for CLI caching, file-hash verification, and ETag-based delivery.
 
 The server embeds the main Orbit skill and a skill for a guided first session, and the Orbit CLI owns its own skill.
 The name and version in the manifest identify a skill, and the manifest also lists compatibility for environment discovery.
