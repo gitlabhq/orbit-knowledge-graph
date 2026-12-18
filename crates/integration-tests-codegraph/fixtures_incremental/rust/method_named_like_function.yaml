@@ -1,0 +1,80 @@
+name: "Rust: methods named like functions"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "app"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      pub fn load() {}
+
+      pub struct Holder;
+
+      impl Holder {
+          pub fn load(&self) {
+              load();
+          }
+
+          pub fn sibling(&self) {
+              load();
+          }
+
+          pub fn only_method(&self) {}
+
+          pub fn calls_only_method(&self) {
+              only_method();
+          }
+
+          pub fn through_self(&self) {
+              self.load();
+          }
+      }
+
+      mod inner {
+          fn helper() {}
+
+          fn run() {
+              helper();
+          }
+      }
+
+tests:
+  - name: "a bare call in a method skips the method of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder::load', 'Holder::sibling']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: "Holder::load", callee: "load" } }
+      - { row: { caller: "Holder::sibling", callee: "load" } }
+
+  - name: "a bare call to a name that is only a method links to nothing"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder::calls_only_method']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "self still reaches the members"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder::through_self']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "Holder::through_self", callee: "Holder::load" } }
+
+  - name: "a function in an inline module still sees its siblings"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['inner::run']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "inner::run", callee: "inner::helper" } }

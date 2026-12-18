@@ -1,0 +1,92 @@
+name: "TypeScript: methods named like functions"
+
+fixtures:
+  - path: util.ts
+    content: |
+      export function fetchAll() {}
+
+  - path: app.ts
+    content: |
+      import { fetchAll } from "./util";
+
+      class Client {
+        get() {}
+      }
+
+      class Other {
+        get() {}
+      }
+
+      function load() {}
+
+      const conf = new Client();
+
+      class Holder {
+        conf = new Other();
+
+        load() {
+          load();
+        }
+
+        fetchAll() {
+          fetchAll();
+        }
+
+        sibling() {
+          load();
+        }
+
+        readModuleConf() {
+          conf.get();
+        }
+
+        onlyMethod() {}
+
+        callsOnlyMethod() {
+          onlyMethod();
+        }
+
+        throughThis() {
+          this.conf.get();
+          this.load();
+        }
+      }
+
+tests:
+  - name: "a bare call in a method skips the method of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder::load', 'Holder::fetchAll', 'Holder::sibling']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: "Holder::load", callee: "load" } }
+      - { row: { caller: "Holder::fetchAll", callee: "fetchAll" } }
+      - { row: { caller: "Holder::sibling", callee: "load" } }
+
+  - name: "a bare variable in a method skips the class field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder::readModuleConf']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "Holder::readModuleConf", callee: "Client::get" } }
+
+  - name: "a bare call to a name that is only a method links to nothing"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder::callsOnlyMethod']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "this still reaches the members"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['Holder::throughThis']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: "Holder::throughThis", callee: "Other::get" } }
+      - { row: { caller: "Holder::throughThis", callee: "Holder::load" } }

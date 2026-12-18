@@ -163,6 +163,12 @@ impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
                 .or_else(|| rhs.value_child(C::Member))
         })
     }
+    pub fn in_annotation(self) -> bool {
+        std::iter::once(self)
+            .chain(self.ancestors())
+            .take_while(|node| !node.is(C::Def))
+            .any(|node| node.is(C::SsaTyped) || node.is(C::SsaReturnType))
+    }
     pub fn annotation(self) -> Option<Self> {
         let name = self
             .child_sym(C::DefName)
