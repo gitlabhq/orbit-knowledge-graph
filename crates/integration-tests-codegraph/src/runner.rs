@@ -101,7 +101,10 @@ pub fn run_yaml_suite(yaml: &str) {
 
     let pipeline_ctx = match suite.pipeline.as_deref() {
         None | Some("generic") => {
-            let config = PipelineConfig::default();
+            let config = PipelineConfig {
+                dedupe_repeated_edges: false,
+                ..PipelineConfig::default()
+            };
             let on_batch = on_batch_for(&client);
             let inventory: Arc<FileInventory> =
                 Arc::new(FileInventory::new(file_inventory.clone()));
@@ -136,7 +139,10 @@ pub fn run_yaml_suite(yaml: &str) {
                 .map(|f| format!("{root}/{}", f.path))
                 .collect();
             let ctx = Arc::new(PipelineContext {
-                config: PipelineConfig::default(),
+                config: PipelineConfig {
+                    dedupe_repeated_edges: false,
+                    ..PipelineConfig::default()
+                },
                 tracer,
                 root_path: root.clone(),
                 skipped: Mutex::new(Vec::new()),
