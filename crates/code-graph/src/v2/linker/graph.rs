@@ -16,8 +16,8 @@ use orbit_utils::markdown::FRONT_MATTER_FIELDS;
 fn common_prefix_len(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
-use petgraph::graph::{DiGraph, NodeIndex};
-use petgraph::visit::{Bfs, EdgeFiltered, VisitMap, Visitable};
+use petgraph::graph::{DiGraph, EdgeIndex, NodeIndex};
+use petgraph::visit::{Bfs, EdgeFiltered, EdgeRef, VisitMap, Visitable};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 use std::collections::VecDeque;
@@ -1126,6 +1126,35 @@ impl CodeGraph {
     }
     pub fn edge_count(&self) -> usize {
         self.graph.edge_count()
+    }
+
+    pub fn try_for_each_stored_edge<E>(
+        &self,
+        mut visit: impl FnMut(EdgeIndex) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let complete = self.output.writes_repository_structure();
+        let mut stored_keys = FxHashSet::default();
+        for node in self.graph.node_indices() {
+            stored_keys.clear();
+            for edge in self.graph.edges(node) {
+                let kind = edge.weight().relationship.edge_kind;
+                let skipped = !complete && kind.as_ref() == "CONTAINS";
+                if skipped || !stored_keys.insert((edge.target(), kind)) {
+                    continue;
+                }
+                visit(edge.id())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn stored_edge_count(&self) -> usize {
+        let mut count = 0;
+        let _ = self.try_for_each_stored_edge(|_| {
+            count += 1;
+            Ok::<(), std::convert::Infallible>(())
+        });
+        count
     }
 
     fn link_extends(&mut self, tracer: &crate::v2::trace::Tracer) {
