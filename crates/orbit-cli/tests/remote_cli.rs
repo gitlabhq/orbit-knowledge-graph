@@ -1467,3 +1467,1067 @@ fn a_plain_grep_searches_only_local_code() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("alpha_marker"));
     assert!(listener.accept().is_err(), "plain grep called GitLab");
 }
+
+const BLOB_GREP_RESPONSE: &str = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"my-group/my-project"},"scopes":[{"name":"blobs","status":"ok","backend":"zoekt","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"my-group/my-project","path":".gitlab-ci.yml","branch":"main","commit_sha":null},"text":".gitlab-ci.yml","matches":[{"start_line":3,"end_line":3,"text":"stages:\n  - test"}]}],"result_count":1,"truncated":false}"#;
+
+#[test]
+fn remote_code_grep_sends_blobs_scope_and_combines_pipe_alternation() {
+    let (base_url, handle) = serve_once(BLOB_GREP_RESPONSE, "application/json");
+    let base_url = base_url.replace("127.0.0.1", "localhost");
+    let clone = committed_repo("https://localhost/other/repo", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &[
+            "grep",
+            "gitlab-ci|stages|rules|include|artifacts",
+            "my-group/my-project",
+        ],
+    )
+    .output()
+    .expect("run orbit binary");
+    let request = handle.join().expect("join mock");
+    assert_eq!(
+        request.request_line,
+        "GET /api/v4/orbit/grep?search=gitlab-ci%7Cstages%7Crules%7Cinclude%7Cartifacts&full_path=my-group%2Fmy-project&scopes=blobs HTTP/1.1"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("my-group/my-project/.gitlab-ci.yml"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("3:stages:"), "{stdout}");
+}
+
+#[test]
+fn blob_qualifier_searches_origin_group_with_blobs_scope() {
+    let (base_url, handle) = serve_once(BLOB_GREP_RESPONSE, "application/json");
+    let base_url = base_url.replace("127.0.0.1", "localhost");
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "blob:gitlab-ci|stages"],
+    )
+    .output()
+    .expect("run orbit binary");
+    let request = handle.join().expect("join mock");
+    assert_eq!(
+        request.request_line,
+        "GET /api/v4/orbit/grep?search=gitlab-ci%7Cstages&full_path=my-group&scopes=blobs HTTP/1.1"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("my-group/my-project/.gitlab-ci.yml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn trailing_file_qualifier_stays_local_without_calling_gitlab() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let repo = committed_repo(
+        "https://localhost/my-group/my-project",
+        &[("util.py", "def alpha_marker():\n    return 1\n")],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let output = orbit_command(
+        repo.path(),
+        data.path(),
+        &base_url,
+        &["grep", "alpha_marker file:"],
+    )
+    .output()
+    .expect("run orbit binary");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("util.py"));
+    assert!(listener.accept().is_err(), "trailing file: called GitLab");
+}
+
+#[test]
+fn http_429_aborts_sibling_grep_requests_and_reports_retry_after() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepted_server = Arc::clone(&accepted);
+    let done_server = Arc::clone(&done);
+    let server = thread::spawn(move || {
+        while !done_server.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let count = accepted_server.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    if count == 1 {
+                        let body = r#"{"message":"Too Many Requests"}"#;
+                        let response = format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 45\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "ci", "g/p1", "g/p2", "g/p3", "g/p4", "g/p5"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("join server");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(stderr.contains("Retry-After: 45s"), "{stderr}");
+    assert!(stderr.contains("parent group"), "{stderr}");
+    assert!(
+        accepted.load(Ordering::SeqCst) <= 2,
+        "expected sibling requests to abort, server accepted {}",
+        accepted.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn http_429_aborts_sibling_keyword_requests_in_single_target_grep() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepted_server = Arc::clone(&accepted);
+    let done_server = Arc::clone(&done);
+    let server = thread::spawn(move || {
+        while !done_server.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let count = accepted_server.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    if count == 1 {
+                        let body = r#"{"message":"Too Many Requests"}"#;
+                        let response = format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "mr:alpha|beta|gamma|delta|epsilon"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("join server");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(stderr.contains("Retry-After: 12s"), "{stderr}");
+    assert!(stderr.contains("parent group"), "{stderr}");
+    assert!(
+        accepted.load(Ordering::SeqCst) <= 2,
+        "expected sibling keyword requests to abort, server accepted {}",
+        accepted.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn basic_backend_falls_back_to_individual_blob_queries_when_combined_has_no_matches() {
+    let empty_basic = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p1"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":0}],"results":[],"result_count":0,"truncated":false}"#;
+    let found_basic = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p1"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p1","path":"src/lib.rs","branch":"main","commit_sha":null},"text":"src/lib.rs","matches":[{"start_line":4,"end_line":4,"text":"fn beta() {}"}]}],"result_count":1,"truncated":false}"#;
+    let (base_url, handle) = serve_routes(vec![
+        ("search=alpha%7Cbeta", empty_basic),
+        ("search=alpha&", empty_basic),
+        ("search=beta&", found_basic),
+    ]);
+    let base_url = base_url.replace("127.0.0.1", "localhost");
+    let clone = committed_repo("https://localhost/other/repo", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "alpha|beta", "g/p1"],
+    )
+    .output()
+    .expect("run orbit binary");
+    let requests = handle.join().expect("join mock");
+    assert_eq!(requests.len(), 3);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("g/p1/src/lib.rs"), "{stdout}");
+    assert!(stdout.contains("4:fn beta() {}"), "{stdout}");
+}
+
+#[test]
+fn code_prefix_stays_literal_and_blob_with_local_path_errors_clearly() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let repo = committed_repo(
+        "https://localhost/my-group/my-project",
+        &[("src/app.py", "ERR = \"code:rate_limited\"\n")],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let literal = orbit_command(
+        repo.path(),
+        data.path(),
+        &base_url,
+        &["grep", "code:rate_limited"],
+    )
+    .output()
+    .expect("run orbit binary");
+    assert!(
+        literal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&literal.stderr)
+    );
+    assert!(String::from_utf8_lossy(&literal.stdout).contains("code:rate_limited"));
+    assert!(
+        listener.accept().is_err(),
+        "code:rate_limited called GitLab"
+    );
+
+    let invalid = orbit_command(
+        repo.path(),
+        data.path(),
+        &base_url,
+        &["grep", "blob:rate_limited", "src"],
+    )
+    .output()
+    .expect("run orbit binary");
+    assert!(!invalid.status.success());
+    let stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(stderr.contains("searched in GitLab"), "{stderr}");
+    assert!(stderr.contains("src"), "{stderr}");
+    assert!(
+        listener.accept().is_err(),
+        "blob: with local path called GitLab"
+    );
+}
+
+#[test]
+fn file_qualifier_keeps_file_rows_when_mixed_with_remote_target() {
+    let repo = committed_repo(
+        "https://localhost/my-group/my-project",
+        &[("src/app.py", "def alpha_marker():\n    return 1\n")],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let (base_url, handle) = serve_once(BLOB_GREP_RESPONSE, "application/json");
+    let base_url = base_url.replace("127.0.0.1", "localhost");
+    let output = orbit_command(
+        repo.path(),
+        data.path(),
+        &base_url,
+        &[
+            "grep",
+            "alpha_marker file:",
+            "src/app.py",
+            "other-group/other-project",
+        ],
+    )
+    .output()
+    .expect("run orbit binary");
+    let request = handle.join().expect("join mock");
+    assert!(request.request_line.contains("scopes=blobs"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("src/app.py"), "{stdout}");
+    assert!(!stdout.contains("1:def alpha_marker():"), "{stdout}");
+}
+
+#[test]
+fn graph_search_graphql_429_aborts_siblings_and_exits_rate_limited() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepted_server = Arc::clone(&accepted);
+    let done_server = Arc::clone(&done);
+    let server = thread::spawn(move || {
+        while !done_server.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let count = accepted_server.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut line = String::new();
+                    let mut content_length = 0usize;
+                    let _ = reader.read_line(&mut line);
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = line.trim_end().split_once(':')
+                            && name.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body);
+                    if count == 1 {
+                        let resp_body = r#"{"message":"Too Many Requests"}"#;
+                        let response = format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 33\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let data = tempfile::tempdir().unwrap();
+    let output = orbit_command(
+        clone.path(),
+        data.path(),
+        &base_url,
+        &[
+            "grep",
+            "gitlab:pipeline:deploy",
+            "g/p1",
+            "g/p2",
+            "g/p3",
+            "g/p4",
+        ],
+    )
+    .output()
+    .expect("run orbit binary");
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("join server");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(stderr.contains("Retry-After: 33s"), "{stderr}");
+    assert!(stderr.contains("parent group"), "{stderr}");
+    assert!(
+        accepted.load(Ordering::SeqCst) <= 2,
+        "expected GraphQL siblings to abort, server accepted {}",
+        accepted.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn scope_level_rate_limited_response_trips_gate_and_exits_rate_limited() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepted_server = Arc::clone(&accepted);
+    let done_server = Arc::clone(&done);
+    let server = thread::spawn(move || {
+        while !done_server.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let count = accepted_server.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    if count == 1 {
+                        let body = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p1"},"scopes":[{"name":"blobs","status":"error","reason":{"code":"rate_limited"}}],"results":[],"result_count":0,"truncated":false}"#;
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "rate limit", "g/p1", "g/p2", "g/p3", "g/p4"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("join server");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(!stderr.contains("no blobs match"), "{stderr}");
+    assert!(!stderr.contains("HTTP 429"), "{stderr}");
+    assert!(stderr.contains("parent group"), "{stderr}");
+    assert!(
+        accepted.load(Ordering::SeqCst) <= 2,
+        "expected scope-level rate limit to abort siblings, server accepted {}",
+        accepted.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn blob_qualifier_with_local_only_flags_errors_as_hosted_instead_of_running_locally() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let repo = committed_repo(
+        "https://localhost/my-group/my-project",
+        &[("src/app.py", "def alpha_marker():\n    return 1\n")],
+    );
+    let data = tempfile::tempdir().unwrap();
+    for args in [
+        &["grep", "-l", "blob:alpha_marker"][..],
+        &["grep", "blob:alpha_marker file:app"][..],
+        &["grep", "blob:alpha.*marker"][..],
+    ] {
+        let output = orbit_command(repo.path(), data.path(), &base_url, args)
+            .output()
+            .expect("run orbit binary");
+        assert!(!output.status.success(), "{args:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(
+            stderr.contains("searches GitLab code"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!stderr.contains("orbit query"), "{args:?}: {stderr}");
+        assert!(!stderr.contains("ignoring unknown"), "{args:?}: {stderr}");
+    }
+    let mixed = orbit_command(
+        repo.path(),
+        data.path(),
+        &base_url,
+        &["grep", "blob:ci", "src", "other/proj"],
+    )
+    .output()
+    .expect("run orbit binary");
+    assert!(!mixed.status.success());
+    let mixed_stderr = String::from_utf8_lossy(&mixed.stderr);
+    assert!(
+        mixed_stderr.contains("searched in GitLab"),
+        "{mixed_stderr}"
+    );
+    assert!(mixed_stderr.contains("src"), "{mixed_stderr}");
+    assert!(listener.accept().is_err());
+}
+
+#[test]
+fn basic_backend_retries_empty_combined_chunk_and_stays_within_max_searches() {
+    let empty_basic = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":0}],"results":[],"result_count":0,"truncated":false}"#;
+    let found_a = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p","path":"a.rs","branch":"main","commit_sha":null},"text":"a.rs","matches":[{"start_line":1,"end_line":1,"text":"fn alpha() {}"}]}],"result_count":1,"truncated":false}"#;
+    let found_z = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p","path":"z.rs","branch":"main","commit_sha":null},"text":"z.rs","matches":[{"start_line":1,"end_line":1,"text":"fn zeta() {}"}]}],"result_count":1,"truncated":false}"#;
+    let (base_url, handle) = serve_routes(vec![
+        (
+            "search=alpha%7Cbeta%7Cgamma%7Cdelta%7Cepsilon&",
+            empty_basic,
+        ),
+        ("search=zeta&", found_z),
+        ("search=alpha&", found_a),
+        ("search=beta&", empty_basic),
+        ("search=gamma&", empty_basic),
+    ]);
+    let base_url = base_url.replace("127.0.0.1", "localhost");
+    let clone = committed_repo("https://localhost/other/repo", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "alpha|beta|gamma|delta|epsilon|zeta", "g/p"],
+    )
+    .output()
+    .expect("run orbit binary");
+    let requests = handle.join().expect("join mock");
+    assert_eq!(requests.len(), 5);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("g/p/a.rs"), "{stdout}");
+    assert!(stdout.contains("g/p/z.rs"), "{stdout}");
+    assert!(stderr.contains("skipped delta, epsilon"), "{stderr}");
+
+    let (base_url_cap, handle_cap) = serve_routes(vec![
+        ("search=%28aa+bb%29", empty_basic),
+        ("search=aa+bb&", empty_basic),
+        ("search=cc+dd&", empty_basic),
+        ("search=ee+ff&", empty_basic),
+        ("search=gg+hh&", empty_basic),
+    ]);
+    let base_url_cap = base_url_cap.replace("127.0.0.1", "localhost");
+    let cap_output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url_cap,
+        &["grep", "aa bb|cc dd|ee ff|gg hh", "g/p"],
+    )
+    .output()
+    .expect("run orbit binary");
+    let cap_requests = handle_cap.join().expect("join mock");
+    assert_eq!(cap_requests.len(), 5);
+    assert!(!cap_output.status.success());
+}
+
+#[test]
+fn scope_level_rate_limit_aborts_single_target_keywords_and_preserves_partial_results() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepted_server = Arc::clone(&accepted);
+    let done_server = Arc::clone(&done);
+    let server = thread::spawn(move || {
+        while !done_server.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let count = accepted_server.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    if count == 1 {
+                        let body = r#"{"version":"1.2.0","target":{"type":"group","id":1,"full_path":"my-group"},"scopes":[{"name":"merge_requests","status":"error","reason":{"code":"rate_limited"}}],"results":[],"result_count":0,"truncated":false}"#;
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "mr:alpha|beta|gamma|delta|epsilon"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("join server");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(!stderr.contains("HTTP 429"), "{stderr}");
+    assert!(stderr.contains("rate limited by GitLab search"), "{stderr}");
+    assert!(
+        accepted.load(Ordering::SeqCst) <= 2,
+        "expected single-target scope rate limit to abort siblings, server accepted {}",
+        accepted.load(Ordering::SeqCst)
+    );
+
+    let listener2 = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener2.set_nonblocking(true).unwrap();
+    let base_url2 = format!(
+        "http://localhost:{}",
+        listener2.local_addr().unwrap().port()
+    );
+    let done2 = Arc::new(AtomicBool::new(false));
+    let done2_server = Arc::clone(&done2);
+    let server2 = thread::spawn(move || {
+        while !done2_server.load(Ordering::SeqCst) {
+            match listener2.accept() {
+                Ok((mut stream, _)) => {
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    if request_line.contains("g%2Fp1") {
+                        let body = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p1"},"scopes":[{"name":"blobs","status":"ok","backend":"zoekt","result_count":1},{"name":"work_items","status":"error","reason":{"code":"rate_limited"}}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p1","path":"hit.rs","branch":"main","commit_sha":null},"text":"hit.rs","matches":[{"start_line":1,"end_line":1,"text":"rate limit"}]}],"result_count":1,"truncated":false}"#;
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let partial = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url2,
+        &["grep", "rate limit", "g/p1", "g/p2", "g/p3", "g/p4"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done2.store(true, Ordering::SeqCst);
+    server2.join().expect("join server");
+
+    let partial_stdout = String::from_utf8_lossy(&partial.stdout);
+    let partial_stderr = String::from_utf8_lossy(&partial.stderr);
+    assert_eq!(partial.status.code(), Some(5), "{partial_stderr}");
+    assert!(partial_stdout.contains("g/p1/hit.rs"), "{partial_stdout}");
+    assert!(!partial_stderr.contains("HTTP 429"), "{partial_stderr}");
+    assert!(
+        partial_stderr.contains("rate limited by GitLab search"),
+        "{partial_stderr}"
+    );
+}
+
+#[test]
+fn advanced_backend_retries_multi_word_or_query_even_when_combined_has_a_match() {
+    let readme_hit = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"advanced","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p","path":"README.md","branch":"main","commit_sha":null},"text":"README.md","matches":[{"start_line":1,"end_line":1,"text":"rate limit or search budget"}]}],"result_count":1,"truncated":false}"#;
+    let only_one_hit = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"advanced","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p","path":"src/only_one.rs","branch":"main","commit_sha":null},"text":"src/only_one.rs","matches":[{"start_line":2,"end_line":2,"text":"let rate_limit = 1;"}]}],"result_count":1,"truncated":false}"#;
+    let empty_advanced = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"advanced","result_count":0}],"results":[],"result_count":0,"truncated":false}"#;
+    let (base_url, handle) = serve_routes(vec![
+        ("search=%28rate+limit%29+or+%28search+budget%29", readme_hit),
+        ("search=rate+limit&", only_one_hit),
+        ("search=search+budget&", empty_advanced),
+    ]);
+    let base_url = base_url.replace("127.0.0.1", "localhost");
+    let clone = committed_repo("https://localhost/other/repo", &[]);
+    let output = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "rate limit|search budget", "g/p"],
+    )
+    .output()
+    .expect("run orbit binary");
+    let requests = handle.join().expect("join mock");
+    assert_eq!(requests.len(), 3);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("g/p/README.md"), "{stdout}");
+    assert!(stdout.contains("g/p/src/only_one.rs"), "{stdout}");
+}
+
+#[test]
+fn partial_hits_are_preserved_and_exit_5_when_single_target_or_fallback_rate_limits() {
+    let partial_scope = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p1"},"scopes":[{"name":"blobs","status":"ok","backend":"zoekt","result_count":1},{"name":"work_items","status":"error","reason":{"code":"rate_limited"}}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p1","path":"hit.rs","branch":"main","commit_sha":null},"text":"hit.rs","matches":[{"start_line":1,"end_line":1,"text":"rate limit"}]}],"result_count":1,"truncated":false}"#;
+    let (base_url, handle) = serve_once(partial_scope, "application/json");
+    let base_url = base_url.replace("127.0.0.1", "localhost");
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let single = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url,
+        &["grep", "rate limit", "g/p1"],
+    )
+    .output()
+    .expect("run orbit binary");
+    handle.join().expect("join mock");
+    assert_eq!(single.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&single.stdout).contains("g/p1/hit.rs"));
+    assert!(String::from_utf8_lossy(&single.stderr).contains("rate limited by GitLab search"));
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let readme_hit = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"advanced","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p","path":"README.md","branch":"main","commit_sha":null},"text":"README.md","matches":[{"start_line":1,"end_line":1,"text":"rate limit or search budget"}]}],"result_count":1,"truncated":false}"#;
+    let listener_fb = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener_fb.set_nonblocking(true).unwrap();
+    let base_url_fb = format!(
+        "http://localhost:{}",
+        listener_fb.local_addr().unwrap().port()
+    );
+    let done_fb = Arc::new(AtomicBool::new(false));
+    let done_fb_server = Arc::clone(&done_fb);
+    let server_fb = thread::spawn(move || {
+        while !done_fb_server.load(Ordering::SeqCst) {
+            match listener_fb.accept() {
+                Ok((mut stream, _)) => {
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let response = if request_line.contains("search=%28rate+limit%29") {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{readme_hit}",
+                            readme_hit.len()
+                        )
+                    } else {
+                        let body = r#"{"message":"Too Many Requests"}"#;
+                        format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 15\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let fallback = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url_fb,
+        &["grep", "rate limit|search budget", "g/p"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done_fb.store(true, Ordering::SeqCst);
+    server_fb.join().expect("join mock");
+    assert_eq!(fallback.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&fallback.stdout).contains("g/p/README.md"));
+    assert!(String::from_utf8_lossy(&fallback.stderr).contains("Retry-After: 15s"));
+
+    let listener_mr = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener_mr.set_nonblocking(true).unwrap();
+    let base_url_mr = format!(
+        "http://localhost:{}",
+        listener_mr.local_addr().unwrap().port()
+    );
+    let done_mr = Arc::new(AtomicBool::new(false));
+    let done_mr_server = Arc::clone(&done_mr);
+    let accepted_mr = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted_mr_server = Arc::clone(&accepted_mr);
+    let server_mr = thread::spawn(move || {
+        while !done_mr_server.load(Ordering::SeqCst) {
+            match listener_mr.accept() {
+                Ok((mut stream, _)) => {
+                    let count = accepted_mr_server.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let response = if count == 1 {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{GREP_RESPONSE}",
+                            GREP_RESPONSE.len()
+                        )
+                    } else {
+                        thread::sleep(Duration::from_millis(30));
+                        let body = r#"{"message":"Too Many Requests"}"#;
+                        format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 20\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let mr_partial = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url_mr,
+        &["grep", "mr:alpha|beta|gamma|delta|epsilon"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done_mr.store(true, Ordering::SeqCst);
+    server_mr.join().expect("join mock");
+    assert_eq!(mr_partial.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&mr_partial.stdout).contains("MergeRequest[42]"));
+    assert!(String::from_utf8_lossy(&mr_partial.stderr).contains("Retry-After: 20s"));
+
+    let basic_literal = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p","path":"tests/doc.md","branch":"main","commit_sha":null},"text":"tests/doc.md","matches":[{"start_line":1,"end_line":1,"text":"example: alpha|beta"}]}],"result_count":1,"truncated":false}"#;
+    let basic_alpha = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":1}],"results":[{"scope":"blobs","type":"File","id":null,"token":null,"reference":{"project_id":1,"project_path":"g/p","path":"src/a.rs","branch":"main","commit_sha":null},"text":"src/a.rs","matches":[{"start_line":2,"end_line":2,"text":"fn alpha() {}"}]}],"result_count":1,"truncated":false}"#;
+    let basic_empty = r#"{"version":"1.2.0","target":{"type":"project","id":1,"full_path":"g/p"},"scopes":[{"name":"blobs","status":"ok","backend":"basic","result_count":0}],"results":[],"result_count":0,"truncated":false}"#;
+    let (base_url_basic, handle_basic) = serve_routes(vec![
+        ("search=alpha%7Cbeta&", basic_literal),
+        ("search=alpha&", basic_alpha),
+        ("search=beta&", basic_empty),
+    ]);
+    let base_url_basic = base_url_basic.replace("127.0.0.1", "localhost");
+    let basic = orbit_command(
+        clone.path(),
+        clone.path(),
+        &base_url_basic,
+        &["grep", "alpha|beta", "g/p"],
+    )
+    .output()
+    .expect("run orbit binary");
+    let basic_requests = handle_basic.join().expect("join mock");
+    assert_eq!(basic_requests.len(), 3);
+    let basic_stdout = String::from_utf8_lossy(&basic.stdout);
+    assert!(basic_stdout.contains("g/p/tests/doc.md"), "{basic_stdout}");
+    assert!(basic_stdout.contains("g/p/src/a.rs"), "{basic_stdout}");
+}
+
+#[test]
+fn inline_context_429_does_not_fail_completed_grep() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let done = Arc::new(AtomicBool::new(false));
+    let done_server = Arc::clone(&done);
+    let server = thread::spawn(move || {
+        while !done_server.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = line.trim_end().split_once(':')
+                            && name.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body);
+                    let response = if request_line.starts_with("GET /api/v4/orbit/grep") {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{GREP_RESPONSE}",
+                            GREP_RESPONSE.len()
+                        )
+                    } else {
+                        let err = r#"{"message":"Too Many Requests"}"#;
+                        format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 45\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                            err.len()
+                        )
+                    };
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let data = tempfile::tempdir().unwrap();
+    let output = orbit_command(clone.path(), data.path(), &base_url, &["grep", "mr:runner"])
+        .output()
+        .expect("run orbit binary");
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("join mock");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("MergeRequest[42]"), "{stdout}");
+    assert!(stdout.contains("next:"), "{stdout}");
+}
+
+#[test]
+fn graph_hits_429_preserves_partial_matches_and_exits_rate_limited() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let query_count = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let query_count_server = Arc::clone(&query_count);
+    let done_server = Arc::clone(&done);
+    let schema = r#"{"data":{"orbit":{"schema":{"nodes":{"nodes":[{"name":"Pipeline","properties":{"nodes":[{"name":"id","defaultColumn":true,"textSearchable":false},{"name":"ref","defaultColumn":true,"textSearchable":true}]}}]},"edges":{"nodes":[{"name":"IN_PROJECT","endpoints":{"nodes":[{"source":{"name":"Pipeline"},"target":{"name":"Project"}}]}}]}}}}}"#;
+    let query_hit = r#"{"result":{"nodes":[{"type":"Pipeline","id":"101","ref":"alpha-branch"}],"pagination":{"has_more":false}}}"#;
+
+    let server = thread::spawn(move || {
+        while !done_server.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = line.trim_end().split_once(':')
+                            && name.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body);
+                    let response = if request_line.starts_with("POST /api/graphql") {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{schema}",
+                            schema.len()
+                        )
+                    } else {
+                        let n = query_count_server.fetch_add(1, Ordering::SeqCst) + 1;
+                        if n == 1 {
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{query_hit}",
+                                query_hit.len()
+                            )
+                        } else {
+                            thread::sleep(Duration::from_millis(30));
+                            let err = r#"{"message":"Too Many Requests"}"#;
+                            format!(
+                                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                                err.len()
+                            )
+                        }
+                    };
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let clone = committed_repo("https://localhost/my-group/my-project", &[]);
+    let data = tempfile::tempdir().unwrap();
+    let output = orbit_command(
+        clone.path(),
+        data.path(),
+        &base_url,
+        &["grep", "gitlab:pipeline:alpha|beta"],
+    )
+    .output()
+    .expect("run orbit binary");
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("join mock");
+
+    assert_eq!(output.status.code(), Some(5));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("Pipeline[101]"), "stdout: {stdout}");
+    assert!(stderr.contains("Retry-After: 25s"), "stderr: {stderr}");
+}

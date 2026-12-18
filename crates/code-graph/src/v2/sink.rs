@@ -4,6 +4,17 @@ use super::linker::CodeGraph;
 
 pub trait GraphConverter: Send + Sync {
     fn convert(&self, graph: CodeGraph) -> Result<Vec<(String, RecordBatch)>, SinkError>;
+
+    fn convert_streaming(
+        &self,
+        graph: CodeGraph,
+        emit: &mut dyn FnMut(String, RecordBatch) -> Result<(), SinkError>,
+    ) -> Result<(), SinkError> {
+        for (table, batch) in self.convert(graph)? {
+            emit(table, batch)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]

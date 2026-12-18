@@ -8,25 +8,29 @@ const BASE_DELAY: Duration = Duration::from_secs(1);
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const DEFAULT_WAIT_BUDGET: Duration = Duration::from_secs(300);
 
-/// Only 429, connect failures other than timeouts, and (when opted in) 503
-/// are retried. `QUERY` never retries 503: the server may already have run
-/// the query, and graph queries are billed.
+/// Only connect failures other than timeouts and opted-in 429/503 statuses
+/// are retried. `QUERY` never retries 503 (graph queries are billed);
+/// `BEST_EFFORT` never retries 429 (grep coordinates 429 via `RateLimitGate`).
 #[derive(Clone, Copy)]
 pub(crate) struct Policy {
+    pub(crate) retry_rate_limit: bool,
     pub(crate) retry_unavailable: bool,
     pub(crate) wait_budget: Duration,
 }
 
 impl Policy {
     pub(crate) const QUERY: Self = Self {
+        retry_rate_limit: true,
         retry_unavailable: false,
         wait_budget: DEFAULT_WAIT_BUDGET,
     };
     pub(crate) const READ_ONLY: Self = Self {
+        retry_rate_limit: true,
         retry_unavailable: true,
         wait_budget: DEFAULT_WAIT_BUDGET,
     };
     pub(crate) const BEST_EFFORT: Self = Self {
+        retry_rate_limit: false,
         retry_unavailable: true,
         wait_budget: Duration::from_secs(10),
     };
@@ -42,8 +46,8 @@ pub(crate) fn max_retries() -> u32 {
     CONFIGURED_RETRIES.get().copied().unwrap_or(DEFAULT_RETRIES)
 }
 
-pub(crate) fn is_retryable_status(status: u16, retry_unavailable: bool) -> bool {
-    status == 429 || (status == 503 && retry_unavailable)
+pub(crate) fn is_retryable_status(status: u16, policy: Policy) -> bool {
+    (status == 429 && policy.retry_rate_limit) || (status == 503 && policy.retry_unavailable)
 }
 
 pub(crate) fn next_delay(
@@ -182,11 +186,14 @@ mod tests {
 
     #[test]
     fn only_429_and_opted_in_503_are_retryable() {
-        assert!(is_retryable_status(429, false));
-        assert!(is_retryable_status(503, true));
-        assert!(!is_retryable_status(503, false));
+        assert!(is_retryable_status(429, Policy::QUERY));
+        assert!(!is_retryable_status(503, Policy::QUERY));
+        assert!(is_retryable_status(429, Policy::READ_ONLY));
+        assert!(is_retryable_status(503, Policy::READ_ONLY));
+        assert!(!is_retryable_status(429, Policy::BEST_EFFORT));
+        assert!(is_retryable_status(503, Policy::BEST_EFFORT));
         for status in [500, 502, 504] {
-            assert!(!is_retryable_status(status, true));
+            assert!(!is_retryable_status(status, Policy::READ_ONLY));
         }
     }
 }

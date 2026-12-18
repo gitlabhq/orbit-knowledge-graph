@@ -20,6 +20,117 @@ use super::helpers::*;
 use orbit_utils::traversal_path::TraversalPath;
 
 #[tokio::test]
+async fn repeated_call_sites_write_one_edge_row() {
+    let mut clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+    clickhouse
+        .config
+        .insert_settings
+        .insert("optimize_on_insert".to_string(), "0".to_string());
+    let mock = MockGitlabServer::start().await;
+    let project = 2791;
+    mock.add_project(
+        project,
+        "main",
+        &[(
+            "main.py",
+            "def helper():\n    pass\n\ndef caller():\n    try:\n        helper()\n    finally:\n        helper()\n",
+        )],
+    );
+    let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+    index_code(
+        &deps.code_indexing_task_handler(),
+        &clickhouse,
+        project,
+        "first",
+        1,
+        "1/2791/",
+    )
+    .await;
+
+    let rows: usize = clickhouse
+        .query(&format!(
+            "SELECT source_id FROM {} WHERE project_id = {project} AND relationship_kind = 'CALLS'",
+            t("gl_code_edge")
+        ))
+        .await
+        .iter()
+        .map(|batch| batch.num_rows())
+        .sum();
+    assert_eq!(rows, 1, "two calls to helper() are one edge");
+}
+
+#[tokio::test]
+async fn edges_split_across_many_inserts_store_the_same_rows() {
+    let project = 2792;
+    let traversal_path = "1/2792/";
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project,
+        "main",
+        &[
+            ("pkg/a.py", "def helper():\n    pass\n"),
+            (
+                "pkg/b.py",
+                "from pkg.a import helper\n\ndef caller():\n    helper()\n",
+            ),
+        ],
+    );
+
+    let mut stored = Vec::new();
+    for write_slice_rows in [1_000_000, 2] {
+        let clickhouse = integration_testkit::TestContext::new(&[
+            integration_testkit::SIPHON_SCHEMA_SQL,
+            *integration_testkit::GRAPH_SCHEMA_SQL,
+        ])
+        .await;
+        let config = orbit_server_config::CodeIndexingPipelineConfig {
+            write_slice_rows,
+            ..indexer::testkit::test_pipeline_configuration()
+        };
+        let deps = CodeIndexingDeps::new_with_pipeline_config(&mock, &clickhouse, config);
+        index_code(
+            &deps.code_indexing_task_handler(),
+            &clickhouse,
+            project,
+            "first",
+            1,
+            traversal_path,
+        )
+        .await;
+        stored.push(edge_keys(&clickhouse, traversal_path).await);
+    }
+
+    assert!(
+        stored[0].len() > 4,
+        "the graph must span several 2-row chunks"
+    );
+    assert_eq!(stored[0], stored[1]);
+}
+
+async fn edge_keys(
+    clickhouse: &integration_testkit::TestContext,
+    traversal_path: &str,
+) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for table in ["gl_code_edge", "gl_edge"] {
+        let query = format!(
+            "SELECT concat(toString(source_id), ' ', relationship_kind, ' ', toString(target_id)) AS key \
+             FROM {} FINAL WHERE traversal_path = '{traversal_path}'",
+            t(table)
+        );
+        for batch in clickhouse.query(&query).await {
+            let column = ArrowUtils::get_column_by_name::<StringArray>(&batch, "key").unwrap();
+            keys.extend(column.iter().flatten().map(str::to_string));
+        }
+    }
+    keys
+}
+
+#[tokio::test]
 async fn incremental_flag_indexes_archives_and_replaces_stale_definitions() {
     enable_incremental("1/2790/");
     let clickhouse = integration_testkit::TestContext::new(&[

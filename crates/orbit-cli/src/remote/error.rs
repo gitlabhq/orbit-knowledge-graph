@@ -6,10 +6,11 @@ const EXIT_UNAUTHENTICATED: i32 = 3;
 pub(crate) const EXIT_FORBIDDEN: i32 = 4;
 pub(crate) const EXIT_RATE_LIMITED: i32 = 5;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RemoteError {
     pub exit_code: i32,
     pub message: String,
+    pub retry_after: Option<String>,
 }
 
 impl RemoteError {
@@ -17,7 +18,13 @@ impl RemoteError {
         Self {
             exit_code,
             message: message.into(),
+            retry_after: None,
         }
+    }
+
+    pub(crate) fn with_retry_after(mut self, retry_after: Option<String>) -> Self {
+        self.retry_after = retry_after;
+        self
     }
 }
 
@@ -36,6 +43,14 @@ impl From<anyhow::Error> for RemoteError {
 }
 
 pub(crate) fn map_http_error(status: u16, body: &str) -> RemoteError {
+    map_http_error_with_retry_after(status, body, None)
+}
+
+pub(crate) fn map_http_error_with_retry_after(
+    status: u16,
+    body: &str,
+    retry_after: Option<&str>,
+) -> RemoteError {
     match status {
         404 => match parse_missing_resource(body) {
             Some(resource) => build_not_found_error(&resource),
@@ -69,12 +84,28 @@ pub(crate) fn map_http_error(status: u16, body: &str) -> RemoteError {
                 body_suffix(body)
             ),
         ),
-        429 => RemoteError::new(
-            EXIT_RATE_LIMITED,
-            "rate limited\n\n\
-             The Orbit API rejected the request with HTTP 429. Wait and try again, or\n\
-             batch via aggregation if you are running many small queries.",
-        ),
+        429 => {
+            let retry_after = retry_after
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let retry_note = match retry_after.as_deref() {
+                Some(value) if value.chars().all(|c| c.is_ascii_digit()) => {
+                    format!(" (`Retry-After: {value}s`)")
+                }
+                Some(value) => format!(" (`Retry-After: {value}`)"),
+                None => String::new(),
+            };
+            RemoteError::new(
+                EXIT_RATE_LIMITED,
+                format!(
+                    "rate limited{retry_note}\n\n\
+                     The Orbit API rejected the request with HTTP 429. Wait and try again, or\n\
+                     batch via aggregation if you are running many small queries."
+                ),
+            )
+            .with_retry_after(retry_after)
+        }
         503 => RemoteError::new(
             EXIT_GENERIC,
             "Orbit service unavailable\n\n\
@@ -185,5 +216,13 @@ mod tests {
         let err = map_http_error(500, "boom");
         assert!(err.message.contains("HTTP 500"));
         assert!(err.message.contains("boom"));
+    }
+
+    #[test]
+    fn rate_limit_error_carries_retry_after() {
+        let err = map_http_error_with_retry_after(429, "", Some("45"));
+        assert_eq!(err.exit_code, EXIT_RATE_LIMITED);
+        assert_eq!(err.retry_after.as_deref(), Some("45"));
+        assert!(err.message.contains("Retry-After: 45s"), "{}", err.message);
     }
 }

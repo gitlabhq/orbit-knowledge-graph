@@ -649,6 +649,7 @@ impl CodeIndexer {
                 })
             },
         };
+        let edge_chunk_rows = self.pipeline_config.write_slice_rows;
         let parsed = tokio::task::spawn_blocking(move || {
             span.in_scope(|| match repository {
                 Repository::IncrementalEngine(repository) => super::incremental::run(
@@ -664,7 +665,12 @@ impl CodeIndexer {
                     repository.file_inventory.clone(),
                     legacy_config,
                     tracer,
-                    Arc::new(IndexerConverter::new(envelope, &ontology, table_names)),
+                    Arc::new(IndexerConverter::new(
+                        envelope,
+                        &ontology,
+                        table_names,
+                        edge_chunk_rows,
+                    )),
                     on_batch,
                 )
                 .into()),

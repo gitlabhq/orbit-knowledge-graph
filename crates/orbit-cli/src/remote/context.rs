@@ -4,19 +4,21 @@ use super::client::OrbitClient;
 use super::error::{EXIT_GENERIC, EXIT_UNAVAILABLE, RemoteError};
 
 pub(crate) async fn fetch(client: OrbitClient, tokens: &[String]) -> Result<Vec<u8>, RemoteError> {
-    let tasks: Vec<_> = tokens
-        .iter()
-        .map(|token| {
-            let (client, token) = (client.clone(), token.clone());
-            let expand = expandable(&token);
-            tokio::spawn(async move { request(client, token, "llm", expand).await })
-        })
-        .collect();
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let (client, token) = (client.clone(), token.clone());
+        let expand = expandable(&token);
+        tasks.spawn(async move { (index, request(client, token, "llm", expand).await) });
+    }
+    let mut bodies = Vec::with_capacity(tokens.len());
+    while let Some(joined) = tasks.join_next().await {
+        let (index, result) =
+            joined.map_err(|error| RemoteError::new(EXIT_GENERIC, error.to_string()))?;
+        bodies.push((index, result?));
+    }
+    bodies.sort_by_key(|(index, _)| *index);
     let mut out = Vec::new();
-    for task in tasks {
-        let mut body = task
-            .await
-            .map_err(|error| RemoteError::new(EXIT_GENERIC, error.to_string()))??;
+    for (_, mut body) in bodies {
         if !body.ends_with(b"\n") {
             body.push(b'\n');
         }
