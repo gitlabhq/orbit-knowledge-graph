@@ -416,19 +416,13 @@ fn write_entity(
 
 type Enclosing = FxHashMap<(usize, (u32, u32)), Option<(u32, u32)>>;
 
-/// Holds plan indexes instead of strings, because large repositories keep millions of rows before writing.
-struct EdgeRow {
+/// Holds entity indexes instead of names, because large repositories keep millions of rows before writing.
+struct EdgeRow<'a> {
     source: i64,
     target: i64,
-    rule: Rule,
+    kind: &'a str,
     source_entity: u16,
     target_entity: u16,
-}
-
-#[derive(Clone, Copy)]
-enum Rule {
-    Containment(u16),
-    Graph(u16),
 }
 
 fn write_edges(
@@ -455,10 +449,7 @@ fn write_edges(
             current_tree = Some(tree);
             enclosing.clear();
         }
-        for (rule_index, rule) in plan.containment.iter().enumerate() {
-            if rule.to != entity {
-                continue;
-            }
+        for rule in plan.containment.iter().filter(|c| c.to == entity) {
             path.clear();
             path.push((tree, node));
             let found = loop {
@@ -484,7 +475,7 @@ fn write_edges(
                 rows.push(EdgeRow {
                     source: from_id,
                     target: id,
-                    rule: Rule::Containment(rule_index as u16),
+                    kind: &rule.kind,
                     source_entity: rule.from as u16,
                     target_entity: entity as u16,
                 });
@@ -504,13 +495,12 @@ fn write_edges(
         let Some(&(to, to_entity, _)) = ids.get(&(e.to_tree, e.to_node)) else {
             continue;
         };
-        let rule = plan.graph.iter().position(|g| {
+        let rule = plan.graph.iter().find(|g| {
             g.edge == e.kind && g.to == to_entity && g.from.is_none_or(|f| f == from_entity)
         });
-        let Some(rule_index) = rule else {
+        let Some(rule) = rule else {
             continue;
         };
-        let rule = &plan.graph[rule_index];
         if rule.fallback && e.call_resolution != CallResolution::Unknown {
             continue;
         }
@@ -521,7 +511,7 @@ fn write_edges(
         rows.push(EdgeRow {
             source: from,
             target: to,
-            rule: Rule::Graph(rule_index as u16),
+            kind,
             source_entity: from_entity as u16,
             target_entity: to_entity as u16,
         });
@@ -530,17 +520,13 @@ fn write_edges(
     let mut batches = Vec::new();
     let mut b = BatchBuilder::new(&plan.edge_specs, rows.len())?;
     for row in &rows {
-        let kind = match row.rule {
-            Rule::Containment(index) => plan.containment[index as usize].kind.as_str(),
-            Rule::Graph(index) => plan.graph[index as usize].kind.as_str(),
-        };
         for column in &plan.edge_columns {
             let value = match &column.source {
                 RowSource::Const(value) => envelope.get(&column.name).unwrap_or(Scalar::Str(value)),
                 RowSource::Value(name) => match name.as_str() {
                     "source.id" => Scalar::Int(row.source),
                     "source.entity" => Scalar::Str(entity_name(row.source_entity.into())),
-                    "kind" => Scalar::Str(kind),
+                    "kind" => Scalar::Str(row.kind),
                     "target.id" => Scalar::Int(row.target),
                     "target.entity" => Scalar::Str(entity_name(row.target_entity.into())),
                     name => envelope.get(name).expect("validated envelope"),

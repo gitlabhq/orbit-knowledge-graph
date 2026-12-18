@@ -8,7 +8,6 @@ use ontology::Ontology;
 use ontology::constants::{RELATIONSHIP_KIND_COLUMN, SOURCE_KIND_COLUMN, TARGET_KIND_COLUMN};
 use orbit_arrow::{AsRecordBatch, BatchBuilder, ColumnSpec, ColumnType, RowEnvelope};
 use orbit_utils::traversal_path::TraversalPath;
-use petgraph::visit::EdgeRef;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -67,81 +66,45 @@ pub struct ConvertedGraphData {
     pub edges: RecordBatch,
 }
 
-/// Edge rows per Arrow batch. Each chunk goes to the sink before the next is built, so a large graph never holds all its edges as Arrow at once.
-const EDGE_CHUNK_ROWS: usize = 1 << 20;
-
-type Emit<'a> = dyn FnMut(String, RecordBatch) -> Result<(), SinkError> + 'a;
-
-fn convert_repository_nodes(
+fn convert_repository_graph(
     graph: &code_graph::v2::linker::CodeGraph,
     ids: &[i64],
     envelope: &IndexerEnvelope,
     specs: &ConverterSpecs,
 ) -> Result<ConvertedGraphData, ArrowError> {
+    let branch = convert_branch_row(envelope, &specs.branch)?;
+    let directories = convert_directories(graph, ids, envelope, &specs.directory)?;
+    let files = convert_files(graph, ids, envelope, &specs.file)?;
+    let definitions = convert_definitions(graph, ids, envelope, &specs.definition)?;
+    let imported_symbols = convert_imports(graph, ids, envelope, &specs.imported_symbol)?;
+    let edges = BatchBuilder::new(&specs.edge, 0)?.finish()?;
     Ok(ConvertedGraphData {
-        branch: convert_branch_row(envelope, &specs.branch)?,
-        directories: convert_directories(graph, ids, envelope, &specs.directory)?,
-        files: convert_files(graph, ids, envelope, &specs.file)?,
-        definitions: convert_definitions(graph, ids, envelope, &specs.definition)?,
-        imported_symbols: convert_imports(graph, ids, envelope, &specs.imported_symbol)?,
-        edges: BatchBuilder::new(&specs.edge, 0)?.finish()?,
+        branch,
+        directories,
+        files,
+        definitions,
+        imported_symbols,
+        edges,
     })
 }
 
-fn convert_semantic_nodes(
+fn convert_semantic_graph(
     graph: &code_graph::v2::linker::CodeGraph,
     ids: &[i64],
     envelope: &IndexerEnvelope,
     specs: &ConverterSpecs,
 ) -> Result<ConvertedGraphData, ArrowError> {
+    let definitions = convert_definitions(graph, ids, envelope, &specs.definition)?;
+    let imported_symbols = convert_imports(graph, ids, envelope, &specs.imported_symbol)?;
+    let edges = BatchBuilder::new(&specs.edge, 0)?.finish()?;
     Ok(ConvertedGraphData {
         branch: convert_empty_branch(&specs.branch)?,
         directories: convert_empty_directories(envelope, &specs.directory)?,
         files: convert_empty_files(envelope, &specs.file)?,
-        definitions: convert_definitions(graph, ids, envelope, &specs.definition)?,
-        imported_symbols: convert_imports(graph, ids, envelope, &specs.imported_symbol)?,
-        edges: BatchBuilder::new(&specs.edge, 0)?.finish()?,
+        definitions,
+        imported_symbols,
+        edges,
     })
-}
-
-struct EdgeChunks<'a, F: FnMut(RecordBatch) -> Result<(), SinkError>> {
-    specs: &'a [ColumnSpec],
-    builder: BatchBuilder,
-    rows: usize,
-    remaining: usize,
-    flush: F,
-}
-
-impl<'a, F: FnMut(RecordBatch) -> Result<(), SinkError>> EdgeChunks<'a, F> {
-    fn new(specs: &'a [ColumnSpec], total: usize, flush: F) -> Result<Self, SinkError> {
-        Ok(Self {
-            specs,
-            builder: BatchBuilder::new(specs, total.min(EDGE_CHUNK_ROWS))?,
-            rows: 0,
-            remaining: total,
-            flush,
-        })
-    }
-
-    fn push(&mut self, row: &IndexerEdgeRow<'_>) -> Result<(), SinkError> {
-        row.write_row(&mut self.builder, &())?;
-        self.rows += 1;
-        self.remaining = self.remaining.saturating_sub(1);
-        if self.rows < EDGE_CHUNK_ROWS {
-            return Ok(());
-        }
-        let next = BatchBuilder::new(self.specs, self.remaining.min(EDGE_CHUNK_ROWS))?;
-        let full = std::mem::replace(&mut self.builder, next);
-        self.rows = 0;
-        (self.flush)(full.finish()?)
-    }
-
-    fn finish(mut self) -> Result<(), SinkError> {
-        if self.rows == 0 {
-            return Ok(());
-        }
-        (self.flush)(self.builder.finish()?)
-    }
 }
 
 fn low_cardinality_columns(storage_columns: &[ontology::StorageColumn]) -> HashSet<String> {
@@ -390,14 +353,25 @@ fn convert_empty_branch(specs: &[ColumnSpec]) -> Result<RecordBatch, ArrowError>
     BranchRow::to_record_batch(&rows, specs, &())
 }
 
-fn repository_edge_rows<'a>(
-    graph: &'a code_graph::v2::linker::CodeGraph,
-    ids: &'a [i64],
-    env: &'a IndexerEnvelope,
-    tag_cache: &'a code_graph::v2::linker::graph::NodeTags,
-    branch_tags: &'a [String],
-) -> Vec<IndexerEdgeRow<'a>> {
+fn convert_repository_edges(
+    graph: &code_graph::v2::linker::CodeGraph,
+    ids: &[i64],
+    env: &IndexerEnvelope,
+    specs: &ConverterSpecs,
+    tag_cache: &code_graph::v2::linker::graph::NodeTags,
+    push: &mut impl FnMut(&IndexerEdgeRow<'_>) -> Result<(), SinkError>,
+) -> Result<(), SinkError> {
     let branch_id = compute_branch_id(env.project_id, &env.branch);
+    let branch_tags: Vec<String> = specs
+        .tag_properties
+        .get("Branch")
+        .map(|props| {
+            props
+                .iter()
+                .map(|(tag_key, _)| format!("{tag_key}:true"))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut edge_rows: Vec<IndexerEdgeRow<'_>> = Vec::new();
 
     edge_rows.push(IndexerEdgeRow {
@@ -407,7 +381,7 @@ fn repository_edge_rows<'a>(
         edge_kind: "IN_PROJECT",
         source_node_kind: "Branch",
         target_node_kind: "Project",
-        source_tags: branch_tags,
+        source_tags: &branch_tags,
         target_tags: &[],
     });
 
@@ -419,7 +393,7 @@ fn repository_edge_rows<'a>(
         source_node_kind: "Project",
         target_node_kind: "Branch",
         source_tags: &[],
-        target_tags: branch_tags,
+        target_tags: &branch_tags,
     });
 
     edge_rows.extend(branch_contains_directory_rows(
@@ -427,14 +401,14 @@ fn repository_edge_rows<'a>(
         ids,
         env,
         branch_id,
-        branch_tags,
+        &branch_tags,
     ));
     edge_rows.extend(branch_contains_file_rows(
         graph,
         ids,
         env,
         branch_id,
-        branch_tags,
+        &branch_tags,
         tag_cache,
     ));
     edge_rows.extend(repository_on_branch_rows(
@@ -442,23 +416,11 @@ fn repository_edge_rows<'a>(
         ids,
         env,
         branch_id,
-        branch_tags,
+        &branch_tags,
         tag_cache,
     ));
-    edge_rows
-}
 
-fn branch_tags(specs: &ConverterSpecs) -> Vec<String> {
-    specs
-        .tag_properties
-        .get("Branch")
-        .map(|props| {
-            props
-                .iter()
-                .map(|(tag_key, _)| format!("{tag_key}:true"))
-                .collect()
-        })
-        .unwrap_or_default()
+    edge_rows.iter().try_for_each(push)
 }
 
 pub(super) struct IndexerEdgeRow<'a> {
@@ -651,6 +613,7 @@ pub struct IndexerConverter {
     pub envelope: IndexerEnvelope,
     pub table_names: Arc<super::config::CodeTableNames>,
     specs: ConverterSpecs,
+    edge_chunk_rows: usize,
 }
 
 impl IndexerConverter {
@@ -658,71 +621,14 @@ impl IndexerConverter {
         envelope: IndexerEnvelope,
         ontology: &Ontology,
         table_names: Arc<super::config::CodeTableNames>,
+        edge_chunk_rows: usize,
     ) -> Self {
         Self {
             envelope,
             table_names,
             specs: ConverterSpecs::from_ontology(ontology),
+            edge_chunk_rows: edge_chunk_rows.max(1),
         }
-    }
-}
-
-impl IndexerConverter {
-    fn stream(
-        &self,
-        mut graph: code_graph::v2::linker::CodeGraph,
-        emit: &mut Emit<'_>,
-    ) -> Result<(), SinkError> {
-        let (env, specs) = (&self.envelope, &self.specs);
-        let conversion = |e: ArrowError| SinkError(format!("ClickHouse graph conversion: {e}"));
-        let ids = graph.assign_ids(env.project_id, &env.branch);
-        let complete = graph.output.writes_repository_structure();
-        let nodes = match graph.output {
-            GraphOutput::Complete => convert_repository_nodes(&graph, &ids, env, specs),
-            GraphOutput::ParsedOnly => convert_semantic_nodes(&graph, &ids, env, specs),
-        }
-        .map_err(conversion)?;
-        for (table, batch) in route_graph(nodes, &self.table_names)? {
-            emit(table, batch)?;
-        }
-
-        let tag_cache = graph.build_node_tags(&specs.tag_properties);
-        if !complete {
-            graph.release_node_payloads();
-        }
-        let branch_tags = branch_tags(specs);
-        let structure = if complete {
-            repository_edge_rows(&graph, &ids, env, &tag_cache, &branch_tags)
-        } else {
-            Vec::new()
-        };
-        let mut chunks = EdgeChunks::new(
-            &specs.edge,
-            structure.len() + graph.graph.edge_count(),
-            |batch| {
-                for (table, batch) in route_edges(batch, &self.table_names)? {
-                    emit(table, batch)?;
-                }
-                Ok(())
-            },
-        )?;
-        for row in &structure {
-            chunks.push(row)?;
-        }
-        let mut seen = rustc_hash::FxHashSet::default();
-        for node in graph.graph.node_indices() {
-            seen.clear();
-            for edge in graph.graph.edges(node) {
-                let kind = edge.weight().relationship.edge_kind;
-                let skipped = !complete && kind.as_ref() == "CONTAINS";
-                // Repeated call sites repeat an edge; storage keeps one row per source, target and kind.
-                if skipped || !seen.insert((edge.target(), kind)) {
-                    continue;
-                }
-                chunks.push(&graph_edge_row(&graph, &ids, env, &tag_cache, edge.id()))?;
-            }
-        }
-        chunks.finish()
     }
 }
 
@@ -732,7 +638,7 @@ impl code_graph::v2::GraphConverter for IndexerConverter {
         graph: code_graph::v2::linker::CodeGraph,
     ) -> Result<Vec<(String, RecordBatch)>, SinkError> {
         let mut batches = Vec::new();
-        self.stream(graph, &mut |table, batch| {
+        self.convert_streaming(graph, &mut |table, batch| {
             batches.push((table, batch));
             Ok(())
         })?;
@@ -741,10 +647,52 @@ impl code_graph::v2::GraphConverter for IndexerConverter {
 
     fn convert_streaming(
         &self,
-        graph: code_graph::v2::linker::CodeGraph,
-        emit: &mut Emit<'_>,
+        mut graph: code_graph::v2::linker::CodeGraph,
+        emit: &mut dyn FnMut(String, RecordBatch) -> Result<(), SinkError>,
     ) -> Result<(), SinkError> {
-        self.stream(graph, emit)
+        let (env, specs) = (&self.envelope, &self.specs);
+        let ids = graph.assign_ids(env.project_id, &env.branch);
+        let nodes = match graph.output {
+            GraphOutput::Complete => convert_repository_graph(&graph, &ids, env, specs),
+            GraphOutput::ParsedOnly => convert_semantic_graph(&graph, &ids, env, specs),
+        }
+        .map_err(|e| SinkError(format!("ClickHouse graph conversion: {e}")))?;
+        for (table, batch) in route_graph(nodes, &self.table_names)? {
+            emit(table, batch)?;
+        }
+
+        let tag_cache = graph.build_node_tags(&specs.tag_properties);
+        if !graph.output.writes_repository_structure() {
+            graph.release_node_payloads();
+        }
+        // Each chunk goes to the sink before the next is built, so a large graph never holds all its edges as Arrow.
+        let chunk_rows = self.edge_chunk_rows;
+        let capacity = (graph.node_count() + graph.edge_count()).min(chunk_rows);
+        let mut builder = BatchBuilder::new(&specs.edge, capacity)?;
+        let mut rows = 0;
+        let mut flush = |full: BatchBuilder| -> Result<(), SinkError> {
+            for (table, batch) in route_edges(full.finish()?, &self.table_names)? {
+                emit(table, batch)?;
+            }
+            Ok(())
+        };
+        let mut push = |row: &IndexerEdgeRow<'_>| -> Result<(), SinkError> {
+            row.write_row(&mut builder, &())?;
+            rows += 1;
+            if rows < chunk_rows {
+                return Ok(());
+            }
+            rows = 0;
+            let next = BatchBuilder::new(&specs.edge, capacity)?;
+            flush(std::mem::replace(&mut builder, next))
+        };
+        if graph.output.writes_repository_structure() {
+            convert_repository_edges(&graph, &ids, env, specs, &tag_cache, &mut push)?;
+        }
+        graph.try_for_each_stored_edge(|edge| {
+            push(&graph_edge_row(&graph, &ids, env, &tag_cache, edge))
+        })?;
+        flush(builder)
     }
 }
 

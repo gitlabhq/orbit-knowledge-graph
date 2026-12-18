@@ -399,16 +399,8 @@ impl<'a> GraphStatsCounters<'a> {
             .fetch_add(graph.definitions().count(), Ordering::Relaxed);
         self.imports
             .fetch_add(graph.imports_iter().count(), Ordering::Relaxed);
-        let emitted_edges = if graph.output.writes_repository_structure() {
-            graph.edge_count()
-        } else {
-            graph
-                .graph
-                .edge_indices()
-                .filter(|&idx| graph.graph[idx].relationship.edge_kind.as_ref() != "CONTAINS")
-                .count()
-        };
-        self.edges.fetch_add(emitted_edges, Ordering::Relaxed);
+        self.edges
+            .fetch_add(graph.stored_edge_count(), Ordering::Relaxed);
     }
 }
 
