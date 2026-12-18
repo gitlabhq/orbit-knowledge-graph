@@ -1,0 +1,24 @@
+name: "Java: repeated calls collapse when dedupe is on"
+dedupe_repeated_edges: true
+
+fixtures:
+  - path: A.java
+    content: |
+      class A {
+          void helper() {}
+          void run() {
+              helper();
+              helper();
+              helper();
+          }
+      }
+
+tests:
+  - name: Three calls to one method store one edge
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'helper'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "A.run", callee: "A.helper" } }

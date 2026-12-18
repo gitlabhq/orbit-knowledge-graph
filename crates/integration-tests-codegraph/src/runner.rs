@@ -102,7 +102,7 @@ pub fn run_yaml_suite(yaml: &str) {
     let pipeline_ctx = match suite.pipeline.as_deref() {
         None | Some("generic") => {
             let config = PipelineConfig {
-                dedupe_repeated_edges: false,
+                dedupe_repeated_edges: suite.dedupe_repeated_edges,
                 ..PipelineConfig::default()
             };
             let on_batch = on_batch_for(&client);
@@ -140,7 +140,7 @@ pub fn run_yaml_suite(yaml: &str) {
                 .collect();
             let ctx = Arc::new(PipelineContext {
                 config: PipelineConfig {
-                    dedupe_repeated_edges: false,
+                    dedupe_repeated_edges: suite.dedupe_repeated_edges,
                     ..PipelineConfig::default()
                 },
                 tracer,
