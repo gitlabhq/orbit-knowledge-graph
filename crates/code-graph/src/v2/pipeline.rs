@@ -1643,8 +1643,10 @@ impl FamilyPipeline {
             for edges in phase3_results {
                 phase3_edges += edges.len();
                 for (src, tgt, edge) in edges {
-                    if !dedupe_repeated_edges || !graph_has_edge_kind(&graph, src, tgt, &edge) {
+                    if !dedupe_repeated_edges {
                         add_edge_if_missing(&mut graph, src, tgt, edge);
+                    } else if !graph_has_edge_kind(&graph, src, tgt, &edge) {
+                        graph.graph.add_edge(src, tgt, edge);
                     }
                 }
             }
