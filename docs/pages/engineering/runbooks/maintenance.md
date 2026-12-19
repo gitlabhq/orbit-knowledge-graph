@@ -25,6 +25,9 @@ Production:
 
 4. If the schema version changed, the dispatcher logs show `rolling back`.
 
+ArgoCD rejects the old image because the chart needs a newer one? Revert the `[prod]` chart MR
+too, or page Orbit tier-2.
+
 Staging deploys the [`deploy/staging`](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/commits/deploy/staging)
 branch. Only the automation bot can push to it, and the next `main` build replaces it. To roll back,
 pin staging to an earlier commit of that branch:
@@ -40,9 +43,6 @@ pin staging to an earlier commit of that branch:
 A bad chart release? e2e tests the latest Orbit chart release. Set the `E2E_GKG_CHART_VERSION`
 CI/CD variable to the last good chart and rerun the latest `main` pipeline. Remove the variable
 once a fixed chart is released.
-
-ArgoCD rejects the old image because the chart needs a newer one? Revert the chart MR too, or
-page Orbit tier-2.
 
 </details>
 
