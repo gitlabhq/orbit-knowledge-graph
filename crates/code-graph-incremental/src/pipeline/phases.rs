@@ -319,8 +319,8 @@ impl ItemPhase<Parsed> for Rewrite {
         run: &Sentinel,
         Parsed(mut tree, cut): Parsed,
     ) -> Result<Rewritten, Killed> {
-        let budget =
-            Sentinel::new("rewrite", &tree.label, env.limits.file_rewrite_ms).on_thread_cpu();
+        let budget = Sentinel::new("rewrite", &tree.label, env.limits.file_rewrite_ms)
+            .on_thread_cpu_sampled();
         let root = tree.root;
         if tree.root().kind() == 0 {
             tree.node_mut(root).kind = crate::canonical::Canonical::SourceFile.into();
