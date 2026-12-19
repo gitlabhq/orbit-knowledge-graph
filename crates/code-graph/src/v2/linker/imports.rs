@@ -14,7 +14,6 @@ pub struct ResolveSettings {
     pub compound_key_recovery: bool,
     pub implicit_scope_on_base: bool,
     pub global_name_max_results: usize,
-    pub same_directory_scope: bool,
 }
 
 impl Default for ResolveSettings {
@@ -26,7 +25,6 @@ impl Default for ResolveSettings {
             compound_key_recovery: true,
             implicit_scope_on_base: true,
             global_name_max_results: 5,
-            same_directory_scope: false,
         }
     }
 }
@@ -273,7 +271,7 @@ impl<'a> ImportResolver<'a> {
 
     pub fn global_name(&self, name: &str) -> Vec<NodeIndex> {
         let max_results = self.settings.global_name_max_results;
-        let results: Vec<NodeIndex> = self
+        let mut results: Vec<NodeIndex> = self
             .graph
             .lookup_name(name)
             .iter()
@@ -292,6 +290,8 @@ impl<'a> ImportResolver<'a> {
                 })
             })
             .collect();
+        self.graph
+            .retain_nearest_copies(self.file_node, &[], &mut results);
         if results.len() > max_results {
             return vec![];
         }

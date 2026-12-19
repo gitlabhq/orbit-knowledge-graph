@@ -150,10 +150,7 @@ impl<'a> FileResolver<'a> {
             reaching,
             enclosing_def,
         };
-        let mut targets = self.ctx.resolve_single(&ref_data)?;
-        self.ctx
-            .graph
-            .retain_nearest_copies(self.ctx.file_node, &mut targets);
+        let targets = self.ctx.resolve_single(&ref_data)?;
         if targets.is_empty() {
             self.emit_imported_symbol_edges(&ref_data);
             return Ok(());
@@ -461,6 +458,19 @@ impl<'a> ResolveCtx<'a> {
         }
     }
 
+    fn retain_nearest_copies(&self, targets: &mut Vec<NodeIndex>) {
+        if targets.len() < 2 {
+            return;
+        }
+        let imported_dirs: Vec<&str> = self
+            .import_nodes
+            .iter()
+            .filter_map(|&node| self.import_directory(node))
+            .collect();
+        self.graph
+            .retain_nearest_copies(self.file_node, &imported_dirs, targets);
+    }
+
     fn import_directory(&self, import_node: NodeIndex) -> Option<&str> {
         let import = self.graph.try_import(import_node)?;
         self.import_directories
@@ -674,11 +684,12 @@ impl<'a> ResolveCtx<'a> {
         );
 
         self.check_killed()?;
-        let result = if r.chain.is_some() {
+        let mut result = if r.chain.is_some() {
             self.resolve_chain(r)?
         } else {
             self.resolve_bare(r)?
         };
+        self.retain_nearest_copies(&mut result);
 
         trace_event!(
             self.tracer,
@@ -706,19 +717,7 @@ impl<'a> ResolveCtx<'a> {
         if !r.name.is_empty() && r.name.contains(self.rules.fqn_separator) {
             let matches = self.graph.lookup_fqn(r.name);
             if !matches.is_empty() {
-                if self.settings.same_directory_scope {
-                    let dir = super::imports::dir_of(self.graph.graph[self.file_node].path());
-                    let same: Vec<_> = matches
-                        .iter()
-                        .copied()
-                        .filter(|&idx| super::imports::dir_of(self.graph.graph[idx].path()) == dir)
-                        .collect();
-                    if !same.is_empty() {
-                        return Ok(same);
-                    }
-                } else {
-                    return Ok(matches.to_vec());
-                }
+                return Ok(matches.to_vec());
             }
         }
 

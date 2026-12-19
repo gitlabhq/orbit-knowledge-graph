@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
@@ -17,11 +18,16 @@ fn common_prefix_len(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
 
-fn shared_path_components(a: &str, b: &str) -> usize {
-    a.split('/')
-        .zip(b.split('/'))
-        .take_while(|(x, y)| x == y)
-        .count()
+fn dir_components(dir: &str) -> impl Iterator<Item = &str> {
+    dir.split('/').filter(|component| !component.is_empty())
+}
+
+fn directory_nearness(from_dir: &str, to_dir: &str) -> (usize, Reverse<usize>) {
+    let shared = dir_components(from_dir)
+        .zip(dir_components(to_dir))
+        .take_while(|(a, b)| a == b)
+        .count();
+    (shared, Reverse(dir_components(to_dir).count() - shared))
 }
 use petgraph::graph::{DiGraph, EdgeIndex, NodeIndex};
 use petgraph::visit::{Bfs, EdgeFiltered, EdgeRef, VisitMap, Visitable};
@@ -29,6 +35,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 
+use super::imports::dir_of;
 use super::state::{DefinitionRangeIndex, GraphDef, GraphImport, GraphIndexes, StrId, StringPool};
 
 #[derive(Debug, Clone)]
@@ -887,19 +894,28 @@ impl CodeGraph {
             .find_enclosing_or_overlapping(start, end)
     }
 
-    pub fn retain_nearest_copies(&self, from: NodeIndex, targets: &mut Vec<NodeIndex>) {
+    pub(crate) fn retain_nearest_copies(
+        &self,
+        from: NodeIndex,
+        imported_dirs: &[&str],
+        targets: &mut Vec<NodeIndex>,
+    ) {
         if targets.len() < 2 {
             return;
         }
-        let from_path = self.graph[from].path();
+        let from_dir = dir_of(self.graph[from].path());
         let fqn_and_nearness = |target: NodeIndex| {
             let def_id = self.graph[target].def_id()?;
-            let nearness = shared_path_components(from_path, self.graph[target].path());
+            let dir = dir_of(self.graph[target].path());
+            let nearness = (
+                imported_dirs.contains(&dir),
+                directory_nearness(from_dir, dir),
+            );
             Some((self.defs[def_id.0 as usize].fqn, nearness))
         };
-        let mut nearest: FxHashMap<StrId, usize> = FxHashMap::default();
+        let mut nearest = FxHashMap::default();
         for (fqn, nearness) in targets.iter().filter_map(|&t| fqn_and_nearness(t)) {
-            let best = nearest.entry(fqn).or_default();
+            let best = nearest.entry(fqn).or_insert(nearness);
             *best = (*best).max(nearness);
         }
         targets.retain(|&t| {
@@ -1199,14 +1215,15 @@ impl CodeGraph {
                     targets.retain(|t| *t != idx);
                     if targets.len() > 1 {
                         let child_prefix = format!("{}.", child_fqn);
-                        let child_path = self.graph[idx].path();
+                        let child_dir = dir_of(self.graph[idx].path());
+                        let nearness = |n: NodeIndex| {
+                            directory_nearness(child_dir, dir_of(self.graph[n].path()))
+                        };
                         targets.sort_by(|&a, &b| {
                             let a_fqn = self.def_fqn(a);
                             let b_fqn = self.def_fqn(b);
                             let a_nested = a_fqn.starts_with(&child_prefix);
                             let b_nested = b_fqn.starts_with(&child_prefix);
-                            let a_near = shared_path_components(self.graph[a].path(), child_path);
-                            let b_near = shared_path_components(self.graph[b].path(), child_path);
                             a_nested
                                 .cmp(&b_nested)
                                 .then_with(|| {
@@ -1214,7 +1231,7 @@ impl CodeGraph {
                                     let b_common = common_prefix_len(b_fqn, &child_fqn);
                                     b_common.cmp(&a_common)
                                 })
-                                .then_with(|| b_near.cmp(&a_near))
+                                .then_with(|| nearness(b).cmp(&nearness(a)))
                         });
                         targets.truncate(1);
                     }
