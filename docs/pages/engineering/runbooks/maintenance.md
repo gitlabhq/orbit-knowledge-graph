@@ -11,10 +11,11 @@
 > to an older schema version can start a full reindex. Check first:
 > [does a release reindex?](#does-a-release-reindex)
 
+Production:
+
 1. Revert the last deploy MR in
    [argocd-apps](https://gitlab.com/gitlab-com/gl-infra/argocd/apps/-/merge_requests) and merge it.
-2. ArgoCD syncs staging and production at the same time. Watch the `service-gkg` app in
-   [ArgoCD](https://argocd.gitlab.net).
+2. ArgoCD syncs production. Watch the `service-gkg` app in [ArgoCD](https://argocd.gitlab.net).
 3. Done when all Deployments show the old tag:
 
    ```shell
@@ -23,6 +24,22 @@
    ```
 
 4. If the schema version changed, the dispatcher logs show `rolling back`.
+
+Staging deploys the [`deploy/staging`](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/commits/deploy/staging)
+branch. Only the automation bot can push to it, and the next `main` build replaces it. To roll back,
+pin staging to an earlier commit of that branch:
+
+1. Pick the last good commit on `deploy/staging`. Each commit message names its source commit.
+2. In argocd-apps, set `gkg.chart.version` in `services/gkg/env/orbit-stg/app.yaml` to that commit
+   SHA, and merge the MR. New `main` builds still update the branch, but staging stays on the pin.
+3. Done when all Deployments show the old tag (command above, with context
+   `gke_gl-orbit-stg_us-east1_orbit-stg`).
+4. After the fix lands on `main` and `deploy/staging` has it, set `gkg.chart.version` back to
+   `deploy/staging`.
+
+A bad chart release? e2e tests the latest Orbit chart release. Set the `E2E_GKG_CHART_VERSION`
+CI/CD variable to the last good chart and rerun the latest `main` pipeline. Remove the variable
+once a fixed chart is released.
 
 ArgoCD rejects the old image because the chart needs a newer one? Revert the chart MR too, or
 page Orbit tier-2.
@@ -44,7 +61,10 @@ Instrumentor rollback.
 <details>
 <summary>GitLab.com</summary>
 
-1. The `release-deploy-mr` job opens a deploy MR in
+Staging deploys every `main` build that passes e2e, with the latest chart release that e2e
+tested. There is no staging deploy MR.
+
+1. The `release-deploy-mr` job opens a production deploy MR in
    [argocd-apps](https://gitlab.com/gitlab-com/gl-infra/argocd/apps/-/merge_requests). Check
    if it [reindexes](#does-a-release-reindex).
 
@@ -54,7 +74,7 @@ Instrumentor rollback.
 2. An Orbit team member merges the MR. Close older deploy MRs that it replaces.
 3. Done when all Deployments show the new tag (command in [rollback](#rollback)).
 
-Chart upgrades come as a `[non-prod]` and a `[prod]` Renovate MR. Merge `[non-prod]` first.
+Production chart upgrades come as a `[prod]` Renovate MR. Staging already runs the latest chart.
 
 </details>
 

@@ -103,7 +103,9 @@ The `e2e-pin-bump` job runs on a daily schedule. It runs these scripts:
 
 - `bump-gitlab-pins.sh`: the newest devel chart, the `gitlab-org/gitlab` ref, and the four CNG image digests, for master and for each lane. It skips a lane that sets `repository`, which marks a hand-pinned lane.
 - `bump-siphon-pins.sh`: the newest Siphon chart in the `stable` channel and the newest `0.0.N-beta` image.
-- `bump-orbit-pins.sh`: the latest Orbit release tag in `gkg.image.tag`. CI and local runs always set `E2E_GKG_TAG`, so no run deploys this pin. You change the chart pin manually.
+- `bump-orbit-pins.sh`: the latest Orbit release tag in `gkg.image.tag`. CI and local runs always set `E2E_GKG_TAG`, so no run deploys this pin.
+
+The Orbit chart has no pin. `setup.sh` installs the latest Orbit chart release, and `deploy-staging` deploys the version e2e tested. Set `E2E_GKG_CHART_VERSION` to test a specific chart.
 
 Then `scripts/ci/open-e2e-bump-mr.sh` pushes `automation/e2e-pin-bump` and opens or refreshes one rolling MR.
 
