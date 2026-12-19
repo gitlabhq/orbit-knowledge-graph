@@ -31,6 +31,17 @@ fixtures:
 
       func (c *Conn) Do() {}
 
+  - path: internal/x/client/wrap.go
+    content: |
+      package client
+
+      import upstream "example.com/m/client"
+
+      func Wrap() *Conn {
+      	upstream.New()
+      	return New()
+      }
+
   - path: internal/x/server/server.go
     content: |
       package server
@@ -73,6 +84,17 @@ tests:
       - { row_count: 2 }
       - { row: { callee: "Do", callee_file: "client/client.go" } }
       - { row: { callee: "New", callee_file: "client/client.go" } }
+
+  - name: "A bare call stays in its own package even when a package with the same name is imported"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'Wrap' AND callee.name = 'New'
+      RETURN callee.file_path AS callee_file
+      ORDER BY callee_file
+    assert:
+      - { row_count: 2 }
+      - { row: { callee_file: "client/client.go" } }
+      - { row: { callee_file: "internal/x/client/client.go" } }
 
   - name: "Methods of different types in one package are not copies of each other"
     query: |

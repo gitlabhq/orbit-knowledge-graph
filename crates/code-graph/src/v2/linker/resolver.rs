@@ -458,15 +458,18 @@ impl<'a> ResolveCtx<'a> {
         }
     }
 
-    fn retain_nearest_copies(&self, targets: &mut Vec<NodeIndex>) {
+    fn retain_nearest_copies(&self, r: &RefData<'_>, targets: &mut Vec<NodeIndex>) {
         if targets.len() < 2 {
             return;
         }
-        let imported_dirs: Vec<&str> = self
-            .import_nodes
-            .iter()
-            .filter_map(|&node| self.import_directory(node))
-            .collect();
+        let imported_dirs: Vec<&str> = match r.chain {
+            Some(_) => self
+                .import_nodes
+                .iter()
+                .filter_map(|&node| self.import_directory(node))
+                .collect(),
+            None => Vec::new(),
+        };
         self.graph
             .retain_nearest_copies(self.file_node, &imported_dirs, targets);
     }
@@ -689,7 +692,7 @@ impl<'a> ResolveCtx<'a> {
         } else {
             self.resolve_bare(r)?
         };
-        self.retain_nearest_copies(&mut result);
+        self.retain_nearest_copies(r, &mut result);
 
         trace_event!(
             self.tracer,

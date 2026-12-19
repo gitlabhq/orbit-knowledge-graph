@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
@@ -18,17 +17,6 @@ fn common_prefix_len(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
 
-fn dir_components(dir: &str) -> impl Iterator<Item = &str> {
-    dir.split('/').filter(|component| !component.is_empty())
-}
-
-fn directory_nearness(from_dir: &str, to_dir: &str) -> (usize, Reverse<usize>) {
-    let shared = dir_components(from_dir)
-        .zip(dir_components(to_dir))
-        .take_while(|(a, b)| a == b)
-        .count();
-    (shared, Reverse(dir_components(to_dir).count() - shared))
-}
 use petgraph::graph::{DiGraph, EdgeIndex, NodeIndex};
 use petgraph::visit::{Bfs, EdgeFiltered, EdgeRef, VisitMap, Visitable};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -37,6 +25,26 @@ use std::collections::VecDeque;
 
 use super::imports::dir_of;
 use super::state::{DefinitionRangeIndex, GraphDef, GraphImport, GraphIndexes, StrId, StringPool};
+
+fn dir_components(dir: &str) -> impl DoubleEndedIterator<Item = &str> {
+    dir.split('/').filter(|component| !component.is_empty())
+}
+
+fn shared_suffix_len(a: &str, b: &str) -> usize {
+    dir_components(a)
+        .rev()
+        .zip(dir_components(b).rev())
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+fn contained_root_depth(dir: &str, suffix_len: usize, from_dir: &str) -> Option<usize> {
+    let root_len = dir_components(dir).count() - suffix_len;
+    let contains_caller = dir_components(dir)
+        .take(root_len)
+        .eq(dir_components(from_dir).take(root_len));
+    contains_caller.then_some(root_len)
+}
 
 #[derive(Debug, Clone)]
 pub enum GraphNode {
@@ -903,24 +911,33 @@ impl CodeGraph {
         if targets.len() < 2 {
             return;
         }
-        let from_dir = dir_of(self.graph[from].path());
-        let fqn_and_nearness = |target: NodeIndex| {
+        let fqn_and_dir = |target: NodeIndex| {
             let def_id = self.graph[target].def_id()?;
-            let dir = dir_of(self.graph[target].path());
-            let nearness = (
-                imported_dirs.contains(&dir),
-                directory_nearness(from_dir, dir),
-            );
-            Some((self.defs[def_id.0 as usize].fqn, nearness))
+            Some((
+                self.defs[def_id.0 as usize].fqn,
+                dir_of(self.graph[target].path()),
+            ))
         };
-        let mut nearest = FxHashMap::default();
-        for (fqn, nearness) in targets.iter().filter_map(|&t| fqn_and_nearness(t)) {
-            let best = nearest.entry(fqn).or_insert(nearness);
-            *best = (*best).max(nearness);
+        let mut shared_suffix: FxHashMap<StrId, (&str, usize)> = FxHashMap::default();
+        for (fqn, dir) in targets.iter().filter_map(|&t| fqn_and_dir(t)) {
+            let (first_dir, suffix_len) = shared_suffix
+                .entry(fqn)
+                .or_insert((dir, dir_components(dir).count()));
+            *suffix_len = (*suffix_len).min(shared_suffix_len(first_dir, dir));
         }
-        targets.retain(|&t| {
-            fqn_and_nearness(t).is_none_or(|(fqn, nearness)| nearest[&fqn] == nearness)
-        });
+        let from_dir = dir_of(self.graph[from].path());
+        let rank = |fqn: StrId, dir: &str| {
+            if dir == from_dir || imported_dirs.contains(&dir) {
+                return Some(usize::MAX);
+            }
+            contained_root_depth(dir, shared_suffix[&fqn].1, from_dir)
+        };
+        let mut best: FxHashMap<StrId, Option<usize>> = FxHashMap::default();
+        for (fqn, dir) in targets.iter().filter_map(|&t| fqn_and_dir(t)) {
+            let best_rank = best.entry(fqn).or_insert(None);
+            *best_rank = (*best_rank).max(rank(fqn, dir));
+        }
+        targets.retain(|&t| fqn_and_dir(t).is_none_or(|(fqn, dir)| rank(fqn, dir) == best[&fqn]));
     }
 
     pub fn add_call_edge(&mut self, source_node: NodeIndex, target_node: NodeIndex) {
@@ -1211,27 +1228,21 @@ impl CodeGraph {
                 let child_fqn = self.strings.get(self.defs[id.0 as usize].fqn).to_string();
                 for &super_id in &meta.super_types {
                     let super_name = self.strings.get(super_id);
-                    let mut targets = self.resolve_scope_nodes(super_name);
+                    let mut targets = self.resolve_scope_nodes(super_name).into_vec();
                     targets.retain(|t| *t != idx);
+                    self.retain_nearest_copies(idx, &[], &mut targets);
                     if targets.len() > 1 {
                         let child_prefix = format!("{}.", child_fqn);
-                        let child_dir = dir_of(self.graph[idx].path());
-                        let nearness = |n: NodeIndex| {
-                            directory_nearness(child_dir, dir_of(self.graph[n].path()))
-                        };
                         targets.sort_by(|&a, &b| {
                             let a_fqn = self.def_fqn(a);
                             let b_fqn = self.def_fqn(b);
                             let a_nested = a_fqn.starts_with(&child_prefix);
                             let b_nested = b_fqn.starts_with(&child_prefix);
-                            a_nested
-                                .cmp(&b_nested)
-                                .then_with(|| {
-                                    let a_common = common_prefix_len(a_fqn, &child_fqn);
-                                    let b_common = common_prefix_len(b_fqn, &child_fqn);
-                                    b_common.cmp(&a_common)
-                                })
-                                .then_with(|| nearness(b).cmp(&nearness(a)))
+                            a_nested.cmp(&b_nested).then_with(|| {
+                                let a_common = common_prefix_len(a_fqn, &child_fqn);
+                                let b_common = common_prefix_len(b_fqn, &child_fqn);
+                                b_common.cmp(&a_common)
+                            })
                         });
                         targets.truncate(1);
                     }
