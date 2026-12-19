@@ -7,7 +7,7 @@ use cpu_time::ThreadTime;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::num::NonZero;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use thiserror::Error;
 
 pub use traversal::TsPre;
@@ -55,9 +55,7 @@ const CHECKS_PER_CPU_CLOCK_READ: u32 = 256;
 pub struct CpuBudget {
     start: ThreadTime,
     budget: Duration,
-    started: Instant,
     checks: Cell<u32>,
-    cannot_run_out_before: Cell<Duration>,
 }
 
 impl CpuBudget {
@@ -65,28 +63,14 @@ impl CpuBudget {
         Self {
             start: ThreadTime::now(),
             budget,
-            started: Instant::now(),
             checks: Cell::new(0),
-            cannot_run_out_before: Cell::new(budget),
         }
     }
 
     pub fn expired(&self) -> bool {
         let checks = self.checks.get();
         self.checks.set(checks.wrapping_add(1));
-        if !checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ) {
-            return false;
-        }
-        let wall = self.started.elapsed();
-        if wall < self.cannot_run_out_before.get() {
-            return false;
-        }
-        let spent = self.start.elapsed();
-        if spent >= self.budget {
-            return true;
-        }
-        self.cannot_run_out_before.set(wall + (self.budget - spent));
-        false
+        checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ) && self.start.elapsed() >= self.budget
     }
 }
 

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
@@ -126,48 +126,42 @@ impl Clock {
     }
 
     fn over(&self, budget: Duration) -> Option<Duration> {
-        match self {
-            Self::Wall(started) => Some(started.elapsed()).filter(|wall| *wall > budget),
-            Self::Thread(clock) => clock.over(budget),
+        if let Self::Thread(clock) = self
+            && !clock.due_for_cpu_read()
+        {
+            return None;
         }
+        let wall = self.elapsed();
+        let spent = match self {
+            _ if wall <= budget => return None,
+            Self::Wall(_) => wall,
+            Self::Thread(clock) => ThreadTime::now()
+                .as_duration()
+                .saturating_sub(clock.cpu_at_start),
+        };
+        (spent > budget).then_some(spent)
     }
 }
 
 struct ThreadClock {
     started: Instant,
-    cpu: Duration,
+    cpu_at_start: Duration,
     checks: AtomicU32,
-    cannot_run_out_before_nanos: AtomicU64,
 }
 
 impl ThreadClock {
-    fn start(budget: Duration) -> Self {
+    fn start() -> Self {
         Self {
             started: Instant::now(),
-            cpu: ThreadTime::now().as_duration(),
+            cpu_at_start: ThreadTime::now().as_duration(),
             checks: AtomicU32::new(0),
-            cannot_run_out_before_nanos: AtomicU64::new(nanos(budget)),
         }
     }
 
-    fn over(&self, budget: Duration) -> Option<Duration> {
+    fn due_for_cpu_read(&self) -> bool {
         let checks = self.checks.load(Ordering::Relaxed);
         self.checks.store(checks.wrapping_add(1), Ordering::Relaxed);
-        if !checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ) {
-            return None;
-        }
-        let wall = self.started.elapsed();
-        if nanos(wall) < self.cannot_run_out_before_nanos.load(Ordering::Relaxed) {
-            return None;
-        }
-        let spent = ThreadTime::now().as_duration().saturating_sub(self.cpu);
-        if spent > budget {
-            return Some(spent);
-        }
-        let cannot_run_out_before = wall + budget.saturating_sub(spent);
-        self.cannot_run_out_before_nanos
-            .store(nanos(cannot_run_out_before), Ordering::Relaxed);
-        None
+        checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ)
     }
 }
 
@@ -175,17 +169,10 @@ impl Clone for ThreadClock {
     fn clone(&self) -> Self {
         Self {
             started: self.started,
-            cpu: self.cpu,
-            checks: AtomicU32::new(self.checks.load(Ordering::Relaxed)),
-            cannot_run_out_before_nanos: AtomicU64::new(
-                self.cannot_run_out_before_nanos.load(Ordering::Relaxed),
-            ),
+            cpu_at_start: self.cpu_at_start,
+            checks: AtomicU32::new(0),
         }
     }
-}
-
-fn nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
 #[derive(Clone)]
@@ -225,7 +212,7 @@ impl Sentinel {
     }
 
     pub fn on_thread_cpu(mut self) -> Self {
-        self.started = Clock::Thread(ThreadClock::start(self.budget));
+        self.started = Clock::Thread(ThreadClock::start());
         self
     }
 
