@@ -38,8 +38,11 @@ fixtures:
       import upstream "example.com/m/client"
 
       func Wrap() *Conn {
-      	upstream.New()
       	return New()
+      }
+
+      func WrapUpstream() {
+      	upstream.New()
       }
 
   - path: internal/x/server/server.go
@@ -90,11 +93,18 @@ tests:
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'Wrap' AND callee.name = 'New'
       RETURN callee.file_path AS callee_file
-      ORDER BY callee_file
     assert:
-      - { row_count: 2 }
-      - { row: { callee_file: "client/client.go" } }
+      - { row_count: 1 }
       - { row: { callee_file: "internal/x/client/client.go" } }
+
+  - name: "An aliased import of a package with the same name links to the imported package"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'WrapUpstream' AND callee.name = 'New'
+      RETURN callee.file_path AS callee_file
+    assert:
+      - { row_count: 1 }
+      - { row: { callee_file: "client/client.go" } }
 
   - name: "Methods of different types in one package are not copies of each other"
     query: |
