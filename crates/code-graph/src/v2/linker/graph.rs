@@ -16,6 +16,13 @@ use orbit_utils::markdown::FRONT_MATTER_FIELDS;
 fn common_prefix_len(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
+
+fn shared_path_components(a: &str, b: &str) -> usize {
+    a.split('/')
+        .zip(b.split('/'))
+        .take_while(|(x, y)| x == y)
+        .count()
+}
 use petgraph::graph::{DiGraph, EdgeIndex, NodeIndex};
 use petgraph::visit::{Bfs, EdgeFiltered, EdgeRef, VisitMap, Visitable};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -880,6 +887,26 @@ impl CodeGraph {
             .find_enclosing_or_overlapping(start, end)
     }
 
+    pub fn retain_nearest_copies(&self, from: NodeIndex, targets: &mut Vec<NodeIndex>) {
+        if targets.len() < 2 {
+            return;
+        }
+        let from_path = self.graph[from].path();
+        let fqn_and_nearness = |target: NodeIndex| {
+            let def_id = self.graph[target].def_id()?;
+            let nearness = shared_path_components(from_path, self.graph[target].path());
+            Some((self.defs[def_id.0 as usize].fqn, nearness))
+        };
+        let mut nearest: FxHashMap<StrId, usize> = FxHashMap::default();
+        for (fqn, nearness) in targets.iter().filter_map(|&t| fqn_and_nearness(t)) {
+            let best = nearest.entry(fqn).or_default();
+            *best = (*best).max(nearness);
+        }
+        targets.retain(|&t| {
+            fqn_and_nearness(t).is_none_or(|(fqn, nearness)| nearest[&fqn] == nearness)
+        });
+    }
+
     pub fn add_call_edge(&mut self, source_node: NodeIndex, target_node: NodeIndex) {
         let (source_node_kind, source_def_kind) = self.graph[source_node]
             .def_id()
@@ -1172,16 +1199,22 @@ impl CodeGraph {
                     targets.retain(|t| *t != idx);
                     if targets.len() > 1 {
                         let child_prefix = format!("{}.", child_fqn);
+                        let child_path = self.graph[idx].path();
                         targets.sort_by(|&a, &b| {
                             let a_fqn = self.def_fqn(a);
                             let b_fqn = self.def_fqn(b);
                             let a_nested = a_fqn.starts_with(&child_prefix);
                             let b_nested = b_fqn.starts_with(&child_prefix);
-                            a_nested.cmp(&b_nested).then_with(|| {
-                                let a_common = common_prefix_len(a_fqn, &child_fqn);
-                                let b_common = common_prefix_len(b_fqn, &child_fqn);
-                                b_common.cmp(&a_common)
-                            })
+                            let a_near = shared_path_components(self.graph[a].path(), child_path);
+                            let b_near = shared_path_components(self.graph[b].path(), child_path);
+                            a_nested
+                                .cmp(&b_nested)
+                                .then_with(|| {
+                                    let a_common = common_prefix_len(a_fqn, &child_fqn);
+                                    let b_common = common_prefix_len(b_fqn, &child_fqn);
+                                    b_common.cmp(&a_common)
+                                })
+                                .then_with(|| b_near.cmp(&a_near))
                         });
                         targets.truncate(1);
                     }

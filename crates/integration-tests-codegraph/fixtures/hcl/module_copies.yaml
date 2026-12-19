@@ -1,0 +1,50 @@
+name: "HCL — each Terraform module directory links its own variables and locals"
+
+fixtures:
+  - path: examples/a/variables.tf
+    content: |
+      variable "name" {
+        type = string
+      }
+
+  - path: examples/a/main.tf
+    content: |
+      locals {
+        tags = { Name = var.name }
+      }
+
+      resource "aws_vpc" "this" {
+        cidr_block = "10.0.0.0/16"
+        tags       = local.tags
+      }
+
+  - path: examples/b/variables.tf
+    content: |
+      variable "name" {
+        type = string
+      }
+
+  - path: examples/b/main.tf
+    content: |
+      locals {
+        tags = { Name = var.name }
+      }
+
+      resource "aws_vpc" "this" {
+        cidr_block = "10.1.0.0/16"
+        tags       = local.tags
+      }
+
+tests:
+  - name: "Variable and local references stay inside their module directory"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.fqn IN ['var.name', 'locals.tags']
+      RETURN caller.file_path AS caller_file, callee.fqn AS callee, callee.file_path AS callee_file
+      ORDER BY caller_file, callee
+    assert:
+      - { row_count: 4 }
+      - { row: { caller_file: "examples/a/main.tf", callee: "locals.tags", callee_file: "examples/a/main.tf" } }
+      - { row: { caller_file: "examples/a/main.tf", callee: "var.name", callee_file: "examples/a/variables.tf" } }
+      - { row: { caller_file: "examples/b/main.tf", callee: "locals.tags", callee_file: "examples/b/main.tf" } }
+      - { row: { caller_file: "examples/b/main.tf", callee: "var.name", callee_file: "examples/b/variables.tf" } }
