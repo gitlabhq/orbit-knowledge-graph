@@ -215,12 +215,12 @@ impl Sentinel {
     }
 
     pub fn on_thread_cpu(mut self) -> Self {
-        self.started = Clock::Thread(ThreadClock::start(CHECKS_PER_CPU_CLOCK_READ));
+        self.started = Clock::Thread(ThreadClock::start(1));
         self
     }
 
-    pub fn on_thread_cpu_exact(mut self) -> Self {
-        self.started = Clock::Thread(ThreadClock::start(1));
+    pub fn on_thread_cpu_sampled(mut self) -> Self {
+        self.started = Clock::Thread(ThreadClock::start(CHECKS_PER_CPU_CLOCK_READ));
         self
     }
 
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn thread_budget_trips_after_its_cpu_time_is_spent() {
-        let s = Sentinel::new("link", "a.py", 20).on_thread_cpu();
+        let s = Sentinel::new("rewrite", "a.py", 20).on_thread_cpu_sampled();
         let deadline = Instant::now() + Duration::from_secs(10);
         let killed = loop {
             if let Err(killed) = s.check() {

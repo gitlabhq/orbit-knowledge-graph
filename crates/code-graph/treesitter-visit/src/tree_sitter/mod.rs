@@ -55,24 +55,24 @@ const CHECKS_PER_CPU_CLOCK_READ: u32 = 256;
 pub struct CpuBudget {
     start: ThreadTime,
     budget: Duration,
-    checks_per_clock_read: u32,
+    checks_per_cpu_read: u32,
     checks: Cell<u32>,
 }
 
 impl CpuBudget {
     pub fn start(budget: Duration) -> Self {
-        Self::reading_clock_every(CHECKS_PER_CPU_CLOCK_READ, budget)
+        Self::reading_cpu_clock_every(budget, 1)
     }
 
-    pub fn start_exact(budget: Duration) -> Self {
-        Self::reading_clock_every(1, budget)
+    pub fn start_sampled(budget: Duration) -> Self {
+        Self::reading_cpu_clock_every(budget, CHECKS_PER_CPU_CLOCK_READ)
     }
 
-    fn reading_clock_every(checks_per_clock_read: u32, budget: Duration) -> Self {
+    fn reading_cpu_clock_every(budget: Duration, checks_per_cpu_read: u32) -> Self {
         Self {
             start: ThreadTime::now(),
             budget,
-            checks_per_clock_read,
+            checks_per_cpu_read,
             checks: Cell::new(0),
         }
     }
@@ -80,7 +80,7 @@ impl CpuBudget {
     pub fn expired(&self) -> bool {
         let checks = self.checks.get();
         self.checks.set(checks.wrapping_add(1));
-        checks.is_multiple_of(self.checks_per_clock_read) && self.start.elapsed() >= self.budget
+        checks.is_multiple_of(self.checks_per_cpu_read) && self.start.elapsed() >= self.budget
     }
 }
 
@@ -101,7 +101,7 @@ impl Default for ParseGuard {
 
 impl ParseGuard {
     pub fn with_budget(mut self, budget: Duration) -> Self {
-        self.budget = Some(CpuBudget::start_exact(budget));
+        self.budget = Some(CpuBudget::start(budget));
         self
     }
 }
@@ -468,7 +468,7 @@ mod tests {
     fn cpu_budget_expires_after_its_cpu_time_is_spent() {
         use std::time::{Duration, Instant};
         let started = cpu_time::ThreadTime::now();
-        let budget = super::CpuBudget::start(Duration::from_millis(20));
+        let budget = super::CpuBudget::start_sampled(Duration::from_millis(20));
         let deadline = Instant::now() + Duration::from_secs(10);
         while !budget.expired() {
             assert!(Instant::now() < deadline, "the budget never expired");

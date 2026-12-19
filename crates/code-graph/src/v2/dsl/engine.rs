@@ -1565,7 +1565,7 @@ impl<'a> WalkFullState<'a> {
             in_return: false,
             tracer,
             file_path,
-            budget: budget.map(treesitter_visit::CpuBudget::start),
+            budget: budget.map(treesitter_visit::CpuBudget::start_sampled),
             timed_out: false,
         }
     }

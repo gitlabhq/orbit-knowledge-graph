@@ -133,7 +133,7 @@ impl<'a> SsaEngine<'a> {
     }
 
     pub(crate) fn set_budget(&mut self, budget: Option<std::time::Duration>) {
-        self.budget = budget.map(treesitter_visit::CpuBudget::start);
+        self.budget = budget.map(treesitter_visit::CpuBudget::start_sampled);
     }
 
     pub(crate) fn timed_out(&self) -> bool {
