@@ -146,14 +146,16 @@ impl Clock {
 struct ThreadClock {
     started: Instant,
     cpu_at_start: Duration,
+    checks_per_cpu_read: u32,
     checks: AtomicU32,
 }
 
 impl ThreadClock {
-    fn start() -> Self {
+    fn start(checks_per_cpu_read: u32) -> Self {
         Self {
             started: Instant::now(),
             cpu_at_start: ThreadTime::now().as_duration(),
+            checks_per_cpu_read,
             checks: AtomicU32::new(0),
         }
     }
@@ -161,7 +163,7 @@ impl ThreadClock {
     fn due_for_cpu_read(&self) -> bool {
         let checks = self.checks.load(Ordering::Relaxed);
         self.checks.store(checks.wrapping_add(1), Ordering::Relaxed);
-        checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ)
+        checks.is_multiple_of(self.checks_per_cpu_read)
     }
 }
 
@@ -170,6 +172,7 @@ impl Clone for ThreadClock {
         Self {
             started: self.started,
             cpu_at_start: self.cpu_at_start,
+            checks_per_cpu_read: self.checks_per_cpu_read,
             checks: AtomicU32::new(0),
         }
     }
@@ -212,7 +215,12 @@ impl Sentinel {
     }
 
     pub fn on_thread_cpu(mut self) -> Self {
-        self.started = Clock::Thread(ThreadClock::start());
+        self.started = Clock::Thread(ThreadClock::start(CHECKS_PER_CPU_CLOCK_READ));
+        self
+    }
+
+    pub fn on_thread_cpu_exact(mut self) -> Self {
+        self.started = Clock::Thread(ThreadClock::start(1));
         self
     }
 

@@ -291,7 +291,7 @@ impl ItemPhase<SourceFile> for Parse {
         let grammar = SupportLang::from_path(&file.path).unwrap_or(env.lang_id);
         let budget = run
             .child("tree-sitter", &file.path, env.limits.file_parse_ms)
-            .on_thread_cpu();
+            .on_thread_cpu_exact();
         treesitter::parse_with_sentinel(
             &file.content,
             grammar,

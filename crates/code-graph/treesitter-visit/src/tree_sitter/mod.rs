@@ -55,14 +55,24 @@ const CHECKS_PER_CPU_CLOCK_READ: u32 = 256;
 pub struct CpuBudget {
     start: ThreadTime,
     budget: Duration,
+    checks_per_clock_read: u32,
     checks: Cell<u32>,
 }
 
 impl CpuBudget {
     pub fn start(budget: Duration) -> Self {
+        Self::reading_clock_every(CHECKS_PER_CPU_CLOCK_READ, budget)
+    }
+
+    pub fn start_exact(budget: Duration) -> Self {
+        Self::reading_clock_every(1, budget)
+    }
+
+    fn reading_clock_every(checks_per_clock_read: u32, budget: Duration) -> Self {
         Self {
             start: ThreadTime::now(),
             budget,
+            checks_per_clock_read,
             checks: Cell::new(0),
         }
     }
@@ -70,7 +80,7 @@ impl CpuBudget {
     pub fn expired(&self) -> bool {
         let checks = self.checks.get();
         self.checks.set(checks.wrapping_add(1));
-        checks.is_multiple_of(CHECKS_PER_CPU_CLOCK_READ) && self.start.elapsed() >= self.budget
+        checks.is_multiple_of(self.checks_per_clock_read) && self.start.elapsed() >= self.budget
     }
 }
 
@@ -91,7 +101,7 @@ impl Default for ParseGuard {
 
 impl ParseGuard {
     pub fn with_budget(mut self, budget: Duration) -> Self {
-        self.budget = Some(CpuBudget::start(budget));
+        self.budget = Some(CpuBudget::start_exact(budget));
         self
     }
 }
@@ -107,7 +117,7 @@ impl<L: LanguageExt> StrDoc<L> {
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 let max_stall = guard.max_stall;
-                let budget = guard.budget.clone();
+                let budget = guard.budget.as_ref();
                 let stall_count = AtomicU64::new(0);
                 let last_offset = AtomicU64::new(u64::MAX);
 
@@ -117,7 +127,7 @@ impl<L: LanguageExt> StrDoc<L> {
                         orbit_log_fields::warn!("tree-sitter parse aborted: stack near exhaustion");
                         return ControlFlow::Break(());
                     }
-                    if let Some(budget) = &budget
+                    if let Some(budget) = budget
                         && budget.expired()
                     {
                         orbit_log_fields::warn!("tree-sitter parse aborted: CPU budget exceeded");
