@@ -1,4 +1,4 @@
-name: "Go: an unresolved call does not borrow the package of a call target"
+name: "Go: an unresolved call does not guess between called packages that share the name"
 
 fixtures:
   - path: go.mod
@@ -73,7 +73,7 @@ fixtures:
       }
 
 tests:
-  - name: "a method of an external type links to no Get in the repository"
+  - name: "a method of an external type links to no Get when two called packages define one"
     query: |
       MATCH (caller:File)-[:CALLS]->(callee:Definition)
       WHERE callee.name = 'Get'

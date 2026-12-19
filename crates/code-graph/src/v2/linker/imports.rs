@@ -34,43 +34,23 @@ impl Default for ResolveSettings {
     }
 }
 
-fn top_level_fqns<'g>(graph: &'g CodeGraph, defs: &[DefId]) -> impl Iterator<Item = &'g str> {
-    defs.iter()
-        .map(|def_id| &graph.defs[def_id.0 as usize])
-        .filter(|def| def.is_top_level)
-        .map(|def| graph.str(def.fqn))
-}
-
 fn scope_prefixes<'g>(graph: &'g CodeGraph, defs: &[DefId], sep: &'g str) -> Vec<&'g str> {
-    let scopes = defs.iter().flat_map(|def_id| {
-        crate::utils::fqn_scopes(graph.str(graph.defs[def_id.0 as usize].fqn), sep)
-    });
-    top_level_fqns(graph, defs).chain(scopes).collect()
-}
-
-fn package_prefixes<'g>(graph: &'g CodeGraph, defs: &[DefId], sep: &'g str) -> Vec<&'g str> {
-    top_level_fqns(graph, defs)
-        .filter_map(|fqn| fqn.rfind(sep).map(|pos| &fqn[..pos]))
+    let defs = defs.iter().map(|def_id| &graph.defs[def_id.0 as usize]);
+    let top_level = defs
+        .clone()
+        .filter(|def| def.is_top_level)
+        .map(|def| graph.str(def.fqn));
+    let scopes = defs.flat_map(|def| crate::utils::fqn_scopes(graph.str(def.fqn), sep));
+    let mut seen = FxHashSet::default();
+    top_level
+        .chain(scopes)
+        .filter(|prefix| seen.insert(*prefix))
         .collect()
 }
 
-fn unique_in_order(mut prefixes: Vec<&str>) -> Vec<&str> {
-    let mut seen = FxHashSet::default();
-    prefixes.retain(|prefix| seen.insert(*prefix));
-    prefixes
-}
-
-fn sorted_unique(mut prefixes: Vec<&str>) -> Vec<&str> {
-    prefixes.sort_unstable();
-    prefixes.dedup();
-    prefixes
-}
-
 pub(crate) struct FilePrefixes<'g> {
-    own_scopes: Vec<&'g str>,
-    called_scopes: Vec<&'g str>,
-    own_packages: Vec<&'g str>,
-    called_packages: Vec<&'g str>,
+    own: Vec<&'g str>,
+    called: Vec<&'g str>,
 }
 
 impl<'g> FilePrefixes<'g> {
@@ -84,17 +64,15 @@ impl<'g> FilePrefixes<'g> {
             let Some(def_id) = graph.graph[edge.target()].def_id() else {
                 continue;
             };
-            if edge.weight().relationship.edge_kind == EdgeKind::Defines {
-                own.push(def_id);
-            } else {
-                called.push(def_id);
+            match edge.weight().relationship.edge_kind {
+                EdgeKind::Defines => own.push(def_id),
+                EdgeKind::Calls => called.push(def_id),
+                _ => {}
             }
         }
         Self {
-            own_scopes: unique_in_order(scope_prefixes(graph, &own, sep)),
-            called_scopes: sorted_unique(scope_prefixes(graph, &called, sep)),
-            own_packages: unique_in_order(package_prefixes(graph, &own, sep)),
-            called_packages: sorted_unique(package_prefixes(graph, &called, sep)),
+            own: scope_prefixes(graph, &own, sep),
+            called: scope_prefixes(graph, &called, sep),
         }
     }
 }
@@ -245,11 +223,11 @@ impl<'a, 'g> ImportResolver<'a, 'g> {
 
     fn scope_fqn_walk(&mut self, name: &str) -> Vec<NodeIndex> {
         let prefixes = self.file_prefixes();
-        let own_match = self.first_match(&prefixes.own_scopes, name);
+        let own_match = self.first_match(&prefixes.own, name);
         if !own_match.is_empty() {
             return own_match;
         }
-        self.unambiguous_match(&prefixes.called_scopes, name)
+        self.single_match(&prefixes.called, name)
     }
 
     fn explicit_import(&self, name: &str) -> Vec<NodeIndex> {
@@ -286,12 +264,29 @@ impl<'a, 'g> ImportResolver<'a, 'g> {
     }
 
     fn same_package(&mut self, name: &str) -> Vec<NodeIndex> {
-        let prefixes = self.file_prefixes();
-        let own_match = self.first_match(&prefixes.own_packages, name);
-        if !own_match.is_empty() {
-            return own_match;
+        let sep = self.sep();
+        for neighbor in self
+            .graph
+            .graph
+            .neighbors_directed(self.file_node, petgraph::Direction::Outgoing)
+        {
+            if let Some(def_id) = self.graph.graph[neighbor].def_id()
+                && let def = &self.graph.defs[def_id.0 as usize]
+                && def.is_top_level
+            {
+                let fqn_str = self.graph.str(def.fqn);
+                if let Some(sep_pos) = fqn_str.rfind(sep) {
+                    let key = self
+                        .scratch
+                        .set_fmt(format_args!("{}{sep}{name}", &fqn_str[..sep_pos]));
+                    let matches = self.graph.lookup_fqn(key);
+                    if !matches.is_empty() {
+                        return matches.to_vec();
+                    }
+                }
+            }
         }
-        self.unambiguous_match(&prefixes.called_packages, name)
+        vec![]
     }
 
     fn file_prefixes(&self) -> &'a FilePrefixes<'g> {
@@ -319,20 +314,19 @@ impl<'a, 'g> ImportResolver<'a, 'g> {
         vec![]
     }
 
-    fn unambiguous_match(&mut self, prefixes: &[&str], name: &str) -> Vec<NodeIndex> {
-        let mut found: Option<&[NodeIndex]> = None;
+    fn single_match(&mut self, prefixes: &[&str], name: &str) -> Vec<NodeIndex> {
+        let mut found: &[NodeIndex] = &[];
         for prefix in prefixes {
             let matches = self.lookup_scoped(prefix, name);
             if matches.is_empty() {
                 continue;
             }
-            match found {
-                None => found = Some(matches),
-                Some(previous) if previous != matches => return vec![],
-                Some(_) => {}
+            if !found.is_empty() {
+                return vec![];
             }
+            found = matches;
         }
-        found.map(<[NodeIndex]>::to_vec).unwrap_or_default()
+        found.to_vec()
     }
 
     pub fn global_name(&self, name: &str) -> Vec<NodeIndex> {
