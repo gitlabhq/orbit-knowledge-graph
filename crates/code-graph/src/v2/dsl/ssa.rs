@@ -133,7 +133,7 @@ impl<'a> SsaEngine<'a> {
     }
 
     pub(crate) fn set_budget(&mut self, budget: Option<std::time::Duration>) {
-        self.budget = budget.map(treesitter_visit::CpuBudget::start);
+        self.budget = budget.map(treesitter_visit::CpuBudget::start_sampled);
     }
 
     pub(crate) fn timed_out(&self) -> bool {
@@ -141,7 +141,7 @@ impl<'a> SsaEngine<'a> {
     }
 
     fn deadline_tripped(&mut self) -> bool {
-        if !self.timed_out && self.budget.is_some_and(|b| b.expired()) {
+        if !self.timed_out && self.budget.as_ref().is_some_and(|b| b.expired()) {
             self.timed_out = true;
         }
         self.timed_out

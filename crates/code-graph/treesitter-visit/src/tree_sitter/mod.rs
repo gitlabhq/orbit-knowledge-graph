@@ -5,6 +5,7 @@ use crate::node::{KindId, Position, Root};
 use crate::source::{Doc, SgNode};
 use cpu_time::ThreadTime;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::num::NonZero;
 use std::time::Duration;
 use thiserror::Error;
@@ -48,22 +49,38 @@ const DEFAULT_MAX_STALL: u64 = 100_000;
 
 const PARSE_STACK_RED_ZONE: usize = 256 * 1024;
 
-#[derive(Clone, Copy)]
+const CHECKS_PER_CPU_CLOCK_READ: u32 = 256;
+
+#[derive(Clone)]
 pub struct CpuBudget {
     start: ThreadTime,
     budget: Duration,
+    checks_per_cpu_read: u32,
+    checks: Cell<u32>,
 }
 
 impl CpuBudget {
     pub fn start(budget: Duration) -> Self {
+        Self::reading_cpu_clock_every(budget, 1)
+    }
+
+    pub fn start_sampled(budget: Duration) -> Self {
+        Self::reading_cpu_clock_every(budget, CHECKS_PER_CPU_CLOCK_READ)
+    }
+
+    fn reading_cpu_clock_every(budget: Duration, checks_per_cpu_read: u32) -> Self {
         Self {
             start: ThreadTime::now(),
             budget,
+            checks_per_cpu_read,
+            checks: Cell::new(0),
         }
     }
 
     pub fn expired(&self) -> bool {
-        self.start.elapsed() >= self.budget
+        let checks = self.checks.get();
+        self.checks.set(checks.wrapping_add(1));
+        checks.is_multiple_of(self.checks_per_cpu_read) && self.start.elapsed() >= self.budget
     }
 }
 
@@ -100,7 +117,7 @@ impl<L: LanguageExt> StrDoc<L> {
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 let max_stall = guard.max_stall;
-                let budget = guard.budget;
+                let budget = guard.budget.as_ref();
                 let stall_count = AtomicU64::new(0);
                 let last_offset = AtomicU64::new(u64::MAX);
 
@@ -141,7 +158,7 @@ impl<L: LanguageExt> StrDoc<L> {
             ts_lang,
         )
         .map_err(|e| {
-            if guard.budget.is_some_and(|b| b.expired()) {
+            if guard.budget.as_ref().is_some_and(|b| b.expired()) {
                 "per-file CPU budget exceeded".to_string()
             } else {
                 e.to_string()
@@ -445,6 +462,18 @@ mod tests {
             "Valid Python should parse: {:?}",
             result.err()
         );
+    }
+
+    #[test]
+    fn cpu_budget_expires_after_its_cpu_time_is_spent() {
+        use std::time::{Duration, Instant};
+        let started = cpu_time::ThreadTime::now();
+        let budget = super::CpuBudget::start_sampled(Duration::from_millis(20));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !budget.expired() {
+            assert!(Instant::now() < deadline, "the budget never expired");
+        }
+        assert!(started.elapsed() >= Duration::from_millis(20));
     }
 
     #[cfg(feature = "builtin-parser")]
