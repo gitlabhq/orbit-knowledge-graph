@@ -7,6 +7,7 @@ fixtures:
       public class Base {
           public int base(int x) { return x; }
       }
+
   - path: module-a/src/main/java/com/acme/Util.java
     content: |
       package com.acme;
@@ -14,6 +15,7 @@ fixtures:
           public static int helper(int x) { return x + 1; }
           public int run(int x) { return x; }
       }
+
   - path: module-a/src/main/java/com/acme/app/App.java
     content: |
       package com.acme.app;
@@ -26,12 +28,14 @@ fixtures:
               return base(x);
           }
       }
+
   - path: module-b/src/main/java/com/acme/Base.java
     content: |
       package com.acme;
       public class Base {
           public int base(int x) { return x; }
       }
+
   - path: module-b/src/main/java/com/acme/Util.java
     content: |
       package com.acme;
@@ -39,6 +43,7 @@ fixtures:
           public static int helper(int x) { return x + 1; }
           public int run(int x) { return x; }
       }
+
   - path: module-b/src/main/java/com/acme/app/App.java
     content: |
       package com.acme.app;
@@ -51,6 +56,7 @@ fixtures:
               return base(x);
           }
       }
+
   - path: module-c/src/main/java/com/acme/app/Only.java
     content: |
       package com.acme.app;
