@@ -45,7 +45,6 @@ message Config {
   EngineNext engine_next = 22;
   GitlabObservability gitlab_observability = 23 [(buf.validate.field).required = true];
   repeated int64 root_namespace_allowlist = 24;
-  optional bool require_root_namespace_allowlist = 25 [(buf.validate.field).required = true];
 }
 
 message ProbeServer {

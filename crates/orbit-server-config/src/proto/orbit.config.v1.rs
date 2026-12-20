@@ -52,8 +52,6 @@ pub struct Config {
     pub gitlab_observability: ::core::option::Option<GitlabObservability>,
     #[prost(int64, repeated, tag = "24")]
     pub root_namespace_allowlist: ::prost::alloc::vec::Vec<i64>,
-    #[prost(bool, optional, tag = "25")]
-    pub require_root_namespace_allowlist: ::core::option::Option<bool>,
 }
 impl ::prost::Name for Config {
     const NAME: &'static str = "Config";

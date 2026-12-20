@@ -320,25 +320,9 @@ graph:
 
     #[test]
     fn root_namespace_allowlist_loads_its_ids() {
-        let config = AppConfig::with_overlay(
-            "require_root_namespace_allowlist: true\nroot_namespace_allowlist: [9970, 6543]\n",
-        )
-        .unwrap();
+        let config = AppConfig::with_overlay("root_namespace_allowlist: [9970, 6543]\n").unwrap();
 
         assert_eq!(config.root_namespace_allowlist, vec![9970, 6543]);
-    }
-
-    #[test]
-    fn a_required_root_namespace_allowlist_cannot_be_empty() {
-        let err = AppConfig::with_overlay("require_root_namespace_allowlist: true\n").unwrap_err();
-
-        assert!(
-            matches!(
-                err,
-                ConfigError::Convert(crate::convert::ConvertError::EmptyRootNamespaceAllowlist)
-            ),
-            "{err}"
-        );
     }
 
     fn address(value: &str) -> SocketAddr {

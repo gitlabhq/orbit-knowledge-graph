@@ -62,10 +62,6 @@ pub enum ConvertError {
         "analytics.consent and the deprecated analytics.enabled are both set; set analytics.consent alone"
     )]
     AnalyticsConsentConflict,
-    #[error(
-        "require_root_namespace_allowlist is true, so root_namespace_allowlist must list at least one root namespace ID"
-    )]
-    EmptyRootNamespaceAllowlist,
 }
 
 type Result<T> = std::result::Result<T, ConvertError>;
@@ -123,10 +119,7 @@ impl TryFrom<proto::Config> for AppConfig {
             object_storage: object_storage(present(config.object_storage))?,
             engine_next: config.engine_next.map(engine_next).transpose()?,
             observability: observability(present(config.gitlab_observability)),
-            root_namespace_allowlist: root_namespace_allowlist(
-                config.root_namespace_allowlist,
-                present(config.require_root_namespace_allowlist),
-            )?,
+            root_namespace_allowlist: config.root_namespace_allowlist,
         })
     }
 }
@@ -355,13 +348,6 @@ fn code_indexing_pipeline(value: proto::CodeIndexingPipeline) -> CodeIndexingPip
         small_indexing_slots: value.small_indexing_slots.map(|slots| slots as usize),
         big_indexing_slots: value.big_indexing_slots.map(|slots| slots as usize),
     }
-}
-
-fn root_namespace_allowlist(allowlist: Vec<i64>, required: bool) -> Result<Vec<i64>> {
-    if required && allowlist.is_empty() {
-        return Err(ConvertError::EmptyRootNamespaceAllowlist);
-    }
-    Ok(allowlist)
 }
 
 fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {

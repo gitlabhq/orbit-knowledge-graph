@@ -65,7 +65,6 @@ clickhouse_setup:
   admin_username: default
 
 root_namespace_allowlist: []
-require_root_namespace_allowlist: false
 
 engine:
   concurrency_groups: {}
