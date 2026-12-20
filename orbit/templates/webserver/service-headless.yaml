@@ -1,0 +1,21 @@
+{{- if include "orbit.webserverBehindGateway" . }}
+{{- /* The Gateway resolves this name to every ready web server pod and balances
+each request across them. A ClusterIP Service would balance connections only. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orbit.webserverHeadlessServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "webserver") | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - port: {{ .Values.webserver.service.grpcPort }}
+      targetPort: grpc
+      protocol: TCP
+      name: grpc
+  selector:
+    {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "webserver") | nindent 4 }}
+{{- end }}

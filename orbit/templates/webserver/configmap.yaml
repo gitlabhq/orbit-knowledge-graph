@@ -1,0 +1,53 @@
+{{- if .Values.webserver.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orbit.fullname" . }}-webserver-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "webserver") | nindent 4 }}
+data:
+  config.yaml: |
+    grpc_bind_address: "0.0.0.0:{{ .Values.webserver.service.grpcPort }}"
+    {{- if .Values.healthCheck.enabled }}
+    health_check_url: {{ include "orbit.healthCheckUrl" . | quote }}
+    {{- end }}
+    nats:
+      url: {{ include "orbit.natsConnectionUrl" (dict "root" . "tls" .Values.nats.tls) | quote }}
+      {{- with .Values.nats.username }}
+      username: {{ . | quote }}
+      {{- end }}
+      {{- if and .Values.nats.tls.enabled .Values.nats.tls.existingSecret }}
+      tls_cert_path: "/etc/nats-tls/client.pem"
+      tls_key_path: "/etc/nats-tls/client-key.pem"
+      {{- end }}
+    graph:
+      {{- include "orbit.clickhouseGraphReadConfig" . | nindent 6 }}
+    gitlab:
+      base_url: {{ include "orbit.gitlabBaseUrl" . | quote }}
+      {{- if .Values.gitlab.resolveHost }}
+      resolve_host: {{ .Values.gitlab.resolveHost | quote }}
+      {{- end }}
+    {{- include "orbit.tlsConfig" (dict "root" . "grpc" true "indent" 4) }}
+    {{- include "orbit.webserverGrpcConfig" (dict "root" . "indent" 4) }}
+    probe_server:
+      bind_address: "0.0.0.0:{{ .Values.probeServer.port }}"
+    metrics:
+      log_level: {{ .Values.webserver.logLevel | quote }}
+      {{- with (include "orbit.expandedLogsConfig" .) }}{{ . | nindent 6 }}{{- end }}
+      otel:
+        enabled: {{ .Values.metrics.otel.enabled }}
+        {{- if .Values.metrics.otel.enabled }}
+        endpoint: {{ .Values.metrics.otel.endpoint | quote }}
+        {{- end }}
+      prometheus:
+        enabled: {{ .Values.metrics.prometheus.enabled }}
+    analytics:
+      {{- include "orbit.analyticsConfig" . | nindent 6 }}
+    billing:
+      {{- include "orbit.billingConfig" . | nindent 6 }}
+    {{- with .Values.webserver.query }}
+    query:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- end }}

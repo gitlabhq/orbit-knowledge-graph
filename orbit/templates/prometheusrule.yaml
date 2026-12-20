@@ -1,0 +1,18 @@
+{{- if .Values.alerts.enabled }}
+{{- if not .Values.metrics.prometheus.enabled }}
+{{- fail "alerts.enabled requires metrics.prometheus.enabled so the alerted series are scraped" }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "orbit.fullname" . }}-alerts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.labels" . | nindent 4 }}
+    app.kubernetes.io/part-of: orbit
+    {{- with .Values.alerts.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- tpl (.Files.Get "files/orbit-alert-rules.yaml.tpl") . | nindent 2 }}
+{{- end }}

@@ -1,0 +1,144 @@
+{{- if include "orbit.gatewayEnabled" . }}
+{{- $gw := .Values.gateway }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orbit.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "gateway" "serviceTag" $gw.image.tag) | nindent 4 }}
+  {{- with .Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ $gw.replicas }}
+  {{- with $gw.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "gateway") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "gateway") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/gateway/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "orbit.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "orbit.podSecurityContext" . | nindent 8 }}
+      # Above drainTimeoutSeconds, so running streams finish before the
+      # kubelet kills Envoy.
+      terminationGracePeriodSeconds: {{ $gw.terminationGracePeriodSeconds }}
+      containers:
+        - name: {{ include "orbit.name" . }}-gateway
+          image: "{{ $gw.image.repository }}:{{ $gw.image.tag }}"
+          imagePullPolicy: {{ $gw.image.pullPolicy | default .Values.image.pullPolicy }}
+          # The envoy binary directly. The distroless image has no shell.
+          command:
+            - /usr/local/bin/envoy
+          # Envoy's option parser takes "--flag value", not "--flag=value".
+          args:
+            - --config-path
+            - /etc/envoy/envoy.yaml
+            - --disable-hot-restart
+            - --concurrency
+            - {{ $gw.concurrency | quote }}
+            - --log-level
+            - {{ $gw.logLevel | quote }}
+            # Drain started by the preStop hook: GOAWAY to every client at once,
+            # then keep serving running streams for drainTimeoutSeconds.
+            - --drain-strategy
+            - immediate
+            - --drain-time-s
+            - {{ $gw.drainTimeoutSeconds | quote }}
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.webserver.service.grpcPort }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ $gw.statsPort }}
+              protocol: TCP
+          lifecycle:
+            # Envoy exits at once on SIGTERM. The hook calls /drain on the ops
+            # listener, where Envoy fails its readiness, starts a graceful drain
+            # of the gRPC listener, and holds the request for drainTimeoutSeconds
+            # so running streams finish before SIGTERM.
+            preStop:
+              httpGet:
+                path: /drain
+                port: metrics
+                scheme: {{ include "orbit.internalScheme" . | upper }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/envoy
+              readOnly: true
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: /etc/tls
+              readOnly: true
+            {{- end }}
+            {{- include "orbit.internalTlsVolumeMount" (dict "root" . "indent" 12) }}
+            {{- include "orbit.trustVolumeMounts" (dict "root" . "indent" 12) }}
+          {{- if $gw.probes.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: {{ $gw.probes.timeoutSeconds }}
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: {{ $gw.probes.timeoutSeconds }}
+            failureThreshold: {{ $gw.probes.failureThreshold }}
+          {{- end }}
+          securityContext:
+            {{- include "orbit.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $gw.resources | nindent 12 }}
+      {{- with $gw.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $gw.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $gw.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "orbit.fullname" . }}-gateway-config
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ required "tls.existingSecret is required when tls.enabled is true" .Values.tls.existingSecret }}
+        {{- end }}
+        {{- include "orbit.internalTlsVolume" (dict "root" . "indent" 8) }}
+        {{- include "orbit.trustVolumes" (dict "root" . "indent" 8) }}
+{{- end }}

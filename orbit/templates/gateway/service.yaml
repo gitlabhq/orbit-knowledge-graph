@@ -1,0 +1,20 @@
+{{- if include "orbit.gatewayEnabled" . }}
+{{- /* In-cluster address of the Gateway, for tests before gateway.cutover and for
+clients that should not use the web server Service. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orbit.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "gateway" "serviceTag" .Values.gateway.image.tag) | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.webserver.service.grpcPort }}
+      targetPort: grpc
+      protocol: TCP
+      name: grpc
+  selector:
+    {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "gateway") | nindent 4 }}
+{{- end }}

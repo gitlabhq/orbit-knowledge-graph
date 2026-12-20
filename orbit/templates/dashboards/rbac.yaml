@@ -1,0 +1,38 @@
+{{- if .Values.dashboards.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "orbit.fullname" . }}-dashboards
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "dashboards" "serviceTag" "") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "orbit.fullname" . }}-dashboards
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "dashboards" "serviceTag" "") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "orbit.fullname" . }}-dashboards
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "dashboards" "serviceTag" "") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "orbit.fullname" . }}-dashboards
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "orbit.fullname" . }}-dashboards
+    namespace: {{ .Release.Namespace }}
+{{- end }}

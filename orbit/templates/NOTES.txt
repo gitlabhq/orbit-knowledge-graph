@@ -1,0 +1,96 @@
+{{- $WARNING := "########################################\n#              WARNING                 #\n########################################" -}}
+{{- $NOTICE := "########################################\n#               NOTICE                 #\n########################################" -}}
+
+Orbit has been deployed.
+
+Enabled components:
+{{- if .Values.webserver.enabled }}
+  - Webserver: {{ include "orbit.fullname" . }}-webserver
+    Service: {{ include "orbit.fullname" . }}-webserver:{{ .Values.webserver.service.grpcPort }} (gRPC)
+{{- end }}
+{{- if include "orbit.gatewayEnabled" . }}
+  - Orbit Gateway: {{ include "orbit.fullname" . }}-gateway
+    {{- if include "orbit.gatewayServesWebserverService" . }}
+    Serves {{ include "orbit.fullname" . }}-webserver and forwards to {{ include "orbit.webserverHeadlessServiceName" . }}
+    {{- else }}
+    Not cut over: {{ include "orbit.fullname" . }}-webserver still selects the web servers. Test through {{ include "orbit.fullname" . }}-gateway:{{ .Values.webserver.service.grpcPort }}, then set gateway.cutover: true.
+    {{- end }}
+{{- end }}
+{{- if .Values.indexer.enabled }}
+  - Indexer pools:
+  {{- range $name, $pool := .Values.indexer.pools }}
+    {{- if eq (include "orbit.indexerPoolEnabled" (dict "root" $ "pool" $pool)) "true" }}
+    {{- $merged := include "orbit.indexerPoolMerged" (dict "root" $ "pool" $pool) | fromYaml }}
+    {{- $kind := include "orbit.indexerPoolKind" $merged.modules }}
+      • {{ include "orbit.indexerPoolName" (dict "root" $ "pool" $name) }} (modules: {{ $kind }}, {{ if and $merged.keda $merged.keda.enabled }}keda: {{ $merged.keda.minReplicaCount }}-{{ $merged.keda.maxReplicaCount }} replicas{{ else }}replicas: {{ $merged.replicas }}{{ end }})
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if .Values.dispatcher.enabled }}
+  - Dispatcher: {{ include "orbit.fullname" . }}-dispatcher
+{{- end }}
+{{- if .Values.healthCheck.enabled }}
+  - Health Check: {{ include "orbit.fullname" . }}-health-check:{{ .Values.healthCheck.port }}
+{{- end }}
+
+Application credentials are sourced from existing Secrets named under secrets.*:
+{{- range $key := list "gitlabJwtVerifyingKey" "gitlabJwtSigningKey" "datalakePassword" "graphPassword" "graphReadPassword" "quotaApiToken" "natsPassword" }}
+{{- $flat := get ($.Values.secrets | default dict) $key | default dict }}
+{{- $legacy := get ($.Values.secrets.perKey | default dict) $key | default dict }}
+{{- $secretName := $flat.secretName | default $legacy.secretName }}
+{{- if $secretName }}
+  - {{ $key }}: {{ $secretName }}
+{{- end }}
+{{- end }}
+
+{{- if .Values.indexer.enabled }}
+{{- $cov := include "orbit.indexerCoverage" . | fromJson }}
+
+{{- if eq (int $cov.count) 0 }}
+
+{{ $WARNING }}
+indexer.enabled is true but no pools are enabled.
+  No indexer Deployments will be rendered. Add at least one entry to
+  `indexer.pools` (e.g. `pools.default: {}` for a universal pool).
+{{- else if and (not (and $cov.covered.code $cov.covered.sdlc $cov.covered.namespace_deletion)) }}
+
+{{ $WARNING }}
+Indexer pools do not cover all engine modules.
+  Missing module coverage:
+  {{- if not $cov.covered.code }}
+    • code{{- end }}
+  {{- if not $cov.covered.sdlc }}
+    • sdlc{{- end }}
+  {{- if not $cov.covered.namespace_deletion }}
+    • namespace_deletion{{- end }}
+  Configure either:
+    • a single universal pool (omit `modules`), or
+    • a `code` pool (modules: [code]) AND an `sdlc` pool (modules: [sdlc, namespace_deletion]).
+{{- else if and $cov.kinds.universal (or $cov.kinds.code $cov.kinds.sdlc) }}
+
+{{ $WARNING }}
+Mixing a universal indexer pool with split (code/sdlc) pools.
+  Handlers will be double-registered, leading to duplicate work and metrics.
+  Use either a single universal pool OR a code + sdlc split, not both.
+{{- else if $cov.kinds.custom }}
+
+{{ $NOTICE }}
+At least one indexer pool uses a custom `modules` subset.
+  Verify the union of all enabled pools' modules matches your intended workload coverage.
+{{- end }}
+{{- end }}
+{{- if and .Values.nats.tls.enabled .Values.nats.tls.existingSecret .Values.nats.tls.keys.caCert }}
+
+{{ $WARNING }}
+nats.tls.keys.caCert is deprecated.
+  The NATS CA (Secret {{ .Values.nats.tls.existingSecret }}, key {{ .Values.nats.tls.keys.caCert }}) is added
+  to the OS trust store as /etc/pki/tls/certs/nats-ca.pem. Move it to `trust.extraCAs`
+  and set `nats.tls.keys.caCert: ""` to silence this warning.
+{{- end }}
+{{- if kindIs "bool" .Values.analytics.enabled }}
+
+{{ $WARNING }}
+analytics.enabled is deprecated.
+  Set `analytics.consent` to never, always, or follow_gitlab instead.
+  follow_gitlab sends events only while the GitLab product usage data setting is on.
+{{- end }}

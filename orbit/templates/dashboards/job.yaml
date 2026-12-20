@@ -1,0 +1,111 @@
+{{- if .Values.dashboards.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "orbit.fullname" . }}-dashboards
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "dashboards" "serviceTag" "") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.dashboards.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.dashboards.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "dashboards") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "orbit.fullname" . }}-dashboards
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "orbit.podSecurityContext" . | nindent 8 }}
+      initContainers:
+        - name: extract-dashboards
+          image: "{{ include "orbit.serviceImageRepository" (dict "root" . "serviceRepository" "") }}:{{ include "orbit.serviceImageTag" (dict "root" . "serviceTag" "") }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/bash
+            - -c
+            - {{ .Files.Get "files/dashboards/extract.sh" | toYaml | indent 14 | trim }}
+          volumeMounts:
+            - name: dashboards
+              mountPath: /dashboards
+            {{- include "orbit.trustVolumeMounts" (dict "root" . "indent" 12) }}
+          securityContext:
+            {{- include "orbit.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.dashboards.resources | nindent 12 }}
+      containers:
+        - name: apply-dashboards
+          image: {{ .Values.dashboards.applyImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - {{ .Files.Get "files/dashboards/apply.sh" | toYaml | indent 14 | trim }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NAME_PREFIX
+              value: {{ include "orbit.fullname" . | quote }}
+            - name: APP_NAME
+              value: {{ include "orbit.name" . | quote }}
+            - name: INSTANCE
+              value: {{ .Release.Name | quote }}
+          volumeMounts:
+            - name: dashboards
+              mountPath: /dashboards
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- include "orbit.trustVolumeMounts" (dict "root" . "indent" 12) }}
+          securityContext:
+            {{- include "orbit.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.dashboards.resources | nindent 12 }}
+      {{- with .Values.dashboards.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dashboards.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dashboards.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: dashboards
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- include "orbit.trustVolumes" (dict "root" . "indent" 8) }}
+{{- end }}

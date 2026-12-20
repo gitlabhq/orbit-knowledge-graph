@@ -1,0 +1,402 @@
+{{- if include "orbit.gatewayEnabled" . }}
+{{- $gw := .Values.gateway }}
+{{- $up := $gw.upstream }}
+{{- $hc := $up.healthCheck }}
+{{- $tls := .Values.tls }}
+{{- $internalTls := .Values.tls.internal.enabled }}
+{{- if and $tls.enabled (or $gw.upstreamTls.caFile $gw.upstreamTls.serverName) (not (and $gw.upstreamTls.caFile $gw.upstreamTls.serverName)) }}
+{{- fail "gateway.upstreamTls: set both caFile and serverName to verify the web server certificate, or neither" }}
+{{- end }}
+{{- if le (int $gw.terminationGracePeriodSeconds) (int $gw.drainTimeoutSeconds) }}
+{{- fail "gateway.terminationGracePeriodSeconds must exceed gateway.drainTimeoutSeconds, or Kubernetes kills the Gateway before running streams finish" }}
+{{- end }}
+{{- if lt (int $gw.maxRequestHeadersKb) 64 }}
+{{- fail "gateway.maxRequestHeadersKb must be at least 64: GitLab tokens with many traversal IDs need 64 KiB header lists" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orbit.fullname" . }}-gateway-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "gateway" "serviceTag" $gw.image.tag) | nindent 4 }}
+data:
+  envoy.yaml: |
+    # Orbit Gateway bootstrap: forward every gRPC request, unchanged, to one of
+    # the web servers.
+    # SDS (the certificate files below) needs a node identity.
+    node:
+      id: {{ include "orbit.fullname" . }}-gateway
+      cluster: {{ include "orbit.fullname" . }}-gateway
+    admin:
+      address:
+        socket_address:
+          address: 127.0.0.1
+          port_value: {{ $gw.adminPort }}
+    overload_manager:
+      resource_monitors:
+        - name: envoy.resource_monitors.global_downstream_max_connections
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.resource_monitors.downstream_connections.v3.DownstreamConnectionsConfig
+            max_active_downstream_connections: {{ int $gw.maxDownstreamConnections }}
+    static_resources:
+      listeners:
+        - name: grpc
+          # Inbound, so the preStop drain (drain_listeners?inboundonly) leaves the
+          # ops listener serving.
+          traffic_direction: INBOUND
+          address:
+            socket_address:
+              address: 0.0.0.0
+              port_value: {{ .Values.webserver.service.grpcPort }}
+          # TCP keepalive on client connections, like the web server sets, so an
+          # idle connection is not dropped silently on the network path.
+          # SO_KEEPALIVE, then TCP_KEEPIDLE and TCP_KEEPINTVL (Linux).
+          socket_options:
+            - { level: 1, name: 9, int_value: 1, state: STATE_PREBIND }
+            - { level: 6, name: 4, int_value: {{ int $gw.keepalive.tcpSeconds }}, state: STATE_PREBIND }
+            - { level: 6, name: 5, int_value: 10, state: STATE_PREBIND }
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: orbit_gateway
+                    codec_type: AUTO
+                    # Envoy's default is 60 KiB; tokens need at least 64 KiB. The
+                    # chart raises the web server's limit above this one, so the
+                    # Gateway is always the limit that rejects.
+                    max_request_headers_kb: {{ int $gw.maxRequestHeadersKb }}
+                    # Forward requests unchanged: no x-request-id added. GitLab
+                    # sends its own correlation ID.
+                    generate_request_id: false
+                    # Query streams are two-way and last up to 120 s. No request
+                    # timeout; reset only a stream that stays silent this long.
+                    request_timeout: 0s
+                    stream_idle_timeout: {{ int $gw.streamIdleTimeoutSeconds }}s
+                    # Grace between the first GOAWAY and the final one when a
+                    # connection drains. Running streams finish either way.
+                    drain_timeout: {{ int $gw.drainTimeoutSeconds }}s
+                    common_http_protocol_options:
+                      # Recycle client connections so the load balancer in front
+                      # spreads them over Gateway replicas that joined.
+                      max_connection_duration: {{ int $gw.maxConnectionDurationSeconds }}s
+                    http2_protocol_options:
+                      # The web server allows this many concurrent requests per
+                      # connection (grpc.concurrency_limit); keep the same limit.
+                      max_concurrent_streams: {{ int $gw.maxConcurrentStreams }}
+                      # HTTP/2 pings on client connections, like the web server
+                      # sends today.
+                      connection_keepalive:
+                        interval: {{ int $gw.keepalive.intervalSeconds }}s
+                        timeout: {{ int $gw.keepalive.timeoutSeconds }}s
+                    {{- if $gw.accessLog.enabled }}
+                    access_log:
+                      - name: envoy.access_loggers.stdout
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                          log_format:
+                            json_format:
+                              grpc_method: "%REQ(:PATH)%"
+                              grpc_status: "%GRPC_STATUS_NUMBER%"
+                              response_code: "%RESPONSE_CODE%"
+                              response_flags: "%RESPONSE_FLAGS%"
+                              duration_ms: "%DURATION%"
+                              upstream_host: "%UPSTREAM_HOST%"
+                              upstream_attempts: "%UPSTREAM_REQUEST_ATTEMPT_COUNT%"
+                              correlation_id: "%REQ(X-GITLAB-CORRELATION-ID)%"
+                    {{- end }}
+                    route_config:
+                      name: orbit
+                      virtual_hosts:
+                        - name: orbit
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                prefix: /
+                              route:
+                                cluster: orbit_webserver
+                                # Envoy's default route timeout is 15 s. Off.
+                                timeout: 0s
+                                # Retry only failures where nothing reached a web
+                                # server: a pod that stopped but is still in DNS,
+                                # or one that refused the stream while draining.
+                                retry_policy:
+                                  retry_on: connect-failure,refused-stream,reset-before-request
+                                  num_retries: {{ int $up.retries }}
+                                  retry_host_predicate:
+                                    - name: envoy.retry_host_predicates.previous_hosts
+                                      typed_config:
+                                        "@type": type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate
+                                  host_selection_retry_max_attempts: 3
+                    http_filters:
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                          suppress_envoy_headers: true
+              {{- if $tls.enabled }}
+              transport_socket:
+                name: envoy.transport_sockets.tls
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+                  common_tls_context:
+                    alpn_protocols: ["h2"]
+                    # Loaded through SDS from files, so a renewed certificate in
+                    # the mounted Secret is picked up without a restart.
+                    tls_certificate_sds_secret_configs:
+                      - name: server_cert
+                        sds_config:
+                          path_config_source:
+                            path: /etc/envoy/sds-server-cert.yaml
+                          resource_api_version: V3
+              {{- end }}
+        # Ops listener: Prometheus stats, liveness, readiness, and the preStop
+        # drain. The admin interface itself only listens on localhost.
+        - name: ops
+          address:
+            socket_address:
+              address: 0.0.0.0
+              port_value: {{ $gw.statsPort }}
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: ops
+                    codec_type: AUTO
+                    # The /drain request sends nothing while it's held open.
+                    stream_idle_timeout: 0s
+                    route_config:
+                      name: ops
+                      virtual_hosts:
+                        - name: ops
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                path: /stats/prometheus
+                              route:
+                                cluster: admin
+                            # Liveness, answered by Envoy alone, so the Gateway
+                            # stays up while the web servers are down.
+                            - match:
+                                path: /healthz
+                              direct_response:
+                                status: 200
+                            # The preStop hook. Fails /ready, starts a graceful
+                            # drain of the gRPC listener, then holds the request
+                            # open until running streams have had time to finish.
+                            - match:
+                                path: /drain
+                              direct_response:
+                                status: 200
+                              typed_per_filter_config:
+                                envoy.filters.http.lua:
+                                  "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute
+                                  source_code:
+                                    inline_string: |
+                                      function envoy_on_request(handle)
+                                        handle:httpCall("admin", {
+                                          [":method"] = "POST",
+                                          [":path"] = "/healthcheck/fail",
+                                          [":authority"] = "admin",
+                                        }, "", 1000)
+                                        handle:httpCall("admin", {
+                                          [":method"] = "POST",
+                                          [":path"] = "/drain_listeners?graceful&inboundonly",
+                                          [":authority"] = "admin",
+                                        }, "", 1000)
+                                      end
+                                envoy.filters.http.fault:
+                                  "@type": type.googleapis.com/envoy.extensions.filters.http.fault.v3.HTTPFault
+                                  delay:
+                                    fixed_delay: {{ int $gw.drainTimeoutSeconds }}s
+                                    percentage:
+                                      numerator: 100
+                    http_filters:
+                      # Answers /ready itself: 503 after the drain starts, and
+                      # while no web server is healthy, so the load balancer
+                      # stops sending connections to this pod.
+                      - name: envoy.filters.http.health_check
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.health_check.v3.HealthCheck
+                          pass_through_mode: false
+                          headers:
+                            - name: ":path"
+                              string_match:
+                                exact: /ready
+                          cluster_min_healthy_percentages:
+                            orbit_webserver:
+                              value: 1
+                      - name: envoy.filters.http.lua
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                      - name: envoy.filters.http.fault
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.fault.v3.HTTPFault
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+              {{- if $internalTls }}
+              transport_socket:
+                name: envoy.transport_sockets.tls
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+                  common_tls_context:
+                    tls_certificate_sds_secret_configs:
+                      - name: internal_cert
+                        sds_config:
+                          path_config_source:
+                            path: /etc/envoy/sds-internal-cert.yaml
+                          resource_api_version: V3
+              {{- end }}
+      clusters:
+        - name: orbit_webserver
+          # Every address of the headless Service becomes a host. It lists only
+          # ready web server pods.
+          cluster_type:
+            name: envoy.clusters.dns
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster
+              dns_refresh_rate: {{ $up.dnsRefreshRate }}
+              respect_dns_ttl: false
+              dns_lookup_family: V4_PREFERRED
+              all_addresses_in_single_endpoint: false
+          connect_timeout: {{ $up.connectTimeout }}
+          lb_policy: LEAST_REQUEST
+          # Envoy sends to unhealthy hosts too once fewer than this share are
+          # healthy, by default 50%. Never send to an unhealthy web server.
+          common_lb_config:
+            healthy_panic_threshold:
+              value: 0
+          # Drop a pod as soon as it leaves DNS, without waiting for it to fail a
+          # health check too.
+          ignore_health_on_host_removal: true
+          load_assignment:
+            cluster_name: orbit_webserver
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          # Resolved through the pod's DNS search list, so it works
+                          # whatever the cluster domain is.
+                          address: {{ printf "%s.%s.svc" (include "orbit.webserverHeadlessServiceName" .) .Release.Namespace }}
+                          port_value: {{ .Values.webserver.service.grpcPort }}
+                      {{- if $hc.enabled }}
+                      health_check_config:
+                        port_value: {{ .Values.probeServer.port }}
+                      {{- end }}
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              explicit_http_config:
+                http2_protocol_options:
+                  # The web server limits streams per connection (grpc.concurrency_limit).
+                  max_concurrent_streams: {{ int $up.maxConcurrentStreamsPerConnection }}
+                  connection_keepalive:
+                    interval: 30s
+                    timeout: 20s
+          circuit_breakers:
+            thresholds:
+              - priority: DEFAULT
+                max_connections: {{ int $up.circuitBreakers.maxConnections }}
+                max_pending_requests: {{ int $up.circuitBreakers.maxPendingRequests }}
+                max_requests: {{ int $up.circuitBreakers.maxRequests }}
+                max_retries: {{ int $up.circuitBreakers.maxRetries }}
+          {{- with $up.outlierDetection }}
+          outlier_detection:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $hc.enabled }}
+          # The web server's readiness endpoint on its probe server, the same one
+          # the kubelet checks.
+          health_checks:
+            - timeout: {{ $hc.timeout }}
+              interval: {{ $hc.interval }}
+              # Envoy checks every 60 s until the cluster has seen traffic, so a
+              # fresh or idle Gateway would miss a crash for a minute.
+              no_traffic_interval: {{ $hc.interval }}
+              unhealthy_threshold: {{ int $hc.unhealthyThreshold }}
+              healthy_threshold: {{ int $hc.healthyThreshold }}
+              http_health_check:
+                path: /-/readiness
+              transport_socket_match_criteria:
+                orbit.health: "true"
+          # The probe server speaks HTTP/1.1, over TLS only while
+          # tls.internal.enabled, so health checks use their own transport socket.
+          transport_socket_matches:
+            - name: health
+              match:
+                orbit.health: "true"
+              transport_socket:
+                {{- if $internalTls }}
+                name: envoy.transport_sockets.tls
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+                {{- else }}
+                name: envoy.transport_sockets.raw_buffer
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer
+                {{- end }}
+          {{- end }}
+          {{- if $tls.enabled }}
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              {{- with $gw.upstreamTls.serverName }}
+              sni: {{ . | quote }}
+              {{- end }}
+              common_tls_context:
+                alpn_protocols: ["h2"]
+                {{- if $gw.upstreamTls.caFile }}
+                validation_context:
+                  trusted_ca:
+                    filename: {{ $gw.upstreamTls.caFile | quote }}
+                  match_typed_subject_alt_names:
+                    - san_type: DNS
+                      matcher:
+                        exact: {{ $gw.upstreamTls.serverName | quote }}
+                {{- end }}
+          {{- end }}
+        - name: admin
+          type: STATIC
+          connect_timeout: 1s
+          load_assignment:
+            cluster_name: admin
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: 127.0.0.1
+                          port_value: {{ $gw.adminPort }}
+  {{- if $tls.enabled }}
+  # SDS secret for the gRPC listener. watched_directory follows the Secret
+  # mount, which Kubernetes updates by swapping a symlink.
+  sds-server-cert.yaml: |
+    resources:
+      - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+        name: server_cert
+        tls_certificate:
+          certificate_chain:
+            filename: /etc/tls/tls.crt
+          private_key:
+            filename: /etc/tls/tls.key
+          watched_directory:
+            path: /etc/tls
+  {{- end }}
+  {{- if $internalTls }}
+  sds-internal-cert.yaml: |
+    resources:
+      - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+        name: internal_cert
+        tls_certificate:
+          certificate_chain:
+            filename: /etc/tls-internal/tls.crt
+          private_key:
+            filename: /etc/tls-internal/tls.key
+          watched_directory:
+            path: /etc/tls-internal
+  {{- end }}
+{{- end }}

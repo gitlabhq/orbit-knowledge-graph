@@ -1,0 +1,48 @@
+{{- if .Values.dispatcher.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orbit.fullname" . }}-dispatcher-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "dispatcher") | nindent 4 }}
+data:
+  config.yaml: |
+    nats:
+      url: {{ include "orbit.natsConnectionUrl" (dict "root" . "tls" .Values.nats.tls) | quote }}
+      {{- with .Values.nats.username }}
+      username: {{ . | quote }}
+      {{- end }}
+      {{- if and .Values.nats.tls.enabled .Values.nats.tls.existingSecret }}
+      tls_cert_path: "/etc/nats-tls/client.pem"
+      tls_key_path: "/etc/nats-tls/client-key.pem"
+      {{- end }}
+    datalake:
+      {{- include "orbit.clickhouseConfig" (dict "name" "clickhouse.datalake" "ha" $.Values.clickhouse.ha.enabled "url" (include "orbit.clickhouseDatalakeUrl" .) "config" .Values.clickhouse.datalake) | nindent 6 }}
+    graph:
+      {{- include "orbit.clickhouseConfig" (dict "name" "clickhouse.graph" "ha" $.Values.clickhouse.ha.enabled "url" (include "orbit.clickhouseGraphUrl" .) "config" .Values.clickhouse.graph) | nindent 6 }}
+    gitlab:
+      base_url: {{ include "orbit.gitlabBaseUrl" . | quote }}
+      {{- if .Values.gitlab.resolveHost }}
+      resolve_host: {{ .Values.gitlab.resolveHost | quote }}
+      {{- end }}
+    schedule:
+      tasks:
+        {{- include "orbit.scheduleConfig" . | nindent 8 }}
+      {{- with (include "orbit.scheduleAllowlistConfig" . | trim) }}{{ . | nindent 6 }}{{- end }}
+    {{- include "orbit.tlsConfig" (dict "root" . "grpc" false "indent" 4) }}
+    probe_server:
+      bind_address: "0.0.0.0:{{ .Values.probeServer.port }}"
+    metrics:
+      log_level: {{ .Values.dispatcher.logLevel | quote }}
+      {{- with (include "orbit.expandedLogsConfig" .) }}{{ . | nindent 6 }}{{- end }}
+      otel:
+        enabled: {{ .Values.metrics.otel.enabled }}
+        {{- if .Values.metrics.otel.enabled }}
+        endpoint: {{ .Values.metrics.otel.endpoint | quote }}
+        {{- end }}
+      prometheus:
+        enabled: {{ .Values.metrics.prometheus.enabled }}
+    analytics:
+      {{- include "orbit.analyticsConfig" . | nindent 6 }}
+{{- end }}

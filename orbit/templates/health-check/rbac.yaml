@@ -1,0 +1,43 @@
+{{- if .Values.healthCheck.enabled }}
+{{- $fullname := include "orbit.fullname" . }}
+{{- $saName := include "orbit.serviceAccountName" . }}
+{{- $labels := include "orbit.componentLabels" (dict "root" . "component" "health-check") }}
+{{- $saNamespace := .Release.Namespace }}
+{{- $seen := dict }}
+{{- $targets := .Values.healthCheck.targets }}
+{{- if not $targets }}{{- $targets = list (dict "namespace" $saNamespace) }}{{- end }}
+{{- range $targets }}
+{{- $ns := .namespace | default $saNamespace }}
+{{- if not (hasKey $seen $ns) }}
+{{- $_ := set $seen $ns true }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-health-check
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-health-check
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $saName }}
+    namespace: {{ $saNamespace }}
+roleRef:
+  kind: Role
+  name: {{ $fullname }}-health-check
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+{{- end }}

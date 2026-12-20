@@ -1,0 +1,29 @@
+{{- if and (include "orbit.gatewayEnabled" .) .Values.gateway.networkPolicy.enabled }}
+{{- if not .Values.gateway.networkPolicy.opsFrom }}{{ fail "gateway.networkPolicy.opsFrom must not be empty when networkPolicy is enabled: it lists who may scrape the Gateway's metrics" }}{{ end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "orbit.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "gateway") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "gateway") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    # gRPC from any source: GitLab arrives through load balancers whose source
+    # addresses the chart can't know, and every request carries a checked token.
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.webserver.service.grpcPort }}
+    # The ops port (/drain among others) only from opsFrom. The kubelet's probes
+    # and preStop hook come from the pod's node, which NetworkPolicy always allows.
+    - from:
+        {{- toYaml .Values.gateway.networkPolicy.opsFrom | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.gateway.statsPort }}
+{{- end }}

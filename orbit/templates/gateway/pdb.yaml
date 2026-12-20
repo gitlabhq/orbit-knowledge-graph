@@ -1,0 +1,14 @@
+{{- if and (include "orbit.gatewayEnabled" .) .Values.gateway.pdb.enabled (ge (int .Values.gateway.replicas) 2) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "orbit.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "gateway" "serviceTag" .Values.gateway.image.tag) | nindent 4 }}
+spec:
+  {{- include "orbit.pdbSpec" .Values.gateway.pdb | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "gateway") | nindent 6 }}
+{{- end }}

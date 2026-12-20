@@ -1,0 +1,1663 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "resources": {
+      "type": "object",
+      "description": "Kubernetes resource requests/limits. Free-form so individual entries can be nulled out.",
+      "properties": {
+        "requests": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "nodeSelector": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "tolerations": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object"
+      }
+    },
+    "affinity": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "stringMap": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "imageOverride": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "probes": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "pdb": {
+      "type": "object",
+      "description": "Set exactly one of minAvailable / maxUnavailable; the other must stay empty.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minAvailable": {
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        },
+        "maxUnavailable": {
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "secretRef": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Reference to a field in a pre-existing Kubernetes Secret.",
+      "properties": {
+        "secretName": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "clickhouseSettings": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "ClickHouse settings passed through verbatim; values must be strings.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "keda": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minReplicaCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "maxReplicaCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "pollingInterval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cooldownPeriod": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fallback": {
+          "type": "object",
+          "properties": {
+            "failureThreshold": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "replicas": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "advanced": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Passthrough to ScaledObject.spec.advanced."
+        },
+        "trigger": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "valueLocation": {
+              "type": "string"
+            },
+            "targetValue": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "activationTargetValue": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "unsafeSsl": {
+              "type": "boolean",
+              "description": "Skip verification of the health-check certificate while tls.internal is on."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "indexerPool": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "One indexer Deployment. Null removes a pool the chart ships. Every field deep-merges over the matching indexer.* default.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "logLevel": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/definitions/imageOverride"
+        },
+        "probes": {
+          "$ref": "#/definitions/probes"
+        },
+        "tmpEnabled": {
+          "type": "boolean"
+        },
+        "tmpSizeLimit": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        },
+        "podAnnotations": {
+          "$ref": "#/definitions/stringMap"
+        },
+        "modules": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "code",
+              "sdlc",
+              "namespace_deletion"
+            ]
+          }
+        },
+        "engine": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Deep-merges over the top-level engine block for this pool only."
+        },
+        "nats": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Deep-merges over the top-level nats block for this pool only."
+        },
+        "clickhouse": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Only `graph` is merged per pool; the datalake connection is global.",
+          "properties": {
+            "graph": {
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "keda": {
+          "$ref": "#/definitions/keda"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "upgrade": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowRename": {
+          "type": "boolean"
+        }
+      }
+    },
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      },
+      "required": [
+        "repository",
+        "tag"
+      ],
+      "additionalProperties": false
+    },
+    "versionCheck": {
+      "type": "object",
+      "description": "Render-time check of image tags against the minimum Orbit version declared in Chart.yaml annotations.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "imagePullSecrets": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "annotations": {
+          "$ref": "#/definitions/stringMap"
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "type": "object",
+      "description": "Per-credential references to pre-existing Kubernetes Secrets. `keys` and `perKey` are reserved names, every other property is a credential.",
+      "properties": {
+        "keys": {
+          "type": "object",
+          "description": "Default field name inside the Secret for each credential.",
+          "properties": {
+            "gitlabJwtVerifyingKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "gitlabJwtSigningKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "datalakePassword": {
+              "type": "string",
+              "minLength": 1
+            },
+            "graphPassword": {
+              "type": "string",
+              "minLength": 1
+            },
+            "graphReadPassword": {
+              "type": "string",
+              "minLength": 1
+            },
+            "quotaApiToken": {
+              "type": "string",
+              "minLength": 1
+            },
+            "natsPassword": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "perKey": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Legacy shape, superseded by secrets.<name>. Still read; the flat shape wins field by field.",
+          "properties": {
+            "gitlabJwtVerifyingKey": {
+              "$ref": "#/definitions/secretRef"
+            },
+            "gitlabJwtSigningKey": {
+              "$ref": "#/definitions/secretRef"
+            },
+            "datalakePassword": {
+              "$ref": "#/definitions/secretRef"
+            },
+            "graphPassword": {
+              "$ref": "#/definitions/secretRef"
+            },
+            "graphReadPassword": {
+              "$ref": "#/definitions/secretRef"
+            },
+            "quotaApiToken": {
+              "$ref": "#/definitions/secretRef"
+            }
+          },
+          "additionalProperties": false
+        },
+        "gitlabJwtVerifyingKey": {
+          "$ref": "#/definitions/secretRef"
+        },
+        "gitlabJwtSigningKey": {
+          "$ref": "#/definitions/secretRef"
+        },
+        "datalakePassword": {
+          "$ref": "#/definitions/secretRef"
+        },
+        "graphPassword": {
+          "$ref": "#/definitions/secretRef"
+        },
+        "graphReadPassword": {
+          "$ref": "#/definitions/secretRef"
+        },
+        "quotaApiToken": {
+          "$ref": "#/definitions/secretRef"
+        },
+        "natsPassword": {
+          "$ref": "#/definitions/secretRef"
+        }
+      },
+      "additionalProperties": false
+    },
+    "webserver": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Orbit query section passed through verbatim: default and per-query-type overrides mapped to ClickHouse limits. Orbit before 1.1.0 reads query types directly under query.",
+          "additionalProperties": {
+            "type": "object"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "logLevel": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/definitions/imageOverride"
+        },
+        "probes": {
+          "$ref": "#/definitions/probes"
+        },
+        "preStopSleepSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds a stopping web server serves before SIGTERM. 0 turns it off."
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Above preStopSleepSeconds plus the web server drain on SIGTERM (grpc.shutdown_drain_timeout_secs, 150 s by default)."
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "service": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ClusterIP",
+                "NodePort",
+                "LoadBalancer"
+              ]
+            },
+            "grpcPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "annotations": {
+              "$ref": "#/definitions/stringMap"
+            },
+            "headless": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        },
+        "pdb": {
+          "$ref": "#/definitions/pdb"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "gateway": {
+      "type": "object",
+      "description": "The Orbit Gateway: an Envoy proxy in front of the web servers.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "cutover": {
+          "type": "boolean",
+          "description": "When true, the <fullname>-webserver Service selects the Gateway pods. Off by default: deploy with false first, then turn it on."
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "",
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "logLevel": {
+          "type": "string",
+          "enum": [
+            "trace",
+            "debug",
+            "info",
+            "warning",
+            "warn",
+            "error",
+            "critical",
+            "off"
+          ]
+        },
+        "adminPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "statsPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "maxRequestHeadersKb": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 8192,
+          "description": "Largest request header list, in KiB. At least 64."
+        },
+        "maxConcurrentStreams": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Concurrent requests per client connection."
+        },
+        "keepalive": {
+          "type": "object",
+          "properties": {
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tcpSeconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "opsFrom": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "NetworkPolicy peers allowed on the ops port."
+            }
+          },
+          "additionalProperties": false
+        },
+        "accessLog": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "streamIdleTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 121
+        },
+        "maxConnectionDurationSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "drainTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 121
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Must exceed drainTimeoutSeconds."
+        },
+        "maxDownstreamConnections": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "upstream": {
+          "type": "object",
+          "properties": {
+            "maxConcurrentStreamsPerConnection": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "connectTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "dnsRefreshRate": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "retries": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5,
+              "description": "Retries for requests that never reached a web server."
+            },
+            "circuitBreakers": {
+              "type": "object",
+              "properties": {
+                "maxConnections": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maxPendingRequests": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maxRequests": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maxRetries": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            },
+            "outlierDetection": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Envoy outlier_detection, passed through verbatim."
+            },
+            "healthCheck": {
+              "type": "object",
+              "description": "Active HTTP health checks against the web server's /-/readiness endpoint.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "interval": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                },
+                "timeout": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                },
+                "unhealthyThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "healthyThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "upstreamTls": {
+          "type": "object",
+          "properties": {
+            "caFile": {
+              "type": "string"
+            },
+            "serverName": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "disableWebserverMaxConnectionAge": {
+          "type": "boolean",
+          "description": "Turn off the web server maximum connection age while the Gateway serves the web server Service. Needs Orbit with knowledge-graph#1524."
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "probes": {
+          "$ref": "#/definitions/probes"
+        },
+        "pdb": {
+          "$ref": "#/definitions/pdb"
+        },
+        "strategy": {
+          "type": "object"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "indexer": {
+      "type": "object",
+      "description": "Every field other than `enabled`, `poolLabelPrefix` and `pools` is a default each pool inherits.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "poolLabelPrefix": {
+          "type": "string",
+          "description": "A DNS subdomain: the prefix of a Kubernetes label key.",
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "logLevel": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/definitions/imageOverride"
+        },
+        "probes": {
+          "$ref": "#/definitions/probes"
+        },
+        "tmpEnabled": {
+          "type": "boolean"
+        },
+        "tmpSizeLimit": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        },
+        "keda": {
+          "$ref": "#/definitions/keda"
+        },
+        "pools": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/definitions/indexerPool"
+          }
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "dispatcher": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "logLevel": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/definitions/imageOverride"
+        },
+        "probes": {
+          "$ref": "#/definitions/probes"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        },
+        "pdb": {
+          "$ref": "#/definitions/pdb"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "healthCheck": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "logLevel": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/definitions/imageOverride"
+        },
+        "probes": {
+          "$ref": "#/definitions/probes"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "targets": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "When empty, the chart watches every enabled indexer pool plus the dispatcher in the release namespace.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              },
+              "deployments": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "statefulSets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "from": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "description": "NetworkPolicyPeer entries, passed through verbatim.",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        },
+        "pdb": {
+          "$ref": "#/definitions/pdb"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "clickhouse": {
+      "type": "object",
+      "description": "`host` and `database` are required for every enabled component that reaches that database; the render fails naming the missing setting.",
+      "properties": {
+        "ha": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Self-managed ClickHouse cluster with more than one replica: sets replicated on both connections. Needs image.tag >= 0.122.0."
+            }
+          }
+        },
+        "datalake": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "httpPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string"
+            },
+            "user": {
+              "type": "string"
+            },
+            "ssl": {
+              "type": "boolean"
+            },
+            "replicated": {
+              "type": "boolean",
+              "description": "Self-managed ClickHouse cluster with more than one replica: quorum writes and sequentially consistent reads. Needs image.tag >= 0.122.0."
+            },
+            "sessionSettings": {
+              "$ref": "#/definitions/clickhouseSettings"
+            },
+            "insertSettings": {
+              "$ref": "#/definitions/clickhouseSettings"
+            }
+          },
+          "additionalProperties": false
+        },
+        "graph": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "httpPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string"
+            },
+            "user": {
+              "type": "string"
+            },
+            "readUser": {
+              "type": "string",
+              "description": "Read-only user for the webserver and health-check. Falls back to `user` when empty."
+            },
+            "ssl": {
+              "type": "boolean"
+            },
+            "replicated": {
+              "type": "boolean",
+              "description": "Self-managed ClickHouse cluster with more than one replica: Replicated*MergeTree DDL, quorum writes, and sequentially consistent reads. Needs image.tag >= 0.122.0."
+            },
+            "sessionSettings": {
+              "$ref": "#/definitions/clickhouseSettings"
+            },
+            "insertSettings": {
+              "$ref": "#/definitions/clickhouseSettings"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "nats": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string",
+          "description": "NATS user of every component. Needs secrets.natsPassword."
+        },
+        "consumerName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fetchExpiresSecs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "batchSize": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "subscriptionBufferSize": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tls": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "keys": {
+              "type": "object",
+              "properties": {
+                "caCert": {
+                  "type": "string",
+                  "description": "Deprecated. While set together with existingSecret, added to the OS trust store as nats-ca.pem. Set to \"\" to opt out and use trust.extraCAs."
+                },
+                "clientCert": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "clientKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "gitlab": {
+      "type": "object",
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "resolveHost": {
+          "type": "string",
+          "description": "DNS override. The baseUrl host resolves to this hostname's IP, so TLS still verifies against baseUrl."
+        }
+      },
+      "additionalProperties": false
+    },
+    "schedule": {
+      "type": "object",
+      "properties": {
+        "rootNamespaceAllowlist": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Root namespace IDs to index (app `schedule.root_namespace_allowlist`). Empty indexes every enabled namespace."
+        },
+        "requireRootNamespaceAllowlist": {
+          "type": "boolean",
+          "description": "Refuse to start with an empty allowlist (app `schedule.require_root_namespace_allowlist`)."
+        },
+        "tasks": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Passed through verbatim to the app `schedule.tasks` section.",
+          "additionalProperties": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "engine": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Passed through verbatim to the app `engine` section. Free-form so new app settings need no chart change."
+    },
+    "features": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Passed through verbatim to the app `features` section. Every flag must exist in the deployed image.tag."
+    },
+    "tls": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "existingSecret": {
+          "type": "string",
+          "description": "Existing Kubernetes TLS Secret, must contain tls.crt and tls.key."
+        },
+        "internal": {
+          "type": "object",
+          "description": "TLS on the probe server and the health-check API of every component.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string",
+              "description": "Existing Kubernetes TLS Secret for the internal listeners, required while enabled. Its certificate must cover the internal Service names."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "trust": {
+      "type": "object",
+      "properties": {
+        "extraCAs": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Private CAs (PEM only) mounted into the OS trust store of every container at /etc/pki/tls/certs/<name>.pem. Each entry names exactly one of secret or configMap plus the key inside it.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+                "maxLength": 57
+              },
+              "secret": {
+                "type": "string"
+              },
+              "configMap": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "podLabels": {
+      "$ref": "#/definitions/stringMap"
+    },
+    "podAnnotations": {
+      "$ref": "#/definitions/stringMap"
+    },
+    "deploymentAnnotations": {
+      "$ref": "#/definitions/stringMap"
+    },
+    "extraEnv": {
+      "type": "array",
+      "description": "EnvVar objects added to every Orbit container.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string"
+          },
+          "valueFrom": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "probeServer": {
+      "type": "object",
+      "description": "The labkit probe server that every component binds: /-/liveness, /-/readiness and /-/metrics.",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "expandedLogs": {
+          "type": "object",
+          "properties": {
+            "globalOverride": {
+              "type": "boolean"
+            },
+            "rootNamespaceIds": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "otel": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "endpoint": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "prometheus": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "podTargetLabels": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "podMonitor": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render a PodMonitor per component."
+                },
+                "endpointConfig": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Extra fields for every podMetricsEndpoints entry, merged over the chart's port, path and scheme."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "alerts": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "additionalLabels": {
+          "$ref": "#/definitions/stringMap"
+        },
+        "additionalRuleLabels": {
+          "$ref": "#/definitions/stringMap"
+        },
+        "severities": {
+          "type": "object",
+          "properties": {
+            "critical": {
+              "type": "string",
+              "minLength": 1
+            },
+            "warning": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "critical",
+            "warning"
+          ],
+          "additionalProperties": false
+        },
+        "aggregationLabels": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+          }
+        },
+        "thresholds": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Unused. Accepted so values files written for older chart versions still validate.",
+          "additionalProperties": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "severities",
+        "aggregationLabels"
+      ],
+      "additionalProperties": false
+    },
+    "dashboards": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "applyImage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backoffLimit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "activeDeadlineSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        }
+      },
+      "required": [
+        "enabled",
+        "applyImage"
+      ],
+      "additionalProperties": false
+    },
+    "analytics": {
+      "type": "object",
+      "properties": {
+        "consent": {
+          "type": "string",
+          "enum": [
+            "never",
+            "always",
+            "follow_gitlab"
+          ]
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "deprecated": true,
+          "description": "Deprecated: use consent. true is always, false is never."
+        },
+        "collector_url": {
+          "type": "string"
+        },
+        "local_collector": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        "deployment": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "com",
+                "dedicated",
+                "self_managed"
+              ]
+            },
+            "environment": {
+              "type": "string",
+              "enum": [
+                "development",
+                "staging",
+                "production"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "billing": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "collector_url": {
+          "type": "string"
+        },
+        "auth_mode": {
+          "type": "string",
+          "enum": [
+            "",
+            "oidc",
+            "cloud_connector"
+          ]
+        },
+        "quota": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "customers_dot_url": {
+              "type": "string"
+            },
+            "auth_mode": {
+              "type": "string",
+              "enum": [
+                "",
+                "admin_token",
+                "license_checksum"
+              ]
+            },
+            "api_user": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "clickhouseSetup": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "applyImage": {
+          "type": "string",
+          "description": "Deprecated and ignored. The hook runs from the Orbit image."
+        },
+        "adminUser": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backoffLimit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "activeDeadlineSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "adminSecret": {
+          "$ref": "#/definitions/secretRef"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/nodeSelector"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/tolerations"
+        },
+        "affinity": {
+          "$ref": "#/definitions/affinity"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "extraResources": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Arbitrary manifests rendered alongside the chart.",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

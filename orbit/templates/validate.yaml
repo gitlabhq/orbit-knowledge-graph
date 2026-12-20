@@ -1,0 +1,6 @@
+{{/* Renders nothing. A file of its own so the check runs on every install,
+whatever the enabled component set is. */}}
+{{- include "orbit.checkAppVersion" . -}}
+{{- include "orbit.checkLocalCollector" . -}}
+{{- $_ := include "orbit.analyticsConsent" . -}}
+{{- include "orbit.checkUpgrade" . -}}

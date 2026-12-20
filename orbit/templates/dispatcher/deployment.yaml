@@ -1,0 +1,111 @@
+{{- if .Values.dispatcher.enabled }}
+{{- $secretKeys := list "datalakePassword" "graphPassword" "gitlabJwtSigningKey" }}
+{{- if .Values.nats.username }}
+{{- $secretKeys = append $secretKeys "natsPassword" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orbit.fullname" . }}-dispatcher
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "dispatcher" "serviceTag" .Values.dispatcher.image.tag) | nindent 4 }}
+  {{- with .Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "dispatcher") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "dispatcher") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/dispatcher/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "orbit.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "orbit.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: {{ include "orbit.name" . }}-dispatcher
+          image: "{{ include "orbit.serviceImageRepository" (dict "root" . "serviceRepository" .Values.dispatcher.image.repository) }}:{{ include "orbit.serviceImageTag" (dict "root" . "serviceTag" .Values.dispatcher.image.tag) }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--mode=dispatch-indexing"
+            - "--config=/app/config/config.yaml"
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.probeServer.port }}
+              protocol: TCP
+          {{- if .Values.dispatcher.probes.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /-/liveness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: {{ .Values.dispatcher.probes.timeoutSeconds }}
+          readinessProbe:
+            httpGet:
+              path: /-/readiness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: {{ .Values.dispatcher.probes.timeoutSeconds }}
+          {{- end }}
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+            {{- include "orbit.secretVolumeMount" (dict "root" . "keys" $secretKeys) | nindent 12 }}
+            {{- include "orbit.natsTlsVolumeMount" . | nindent 12 }}
+            {{- include "orbit.internalTlsVolumeMount" (dict "root" . "indent" 12) }}
+            {{- include "orbit.trustVolumeMounts" (dict "root" . "indent" 12) }}
+          securityContext:
+            {{- include "orbit.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.dispatcher.resources | nindent 12 }}
+      {{- with .Values.dispatcher.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dispatcher.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dispatcher.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "orbit.fullname" . }}-dispatcher-config
+        {{- include "orbit.secretVolume" (dict "root" . "keys" $secretKeys) | nindent 8 }}
+        {{- include "orbit.natsTlsVolume" . | nindent 8 }}
+        {{- include "orbit.internalTlsVolume" (dict "root" . "indent" 8) }}
+        {{- include "orbit.trustVolumes" (dict "root" . "indent" 8) }}
+{{- end }}

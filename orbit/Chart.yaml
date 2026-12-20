@@ -1,0 +1,8 @@
+annotations:
+  orbit.gitlab.com/minAppVersion: '>=1.10.1-0'
+apiVersion: v2
+appVersion: 1.16.0
+description: GitLab Orbit - indexer, webserver, and data pipeline
+name: orbit
+type: application
+version: 9.2.0

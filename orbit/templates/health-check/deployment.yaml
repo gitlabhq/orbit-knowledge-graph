@@ -1,0 +1,112 @@
+{{- if .Values.healthCheck.enabled }}
+{{- $secretKeys := list "datalakePassword" "graphReadPassword" }}
+{{- if .Values.nats.username }}
+{{- $secretKeys = append $secretKeys "natsPassword" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orbit.fullname" . }}-health-check
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "health-check" "serviceTag" .Values.healthCheck.image.tag) | nindent 4 }}
+  {{- with .Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.healthCheck.replicas }}
+  selector:
+    matchLabels:
+      {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "health-check") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "health-check") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/health-check/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "orbit.serviceAccountName" . }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "orbit.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: {{ include "orbit.name" . }}-health-check
+          image: "{{ include "orbit.serviceImageRepository" (dict "root" . "serviceRepository" .Values.healthCheck.image.repository) }}:{{ include "orbit.serviceImageTag" (dict "root" . "serviceTag" .Values.healthCheck.image.tag) }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--mode=health-check"
+            - "--config=/app/config/config.yaml"
+          ports:
+            - name: http
+              containerPort: {{ .Values.healthCheck.port }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.probeServer.port }}
+              protocol: TCP
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+            {{- include "orbit.secretVolumeMount" (dict "root" . "keys" $secretKeys) | nindent 12 }}
+            {{- include "orbit.natsTlsVolumeMount" . | nindent 12 }}
+            {{- include "orbit.internalTlsVolumeMount" (dict "root" . "indent" 12) }}
+            {{- include "orbit.trustVolumeMounts" (dict "root" . "indent" 12) }}
+          {{- if .Values.healthCheck.probes.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /-/liveness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: {{ .Values.healthCheck.probes.timeoutSeconds }}
+          readinessProbe:
+            httpGet:
+              path: /-/readiness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: {{ .Values.healthCheck.probes.timeoutSeconds }}
+          {{- end }}
+          securityContext:
+            {{- include "orbit.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.healthCheck.resources | nindent 12 }}
+      {{- with .Values.healthCheck.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.healthCheck.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.healthCheck.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "orbit.fullname" . }}-health-check-config
+        {{- include "orbit.secretVolume" (dict "root" . "keys" $secretKeys) | nindent 8 }}
+        {{- include "orbit.natsTlsVolume" . | nindent 8 }}
+        {{- include "orbit.internalTlsVolume" (dict "root" . "indent" 8) }}
+        {{- include "orbit.trustVolumes" (dict "root" . "indent" 8) }}
+{{- end }}

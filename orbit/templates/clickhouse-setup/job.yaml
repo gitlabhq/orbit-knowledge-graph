@@ -1,0 +1,128 @@
+{{- if .Values.clickhouseSetup.enabled }}
+{{- $admin := .Values.clickhouseSetup.adminSecret }}
+{{- $graph := .Values.clickhouse.graph }}
+{{- $datalake := .Values.clickhouse.datalake }}
+{{- if ne $graph.user "gkg_writer" }}
+{{- fail "clickhouseSetup: clickhouse.graph.user must be gkg_writer, the user the setup creates" }}
+{{- end }}
+{{- if ne $graph.readUser "gkg_reader" }}
+{{- fail "clickhouseSetup: clickhouse.graph.readUser must be gkg_reader, the user the setup creates" }}
+{{- end }}
+{{- $version := include "orbit.imageTagVersion" .Values.image.tag }}
+{{- if and .Values.versionCheck.enabled $version (semverCompare "<0.138.0-0" $version) }}
+{{- fail (printf "clickhouseSetup needs Orbit 0.138.0 or later, the first release with the setup mode; image.tag is %q" .Values.image.tag) }}
+{{- end }}
+{{- if ne $datalake.user "gkg_siphon_reader" }}
+{{- fail "clickhouseSetup: clickhouse.datalake.user must be gkg_siphon_reader, the user the setup creates" }}
+{{- end }}
+{{- if ne $datalake.host $graph.host }}
+{{- fail "clickhouseSetup: the data lake host differs from the graph host, and the setup runs only against the graph ClickHouse. Create gkg_siphon_reader on the data lake ClickHouse yourself and turn the hook off" }}
+{{- end }}
+{{- $passwords := dict "writer_password" "graphPassword" "reader_password" "graphReadPassword" "siphon_reader_password" "datalakePassword" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orbit.fullname" . }}-clickhouse-setup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "clickhouse-setup" "serviceTag" "") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+  config.yaml: |
+    graph:
+      url: {{ include "orbit.clickhouseGraphUrl" . | quote }}
+      database: {{ .Values.clickhouse.graph.database | quote }}
+      replicated: {{ or .Values.clickhouse.ha.enabled .Values.clickhouse.graph.replicated }}
+    datalake:
+      database: {{ .Values.clickhouse.datalake.database | quote }}
+    clickhouse_setup:
+      admin_username: {{ .Values.clickhouseSetup.adminUser | quote }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "orbit.fullname" . }}-clickhouse-setup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "clickhouse-setup" "serviceTag" "") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.clickhouseSetup.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.clickhouseSetup.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "clickhouse-setup") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "orbit.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: clickhouse-setup
+          image: "{{ include "orbit.serviceImageRepository" (dict "root" . "serviceRepository" "") }}:{{ include "orbit.serviceImageTag" (dict "root" . "serviceTag" "") }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --mode=clickhouse-setup
+            - --config=/app/config/config.yaml
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+            - name: credentials
+              mountPath: /etc/secrets/clickhouse_setup
+              readOnly: true
+            {{- include "orbit.trustVolumeMounts" (dict "root" . "indent" 12) }}
+          securityContext:
+            {{- include "orbit.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.clickhouseSetup.resources | nindent 12 }}
+      {{- with .Values.clickhouseSetup.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.clickhouseSetup.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.clickhouseSetup.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "orbit.fullname" . }}-clickhouse-setup
+        - name: credentials
+          projected:
+            sources:
+              - secret:
+                  name: {{ required "clickhouseSetup.adminSecret.secretName is required when clickhouseSetup.enabled is true" $admin.secretName }}
+                  items:
+                    - key: {{ $admin.key }}
+                      path: admin_password
+              {{- range $path, $name := $passwords }}
+              {{- $entry := include "orbit.secretEntry" (dict "root" $ "name" $name) | fromJson }}
+              - secret:
+                  name: {{ $entry.secretName }}
+                  items:
+                    - key: {{ $entry.key }}
+                      path: {{ $path }}
+              {{- end }}
+        {{- include "orbit.trustVolumes" (dict "root" . "indent" 8) }}
+{{- end }}

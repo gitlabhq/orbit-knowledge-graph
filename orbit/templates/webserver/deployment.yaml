@@ -1,0 +1,136 @@
+{{- if .Values.webserver.enabled }}
+{{- if le (int .Values.webserver.terminationGracePeriodSeconds) (int .Values.webserver.preStopSleepSeconds) }}
+{{- fail "webserver.terminationGracePeriodSeconds must exceed webserver.preStopSleepSeconds, or Kubernetes kills the web server before it gets SIGTERM" }}
+{{- end }}
+{{- $secretKeys := list "gitlabJwtVerifyingKey" "gitlabJwtSigningKey" "graphReadPassword" }}
+{{- if .Values.nats.username }}
+{{- $secretKeys = append $secretKeys "natsPassword" }}
+{{- end }}
+{{- if and .Values.billing.quota.enabled (include "orbit.quotaUsesAdminToken" .) }}
+{{- $secretKeys = append $secretKeys "quotaApiToken" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orbit.fullname" . }}-webserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "webserver" "serviceTag" .Values.webserver.image.tag) | nindent 4 }}
+  {{- with .Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.webserver.replicas }}
+  selector:
+    matchLabels:
+      {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "webserver") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orbit.componentSelectorLabels" (dict "root" . "component" "webserver") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/webserver/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "orbit.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "orbit.podSecurityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.webserver.terminationGracePeriodSeconds }}
+      containers:
+        - name: {{ include "orbit.name" . }}-webserver
+          image: "{{ include "orbit.serviceImageRepository" (dict "root" . "serviceRepository" .Values.webserver.image.repository) }}:{{ include "orbit.serviceImageTag" (dict "root" . "serviceTag" .Values.webserver.image.tag) }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--mode=webserver"
+            - "--config=/app/config/config.yaml"
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.webserver.service.grpcPort }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.probeServer.port }}
+              protocol: TCP
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+            {{- include "orbit.secretVolumeMount" (dict "root" . "keys" $secretKeys) | nindent 12 }}
+            {{- include "orbit.natsTlsVolumeMount" . | nindent 12 }}
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: /etc/tls
+              readOnly: true
+            {{- end }}
+            {{- include "orbit.internalTlsVolumeMount" (dict "root" . "indent" 12) }}
+            {{- include "orbit.trustVolumeMounts" (dict "root" . "indent" 12) }}
+          {{- if .Values.webserver.probes.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /-/liveness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: {{ .Values.webserver.probes.timeoutSeconds }}
+          readinessProbe:
+            httpGet:
+              path: /-/readiness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" . | upper }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: {{ .Values.webserver.probes.timeoutSeconds }}
+            failureThreshold: {{ .Values.webserver.probes.failureThreshold }}
+          {{- end }}
+          {{- with .Values.webserver.preStopSleepSeconds }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ int . }}
+          {{- end }}
+          securityContext:
+            {{- include "orbit.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.webserver.resources | nindent 12 }}
+      {{- with .Values.webserver.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.webserver.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.webserver.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "orbit.fullname" . }}-webserver-config
+        {{- include "orbit.secretVolume" (dict "root" . "keys" $secretKeys) | nindent 8 }}
+        {{- include "orbit.natsTlsVolume" . | nindent 8 }}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ required "tls.existingSecret is required when tls.enabled is true" .Values.tls.existingSecret }}
+        {{- end }}
+        {{- include "orbit.internalTlsVolume" (dict "root" . "indent" 8) }}
+        {{- include "orbit.trustVolumes" (dict "root" . "indent" 8) }}
+{{- end }}

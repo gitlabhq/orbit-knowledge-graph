@@ -1,0 +1,840 @@
+image:
+  repository: registry.gitlab.com/gitlab-org/orbit/knowledge-graph/gkg
+  # renovate: datasource=custom.orbit-prd depName=registry.gitlab.com/gitlab-org/orbit/knowledge-graph/gkg
+  tag: "dev-0ba43744"
+  pullPolicy: Always
+# Fails the render when a resolved image tag is older than the minimum Orbit
+# version in Chart.yaml. Tags that are not semver are always skipped.
+versionCheck:
+  enabled: true
+upgrade:
+  # An upgrade from chart 3.x that renames the release's Deployments fails
+  # unless this is true: Helm deletes the old Deployments and Services, and
+  # clients that use the old names lose Orbit. See "Upgrading to 4.0" in the
+  # README.
+  allowRename: false
+imagePullSecrets: []
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+# Each application credential is sourced from its own pre-existing Kubernetes
+# Secret. Set `secrets.<name>.secretName` for every credential an enabled
+# component consumes; the render fails naming the missing one otherwise.
+# `secrets.<name>.key` selects the field within that Secret and defaults to
+# `secrets.keys.<name>`. Several credentials may share one Secret.
+#
+# `keys` is a reserved name, not a credential.
+secrets:
+  # Default field name inside the Secret for each credential, and the path each
+  # one is mounted at under /etc/secrets.
+  keys:
+    # Webserver: verifies GitLab JWT tokens. Mounted at /etc/secrets/gitlab/jwt/verifying_key
+    gitlabJwtVerifyingKey: gitlab-jwt-verifying-key
+    # Webserver, indexer and dispatcher: signs outbound calls to the GitLab internal API. Mounted at /etc/secrets/gitlab/jwt/signing_key
+    gitlabJwtSigningKey: gitlab-jwt-signing-key
+    # Indexer, dispatcher and health-check: ClickHouse datalake access. Mounted at /etc/secrets/datalake/password
+    datalakePassword: datalake-password
+    # Indexer and dispatcher: ClickHouse graph write access. Mounted at /etc/secrets/graph/password
+    graphPassword: graph-password
+    # Webserver and health-check: ClickHouse graph read access. Mounted at /etc/secrets/graph/password
+    graphReadPassword: graph-read-password
+    # Webserver: CustomersDot quota API authentication, only when billing.quota.enabled. Mounted at /etc/secrets/billing/quota/api_token
+    quotaApiToken: quota-api-token
+    # Every component: NATS password, only when nats.username is set. Mounted at /etc/secrets/nats/password
+    natsPassword: nats-password
+  gitlabJwtVerifyingKey:
+    secretName: ""
+    key: ""
+  gitlabJwtSigningKey:
+    secretName: ""
+    key: ""
+  datalakePassword:
+    secretName: ""
+    key: ""
+  graphPassword:
+    secretName: ""
+    key: ""
+  graphReadPassword:
+    secretName: ""
+    key: ""
+  quotaApiToken:
+    secretName: ""
+    key: ""
+  natsPassword:
+    secretName: ""
+    key: ""
+webserver:
+  enabled: true
+  replicas: 3
+  logLevel: "info"
+  # Per-service image overrides. When set, take precedence over the global image.* values.
+  # Leave empty to use the global defaults.
+  image:
+    repository: ""
+    tag: ""
+  probes:
+    enabled: true
+    timeoutSeconds: 5
+    failureThreshold: 3
+  # Serve before SIGTERM while DNS drops the pod. 0 turns it off.
+  preStopSleepSeconds: 60
+  # From Orbit with knowledge-graph#1505, the web server drains on SIGTERM: it
+  # sends GOAWAY and waits up to grpc.shutdown_drain_timeout_secs (150 s by
+  # default) for running queries. Keep this above preStopSleepSeconds plus that
+  # wait. Older releases exit at once, so a longer grace period changes nothing
+  # for them.
+  terminationGracePeriodSeconds: 220
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2"
+      memory: "8Gi"
+  service:
+    type: ClusterIP
+    grpcPort: 50054
+    annotations: {}
+    # Render the headless Service without a Gateway of this release, so a
+    # Gateway in another release can reach these web servers. On with
+    # gateway.enabled. Also raises the web server header limit from
+    # gateway.maxRequestHeadersKb, so set that to the other Gateway's value.
+    headless: false
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # Orbit `query` section, passed through verbatim. `default` and each entry
+  # of `overrides` (keyed by query type, for example `path_finding`) map to
+  # ClickHouse limits such as `max_memory_usage` in bytes. Orbit before 1.1.0
+  # reads query types directly under `query` and rejects `overrides`. Orbit
+  # can lower its path_finding ceilings (15 s, 15 GiB) but not raise them.
+  query: {}
+  # PodDisruptionBudget. Allows one pod disruption at 2-4 replicas and scales
+  # with larger deployments (2 at 5-8, 3 at 9-12, 5 at 20). Kubernetes rounds
+  # percentage maxUnavailable up, so the budget never blocks eviction even if
+  # the Deployment is scaled down to 1 pod. Skipped automatically when replicas < 2.
+  # Set exactly one of minAvailable / maxUnavailable; the other must stay empty.
+  # When both are set, minAvailable wins. To switch, clear the unused field
+  # explicitly (e.g. `--set webserver.pdb.maxUnavailable= --set webserver.pdb.minAvailable=60%`).
+  pdb:
+    enabled: true
+    minAvailable: ""
+    maxUnavailable: 25%
+# The Orbit Gateway: an Envoy proxy in front of the web servers that balances
+# each gRPC request across them. Off by default. When on, the
+# `<fullname>-webserver` Service keeps its name, type, annotations and port and
+# selects the Gateway pods instead of the web server pods, so a load balancer,
+# Private Service Connect attachment or DNS record that points at it does not
+# change. The Gateway finds the web servers through a headless Service. See
+# "Orbit Gateway" in the README, which also lists what a proxy of your own must
+# do instead.
+gateway:
+  enabled: false
+  # When true, the `<fullname>-webserver` Service selects the Gateway pods.
+  # Off by default, so enabling the Gateway takes two deploys: first with
+  # `cutover: false` (the Gateway runs behind `<fullname>-gateway` only, and
+  # traffic keeps going to the web servers), then with `cutover: true` once the
+  # Gateway pods are Ready. Turning both on in one deploy leaves the Service
+  # without ready endpoints until the Gateway pods start.
+  cutover: false
+  replicas: 2
+  # Envoy release, distroless build: the Envoy binary and its runtime libraries,
+  # with no shell. The Deployment runs it as a non-root user, with a read-only
+  # root filesystem. `pullPolicy` falls back to image.pullPolicy when empty.
+  image:
+    repository: docker.io/envoyproxy/envoy
+    # renovate: datasource=docker depName=envoyproxy/envoy versioning=regex:^distroless-v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)$
+    tag: "distroless-v1.39.6"
+    pullPolicy: ""
+  # Envoy worker threads. Envoy defaults to one per node CPU, so set it to match
+  # the CPU limit.
+  concurrency: 2
+  logLevel: "info"
+  # Loopback-only Envoy admin interface. Only /stats/prometheus, /healthz, /ready
+  # and /drain are reachable from outside the pod, through the ops listener on
+  # `statsPort`.
+  adminPort: 9901
+  # Ops listener: /stats/prometheus for the PodMonitor, /ready and /healthz for
+  # the probes, and /drain for the preStop hook. HTTPS while tls.internal.enabled.
+  statsPort: 9902
+  # Largest request header list the Gateway accepts, in KiB. Envoy defaults to
+  # 60; GitLab tokens with many traversal IDs need at least 64. While a
+  # Gateway forwards to the web servers (gateway.enabled or
+  # webserver.service.headless), the chart sets the web server's limit 16 KiB
+  # above this one, so the Gateway is the limit that rejects.
+  maxRequestHeadersKb: 96
+  # Concurrent requests per client connection, like the web server's
+  # grpc.concurrency_limit. Clients open more connections beyond it.
+  maxConcurrentStreams: 256
+  # Keepalive on client connections, matching what the web server sends today:
+  # HTTP/2 pings every intervalSeconds, and TCP keepalive after tcpSeconds idle.
+  keepalive:
+    intervalSeconds: 20
+    timeoutSeconds: 20
+    tcpSeconds: 60
+  # Ingress NetworkPolicy for the Gateway pods. gRPC stays open to any source.
+  # The ops port, which serves /drain, is limited to the peers in `opsFrom`,
+  # for example the namespace your Prometheus runs in. The kubelet's probes and
+  # preStop hook come from the pod's node, which NetworkPolicy always allows.
+  # Needs a network plugin that enforces NetworkPolicies.
+  networkPolicy:
+    enabled: false
+    opsFrom: []
+    # - namespaceSelector:
+    #     matchLabels:
+    #       kubernetes.io/metadata.name: monitoring
+  # JSON access log on stdout, one line per request: gRPC method and status,
+  # duration, upstream host, retry count, and GitLab's correlation ID.
+  accessLog:
+    enabled: true
+  # A stream that sends nothing for this long is reset. Above the 120 s maximum
+  # query time.
+  streamIdleTimeoutSeconds: 300
+  # Client connections are closed (GOAWAY, then drain) after this long, so the
+  # load balancer can spread connections over Gateway replicas that joined.
+  maxConnectionDurationSeconds: 1800
+  # Time between the first GOAWAY and the final one when a connection drains,
+  # and the time a stopping pod keeps serving running streams. Above the 120 s
+  # maximum query time.
+  drainTimeoutSeconds: 150
+  # Must exceed drainTimeoutSeconds.
+  terminationGracePeriodSeconds: 180
+  # Envoy refuses new connections beyond this many, per pod.
+  maxDownstreamConnections: 50000
+  upstream:
+    # Streams per HTTP/2 connection to one web server. Keep it below the web
+    # server's `grpc.concurrency_limit` (256), which applies per connection;
+    # Envoy opens more connections as needed.
+    maxConcurrentStreamsPerConnection: 100
+    connectTimeout: 5s
+    # How often the Gateway re-resolves the headless web server Service.
+    dnsRefreshRate: 5s
+    # Retries for requests that never reached a web server (connection failure,
+    # refused stream, reset before the request was sent), each to another pod.
+    retries: 2
+    # Envoy cluster circuit breaker thresholds, per Gateway pod. Envoy's default
+    # of 1024 concurrent requests is too low for long query streams.
+    circuitBreakers:
+      maxConnections: 10000
+      maxPendingRequests: 10000
+      maxRequests: 10000
+      maxRetries: 3
+    # Envoy outlier_detection, passed through verbatim (Envoy field names).
+    # Ejects a web server after consecutive connection failures or 502/503/504.
+    outlierDetection:
+      consecutive_5xx: 0
+      consecutive_gateway_failure: 5
+      enforcing_consecutive_5xx: 0
+      enforcing_consecutive_gateway_failure: 100
+      max_ejection_percent: 50
+    # Active health checks against the web server's /-/readiness endpoint on
+    # its probe server, the one the kubelet checks. A crashed or stopping pod
+    # leaves the pool within a few seconds.
+    healthCheck:
+      enabled: true
+      interval: 5s
+      timeout: 2s
+      unhealthyThreshold: 2
+      healthyThreshold: 1
+  # TLS from the Gateway to the web servers, used while tls.enabled. The Gateway
+  # always encrypts that hop then, with the web server's certificate from
+  # tls.existingSecret. By default it does not verify the certificate, because
+  # the certificate names the address clients use, not the in-cluster names.
+  # To verify it, set both:
+  upstreamTls:
+    # CA bundle file in the Gateway container, for example
+    # /etc/ssl/certs/ca-certificates.crt for a public CA, or
+    # /etc/pki/tls/certs/<name>.pem for a trust.extraCAs entry.
+    caFile: ""
+    # SNI, and the DNS subject alternative name the certificate must carry.
+    serverName: ""
+  # Turn off the web server's maximum connection age while the Gateway serves
+  # the web server Service, or while another release's Gateway forwards to a
+  # release without its own (webserver.service.headless). That second case
+  # assumes nothing dials <fullname>-webserver directly. Behind the Gateway,
+  # closing connections at an age rebalances nothing and can end running
+  # queries. Needs an Orbit release that makes the setting optional
+  # (knowledge-graph#1524); older releases reject the config, so it is off
+  # until then.
+  disableWebserverMaxConnectionAge: false
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "128Mi"
+    limits:
+      cpu: "2"
+      memory: "512Mi"
+  probes:
+    enabled: true
+    timeoutSeconds: 3
+    failureThreshold: 3
+  # PodDisruptionBudget, as webserver.pdb. Skipped when replicas < 2.
+  pdb:
+    enabled: true
+    minAvailable: ""
+    maxUnavailable: 25%
+  # Rolling update: start a new pod before stopping an old one.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+indexer:
+  # Master switch. When false, no indexer pool Deployments are rendered.
+  enabled: true
+  # Prefix of the indexer-pool and indexer-modules pod labels. The pool label is
+  # part of each pool's Deployment selector, which Kubernetes cannot change in
+  # place, so an upgrade from chart 3.x that keeps the Deployment names sets
+  # `gkg.gitlab.com`.
+  poolLabelPrefix: orbit.gitlab.com
+  # Defaults applied to every entry in `pools` unless the pool overrides them.
+  # Pool fields deep-merge over these (dicts merge, lists/scalars replace).
+  replicas: 1
+  logLevel: "info,salsa=warn,ra_ap_hir_ty=off"
+  # Per-service image overrides. When set, take precedence over the global image.* values.
+  # Leave empty to use the global defaults.
+  image:
+    repository: ""
+    tag: ""
+  probes:
+    enabled: true
+    timeoutSeconds: 3
+  # Mount an emptyDir at /tmp. Only the code module writes scratch data there, for
+  # repository archive extraction. Turn it off on pools that do not: any emptyDir
+  # stops the cluster autoscaler from removing the node, even one the workload
+  # never writes to.
+  tmpEnabled: true
+  # Size cap on that emptyDir. Only read when tmpEnabled is true. Keep it under the
+  # pool's ephemeral-storage limit.
+  tmpSizeLimit: "10Gi"
+  resources:
+    requests:
+      cpu: "2"
+      memory: "4Gi"
+      ephemeral-storage: "5Gi"
+    limits:
+      cpu: "8"
+      memory: "16Gi"
+      ephemeral-storage: "15Gi"
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # KEDA autoscaling defaults, inherited per pool. Off by default: `ScaledObject`
+  # is a KEDA CRD, so the chart has to render on clusters without KEDA installed.
+  # Enabling it also requires `healthCheck.enabled`, which serves the queue-depth
+  # metric. `trigger.valueLocation` and `trigger.targetValue` name a queue and its
+  # per-replica depth, so every pool sets its own.
+  keda:
+    enabled: false
+    minReplicaCount: 1
+    maxReplicaCount: 4
+    pollingInterval: 15
+    cooldownPeriod: 300
+    # Replica count to hold while the metrics endpoint is unreachable.
+    fallback:
+      failureThreshold: 3
+      replicas: 2
+    # Passthrough to ScaledObject.spec.advanced, for HPA scaling behavior.
+    advanced: {}
+    trigger:
+      # `path` is served by the health-check HTTP server, `valueLocation` is the
+      # JSON field to read, `targetValue` the desired value per replica.
+      path: /queue-depth
+      valueLocation: ""
+      targetValue: ""
+      # Scale from 0 to 1 once the value exceeds this. Keep at 1 to never idle at zero.
+      activationTargetValue: "1"
+      # Skip verification of the health-check certificate while tls.internal is
+      # on. Verification needs the KEDA operator to trust the issuing CA.
+      unsafeSsl: false
+  # Map of indexer pools. Each entry produces its own Deployment, ConfigMap,
+  # and PodMonitor named `<fullname>-indexer-<pool>`. Pool keys also become the
+  # value of the `<poolLabelPrefix>/indexer-pool` label, part of each pool's
+  # Deployment selector.
+  #
+  # The default is a split deployment: an `sdlc` pool and a `code` pool. The two
+  # module groups have different shapes (sdlc is memory- and datalake-bound, code
+  # needs scratch disk and CPU), so splitting them lets each be sized and scaled
+  # on its own queue. For one universal pool instead, set `sdlc: null` and
+  # `code: null` and add an entry of your own.
+  #
+  # `modules` controls which engine modules the pool registers handlers for.
+  # Omit (or leave empty) for a universal pool that registers all modules.
+  #
+  # `engine` deep-merges over the top-level `.engine` block for this pool only.
+  # Any top-level indexer field above (replicas, resources, nodeSelector, keda, ...)
+  # may be overridden inline.
+  #
+  # `nats` deep-merges over the top-level `.nats` block for this pool only.
+  #
+  # `clickhouse.graph` deep-merges over the top-level `.clickhouse.graph` for this
+  # pool only: define connection details (host, database, user) once globally and
+  # override just `insertSettings` / `sessionSettings` per pool.
+  #
+  # `podAnnotations` deep-merges over the top-level `.podAnnotations` for this pool
+  # only, so a single pool can carry annotations the others must not have.
+  pools:
+    sdlc:
+      modules: [sdlc, namespace_deletion]
+      # Writes no scratch data: no emptyDir, and ephemeral-storage stays inherited.
+      tmpEnabled: false
+      resources:
+        requests:
+          cpu: "4"
+          memory: "8Gi"
+        limits:
+          cpu: "8"
+          memory: "16Gi"
+      engine:
+        max_concurrent_workers: 10
+        concurrency_groups:
+          sdlc: 10
+        handlers:
+          entity-handler:
+            datalake_batch_size: 500000
+        topics:
+          namespace-handler:
+            max_ack_pending: 1500
+          namespace-deletion:
+            concurrency_group: sdlc
+            max_attempts: 1
+      keda:
+        trigger:
+          valueLocation: sdlc_pending
+          targetValue: "100"
+        advanced:
+          horizontalPodAutoscalerConfig:
+            behavior:
+              scaleUp:
+                stabilizationWindowSeconds: 300
+              scaleDown:
+                stabilizationWindowSeconds: 600
+    code:
+      modules: [code]
+      # Repository archives are extracted under /tmp.
+      tmpSizeLimit: "18Gi"
+      resources:
+        requests:
+          cpu: "4"
+          memory: "12Gi"
+          ephemeral-storage: "20Gi"
+        limits:
+          cpu: "16"
+          memory: "24Gi"
+          ephemeral-storage: "20Gi"
+      # All code pods share one NATS pull consumer, so work spreads as
+      # pods_fed ~= max_ack_pending / (subscriptionBufferSize + workers).
+      nats:
+        subscriptionBufferSize: 8
+      engine:
+        max_concurrent_workers: 16
+        concurrency_groups:
+          code: 16
+        topics:
+          code-indexing-task:
+            concurrency_group: code
+            max_attempts: 5
+            retry_interval_secs: 60
+            dead_letter_on_exhaustion: true
+            max_ack_pending: 768
+      keda:
+        cooldownPeriod: 60
+        trigger:
+          valueLocation: code_pending
+          targetValue: "200"
+dispatcher:
+  enabled: false
+  # Singleton; PDB is intentionally disabled so node drains can proceed.
+  pdb:
+    enabled: false
+  logLevel: "info"
+  # Per-service image overrides. When set, take precedence over the global image.* values.
+  # Leave empty to use the global defaults.
+  image:
+    repository: ""
+    tag: ""
+  probes:
+    enabled: true
+    timeoutSeconds: 3
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+healthCheck:
+  enabled: false
+  replicas: 2
+  # PodDisruptionBudget. Allows one pod disruption at 2-4 replicas and scales
+  # with larger deployments. Skipped when replicas < 2. Override fields behave
+  # like webserver.pdb.
+  pdb:
+    enabled: true
+    minAvailable: ""
+    maxUnavailable: 25%
+  logLevel: "info"
+  # Per-service image overrides. When set, take precedence over the global image.* values.
+  # Leave empty to use the global defaults.
+  image:
+    repository: ""
+    tag: ""
+  probes:
+    enabled: true
+    timeoutSeconds: 3
+  port: 4201
+  # When empty, the chart auto-populates one entry per enabled indexer pool plus
+  # the dispatcher (when enabled), all in the release namespace. Override to
+  # watch additional namespaces or specific resources.
+  targets: []
+  # Ingress NetworkPolicy guarding the health-check HTTP server (which also
+  # serves the KEDA scaling metric). Off by default; enable per env where the
+  # cluster enforces network policies. `from` lists the allowed ingress
+  # sources, for example the KEDA operator namespace.
+  networkPolicy:
+    enabled: false
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: keda
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "128Mi"
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+# ClickHouse connections. `host` and `database` are required for every enabled
+# component that talks to that database, so the render fails naming the missing
+# setting rather than emitting a config pointing at "http://:8123".
+clickhouse:
+  # One switch for a self-managed ClickHouse cluster with more than one replica:
+  # both connections get replicated: true (Replicated*MergeTree tables on the
+  # graph, quorum writes, sequentially consistent reads, retries). Needs
+  # image.tag >= 0.122.0; older images ignore the key.
+  ha:
+    enabled: false
+  datalake:
+    host: ""
+    httpPort: 8123
+    database: ""
+    user: default
+    ssl: false
+    # Per-connection override of clickhouse.ha.enabled, for a datalake that sits
+    # on a replicated cluster while the graph does not.
+    replicated: false
+    sessionSettings: {}
+    insertSettings: {}
+  graph:
+    host: ""
+    httpPort: 8123
+    database: ""
+    # Write user, used by the indexer and dispatcher.
+    user: default
+    # Read-only user, used by the webserver and health-check. Falls back to
+    # `user` when empty, so a single-user setup needs no second value.
+    readUser: ""
+    ssl: false
+    # Per-connection override of clickhouse.ha.enabled.
+    replicated: false
+    sessionSettings: {}
+    insertSettings: {}
+nats:
+  # Required: JetStream connection URL, e.g. nats://nats.nats.svc.cluster.local:4222
+  url: ""
+  # NATS user of every component. The password comes from secrets.natsPassword.
+  # Turn on tls too: without it the password crosses the network in clear text.
+  username: ""
+  # Prefix of the durable JetStream consumers. It stays gkg-indexer, like the
+  # GKG_* stream names the Orbit application creates: the streams are work
+  # queues, so indexer pods with a new prefix cannot subscribe while the old
+  # consumers exist.
+  consumerName: gkg-indexer
+  fetchExpiresSecs: 5
+  batchSize: 10
+  subscriptionBufferSize: 100
+  # TLS to the NATS server. The server certificate is verified against the OS
+  # trust store: the platform roots plus trust.extraCAs. A client certificate
+  # (mTLS) is optional and comes from existingSecret.
+  tls:
+    enabled: false
+    # Existing Kubernetes Secret with the client certificate and key (e.g. from
+    # cert-manager). Leave empty for TLS without a client certificate.
+    existingSecret: ""
+    # Secret key names mapping to certificate files
+    keys:
+      # Deprecated. While set together with existingSecret, this key is added to
+      # the OS trust store as nats-ca.pem. Move the CA to trust.extraCAs and set
+      # this to "" to opt out.
+      caCert: ca.crt
+      clientCert: tls.crt
+      clientKey: tls.key
+gitlab:
+  # Required: GitLab instance URL, e.g. https://gitlab.example.com
+  baseUrl: ""
+  # Optional DNS override hostname. When set, the baseUrl host is resolved
+  # to this hostname's IP, allowing TLS to verify against baseUrl while
+  # routing traffic through a different endpoint (e.g. a PSC gateway).
+  resolveHost: ""
+schedule:
+  # Root namespace IDs to index. Empty indexes every enabled namespace.
+  # Needs an Orbit image with the setting; left out of the config when empty.
+  rootNamespaceAllowlist: []
+  # Refuse to start with an empty rootNamespaceAllowlist.
+  requireRootNamespaceAllowlist: false
+  tasks:
+    global:
+      cron: "0 */1 * * * *"
+    namespace:
+      cron: "0 */1 * * * *"
+    code-backfill:
+      cron: "0 */1 * * * *"
+    table-cleanup:
+      cron: "0 0 3 * * *"
+    namespace-deletion:
+      cron: "0 0 3 * * *"
+    migration-completion:
+      cron: "0 */1 * * * *"
+engine:
+  max_concurrent_workers: 16
+  concurrency_groups:
+    sdlc: 12
+    code: 4
+  topics:
+    global-handler:
+      concurrency_group: sdlc
+      max_attempts: 1
+      retry_interval_secs: 60
+    namespace-handler:
+      concurrency_group: sdlc
+      max_attempts: 1
+      retry_interval_secs: 60
+    code-indexing-task:
+      concurrency_group: code
+      max_attempts: 5
+      retry_interval_secs: 60
+      dead_letter_on_exhaustion: true
+    namespace-deletion:
+      concurrency_group: code
+      max_attempts: 1
+  handlers:
+    entity-handler:
+      batch_size_overrides:
+        WorkItem: 50000
+    code-indexing-task:
+      pipeline:
+        max_file_size_bytes: 5000000
+        max_files: 1000000
+        worker_threads: 0
+        max_concurrent_languages: 0
+        per_file_timeout_ms: 2000
+        cross_file_resolve_timeout_ms: 180000
+tls:
+  # TLS on the webserver gRPC port.
+  enabled: false
+  # Name of an existing Kubernetes TLS secret (must contain tls.crt and tls.key)
+  existingSecret: ""
+  # TLS on the internal listeners of every component: the probe server
+  # (/-/liveness, /-/readiness, /-/metrics) and the health-check API. Probes,
+  # the PodMonitors, the KEDA scaler and the webserver move to HTTPS with it.
+  # See "Internal listener TLS" in the README for the certificate names.
+  internal:
+    enabled: false
+    # Existing TLS Secret for these listeners, required while enabled. Its
+    # certificate must cover the internal Service names.
+    existingSecret: ""
+# Private CAs added to the OS trust store of every container, hook Jobs
+# included. Each entry mounts one key of a Secret or a ConfigMap read-only at
+# /etc/pki/tls/certs/<name>.pem, where every outbound TLS client loads it next
+# to the platform roots. PEM only: DER content is silently ignored by the
+# loader. Rotation needs a pod restart (Reloader handles it).
+#   extraCAs:
+#     - name: corp-root         # lowercase letters, digits, dashes; unique
+#       secret: corp-root-ca    # or configMap: corp-root-ca
+#       key: ca.crt
+trust:
+  extraCAs: []
+# Environment variables added to every Orbit container: webserver, indexer,
+# dispatcher, health-check and the clickhouse-setup Job. A list of Kubernetes
+# EnvVar objects, for example an egress proxy:
+#   extraEnv:
+#     - name: HTTPS_PROXY
+#       value: http://proxy.example.com:3128
+#     - name: NO_PROXY
+#       value: .svc,.cluster.local,gitlab.internal.example.com
+extraEnv: []
+podLabels: {}
+podAnnotations: {}
+deploymentAnnotations: {}
+# The labkit probe server, which every component binds: probes (/-/liveness,
+# /-/readiness) and, when metrics.prometheus.enabled is true, /-/metrics.
+probeServer:
+  port: 9394
+metrics:
+  # Which log lines include expanded data, such as file paths, query text and
+  # error text. Other log lines keep only safe fields.
+  expandedLogs:
+    # Expand every log line. When off, only lines for rootNamespaceIds and for
+    # requests that GitLab marks as verbose are expanded.
+    globalOverride: false
+    # Root namespace IDs whose requests and indexing are always expanded.
+    rootNamespaceIds: []
+  otel:
+    enabled: false
+    endpoint: ""
+  prometheus:
+    enabled: false
+    podTargetLabels: []
+    podMonitor:
+      # Render a PodMonitor per component. Turn it off to scrape with your own
+      # Prometheus configuration.
+      enabled: true
+      # Extra fields for every podMetricsEndpoints entry (interval, tlsConfig,
+      # relabelings), merged over the chart's port, path and scheme. While
+      # tls.internal is on, tlsConfig needs ca and serverName, or
+      # insecureSkipVerify: true. Prometheus scrapes the pod IP, so serverName
+      # must be a name in the certificate, and the ca Secret must be in the
+      # release namespace.
+      endpointConfig: {}
+# Prometheus alert rules for the Orbit stack, shipped as a PrometheusRule
+# discovered by the Prometheus Operator (e.g. kube-prometheus-stack). Needs
+# `metrics.prometheus.enabled` so the alerted series exist. Every rule matches
+# only this release's pods by their `namespace` and `pod` labels, so a scrape
+# configuration of your own must keep both. Each rule links its playbook under
+# https://runbooks.gitlab.com/orbit/alerts/.
+alerts:
+  enabled: false
+  # Extra labels on the PrometheusRule, for Prometheus CRs whose ruleSelector
+  # requires a marker label (kube-prometheus-stack defaults to
+  # `release: <prometheus-release-name>`).
+  additionalLabels: {}
+  # Extra labels on every alert rule. The other Orbit alerts on GitLab platforms
+  # carry `type: orbit`. The rule's own `alert_type` and `severity` always win.
+  additionalRuleLabels:
+    type: orbit
+  # Severity label values per tier, so platforms whose Alertmanager routes on
+  # severity can downgrade (e.g. s3/s4 on GitLab Dedicated, where `critical`
+  # pages the platform on-call).
+  severities:
+    critical: critical
+    warning: warning
+  # Labels the alert expressions aggregate by. The defaults fit GitLab.com;
+  # set to [] (or tenant-appropriate labels) on platforms without them.
+  aggregationLabels:
+    - env
+    - environment
+    - stage
+# Grafana dashboards for the Orbit stack, applied as ConfigMaps labelled
+# `grafana_dashboard: "1"` for the kube-prometheus-stack Grafana sidecar
+# (or any k8s-sidecar watcher with the default label). A post-install/upgrade
+# hook Job reads the dashboards shipped in the running Orbit image, so the
+# dashboards always match the deployed code, rollbacks included.
+# Images predating knowledge-graph!2290 ship no dashboards; the Job then no-ops.
+dashboards:
+  enabled: false
+  # Runs kubectl to apply and prune the ConfigMaps. Any image with a shell
+  # and kubectl works; the default is GitLab's CNG kubectl.
+  applyImage: registry.gitlab.com/gitlab-org/build/cng/kubectl:v19.7.0
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+# Snowplow analytics to the GitLab-hosted collector.
+# Applied to indexer, dispatcher, and webserver app configs.
+analytics:
+  # What Orbit sends to `collector_url`: never | always | follow_gitlab.
+  # follow_gitlab sends events only while the GitLab product usage data setting
+  # is on. Unset means never, so self-managed installs opt in.
+  # The deprecated `analytics.enabled` still works: true is always, false is
+  # never. Set it to null to clear it from an older values layer.
+  # consent: never
+  # Snowplow collector base URL (no path). Required unless consent is never.
+  # The tracker appends `/com.snowplowanalytics.snowplow/tp2`.
+  collector_url: "https://snowplowprd.trx.gitlab.net"
+  # Also send every event to a collector on this cluster, the Data Insights
+  # Platform's ingest Service, independent of `consent` above. On by default
+  # for self-managed; other deployment types ignore it. Needs Orbit 1.3.0 or
+  # later. Without DIP at `url` the pods log failed sends; set `enabled: false`
+  # to turn it off.
+  local_collector:
+    enabled: true
+    url: http://platform-single.dip.svc:8082
+  deployment:
+    # Deployment shape: com | dedicated | self_managed
+    type: self_managed
+    # Analytics environment: development | staging | production
+    environment: production
+# Snowplow billing events and CustomersDot quota checks. On by default with the
+# production endpoints and the self-managed auth modes.
+# Applied to the webserver app config only (billing fires on query execution).
+billing:
+  enabled: true
+  # Snowplow collector base URL (no path). Required when enabled.
+  # Staging: https://billing.stgsub.gitlab.net
+  # Production: https://billing.prdsub.gitlab.net
+  collector_url: "https://billing.prdsub.gitlab.net"
+  # How the webserver authenticates to the collector. Empty keeps Orbit's default, oidc.
+  #   oidc:            workload OIDC token; GitLab.com only.
+  #   cloud_connector: Cloud Connector token fetched from GitLab Rails; self-managed and Dedicated.
+  auth_mode: "cloud_connector"
+  quota:
+    enabled: true
+    # CustomersDot base URL. Required when quota.enabled is true.
+    # Staging: https://customers.staging.gitlab.com
+    # Production: https://customers.gitlab.com
+    customers_dot_url: "https://customers.gitlab.com"
+    # How the quota check authenticates to CustomersDot. Empty keeps Orbit's default,
+    # admin_token.
+    #   admin_token:      api_user plus the quotaApiToken secret; GitLab.com only.
+    #   license_checksum: the instance's license checksum from the GitLab JWT; self-managed and
+    #                     Dedicated. Needs no quotaApiToken.
+    auth_mode: "license_checksum"
+    # Used when auth_mode is admin_token or empty.
+    api_user: "gl_com_api+orbit@gitlab.com"
+# Process-wide feature flags. Every key set here is passed through verbatim to
+# the Orbit `features:` config section (rendered into indexer pool configs only,
+# the sole consumer today is the `sdlc` module). Empty by default so the default
+# render omits the block and stays valid against image tags whose schema predates
+# a flag. Add a key to enable it; the image.tag must define that flag, e.g.:
+#   features:
+#     system_notes: true   # requires image.tag >= 0.70.0
+features: {}
+clickhouseSetup:
+  enabled: false
+  adminUser: default
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  adminSecret:
+    secretName: ""
+    key: admin-password
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+extraResources: []
+nameOverride: ""
+fullnameOverride: ""

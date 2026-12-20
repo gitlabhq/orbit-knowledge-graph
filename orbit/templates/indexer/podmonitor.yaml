@@ -1,0 +1,28 @@
+{{- if and .Values.indexer.enabled .Values.metrics.prometheus.enabled .Values.metrics.prometheus.podMonitor.enabled }}
+{{- range $name, $pool := .Values.indexer.pools }}
+{{- if eq (include "orbit.indexerPoolEnabled" (dict "root" $ "pool" $pool)) "true" }}
+{{- $merged := include "orbit.indexerPoolMerged" (dict "root" $ "pool" $pool) | fromYaml }}
+{{- $kind := include "orbit.indexerPoolKind" $merged.modules }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "orbit.indexerPoolName" (dict "root" $ "pool" $name) }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "orbit.indexerPoolLabels" (dict "root" $ "pool" $name "kind" $kind "serviceTag" $merged.image.tag) | nindent 4 }}
+spec:
+  podTargetLabels:
+    - {{ $.Values.indexer.poolLabelPrefix }}/indexer-pool
+    - {{ $.Values.indexer.poolLabelPrefix }}/indexer-modules
+    {{- with $.Values.metrics.prometheus.podTargetLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "orbit.indexerPoolSelectorLabels" (dict "root" $ "pool" $name) | nindent 6 }}
+  podMetricsEndpoints:
+    {{- include "orbit.podMetricsEndpoints" $ | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- end }}

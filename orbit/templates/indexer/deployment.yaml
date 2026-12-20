@@ -1,0 +1,128 @@
+{{- if .Values.indexer.enabled }}
+{{- $secretKeys := list "datalakePassword" "graphPassword" "gitlabJwtSigningKey" }}
+{{- if .Values.nats.username }}
+{{- $secretKeys = append $secretKeys "natsPassword" }}
+{{- end }}
+{{- range $name, $pool := .Values.indexer.pools }}
+{{- if eq (include "orbit.indexerPoolEnabled" (dict "root" $ "pool" $pool)) "true" }}
+{{- $merged := include "orbit.indexerPoolMerged" (dict "root" $ "pool" $pool) | fromYaml }}
+{{- $kind := include "orbit.indexerPoolKind" $merged.modules }}
+{{- $tmpEnabled := $merged.tmpEnabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orbit.indexerPoolName" (dict "root" $ "pool" $name) }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "orbit.indexerPoolLabels" (dict "root" $ "pool" $name "kind" $kind "serviceTag" $merged.image.tag) | nindent 4 }}
+  {{- with $.Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if not (and $merged.keda $merged.keda.enabled) }}
+  replicas: {{ $merged.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "orbit.indexerPoolSelectorLabels" (dict "root" $ "pool" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orbit.indexerPoolSelectorLabels" (dict "root" $ "pool" $name) | nindent 8 }}
+        {{ $.Values.indexer.poolLabelPrefix }}/indexer-modules: {{ $kind | quote }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/indexer/configmap.yaml") $ | sha256sum }}
+        {{- with (include "orbit.indexerPoolPodAnnotations" (dict "root" $ "pool" $pool) | fromYaml) }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "orbit.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "orbit.podSecurityContext" $ | nindent 8 }}
+      containers:
+        - name: {{ include "orbit.name" $ }}-indexer
+          image: "{{ include "orbit.serviceImageRepository" (dict "root" $ "serviceRepository" $merged.image.repository) }}:{{ include "orbit.serviceImageTag" (dict "root" $ "serviceTag" $merged.image.tag) }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args:
+            - "--mode=indexer"
+            - "--config=/app/config/config.yaml"
+          ports:
+            - name: metrics
+              containerPort: {{ $.Values.probeServer.port }}
+              protocol: TCP
+          {{- with $.Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+            {{- if $tmpEnabled }}
+            - name: tmp
+              mountPath: /tmp
+            {{- end }}
+            {{- include "orbit.secretVolumeMount" (dict "root" $ "keys" $secretKeys) | nindent 12 }}
+            {{- include "orbit.natsTlsVolumeMount" $ | nindent 12 }}
+            {{- include "orbit.internalTlsVolumeMount" (dict "root" $ "indent" 12) }}
+            {{- include "orbit.trustVolumeMounts" (dict "root" $ "indent" 12) }}
+          {{- if $merged.probes.enabled }}
+          startupProbe:
+            httpGet:
+              path: /-/readiness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" $ | upper }}
+            failureThreshold: 30
+            periodSeconds: 5
+            timeoutSeconds: {{ $merged.probes.timeoutSeconds }}
+          livenessProbe:
+            httpGet:
+              path: /-/liveness
+              port: metrics
+              scheme: {{ include "orbit.internalScheme" $ | upper }}
+            periodSeconds: 10
+            timeoutSeconds: {{ $merged.probes.timeoutSeconds }}
+          {{- end }}
+          securityContext:
+            {{- include "orbit.securityContext" $ | nindent 12 }}
+          resources:
+            {{- toYaml $merged.resources | nindent 12 }}
+      {{- with $merged.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $merged.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $merged.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "orbit.indexerPoolName" (dict "root" $ "pool" $name) }}-config
+        {{- if $tmpEnabled }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ $merged.tmpSizeLimit }}
+        {{- end }}
+        {{- include "orbit.secretVolume" (dict "root" $ "keys" $secretKeys) | nindent 8 }}
+        {{- include "orbit.natsTlsVolume" $ | nindent 8 }}
+        {{- include "orbit.internalTlsVolume" (dict "root" $ "indent" 8) }}
+        {{- include "orbit.trustVolumes" (dict "root" $ "indent" 8) }}
+{{- end }}
+{{- end }}
+{{- end }}

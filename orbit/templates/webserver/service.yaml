@@ -1,0 +1,25 @@
+{{- if .Values.webserver.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orbit.fullname" . }}-webserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "webserver") | nindent 4 }}
+  {{- with .Values.webserver.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.webserver.service.type }}
+  ports:
+    - port: {{ .Values.webserver.service.grpcPort }}
+      targetPort: grpc
+      protocol: TCP
+      name: grpc
+  {{- /* With the Gateway, only the selector moves. The Gateway container names
+  its listener port grpc too, so targetPort stays. Renaming or recreating this
+  Service gives GKE a new forwarding rule and breaks a PSC attachment on it. */}}
+  selector:
+    {{- include "orbit.componentSelectorLabels" (dict "root" . "component" (ternary "gateway" "webserver" (eq (include "orbit.gatewayServesWebserverService" .) "true"))) | nindent 4 }}
+{{- end }}

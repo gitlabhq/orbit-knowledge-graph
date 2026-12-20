@@ -1,0 +1,68 @@
+{{- if .Values.indexer.enabled }}
+{{- range $name, $pool := .Values.indexer.pools }}
+{{- if eq (include "orbit.indexerPoolEnabled" (dict "root" $ "pool" $pool)) "true" }}
+{{- $merged := include "orbit.indexerPoolMerged" (dict "root" $ "pool" $pool) | fromYaml }}
+{{- $nats := include "orbit.indexerPoolNats" (dict "root" $ "pool" $pool) | fromYaml }}
+{{- $graph := include "orbit.indexerPoolClickhouseGraph" (dict "root" $ "pool" $pool) | fromYaml }}
+{{- $kind := include "orbit.indexerPoolKind" $merged.modules }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orbit.indexerPoolName" (dict "root" $ "pool" $name) }}-config
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "orbit.indexerPoolLabels" (dict "root" $ "pool" $name "kind" $kind "serviceTag" $merged.image.tag) | nindent 4 }}
+data:
+  config.yaml: |
+    nats:
+      url: {{ include "orbit.natsConnectionUrl" (dict "root" $ "tls" $nats.tls) | quote }}
+      {{- with $.Values.nats.username }}
+      username: {{ . | quote }}
+      {{- end }}
+      consumer_name: {{ $nats.consumerName | quote }}
+      fetch_expires_secs: {{ $nats.fetchExpiresSecs }}
+      batch_size: {{ $nats.batchSize }}
+      subscription_buffer_size: {{ $nats.subscriptionBufferSize }}
+      {{- if and $nats.tls.enabled $nats.tls.existingSecret }}
+      tls_cert_path: "/etc/nats-tls/client.pem"
+      tls_key_path: "/etc/nats-tls/client-key.pem"
+      {{- end }}
+    datalake:
+      {{- include "orbit.clickhouseConfig" (dict "name" "clickhouse.datalake" "ha" $.Values.clickhouse.ha.enabled "url" (include "orbit.clickhouseDatalakeUrl" $) "config" $.Values.clickhouse.datalake) | nindent 6 }}
+    graph:
+      {{- include "orbit.clickhouseConfig" (dict "name" "clickhouse.graph" "ha" $.Values.clickhouse.ha.enabled "context" (printf " (indexer pool %q)" $name) "url" (include "orbit.clickhouseGraphUrl" $) "config" $graph) | nindent 6 }}
+    gitlab:
+      base_url: {{ include "orbit.gitlabBaseUrl" $ | quote }}
+      {{- if $.Values.gitlab.resolveHost }}
+      resolve_host: {{ $.Values.gitlab.resolveHost | quote }}
+      {{- end }}
+    {{- include "orbit.tlsConfig" (dict "root" $ "grpc" false "indent" 4) }}
+    probe_server:
+      bind_address: "0.0.0.0:{{ $.Values.probeServer.port }}"
+    metrics:
+      log_level: {{ $merged.logLevel | quote }}
+      {{- with (include "orbit.expandedLogsConfig" $) }}{{ . | nindent 6 }}{{- end }}
+      otel:
+        enabled: {{ $.Values.metrics.otel.enabled }}
+        {{- if $.Values.metrics.otel.enabled }}
+        endpoint: {{ $.Values.metrics.otel.endpoint | quote }}
+        {{- end }}
+      prometheus:
+        enabled: {{ $.Values.metrics.prometheus.enabled }}
+    engine:
+      {{- include "orbit.indexerPoolEngine" (dict "root" $ "pool" $pool) | nindent 6 }}
+    schedule:
+      tasks:
+        {{- include "orbit.scheduleConfig" $ | nindent 8 }}
+      {{- with (include "orbit.scheduleAllowlistConfig" $ | trim) }}{{ . | nindent 6 }}{{- end }}
+    analytics:
+      {{- include "orbit.analyticsConfig" $ | nindent 6 }}
+{{- $features := include "orbit.featuresConfig" $ | trim }}
+{{- if $features }}
+    features:
+      {{- $features | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

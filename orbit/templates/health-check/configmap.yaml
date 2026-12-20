@@ -1,0 +1,62 @@
+{{- if .Values.healthCheck.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orbit.fullname" . }}-health-check-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orbit.componentLabels" (dict "root" . "component" "health-check") | nindent 4 }}
+data:
+  config.yaml: |
+    health_check:
+      bind_address: "0.0.0.0:{{ .Values.healthCheck.port }}"
+      targets:
+        {{- if .Values.healthCheck.targets }}
+        {{- range .Values.healthCheck.targets }}
+        - namespace: {{ .namespace | default $.Release.Namespace | quote }}
+          {{- with .deployments }}
+          deployments:
+            {{- range . }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- end }}
+          {{- with .statefulSets }}
+          statefulSets:
+            {{- range . }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+        {{- else }}
+        - namespace: {{ .Release.Namespace | quote }}
+          deployments:
+            {{- include "orbit.healthCheckDefaultDeployments" . | nindent 12 }}
+        {{- end }}
+    datalake:
+      {{- include "orbit.clickhouseConfig" (dict "name" "clickhouse.datalake" "ha" $.Values.clickhouse.ha.enabled "url" (include "orbit.clickhouseDatalakeUrl" .) "config" .Values.clickhouse.datalake) | nindent 6 }}
+    graph:
+      {{- include "orbit.clickhouseGraphReadConfig" . | nindent 6 }}
+    nats:
+      url: {{ include "orbit.natsConnectionUrl" (dict "root" . "tls" .Values.nats.tls) | quote }}
+      {{- with .Values.nats.username }}
+      username: {{ . | quote }}
+      {{- end }}
+      consumer_name: {{ .Values.nats.consumerName | quote }}
+      {{- if and .Values.nats.tls.enabled .Values.nats.tls.existingSecret }}
+      tls_cert_path: "/etc/nats-tls/client.pem"
+      tls_key_path: "/etc/nats-tls/client-key.pem"
+      {{- end }}
+    {{- include "orbit.tlsConfig" (dict "root" . "grpc" false "indent" 4) }}
+    probe_server:
+      bind_address: "0.0.0.0:{{ .Values.probeServer.port }}"
+    metrics:
+      log_level: {{ .Values.healthCheck.logLevel | quote }}
+      {{- with (include "orbit.expandedLogsConfig" .) }}{{ . | nindent 6 }}{{- end }}
+      otel:
+        enabled: {{ .Values.metrics.otel.enabled }}
+        {{- if .Values.metrics.otel.enabled }}
+        endpoint: {{ .Values.metrics.otel.endpoint | quote }}
+        {{- end }}
+      prometheus:
+        enabled: {{ .Values.metrics.prometheus.enabled }}
+{{- end }}
