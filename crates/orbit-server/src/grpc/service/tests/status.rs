@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::authz::MAX_STATUS_PATHS;
 
 async fn indexing_status_error(paths: &[&str]) -> tonic::Code {
     let request = GetIndexingStatusRequest {

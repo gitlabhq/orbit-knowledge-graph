@@ -1,0 +1,34 @@
+name: "Java: a bare name reads an inherited field"
+
+fixtures:
+  - path: Base.java
+    content: |
+      class Base {
+          protected Object client;
+      }
+
+  - path: Holder.java
+    content: |
+      class Client {
+          void get() {}
+      }
+
+      class Holder extends Base {
+          Holder() {
+              this.client = new Client();
+          }
+
+          void run() {
+              client.get();
+          }
+      }
+
+tests:
+  - name: "a bare read of the inherited field links to the class assigned in the subclass"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: run, target: Client.get } }

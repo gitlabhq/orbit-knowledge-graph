@@ -18,6 +18,11 @@
     }
   ],
   "definitions": {
+    "internalVisibility": {
+      "type": "string",
+      "enum": ["group", "project", "code"],
+      "description": "What an exact path grant may open for non-members. Absent: never."
+    },
     "domainName": {
       "type": "string",
       "enum": [
@@ -84,7 +89,7 @@
         },
         "disabled": {
           "type": "boolean",
-          "description": "When true, the virtual field is declared but not resolvable. Queries requesting it will receive null.",
+          "description": "When true, the virtual field is declared but not resolvable. Queries that reference it are rejected as referencing an unknown property, and it is left out of schema listings and * expansion.",
           "default": false
         },
         "depends_on": {
@@ -326,8 +331,9 @@
             "maintainer",
             "owner"
           ],
-          "description": "Minimum GitLab role a user must hold on a traversal path for this entity's rows to be visible. Applied by the compiler security pass: traversal paths where the user holds a lower role are dropped from the startsWith() predicate for this entity's table, closing the aggregation-query bypass where target nodes (e.g. Vulnerability) were never redacted. Defaults to 'reporter' for entities that do not opt in."
-        }
+          "description": "Minimum GitLab role a user must hold on a traversal path for this entity's rows to be visible. The compiler security pass drops traversal paths where the user holds a lower role from the predicate for this entity's table. Defaults to 'reporter'."
+        },
+        "internal_visibility": { "$ref": "#/definitions/internalVisibility" }
       },
       "required": [
         "resource_type",
@@ -390,6 +396,7 @@
           "additionalProperties": {
             "type": "object",
             "properties": {
+              "internal_visibility": { "$ref": "#/definitions/internalVisibility" },
               "domains": {
                 "type": "array",
                 "description": "Node domains whose same-domain edge variants route to this table unless an edge or variant overrides the table.",
@@ -954,81 +961,36 @@
         },
         "auxiliary_dictionaries": {
           "type": "array",
-          "description": "ClickHouse dictionaries over node tables (e.g. traversal_path resolution). ClickHouse-only; skipped for DuckDB local.",
           "items": {
             "type": "object",
             "properties": {
-              "name": {
-                "type": "string"
-              },
-              "source_table": {
-                "type": "string"
-              },
-              "key": {
-                "type": "string"
-              },
-              "key_type": {
-                "$ref": "#/definitions/propertyType"
-              },
-              "attributes": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "name": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "$ref": "#/definitions/propertyType"
-                    }
-                  },
-                  "required": [
-                    "name",
-                    "type"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "layout": {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string"
-                  },
-                  "size_in_cells": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "additionalProperties": false
-              },
-              "lifetime": {
-                "type": "object",
-                "properties": {
-                  "min": {
-                    "type": "integer"
-                  },
-                  "max": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "min",
-                  "max"
-                ],
-                "additionalProperties": false
-              }
+              "name": {"type": "string"},
+              "source_table": {"type": "string"},
+              "key": {"type": "string"},
+              "key_type": {"$ref": "#/definitions/propertyType"},
+              "attributes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"$ref": "#/definitions/propertyType"}}, "required": ["name", "type"], "additionalProperties": false}},
+              "layout": {"type": "object", "properties": {"kind": {"type": "string"}, "size_in_cells": {"type": "integer"}}, "required": ["kind"], "additionalProperties": false},
+              "lifetime": {"type": "object", "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}, "required": ["min", "max"], "additionalProperties": false}
             },
-            "required": [
-              "name",
-              "source_table",
-              "key",
-              "attributes",
-              "layout",
-              "lifetime"
-            ],
+            "required": ["name", "source_table", "key", "attributes", "layout", "lifetime"],
+            "additionalProperties": false
+          }
+        },
+        "query_dictionaries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string"},
+              "query_file": {"type": "string", "pattern": "^.+\\.sql\\.j2$"},
+              "invalidate_query_file": {"type": "string", "pattern": "^.+\\.sql\\.j2$"},
+              "key": {"type": "string"},
+              "key_type": {"$ref": "#/definitions/propertyType"},
+              "attributes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"$ref": "#/definitions/propertyType"}}, "required": ["name", "type"], "additionalProperties": false}},
+              "layout": {"type": "object", "properties": {"kind": {"type": "string"}, "size_in_cells": {"type": "integer"}}, "required": ["kind"], "additionalProperties": false},
+              "lifetime": {"type": "object", "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}, "required": ["min", "max"], "additionalProperties": false}
+            },
+            "required": ["name", "query_file", "key", "attributes", "layout", "lifetime"],
             "additionalProperties": false
           }
         },

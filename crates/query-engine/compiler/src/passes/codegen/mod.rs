@@ -2,8 +2,6 @@ pub mod clickhouse;
 pub mod ddl;
 pub mod duckdb;
 
-use orbit_server_config::QueryConfig;
-
 use crate::ast::Node;
 use crate::input::{Input, QueryType};
 use crate::passes::hydrate::HydrationPlan;
@@ -38,7 +36,6 @@ pub struct ParameterizedQuery {
     pub sql: String,
     pub params: HashMap<String, ParamValue>,
     pub result_context: ResultContext,
-    pub query_config: QueryConfig,
     pub dialect: SqlDialect,
 }
 
@@ -97,6 +94,7 @@ mod tests {
     use crate::ast::{Expr, Node, Query, SelectExpr, TableRef};
 
     #[test]
+    // unit-test: GQL and the JSON schema reject sum/avg/min/max without an argument before codegen, so the emitters' fail-closed error for an argument-less aggregate is reachable only from a hand-built AST
     fn aggregate_codegen_rejects_missing_arguments_except_row_count() {
         use crate::input::AggFunction;
 
@@ -123,7 +121,8 @@ mod tests {
                         from: TableRef::scan("nodes", "n"),
                         ..Default::default()
                     }));
-                    let remote = codegen(&ast, ResultContext::new(), QueryConfig::default());
+                    let remote =
+                        codegen(&ast, ResultContext::new(), settings::QueryConfig::default());
                     let local = duckdb::codegen(&ast, ResultContext::new());
                     let simple = clickhouse::emit_simple_query(&ast);
                     if function == AggFunction::Count && !distinct {
@@ -139,79 +138,6 @@ mod tests {
                             );
                         }
                     }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn semantic_aggregates_render_arguments_distinctness_and_conditions() {
-        use crate::input::AggFunction;
-
-        for (function, plain, conditional, local) in [
-            (AggFunction::Count, "COUNT", "countIf", Some("COUNT")),
-            (AggFunction::Sum, "SUM", "sumIf", Some("SUM")),
-            (AggFunction::Avg, "AVG", "avgIf", Some("AVG")),
-            (AggFunction::Min, "MIN", "minIf", Some("MIN")),
-            (AggFunction::Max, "MAX", "maxIf", Some("MAX")),
-            (AggFunction::Collect, "groupArray", "groupArrayIf", None),
-        ] {
-            for filtered in [false, true] {
-                for distinct in [false, true] {
-                    let ast = Node::Query(Box::new(Query {
-                        select: vec![SelectExpr::new(
-                            Expr::Aggregate {
-                                function,
-                                argument: Some(Box::new(Expr::col("n", "value"))),
-                                distinct,
-                                condition: filtered.then(|| Box::new(Expr::col("n", "keep"))),
-                            },
-                            "result",
-                        )],
-                        from: TableRef::scan("nodes", "n"),
-                        ..Default::default()
-                    }));
-                    let remote =
-                        codegen(&ast, ResultContext::new(), QueryConfig::default()).unwrap();
-                    let local_query = duckdb::codegen(&ast, ResultContext::new());
-                    let name = if distinct {
-                        format!(
-                            "{}Distinct{}",
-                            conditional.strip_suffix("If").unwrap(),
-                            if filtered { "If" } else { "" }
-                        )
-                    } else if filtered {
-                        conditional.into()
-                    } else {
-                        plain.into()
-                    };
-                    assert!(
-                        remote.sql.starts_with(&format!(
-                            "SELECT {name}(n.value{}) AS result",
-                            if filtered { ", n.keep" } else { "" }
-                        )),
-                        "{}",
-                        remote.sql
-                    );
-                    let Some(local) = local else {
-                        assert!(
-                            local_query
-                                .unwrap_err()
-                                .to_string()
-                                .contains("collect is not supported by the DuckDB backend")
-                        );
-                        continue;
-                    };
-                    let aggregate = format!(
-                        "SELECT {local}({}n.value){} AS result FROM nodes AS n",
-                        if distinct { "DISTINCT " } else { "" },
-                        if filtered {
-                            " FILTER (WHERE n.keep)"
-                        } else {
-                            ""
-                        }
-                    );
-                    assert_eq!(local_query.unwrap().sql, aggregate);
                 }
             }
         }

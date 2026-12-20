@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use clickhouse_client::{ArrowClickHouseClient, FromArrowColumn};
 use futures::StreamExt;
-use orbit_server_config::QueryConfig;
 use orbit_utils::traversal_path::TraversalPath;
+use settings::{QueryConfig, QuerySettings};
 use tonic::Status;
 
 use super::visibility::{Visibility, VisibleEntity};
@@ -25,17 +25,20 @@ pub type ScopeCounts = HashMap<String, Result<HashMap<String, i64>, Status>>;
 
 pub async fn count_visible_entities(
     client: &ArrowClickHouseClient,
+    settings: &QuerySettings,
     scopes: &[&TraversalPath],
     visibility: &Visibility,
     parallel_replicas: bool,
 ) -> ScopeCounts {
+    let config = count_query_config(settings);
     let queries: Vec<_> = scopes
         .iter()
         .enumerate()
         .map(|(index, scope)| {
             count_scope(
                 client,
-                scope,
+                &config,
+                (index, scope),
                 visibility.entities_in_scope(index),
                 parallel_replicas,
             )
@@ -49,19 +52,28 @@ pub async fn count_visible_entities(
 
 async fn count_scope(
     client: &ArrowClickHouseClient,
-    scope: &TraversalPath,
+    config: &QueryConfig,
+    (scope_index, scope): (usize, &TraversalPath),
     entities: Vec<&VisibleEntity>,
     parallel_replicas: bool,
 ) -> (String, Result<HashMap<String, i64>, Status>) {
     (
         scope.as_str().to_string(),
-        read_scope_counts(client, scope, entities, parallel_replicas).await,
+        read_scope_counts(
+            client,
+            config,
+            (scope_index, scope),
+            entities,
+            parallel_replicas,
+        )
+        .await,
     )
 }
 
 async fn read_scope_counts(
     client: &ArrowClickHouseClient,
-    scope: &TraversalPath,
+    config: &QueryConfig,
+    (scope_index, scope): (usize, &TraversalPath),
     entities: Vec<&VisibleEntity>,
     parallel_replicas: bool,
 ) -> Result<HashMap<String, i64>, Status> {
@@ -71,26 +83,28 @@ async fn read_scope_counts(
     let sql = entities
         .iter()
         .enumerate()
-        .map(|(index, entity)| build_entity_count_query(index, entity))
+        .map(|(index, entity)| build_entity_count_query(index, entity, scope_index))
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
-    let batches = fetch_status_query_batches(
-        client,
-        &sql,
-        "entity counts",
-        &count_query_config(),
-        |query| {
-            let query = (0..entities.len()).fold(query, |query, index| {
-                bind_prefix_parameters(query, &build_scope_parameter_name(index), &[scope])
+    let batches = fetch_status_query_batches(client, &sql, "entity counts", config, |query| {
+        let query = entities
+            .iter()
+            .enumerate()
+            .fold(query, |query, (index, entity)| {
+                let query =
+                    bind_prefix_parameters(query, &build_scope_parameter_name(index), &[scope]);
+                match entity.filter_in(scope_index) {
+                    Some(filter) => filter.bind(query, &build_filter_parameter_name(index)),
+                    None => query,
+                }
             });
-            PARALLEL_REPLICA_SETTINGS
-                .into_iter()
-                .filter(|_| parallel_replicas)
-                .fold(query, |query, (name, value)| {
-                    query.with_setting(name, value)
-                })
-        },
-    )
+        PARALLEL_REPLICA_SETTINGS
+            .into_iter()
+            .filter(|_| parallel_replicas)
+            .fold(query, |query, (name, value)| {
+                query.with_setting(name, value)
+            })
+    })
     .await?;
 
     let names = String::extract_column(&batches, 0).map_err(map_column_extraction_error)?;
@@ -98,25 +112,38 @@ async fn read_scope_counts(
     Ok(names.into_iter().zip(counts).collect())
 }
 
-fn build_entity_count_query(index: usize, entity: &VisibleEntity) -> String {
+fn build_entity_count_query(index: usize, entity: &VisibleEntity, scope_index: usize) -> String {
     let in_scopes =
         build_prefix_match_condition("d.traversal_path", &build_scope_parameter_name(index), 1);
+    let visible = entity
+        .filter_in(scope_index)
+        .map(|filter| {
+            format!(
+                " AND {}",
+                filter.condition("d.traversal_path", &build_filter_parameter_name(index))
+            )
+        })
+        .unwrap_or_default();
     format!(
         "SELECT '{name}' AS entity, toInt64(uniqIf(d.id, d._deleted = 0)) AS cnt \
            FROM {table} AS d \
-          WHERE {in_scopes}",
+          WHERE {in_scopes}{visible}",
         name = entity.name,
         table = entity.table,
     )
+}
+
+fn build_filter_parameter_name(index: usize) -> String {
+    format!("visible_{index}")
 }
 
 fn build_scope_parameter_name(index: usize) -> String {
     format!("scope_{index}")
 }
 
-fn count_query_config() -> QueryConfig {
+fn count_query_config(settings: &QuerySettings) -> QueryConfig {
     QueryConfig {
         query_cache_ttl: Some(COUNT_CACHE_TTL_SECONDS),
-        ..orbit_server_config::query::default_config()
+        ..settings.default.clone()
     }
 }

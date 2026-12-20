@@ -1,0 +1,59 @@
+cases:
+  - name: A role floor keeps only the paths that meet it, per alias
+    security:
+      authorized_paths:
+        - { path: "1/100/", access_level: 20 }
+        - { path: "1/101/", access_level: 30 }
+    query:
+      gql: |
+        MATCH (p:Project {id: 1000})<-[:IN_PROJECT]-(v:Vulnerability) RETURN p, v LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter StartsWith(v.traversal_path, '1/101/'), ... (_))"
+            - "(Filter StartsWith(p.traversal_path, '1/100/') OR StartsWith(p.traversal_path, '1/101/'), ... (_))"
+          reject: ["(Filter StartsWith(v.traversal_path, '1/100/') OR StartsWith(v.traversal_path, '1/101/'), ... (_))"]
+
+  - name: An entity whose role floor no authorized path meets is rejected
+    security:
+      authorized_paths:
+        - { path: "1/100/", access_level: 20 }
+    query:
+      gql: |
+        MATCH (v:Vulnerability {id: 1}) RETURN v LIMIT 10
+    physical:
+      clickhouse:
+        rejected:
+          phase: restrict
+          reason: authorization
+          contains: ["Vulnerability requires access level 25 on at least one authorized path"]
+
+  - name: Nested authorized paths collapse to their minimal prefixes
+    security:
+      authorized_paths:
+        - { path: "1/100/", access_level: 20 }
+        - { path: "1/100/200/", access_level: 20 }
+        - { path: "1/100/200/", access_level: 30 }
+        - { path: "1/300/", access_level: 30 }
+    query:
+      gql: |
+        MATCH (p:Project {id: 1000}) RETURN p LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter StartsWith(p.traversal_path, '1/100/') OR StartsWith(p.traversal_path, '1/300/'), ... (_))"
+        sql: { not_contains: ["1/100/200/"] }
+
+  - name: Path filters go on scoped tables and edges, never on the global User table
+    security: { paths: [1/9970/, 1/6543/] }
+    query:
+      gql: |
+        MATCH (u:User {id: 1})-[:AUTHORED]->(mr:MergeRequest) RETURN count(mr) AS c LIMIT 10
+    physical:
+      clickhouse:
+        final_ast:
+          expect:
+            - "(Filter StartsWith(mr.traversal_path, '1/6543/') OR StartsWith(mr.traversal_path, '1/9970/'), ... (_))"
+        sql: { not_contains: ["u.traversal_path"] }

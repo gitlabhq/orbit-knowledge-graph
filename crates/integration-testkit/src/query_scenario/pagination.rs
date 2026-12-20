@@ -5,7 +5,7 @@ use query_engine::formatters::{GraphEdge, GraphResponse};
 
 use super::format::AllPagesExpect;
 
-type EdgeIdentity = (String, i64, String, i64, String, Option<i64>);
+type EdgeIdentity = (String, i64, String, i64, String);
 
 fn edge_identity(edge: &GraphEdge) -> EdgeIdentity {
     (
@@ -14,7 +14,6 @@ fn edge_identity(edge: &GraphEdge) -> EdgeIdentity {
         edge.to.clone(),
         edge.to_id,
         edge.edge_type.clone(),
-        edge.depth,
     )
 }
 

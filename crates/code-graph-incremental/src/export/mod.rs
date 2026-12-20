@@ -417,9 +417,11 @@ fn write_entity(
 type Enclosing = FxHashMap<(usize, (u32, u32)), Option<(u32, u32)>>;
 
 struct EdgeRow<'a> {
-    source: (i64, &'a str),
+    source: i64,
+    target: i64,
     kind: &'a str,
-    target: (i64, &'a str),
+    source_entity: u16,
+    target_entity: u16,
 }
 
 fn write_edges(
@@ -470,9 +472,11 @@ fn write_edges(
             }
             if let Some(&(from_id, _, _)) = found.and_then(|loc| ids.get(&loc)) {
                 rows.push(EdgeRow {
-                    source: (from_id, entity_name(rule.from)),
+                    source: from_id,
+                    target: id,
                     kind: &rule.kind,
-                    target: (id, entity_name(entity)),
+                    source_entity: rule.from as u16,
+                    target_entity: entity as u16,
                 });
             }
         }
@@ -504,9 +508,11 @@ fn write_edges(
             continue;
         }
         rows.push(EdgeRow {
-            source: (from, entity_name(from_entity)),
+            source: from,
+            target: to,
             kind,
-            target: (to, entity_name(to_entity)),
+            source_entity: from_entity as u16,
+            target_entity: to_entity as u16,
         });
     }
 
@@ -517,11 +523,11 @@ fn write_edges(
             let value = match &column.source {
                 RowSource::Const(value) => envelope.get(&column.name).unwrap_or(Scalar::Str(value)),
                 RowSource::Value(name) => match name.as_str() {
-                    "source.id" => Scalar::Int(row.source.0),
-                    "source.entity" => Scalar::Str(row.source.1),
+                    "source.id" => Scalar::Int(row.source),
+                    "source.entity" => Scalar::Str(entity_name(row.source_entity.into())),
                     "kind" => Scalar::Str(row.kind),
-                    "target.id" => Scalar::Int(row.target.0),
-                    "target.entity" => Scalar::Str(row.target.1),
+                    "target.id" => Scalar::Int(row.target),
+                    "target.entity" => Scalar::Str(entity_name(row.target_entity.into())),
                     name => envelope.get(name).expect("validated envelope"),
                 },
             };

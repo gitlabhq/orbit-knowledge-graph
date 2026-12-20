@@ -4,17 +4,18 @@ use std::time::Duration;
 use crate::active_schema::SchemaSnapshot;
 use crate::analytics::{AnalyticsObserver, AnalyticsTracker};
 use crate::auth::RequestContext;
+use crate::path_visibility::PathVisibilityCache;
 use crate::proto::ExecuteQueryMessage;
 use crate::proto::execute_query_message::Content;
 use clickhouse_client::ArrowClickHouseClient;
 use orbit_billing::{BillingObserver, BillingTracker};
 use orbit_server_config::AnalyticsConfig;
+use query_engine::compiler::Frontend;
 use query_engine::shared::content::ColumnResolverRegistry;
 use tokio::sync::mpsc;
 use tonic::{Status, Streaming};
 
 use ontology::introspection::SchemaResponse;
-use query_engine::compiler::Frontend;
 use query_engine::pipeline::{
     MultiObserver, PipelineError, PipelineObserver, PipelineRunner, PipelineStage,
     QueryPipelineContext, TypeMap,
@@ -45,6 +46,7 @@ pub enum QueryServiceOutput {
 pub struct QueryPipelineService {
     client: Arc<ArrowClickHouseClient>,
     resolver_registry: Option<Arc<ColumnResolverRegistry>>,
+    path_visibility: Option<Arc<PathVisibilityCache>>,
     billing_tracker: Option<Arc<dyn BillingTracker>>,
     analytics_tracker: Option<Arc<dyn AnalyticsTracker>>,
     analytics_config: Arc<AnalyticsConfig>,
@@ -60,6 +62,7 @@ impl QueryPipelineService {
         Self {
             client,
             resolver_registry: None,
+            path_visibility: None,
             billing_tracker: None,
             analytics_tracker: None,
             analytics_config,
@@ -69,6 +72,11 @@ impl QueryPipelineService {
 
     pub fn with_resolver_registry(mut self, registry: Arc<ColumnResolverRegistry>) -> Self {
         self.resolver_registry = Some(registry);
+        self
+    }
+
+    pub fn with_path_visibility(mut self, cache: Arc<PathVisibilityCache>) -> Self {
+        self.path_visibility = Some(cache);
         self
     }
 
@@ -115,13 +123,16 @@ impl QueryPipelineService {
         server_extensions.insert(claims);
         server_extensions.insert(tx.clone());
         server_extensions.insert(stream);
+        if let Some(cache) = &self.path_visibility {
+            server_extensions.insert(Arc::clone(cache));
+        }
         if let Some(registry) = &self.resolver_registry {
             server_extensions.insert(ColumnResolverRegistry::clone(registry));
         }
 
         let mut ctx = QueryPipelineContext {
             frontend: query.frontend,
-            query_json: query.text,
+            query: query.text,
             compiled: None,
             ontology: Arc::clone(&schema.ontology),
             security_context: None,

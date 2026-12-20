@@ -101,9 +101,7 @@ pub fn run_incremental_suite(yaml: &str) {
 }
 
 fn index_and_check(yaml: &str) {
-    let Some(suite) = load_suite(yaml) else {
-        return;
-    };
+    let suite = load_suite(yaml);
     let repo = tempfile::tempdir().expect("temp repository");
     let paths: Vec<String> = write_suite_files(&suite, repo.path())
         .into_iter()
@@ -174,6 +172,7 @@ fn check(
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
 ) -> (State, Vec<Failure>) {
+    let graph = graph.then(Display).expect("display rules compile");
     let report = &graph.context().report;
     assert_files("skipped", &report.skipped, skipped);
     assert_files("limited", &report.limited, limited);
@@ -184,8 +183,6 @@ fn check(
     ]);
     let db = create_test_db().expect("in-memory DuckDB");
     let displayed = graph
-        .then(Display)
-        .expect("display rules compile")
         .then(Export { ontology, envelope })
         .expect("export")
         .then(Emit(|table: &str, batch| db.insert_batch(table, &batch)))

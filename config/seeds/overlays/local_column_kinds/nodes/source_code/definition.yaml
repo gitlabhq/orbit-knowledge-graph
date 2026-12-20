@@ -1,0 +1,25 @@
+properties:
+  tier:
+    type: string
+    source: tier
+    nullable: true
+    description: "Fixture tier stored as LowCardinality(Nullable(String))."
+  status:
+    type: string
+    source: status
+    description: "Fixture status stored as Enum8."
+  archived:
+    type: boolean
+    source: archived
+    description: "Fixture flag with a literal false default."
+  indexed_at:
+    type: datetime
+    source: indexed_at
+    nullable: true
+    description: "Fixture time with a ClickHouse-only default."
+storage:
+  columns:
+    - {name: tier, type: "LowCardinality(Nullable(String))", codec: ["LZ4"]}
+    - {name: status, type: "Enum8('active' = 1, 'migrating' = 2)", default: "'active'"}
+    - {name: archived, type: "Bool", default: "false", codec: ["ZSTD(1)"]}
+    - {name: indexed_at, type: "Nullable(DateTime64(6, 'UTC'))", default: "now64(6)", codec: ["Delta(8)", "ZSTD(1)"]}

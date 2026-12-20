@@ -1,0 +1,36 @@
+name: "Swift: a property typed by its value is typed through its owner"
+
+fixtures:
+  - path: App.swift
+    content: |
+      class Client {
+          func get() {}
+      }
+
+      class Holder {
+          let client = Client()
+          let size = 1
+
+          func viaSelf() {
+              self.client.get()
+          }
+      }
+
+      func viaReceiver(holder: Holder) {
+          holder.client.get()
+      }
+
+      func untyped(holder: Holder) {
+          holder.size.get()
+      }
+
+tests:
+  - name: "a call on the property links to the class of its value"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: viaSelf, target: Client.get } }
+      - { row: { caller: viaReceiver, target: Client.get } }

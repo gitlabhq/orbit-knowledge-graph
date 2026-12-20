@@ -10,7 +10,7 @@ use ontology::introspection::SchemaResponse;
 use orbit_log_fields::{info, warn};
 use orbit_server_config::{AnalyticsConfig, GrpcConfig};
 use orbit_utils::traversal_path::TraversalPath;
-use query_engine::compiler::Frontend;
+use query_engine::compiler::SecurityContext;
 use query_engine::pipeline::PipelineError;
 use query_engine::shared::content::ColumnResolverRegistry;
 use tokio::sync::mpsc;
@@ -21,11 +21,12 @@ use tracing::Instrument;
 use super::auth::extract_request_context;
 use crate::active_schema::ActiveSchema;
 use crate::analytics::AnalyticsTracker;
-use crate::auth::{Claims, JwtValidator, SourceType, build_security_context};
+use crate::auth::{Claims, JwtValidator, SourceType, authorize_status_request};
 use crate::cluster_health::ClusterHealthChecker;
 use crate::graph_status::GraphStatusService;
 use crate::indexing_status::{IndexingStatusService, build_indexing_status_response};
 use crate::item_counts::{ItemCountService, build_item_counts_response};
+use crate::path_visibility::PathVisibilityCache;
 use crate::pipeline::{
     QueryPipelineService, QueryServiceOutput, RawQuery, ResultChunking, receive_query_request,
     result_messages, send_invalid_request_error, send_query_error,
@@ -43,19 +44,22 @@ use crate::proto::{
     QueryType, ResponseFormat, ResponseFormatSchema, SchemaDomain, SchemaEdge, SchemaEdgeVariant,
     SchemaNode, SchemaNodeStyle, SchemaProperty, SkillFile as ProtoSkillFile, SkillSummary,
     StructuredSchema, ToolDefinition as ProtoToolDefinition, get_graph_schema_response,
-    get_query_dsl_response, get_response_format_response, invoke_agent_command_response,
+    get_response_format_response, invoke_agent_command_response,
 };
 use crate::skills::{get_skill, list_skills};
 use crate::tools::{AgentCommand, CommandRegistry, ExecutorError, ToolRegistry, ToolService};
 use orbit_billing::{BillingTracker, QuotaCheckInputs, QuotaService};
+use query_engine::compiler::Frontend;
 use query_engine::formatters::{
     FormatName, GqlFormatter, GraphFormatter, ResultFormatter, ToonFormatter,
 };
 
 fn query_frontend(language: i32) -> Result<Frontend, String> {
     match QueryLanguage::try_from(language) {
-        Ok(QueryLanguage::Json) => Ok(Frontend::JsonDsl),
         Ok(QueryLanguage::Gql) => Ok(Frontend::Gql),
+        Ok(QueryLanguage::Json) => Err(
+            "the JSON Query DSL was removed; send GQL text with language QUERY_LANGUAGE_GQL".into(),
+        ),
         Err(_) => Err(format!("Unknown language: {language}")),
     }
 }
@@ -76,7 +80,7 @@ fn resolve_raw_query(
             settings: Vec::new(),
         },
         QueryType::Named => named_queries
-            .render_request_language(&query, named_language(frontend), values)
+            .render_request(&query, named_language(frontend), values)
             .map_err(|e| e.to_string())?,
     };
     Ok(RawQuery {
@@ -88,7 +92,6 @@ fn resolve_raw_query(
 
 fn named_language(frontend: Frontend) -> named_queries::Language {
     match frontend {
-        Frontend::JsonDsl => named_queries::Language::Json,
         Frontend::Gql => named_queries::Language::Gql,
     }
 }
@@ -170,6 +173,7 @@ pub struct OrbitServiceImpl {
     item_counts: ItemCountService,
     quota: Arc<QuotaService>,
     result_chunking: ResultChunking,
+    path_visibility: Option<Arc<PathVisibilityCache>>,
 }
 
 impl OrbitServiceImpl {
@@ -202,7 +206,14 @@ impl OrbitServiceImpl {
             item_counts,
             quota: Arc::new(QuotaService::disabled()),
             result_chunking: ResultChunking::from(grpc),
+            path_visibility: None,
         }
+    }
+
+    pub fn with_path_visibility(mut self, cache: Arc<PathVisibilityCache>) -> Self {
+        self.pipeline = self.pipeline.with_path_visibility(Arc::clone(&cache));
+        self.path_visibility = Some(cache);
+        self
     }
 
     pub fn with_quota(mut self, quota: Arc<QuotaService>) -> Self {
@@ -249,8 +260,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
 
         info!("Listing tools for user");
 
-        let frontend =
-            query_frontend(request.get_ref().language).map_err(Status::invalid_argument)?;
+        query_frontend(request.get_ref().language).map_err(Status::invalid_argument)?;
         let inline_catalog = ctx.claims.source_type == SourceType::Dws;
         let schema = inline_catalog
             .then(|| {
@@ -267,7 +277,6 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
             })
             .flatten();
         let tools = ToolRegistry::tools_with_catalog(
-            frontend,
             inline_catalog,
             schema
                 .as_ref()
@@ -294,9 +303,8 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
             "Listing requested agent commands for user"
         );
 
-        let all_commands = CommandRegistry::agent_commands_for(
-            query_frontend(req.language).map_err(Status::invalid_argument)?,
-        );
+        query_frontend(req.language).map_err(Status::invalid_argument)?;
+        let all_commands = CommandRegistry::agent_commands();
         let commands: Vec<_> = if requested.is_empty() {
             all_commands
         } else {
@@ -344,7 +352,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         extract_request_context(&request, &self.validator)?;
 
         let req = request.get_ref();
-        let frontend = query_frontend(req.language).map_err(Status::invalid_argument)?;
+        query_frontend(req.language).map_err(Status::invalid_argument)?;
         if req.command_name.trim().is_empty() {
             return Err(Status::invalid_argument("command_name is required"));
         }
@@ -373,12 +381,6 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
                 let schema = self.active_schema.snapshot()?;
                 ToolService::render_graph_schema(&schema.ontology, &expand_nodes, format)
             }
-            AgentCommand::QueryLanguage { .. } if frontend == Frontend::Gql => {
-                Err(ExecutorError::NotFound(
-                    "get_query_dsl is unavailable with GQL; run CALL db.schema()".into(),
-                ))
-            }
-            AgentCommand::QueryLanguage { format } => ToolService::render_query_language(format),
             AgentCommand::ResponseFormat { format } => ToolService::render_response_format(format),
         }
         .map_err(command_error_to_status)?;
@@ -576,34 +578,10 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
     ) -> Result<Response<GetQueryDslResponse>, Status> {
         extract_request_context(&request, &self.validator)?;
 
-        let req = request.get_ref();
-        if query_frontend(req.language).map_err(Status::invalid_argument)? == Frontend::Gql {
-            return Err(Status::not_found(
-                "GQL has no query DSL document; run CALL db.schema() for the graph shape",
-            ));
-        }
-        info!(
-            safe(RESPONSE_FORMAT) = req.format,
-            "Fetching query DSL grammar for user"
-        );
-
-        let response = if req.format == ResponseFormat::Llm as i32 {
-            let toon =
-                ToolService::build_query_dsl_toon().map_err(|e| Status::internal(e.to_string()))?;
-            GetQueryDslResponse {
-                version: ToolService::build_query_dsl_version().to_string(),
-                content: Some(get_query_dsl_response::Content::FormattedText(toon)),
-            }
-        } else {
-            GetQueryDslResponse {
-                version: ToolService::build_query_dsl_version().to_string(),
-                content: Some(get_query_dsl_response::Content::RawJsonSchema(
-                    ToolService::build_query_dsl_raw().to_string(),
-                )),
-            }
-        };
-
-        Ok(Response::new(response))
+        query_frontend(request.get_ref().language).map_err(Status::invalid_argument)?;
+        Err(Status::not_found(
+            "GQL has no query DSL document; run CALL db.schema() for the graph shape",
+        ))
     }
 
     async fn list_skills(
@@ -611,10 +589,9 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         request: Request<ListSkillsRequest>,
     ) -> Result<Response<ListSkillsResponse>, Status> {
         extract_request_context(&request, &self.validator)?;
-        let frontend =
-            query_frontend(request.get_ref().language).map_err(Status::invalid_argument)?;
+        query_frontend(request.get_ref().language).map_err(Status::invalid_argument)?;
 
-        let skills: Vec<SkillSummary> = list_skills(frontend)
+        let skills: Vec<SkillSummary> = list_skills()
             .into_iter()
             .map(|skill| SkillSummary {
                 name: skill.name,
@@ -646,7 +623,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
             "Fetching embedded skill"
         );
 
-        let skill = get_skill(&req.name, frontend, req.metadata_only)
+        let skill = get_skill(&req.name, req.metadata_only)
             .map_err(|error| Status::not_found(error.to_string()))?;
         let files = skill
             .files
@@ -711,10 +688,9 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let claims = ctx.claims;
 
         let req = request.get_ref();
-        let traversal_path = parse_authorized_path(&claims, &req.traversal_path)?;
-
-        let security_context =
-            build_security_context(&claims).map_err(|e| Status::unauthenticated(e.to_string()))?;
+        let (paths, security_context) =
+            self.authorize_status(&claims, slice::from_ref(&req.traversal_path))?;
+        let traversal_path = &paths[0];
 
         info!(
             safe(TRAVERSAL_PATH) = traversal_path.as_str(),
@@ -725,7 +701,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
 
         let response = self
             .graph_status
-            .get_status(&schema, &traversal_path, req.format, &security_context)
+            .get_status(&schema, traversal_path, req.format, &security_context)
             .await?;
         Ok(Response::new(response))
     }
@@ -735,7 +711,8 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         request: Request<GetIndexingStatusRequest>,
     ) -> Result<Response<GetIndexingStatusResponse>, Status> {
         let ctx = extract_request_context(&request, &self.validator)?;
-        let paths = parse_authorized_paths(&ctx.claims, &request.get_ref().traversal_paths)?;
+        let (paths, security_context) =
+            self.authorize_status(&ctx.claims, &request.get_ref().traversal_paths)?;
 
         info!(
             safe(COUNT) = paths.len(),
@@ -744,7 +721,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let schema = self.active_schema.snapshot()?;
         let statuses = self
             .indexing_status
-            .read_scope_statuses(&schema, &paths)
+            .read_scope_statuses(&schema, &paths, &security_context)
             .await;
         Ok(Response::new(build_indexing_status_response(&statuses)))
     }
@@ -755,9 +732,8 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
     ) -> Result<Response<GetItemCountsResponse>, Status> {
         let ctx = extract_request_context(&request, &self.validator)?;
         let req = request.get_ref();
-        let paths = parse_authorized_paths(&ctx.claims, read_item_count_paths(req)?)?;
-        let security_context = build_security_context(&ctx.claims)
-            .map_err(|e| Status::unauthenticated(e.to_string()))?;
+        let (paths, security_context) =
+            self.authorize_status(&ctx.claims, read_item_count_paths(req)?)?;
 
         info!(
             safe(COUNT) = paths.len(),
@@ -766,7 +742,7 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
         let schema = self.active_schema.snapshot()?;
         let counts = self
             .item_counts
-            .count_items(&schema.ontology, &security_context, &paths)
+            .count_items(&schema, &security_context, &paths)
             .await?;
         Ok(Response::new(build_item_counts_response(
             &schema.ontology,
@@ -777,6 +753,19 @@ impl crate::proto::orbit_service_server::OrbitService for OrbitServiceImpl {
 }
 
 impl OrbitServiceImpl {
+    fn authorize_status(
+        &self,
+        claims: &Claims,
+        paths: &[String],
+    ) -> Result<(Vec<TraversalPath>, SecurityContext), Status> {
+        let visible_paths = self
+            .path_visibility
+            .as_ref()
+            .map(|cache| cache.visible_paths())
+            .unwrap_or_default();
+        authorize_status_request(claims, paths, &visible_paths)
+    }
+
     fn build_structured_schema(ontology: &Ontology, expand_nodes: &[String]) -> StructuredSchema {
         let domains: Vec<SchemaDomain> = ontology
             .domains()
@@ -929,7 +918,7 @@ fn named_query_definitions(
     queries
         .into_iter()
         .map(|query| {
-            let raw_query = query.render_language(language, values, &query.example_parameters())?;
+            let raw_query = query.render(language, values, &query.example_parameters())?;
             Ok(NamedQueryDefinition {
                 name: query.name.clone(),
                 description: query.description.clone(),
@@ -938,8 +927,6 @@ fn named_query_definitions(
         })
         .collect()
 }
-
-const MAX_STATUS_PATHS: usize = 100;
 
 #[allow(deprecated)]
 fn read_item_count_paths(req: &GetItemCountsRequest) -> Result<&[String], Status> {
@@ -953,48 +940,6 @@ fn read_item_count_paths(req: &GetItemCountsRequest) -> Result<&[String], Status
         (_, true) => Ok(slice::from_ref(&req.traversal_path)),
         (true, false) => Ok(req.traversal_paths.as_slice()),
     }
-}
-
-fn parse_authorized_paths(claims: &Claims, paths: &[String]) -> Result<Vec<TraversalPath>, Status> {
-    if paths.is_empty() || paths.len() > MAX_STATUS_PATHS {
-        return Err(Status::invalid_argument(format!(
-            "traversal_paths must hold 1 to {MAX_STATUS_PATHS} paths"
-        )));
-    }
-
-    paths
-        .iter()
-        .map(|path| parse_authorized_path(claims, path))
-        .collect()
-}
-
-fn parse_authorized_path(claims: &Claims, path: &str) -> Result<TraversalPath, Status> {
-    let path = TraversalPath::new_unchecked(path);
-    path.validate().map_err(Status::invalid_argument)?;
-    authorize_traversal_path(claims, &path)?;
-    Ok(path)
-}
-
-fn authorize_traversal_path(claims: &Claims, requested_path: &TraversalPath) -> Result<(), Status> {
-    if claims.admin {
-        return Ok(());
-    }
-
-    let authorized_paths: Vec<&orbit_utils::traversal_path::TraversalPath> = claims
-        .group_traversal_ids
-        .iter()
-        .map(|tp| &tp.path)
-        .collect();
-
-    let is_authorized = requested_path.is_within_scope(&authorized_paths);
-
-    if !is_authorized {
-        return Err(Status::permission_denied(
-            "traversal_path is not within any authorized scope",
-        ));
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1015,6 +960,7 @@ mod tests {
     use clickhouse_client::ClickHouseConfigurationExt;
     use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
     use orbit_server_config::ClickHouseConfiguration;
+    use orbit_utils::traversal_path::TraversalPath;
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::metadata::MetadataValue;
 
@@ -1353,7 +1299,11 @@ mod tests {
     #[test]
     fn test_structured_schema_text_searchable_matches_the_query_validator() {
         let ontology = test_ontology();
-        let model = compiler::data_model::clickhouse(Arc::clone(&ontology)).unwrap();
+        let model = compiler::data_model::clickhouse(
+            Arc::clone(&ontology),
+            orbit_server_config::AppConfig::embedded_defaults().query,
+        )
+        .unwrap();
         let ctx = compiler::SecurityContext::new_with_roles(
             1,
             vec![compiler::AuthorizedPath::new(
@@ -1473,28 +1423,29 @@ mod tests {
     }
 
     #[test]
-    fn resolve_raw_query_selects_frontend_by_language() {
+    fn resolve_raw_query_accepts_only_gql() {
         let queries = named_queries::NamedQueries::load_embedded().unwrap();
         let bindings = named_queries::BindingValues {
             current_user_id: 73,
         };
-        for (language, frontend, raw) in [
-            (
-                QueryLanguage::Json,
-                Frontend::JsonDsl,
-                r#"{"query_type":"traversal","nodes":[{"id":"n","entity":"User"}]}"#,
-            ),
-            (QueryLanguage::Gql, Frontend::Gql, "MATCH (n:User) RETURN n"),
-        ] {
-            let resolve = |kind, text: &str| {
-                resolve_raw_query(kind, text.into(), language as i32, &queries, &bindings).unwrap()
+        let gql = QueryLanguage::Gql as i32;
+        let resolve = |kind: QueryType, text: &str, language| {
+            resolve_raw_query(kind as i32, text.into(), language, &queries, &bindings)
+        };
+        let raw = resolve(QueryType::Json, "MATCH (n:User) RETURN n", gql).unwrap();
+        assert_eq!(raw.text, "MATCH (n:User) RETURN n");
+        assert_eq!(raw.frontend, Frontend::Gql);
+        let named = resolve(QueryType::Named, r#"{"name":"my_neighbors"}"#, gql).unwrap();
+        assert_eq!(named.frontend, Frontend::Gql);
+        assert!(named.text.contains("{id: 73}"), "{}", named.text);
+        let json = QueryLanguage::Json as i32;
+        for kind in [QueryType::Json, QueryType::Named] {
+            let Err(error) = resolve(kind, r#"{"name":"my_neighbors"}"#, json) else {
+                panic!("JSON must reject");
             };
-            assert_eq!(resolve(QueryType::Json as i32, raw).frontend, frontend);
-            let named = resolve(QueryType::Named as i32, r#"{"name":"my_neighbors"}"#);
-            assert_eq!(named.frontend, frontend);
-            assert!(named.text.contains("73"));
+            assert!(error.contains("JSON Query DSL was removed"), "{error}");
         }
-        assert!(resolve_raw_query(99, "".into(), 0, &queries, &bindings).is_err());
+        assert!(resolve_raw_query(99, "".into(), gql, &queries, &bindings).is_err());
         assert!(resolve_raw_query(0, "".into(), 99, &queries, &bindings).is_err());
     }
 
@@ -1553,8 +1504,11 @@ mod tests {
             global_user_id: None,
             host_name: None,
             root_namespace_id: None,
+            billing_entity_type: None,
+            billing_entity_id: None,
             deployment_type: None,
             realm: None,
+            internal_access: false,
             is_gitlab_team_member: None,
             orbit_quota_exempt: None,
             user_type: None,
@@ -1564,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn authorize_traversal_path_grants_and_denies_correctly() {
+    fn authorize_status_request_grants_and_denies_paths_correctly() {
         let admin = |org| Claims {
             admin: true,
             organization_id: Some(org),
@@ -1582,6 +1536,18 @@ mod tests {
             ..test_claims()
         };
 
+        let visible = [query_engine::compiler::AuthorizedPath::exact(
+            "1/7/",
+            20,
+            vec![ontology::InternalVisibility::Project],
+        )];
+        let internal = |org, realm: &str| Claims {
+            organization_id: Some(org),
+            realm: Some(realm.into()),
+            internal_access: true,
+            ..test_claims()
+        };
+
         for (claims, path) in [
             (admin(42), "42/"),
             (admin(42), "42/100/200/"),
@@ -1589,9 +1555,11 @@ mod tests {
             (user(1, vec!["1/22/", "1/33/"]), "1/22/"),
             (user(1, vec!["1/22/", "1/33/"]), "1/22/44/"),
             (user(1, vec!["1/22/", "1/33/"]), "1/33/55/"),
+            (internal(1, "self-managed"), "1/99/"),
+            (internal(1, "dedicated"), "1/99/5/"),
         ] {
             assert!(
-                authorize_traversal_path(&claims, &TraversalPath::new_unchecked(path)).is_ok(),
+                authorize_status_request(&claims, &[path.to_string()], &visible).is_ok(),
                 "expected OK for {path}"
             );
         }
@@ -1600,15 +1568,31 @@ mod tests {
             (user(1, vec!["1/22/"]), "1/99/"),
             (user(1, vec!["1/22/33/"]), "1/22/"),
             (user(1, vec![]), "1/22/"),
+            (internal(1, "self-managed"), "2/99/"),
+            (internal(1, "saas"), "1/99/"),
         ] {
             assert_eq!(
-                authorize_traversal_path(&claims, &TraversalPath::new_unchecked(path))
+                authorize_status_request(&claims, &[path.to_string()], &visible)
                     .unwrap_err()
                     .code(),
                 tonic::Code::PermissionDenied,
                 "expected PermissionDenied for {path}"
             );
         }
+    }
+
+    #[test]
+    fn status_security_context_denies_callers_without_visible_paths() {
+        let claims = Claims {
+            internal_access: true,
+            realm: Some("self-managed".into()),
+            ..test_claims()
+        };
+        assert!(crate::auth::authz::has_internal_access(&claims));
+        let status = test_service()
+            .authorize_status(&claims, &["1/99/".to_string()])
+            .unwrap_err();
+        assert_eq!(status.code(), tonic::Code::PermissionDenied);
     }
 
     #[test]

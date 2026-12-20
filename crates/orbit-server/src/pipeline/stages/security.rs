@@ -1,5 +1,9 @@
-use crate::auth::{Claims, build_security_context};
+use std::sync::Arc;
 
+use crate::auth::{Claims, build_security_context, scope_exact_grants};
+use crate::path_visibility::PathVisibilityCache;
+
+use query_engine::compiler::gql::ParsedQuery;
 use query_engine::pipeline::{
     PipelineError, PipelineObserver, PipelineStage, QueryPipelineContext,
 };
@@ -21,10 +25,19 @@ impl PipelineStage for SecurityStage {
             .get::<Claims>()
             .ok_or_else(|| PipelineError::Security("Claims not found in server_extensions".into()))
             .inspect_err(|e| obs.record_error(e))?;
-        let result = build_security_context(claims)
+        let visible_paths = ctx
+            .server_extensions
+            .get::<Arc<PathVisibilityCache>>()
+            .map(|cache| cache.visible_paths())
+            .unwrap_or_default();
+        let result = build_security_context(claims, &visible_paths)
             .map_err(PipelineError::from)
             .inspect_err(|e| obs.record_error(e))?;
-        ctx.security_context = Some(result);
+        let query_type = ctx
+            .phases
+            .get::<ParsedQuery>()
+            .map(|parsed| parsed.input.query_type);
+        ctx.security_context = Some(scope_exact_grants(result, query_type));
         Ok(())
     }
 }
@@ -64,8 +77,11 @@ mod tests {
             global_user_id: None,
             host_name: None,
             root_namespace_id: None,
+            billing_entity_type: None,
+            billing_entity_id: None,
             deployment_type: None,
             realm: None,
+            internal_access: false,
             is_gitlab_team_member: None,
             orbit_quota_exempt: None,
             user_type: None,
@@ -78,8 +94,8 @@ mod tests {
         let mut extensions = TypeMap::default();
         extensions.insert(claims);
         QueryPipelineContext {
-            frontend: query_engine::compiler::Frontend::JsonDsl,
-            query_json: String::new(),
+            frontend: query_engine::compiler::Frontend::Gql,
+            query: String::new(),
             compiled: None,
             ontology: Arc::new(Ontology::load_embedded().unwrap()),
             security_context: None,
@@ -123,8 +139,8 @@ mod tests {
     #[tokio::test]
     async fn missing_claims_returns_security_error() {
         let mut ctx = QueryPipelineContext {
-            frontend: query_engine::compiler::Frontend::JsonDsl,
-            query_json: String::new(),
+            frontend: query_engine::compiler::Frontend::Gql,
+            query: String::new(),
             compiled: None,
             ontology: Arc::new(Ontology::load_embedded().unwrap()),
             security_context: None,
@@ -145,5 +161,46 @@ mod tests {
 
         let err = SecurityStage.execute(&mut ctx, &mut obs).await.unwrap_err();
         assert!(matches!(err, PipelineError::NoEnabledNamespaces));
+    }
+
+    async fn exact_project_paths(parsed_query: Option<&str>) -> usize {
+        let mut claims = make_claims(
+            false,
+            vec![TraversalPathClaim {
+                path: orbit_utils::traversal_path::TraversalPath::new_unchecked("1/22/"),
+                access_levels: vec![20],
+            }],
+            Some(1),
+        );
+        claims.realm = Some("self-managed".into());
+        claims.internal_access = true;
+        let cache = PathVisibilityCache::new();
+        cache.replace(vec![("1/100/".into(), 2)]);
+        let mut ctx = pipeline_context(claims);
+        ctx.server_extensions.insert(cache);
+        if let Some(gql) = parsed_query {
+            ctx.phases
+                .insert(query_engine::compiler::gql::parse_query(gql).unwrap());
+        }
+
+        SecurityStage
+            .execute(&mut ctx, &mut NoOpObserver)
+            .await
+            .unwrap();
+
+        ctx.security_context
+            .unwrap()
+            .exact_paths_for(ontology::InternalVisibility::Project, 0)
+            .len()
+    }
+
+    #[tokio::test]
+    async fn exact_grants_reach_row_queries_only() {
+        let traversal = "MATCH (p:Project) RETURN p.id LIMIT 5";
+        let aggregation = "MATCH (p:Project) RETURN count(p) AS total";
+
+        assert_eq!(exact_project_paths(Some(traversal)).await, 1);
+        assert_eq!(exact_project_paths(Some(aggregation)).await, 0);
+        assert_eq!(exact_project_paths(None).await, 0);
     }
 }

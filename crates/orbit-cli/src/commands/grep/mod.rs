@@ -177,21 +177,32 @@ async fn search(
         eprintln!("orbit: {reason}");
     }
     let label = query.clone().unwrap_or_default();
-    let pending: Vec<_> = route
-        .remote
-        .into_iter()
-        .map(|request| tokio::spawn(crate::remote::grep::search(request, label.clone())))
-        .collect();
-    if !pending.is_empty() {
-        filter
-            .kinds
-            .retain(|kind| searched_kind(kind).is_none() && graph_kind(kind).is_none());
-        if route.local.is_empty() && !filter.kinds.is_empty() {
-            eprintln!(
-                "orbit: skipping hosted {}; use `{} query`",
-                filter.kinds.join(", "),
-                crate::commands::setup::spec::launcher()
-            );
+    if let Some(error) = budget.rate_limited() {
+        return Err(error.into());
+    }
+    let mut pending = tokio::task::JoinSet::new();
+    let remote_count = route.remote.len();
+    for (index, request) in route.remote.into_iter().enumerate() {
+        let label = label.clone();
+        pending.spawn(async move { (index, crate::remote::grep::search(request, label).await) });
+    }
+    if remote_count > 0 {
+        if route.local.is_empty() {
+            filter
+                .kinds
+                .retain(|kind| searched_kind(kind).is_none() && graph_kind(kind).is_none());
+            if !filter.kinds.is_empty() {
+                eprintln!(
+                    "orbit: skipping hosted {}; use `{} query`",
+                    filter.kinds.join(", "),
+                    crate::commands::setup::spec::launcher()
+                );
+            }
+        } else {
+            filter.kinds.retain(|kind| {
+                kind.eq_ignore_ascii_case("File")
+                    || (searched_kind(kind).is_none() && graph_kind(kind).is_none())
+            });
         }
     }
     let (mut found, mut printed) = (false, false);
@@ -209,11 +220,20 @@ async fn search(
         )?;
         printed = true;
     }
-    for task in pending {
-        match task
-            .await
-            .unwrap_or_else(|error| Outcome::Failed(error.to_string()))
-        {
+    let mut outcomes = Vec::with_capacity(remote_count);
+    let mut rate_limit_error = None;
+    while let Some(joined) = pending.join_next().await {
+        match joined {
+            Ok((_, Outcome::RateLimited(error))) => {
+                rate_limit_error.get_or_insert(error);
+            }
+            Ok(item) => outcomes.push(item),
+            Err(error) => outcomes.push((remote_count, Outcome::Failed(error.to_string()))),
+        }
+    }
+    outcomes.sort_by_key(|(index, _)| *index);
+    for (_, outcome) in outcomes {
+        match outcome {
             Outcome::Found(text) => {
                 let mut out = std::io::stdout().lock();
                 if printed {
@@ -226,8 +246,11 @@ async fn search(
             Outcome::NoMatches(reason) => eprintln!("orbit: {reason}"),
             Outcome::Skipped(reason) => eprintln!("orbit: GitLab search skipped: {reason}"),
             Outcome::Failed(reason) => eprintln!("orbit: GitLab search failed: {reason}"),
-            Outcome::Empty => {}
+            Outcome::Empty | Outcome::RateLimited(_) => {}
         }
+    }
+    if let Some(error) = rate_limit_error.or_else(|| budget.rate_limited()) {
+        return Err(error.into());
     }
     match found {
         true => Ok(()),
@@ -411,11 +434,20 @@ fn resolve_kinds(backend: &LocalBackend, requested: &[String]) -> Result<kind::K
         "{hosted} isn't searchable here; read CI with `{launcher} context` (the current branch's MR \
          and CI), `{launcher} context branch:name`, `pipeline:ID`, or `job:ID`{graph}"
     );
+    let blobs_only = kinds
+        .hosted
+        .iter()
+        .all(|kind| kind.eq_ignore_ascii_case(crate::remote::grep::BLOBS));
+    anyhow::ensure!(
+        !blobs_only || kinds.hosted.is_empty() || kinds.hosted.len() < requested.len(),
+        "{hosted} searches GitLab code; `{launcher} grep` searches GitLab blobs only without \
+         local paths, file filters, or local-only flags"
+    );
     anyhow::ensure!(
         kinds.hosted.is_empty() || kinds.hosted.len() < requested.len(),
         "{hosted} lives in the hosted graph; `{launcher} grep` searches GitLab for work items, \
-         merge requests, commits, notes, milestones, users, projects, and groups only without \
-         paths or file filters{graph}. Otherwise use `{launcher} query`"
+         merge requests, commits, notes, milestones, users, projects, groups, branches, and \
+         blobs only without paths or file filters{graph}. Otherwise use `{launcher} query`"
     );
     if !kinds.hosted.is_empty() {
         eprintln!("orbit: skipping hosted {hosted}; use `{launcher} query`");

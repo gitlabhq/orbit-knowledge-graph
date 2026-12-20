@@ -284,6 +284,3 @@ fn render(columns: &[String], rows: &[Vec<String>], page: Option<&PaginationMeta
     }
     out + "\n"
 }
-
-#[cfg(test)]
-mod tests;

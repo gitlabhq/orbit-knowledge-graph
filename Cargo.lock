@@ -1535,6 +1535,7 @@ dependencies = [
  "tree-sitter-scala",
  "tree-sitter-swift",
  "tree-sitter-typescript",
+ "tree-sitter-yaml",
  "tree-sitter-zig",
  "twox-hash",
  "zstd 0.14.3",
@@ -1600,11 +1601,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "compiler-pipeline-macros",
- "jsonschema",
  "ontology",
- "opentelemetry",
- "orbit-observability",
- "orbit-server-config",
  "orbit-utils",
  "orbit-versions",
  "pest",
@@ -1614,6 +1611,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "settings",
  "strum 0.28.0",
  "thiserror 2.0.18",
 ]
@@ -2574,7 +2572,6 @@ dependencies = [
 name = "formatters"
 version = "0.1.0"
 dependencies = [
- "arrow",
  "compiler",
  "indexmap 2.14.2",
  "orbit-arrow",
@@ -3403,6 +3400,7 @@ dependencies = [
  "parking_lot",
  "petgraph",
  "prost",
+ "prost-types",
  "query-data-model",
  "rand 0.10.2",
  "regex",
@@ -3443,10 +3441,14 @@ dependencies = [
  "async-nats",
  "async-trait",
  "bolero",
+ "bytes",
  "futures",
+ "indexing-engine-next",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "orbit-log-fields",
+ "orbit-observability",
  "parking_lot",
- "rand 0.10.2",
  "serde",
  "serde_json",
  "testcontainers",
@@ -3565,6 +3567,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "settings",
  "sqlparser",
  "strum 0.28.0",
  "tempfile",
@@ -4036,8 +4039,8 @@ checksum = "3752f229dcc5a481d60f385fa479ff46818033d881d2d801aa27dffcfb5e8306"
 
 [[package]]
 name = "labkit"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 dependencies = [
  "axum",
  "axum-server",
@@ -4057,6 +4060,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "tonic",
  "tower",
@@ -4072,21 +4076,23 @@ dependencies = [
 
 [[package]]
 name = "labkit-config"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 dependencies = [
+ "labkit-fields",
  "prost",
  "prost-protovalidate",
  "prost-protovalidate-types",
  "prost-reflect",
  "serde-saphyr 1.1.0",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
 name = "labkit-events"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -4103,8 +4109,8 @@ dependencies = [
 
 [[package]]
 name = "labkit-fields"
-version = "0.12.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
+version = "0.13.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.13.0#33592797a406f9fb5dd525d61acf10135bc219ed"
 
 [[package]]
 name = "lalrpop-util"
@@ -5073,7 +5079,9 @@ dependencies = [
  "code-graph",
  "compiler",
  "indexer",
+ "orbit-server-config",
  "pest_meta",
+ "query-data-model",
  "serde_json",
 ]
 
@@ -5169,6 +5177,7 @@ dependencies = [
  "nats-client",
  "ontology",
  "opentelemetry",
+ "opentelemetry_sdk",
  "orbit-analytics",
  "orbit-arrow",
  "orbit-billing",
@@ -5189,6 +5198,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "settings",
  "sha2 0.11.0",
  "strum 0.28.0",
  "tempfile",
@@ -5220,10 +5230,12 @@ dependencies = [
  "serde",
  "serde-saphyr 1.1.0",
  "serde_json",
+ "settings",
  "strum 0.28.0",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.18",
+ "url",
 ]
 
 [[package]]
@@ -6161,9 +6173,11 @@ dependencies = [
  "compiler",
  "named-queries",
  "ontology",
+ "orbit-server-config",
  "orbit-utils",
  "pest",
  "pest_derive",
+ "query-data-model",
  "rust-embed",
  "semver",
  "serde",
@@ -6610,6 +6624,7 @@ name = "query-data-model"
 version = "0.1.0"
 dependencies = [
  "ontology",
+ "settings",
  "thiserror 2.0.18",
 ]
 
@@ -8392,10 +8407,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.2",
  "itoa",
  "memchr",
@@ -8485,6 +8501,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "settings"
+version = "0.1.0"
+dependencies = [
+ "orbit-utils",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -10844,11 +10869,13 @@ dependencies = [
  "orbit-migrations",
  "orbit-observability",
  "orbit-server",
+ "orbit-server-config",
  "orbit-utils",
  "orbit-versions",
  "parquet",
  "prost-build",
  "prost-protovalidate-types",
+ "query-data-model",
  "query-engine",
  "rand 0.10.2",
  "regex",

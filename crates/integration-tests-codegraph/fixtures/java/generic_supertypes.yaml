@@ -1,0 +1,188 @@
+name: "Java: generic supertypes and interface extends"
+
+fixtures:
+  - path: com/example/Base.java
+    content: |
+      package com.example;
+
+      public abstract class Base<T> {
+          protected int helper() {
+              return 1;
+          }
+      }
+
+  - path: com/example/Mid.java
+    content: |
+      package com.example;
+
+      public abstract class Mid<T> extends Base<T> {
+          protected int midHelper() {
+              return helper();
+          }
+      }
+
+  - path: com/example/Child.java
+    content: |
+      package com.example;
+
+      public class Child extends Base<String> implements IfaceA, IfaceB<Integer> {
+          public void a() {}
+          public Integer b() { return 0; }
+
+          public int callImplicit() {
+              return helper();
+          }
+
+          public int callThis() {
+              return this.helper();
+          }
+
+          public int callSuper() {
+              return super.helper();
+          }
+      }
+
+  - path: com/example/Caller.java
+    content: |
+      package com.example;
+
+      public class Caller {
+          public int callOnInstance(Child child) {
+              return child.helper();
+          }
+      }
+
+  - path: com/example/GrandChild.java
+    content: |
+      package com.example;
+
+      public class GrandChild extends Mid<Integer> {
+          public int callBase() {
+              return helper();
+          }
+      }
+
+  - path: com/example/other/FqChild.java
+    content: |
+      package com.example.other;
+
+      public class FqChild extends com.example.Base<String> {
+          public int callBase() {
+              return helper();
+          }
+      }
+
+  - path: com/example/IfaceA.java
+    content: |
+      package com.example;
+
+      public interface IfaceA {
+          void a();
+      }
+
+  - path: com/example/IfaceB.java
+    content: |
+      package com.example;
+
+      public interface IfaceB<T> {
+          T b();
+      }
+
+  - path: com/example/IfaceSub.java
+    content: |
+      package com.example;
+
+      public interface IfaceSub extends IfaceA {
+      }
+
+  - path: com/example/IfaceGenericSub.java
+    content: |
+      package com.example;
+
+      public interface IfaceGenericSub extends IfaceB<String> {
+      }
+
+  - path: com/example/IfaceMulti.java
+    content: |
+      package com.example;
+
+      public interface IfaceMulti extends IfaceA, IfaceB<String> {
+      }
+
+  - path: com/example/Impl.java
+    content: |
+      package com.example;
+
+      public class Impl implements IfaceA, IfaceB<String> {
+          public void a() {}
+          public String b() { return ""; }
+      }
+
+  - path: com/example/Outer.java
+    content: |
+      package com.example;
+
+      public class Outer<E> {
+          public class Inner {
+              protected int innerHelper() {
+                  return 2;
+              }
+          }
+      }
+
+  - path: com/example/InnerChild.java
+    content: |
+      package com.example;
+
+      public class InnerChild extends Outer<String>.Inner {
+          public int callInner() {
+              return innerHelper();
+          }
+      }
+
+tests:
+  - name: "All EXTENDS edges for generic classes, interfaces, and multi-level chains"
+    query: |
+      MATCH (child:Definition)-[:EXTENDS]->(parent:Definition)
+      RETURN child.fqn AS child, parent.fqn AS parent
+      ORDER BY child, parent
+    assert:
+      - { row_count: 13 }
+      - { row: { child: "com.example.Child", parent: "com.example.Base" } }
+      - { row: { child: "com.example.Child", parent: "com.example.IfaceA" } }
+      - { row: { child: "com.example.Child", parent: "com.example.IfaceB" } }
+      - { row: { child: "com.example.Mid", parent: "com.example.Base" } }
+      - { row: { child: "com.example.GrandChild", parent: "com.example.Mid" } }
+      - { row: { child: "com.example.other.FqChild", parent: "com.example.Base" } }
+      - { row: { child: "com.example.IfaceSub", parent: "com.example.IfaceA" } }
+      - { row: { child: "com.example.IfaceGenericSub", parent: "com.example.IfaceB" } }
+      - { row: { child: "com.example.IfaceMulti", parent: "com.example.IfaceA" } }
+      - { row: { child: "com.example.IfaceMulti", parent: "com.example.IfaceB" } }
+      - { row: { child: "com.example.Impl", parent: "com.example.IfaceA" } }
+      - { row: { child: "com.example.Impl", parent: "com.example.IfaceB" } }
+      - { row: { child: "com.example.InnerChild", parent: "com.example.Outer.Inner" } }
+
+  - name: "Inherited call resolves through generic outer class superclass (Outer<String>.Inner)"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.fqn = 'com.example.Outer.Inner.innerHelper'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "com.example.InnerChild.callInner", callee: "com.example.Outer.Inner.innerHelper" } }
+
+  - name: "Inherited calls to Base.helper resolve across all four forms, FQN base, and multi-level chain"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.fqn = 'com.example.Base.helper'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+      ORDER BY caller
+    assert:
+      - { row_count: 7 }
+      - { row: { caller: "com.example.Caller.callOnInstance", callee: "com.example.Base.helper" } }
+      - { row: { caller: "com.example.Child.callImplicit", callee: "com.example.Base.helper" } }
+      - { row: { caller: "com.example.Child.callSuper", callee: "com.example.Base.helper" } }
+      - { row: { caller: "com.example.Child.callThis", callee: "com.example.Base.helper" } }
+      - { row: { caller: "com.example.GrandChild.callBase", callee: "com.example.Base.helper" } }
+      - { row: { caller: "com.example.Mid.midHelper", callee: "com.example.Base.helper" } }
+      - { row: { caller: "com.example.other.FqChild.callBase", callee: "com.example.Base.helper" } }

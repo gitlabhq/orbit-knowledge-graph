@@ -22,6 +22,7 @@ use orbit_server::cluster_health::ClusterHealthChecker;
 use orbit_server::content;
 use orbit_server::grpc::GrpcServer;
 use orbit_server::health_check as health_check_mode;
+use orbit_server::path_visibility::PathVisibilityCache;
 use orbit_server::probes;
 use orbit_server::shutdown;
 use orbit_server_config::{AnalyticsConsent, AppConfig};
@@ -41,7 +42,6 @@ async fn main() -> anyhow::Result<()> {
     std::sync::LazyLock::force(&query_engine::formatters::RAW_OUTPUT_FORMAT_VERSION);
 
     orbit_server::config_check::query_keys(&config.query)?;
-    orbit_server_config::query::init(config.query.clone());
     orbit_server_config::features::init(config.features.clone());
 
     let mut builder = labkit::Builder::new(args.mode.service_name())
@@ -205,6 +205,15 @@ async fn run_webserver(
         shutdown.clone(),
     );
 
+    let path_visibility = PathVisibilityCache::new();
+    PathVisibilityCache::spawn_refresh(
+        Arc::clone(&path_visibility),
+        Arc::new(graph.clone()),
+        Arc::clone(&active_schema),
+        config.analytics.deployment.kind,
+        shutdown.clone(),
+    );
+
     let grpc_listener = tokio::net::TcpListener::bind(config.grpc_bind_address).await?;
     info!(
         // ast-grep-ignore: log-safe-field-is-plain -- a socket address from the Orbit config
@@ -225,6 +234,7 @@ async fn run_webserver(
     )
     .with_resolver_registry(Arc::new(resolver_registry))
     .with_root_namespace_allowlist(config.root_namespace_allowlist.clone())
+    .with_path_visibility(path_visibility)
     .with_shutdown(shutdown);
 
     orbit_billing::register_metrics();

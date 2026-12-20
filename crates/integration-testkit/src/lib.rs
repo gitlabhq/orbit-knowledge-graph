@@ -54,11 +54,21 @@ pub fn load_ontology() -> std::sync::Arc<ontology::Ontology> {
     std::sync::Arc::clone(&ONTOLOGY)
 }
 
+pub fn derive_duckdb_data_model(
+    ontology: &ontology::Ontology,
+) -> std::sync::Arc<query_data_model::DuckDbDataModel> {
+    query_engine::compiler::data_model::duckdb(ontology, settings::DuckDbSettings)
+        .expect("test ontology should produce a DuckDB data model")
+}
+
 pub fn derive_clickhouse_data_model(
     ontology: &std::sync::Arc<ontology::Ontology>,
 ) -> std::sync::Arc<query_data_model::ClickHouseDataModel> {
-    query_engine::compiler::data_model::clickhouse(std::sync::Arc::clone(ontology))
-        .expect("test ontology should produce a ClickHouse data model")
+    query_engine::compiler::data_model::clickhouse(
+        std::sync::Arc::clone(ontology),
+        orbit_server_config::AppConfig::embedded_defaults().query,
+    )
+    .expect("test ontology should produce a ClickHouse data model")
 }
 
 pub const SIPHON_SCHEMA_SQL: &str = include_str!(concat!(env!("SEEDS_DIR"), "/siphon.sql"));
@@ -209,7 +219,6 @@ macro_rules! run_subtests_shared {
 
 pub struct NamedQueryExample {
     pub name: String,
-    pub json: String,
     pub gql: String,
 }
 
@@ -222,15 +231,11 @@ pub fn named_query_examples(
         .iter()
         .map(|query| {
             let params = query.example_parameters();
-            let render = |language| {
-                query
-                    .render_language(language, &values, &params)
-                    .map_err(|error| format!("{}: {error}", query.name))
-            };
             Ok(NamedQueryExample {
                 name: query.name.clone(),
-                json: render(named_queries::Language::Json)?,
-                gql: render(named_queries::Language::Gql)?,
+                gql: query
+                    .render(named_queries::Language::Gql, &values, &params)
+                    .map_err(|error| format!("{}: {error}", query.name))?,
             })
         })
         .collect()

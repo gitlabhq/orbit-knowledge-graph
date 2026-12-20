@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -12,6 +13,7 @@ use crate::orchestrator::dispatch::{
     enabled_namespaces::{allows_root_namespace, resolved_paths_for_namespace_ids_sql},
 };
 use crate::orchestrator::scheduled::TaskError;
+use crate::orchestrator::scheduled::enabled_namespaces_reconciliation::mirror_enabled_namespaces;
 use crate::orchestrator::siphon::decoder::ColumnExtractor;
 use crate::orchestrator::siphon::route::{CdcContext, Route, RouteOutcome};
 use crate::orchestrator::siphon::subjects;
@@ -21,6 +23,7 @@ pub struct EnabledNamespacesRoute {
     namespace_indexing: NamespaceIndexingDispatch,
     code_backfill: Arc<CodeBackfill>,
     datalake: ArrowClickHouseClient,
+    graph: ArrowClickHouseClient,
     root_namespace_allowlist: Vec<i64>,
 }
 
@@ -29,12 +32,14 @@ impl EnabledNamespacesRoute {
         namespace_indexing: NamespaceIndexingDispatch,
         code_backfill: Arc<CodeBackfill>,
         datalake: ArrowClickHouseClient,
+        graph: ArrowClickHouseClient,
         root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             namespace_indexing,
             code_backfill,
             datalake,
+            graph,
             root_namespace_allowlist,
         }
     }
@@ -51,8 +56,14 @@ impl Route for EnabledNamespacesRoute {
         ctx: &CdcContext,
         events: &[LogicalReplicationEvents],
     ) -> Result<RouteOutcome, TaskError> {
-        let mut ids = enabled_namespace_ids(events);
-        ids.retain(|id| allows_root_namespace(&self.root_namespace_allowlist, *id));
+        let now_micros = chrono::Utc::now().timestamp_micros();
+        let changes = enabled_namespace_changes(events, now_micros);
+
+        let ids: Vec<i64> = changes
+            .iter()
+            .filter_map(|&(id, enabled, _)| enabled.then_some(id))
+            .filter(|id| allows_root_namespace(&self.root_namespace_allowlist, *id))
+            .collect();
         let enabled = lookup_paths(&self.datalake, &ids).await?;
 
         let sdlc_requests: Vec<NamespaceDispatchRequest> = enabled
@@ -71,6 +82,7 @@ impl Route for EnabledNamespacesRoute {
             .code_backfill
             .dispatch_for_namespaces(&enabled, ctx.dispatch_id)
             .await?;
+        mirror_enabled_namespaces(&self.graph, &changes).await?;
         Ok(RouteOutcome {
             dispatched: sdlc.dispatched + code.dispatched,
             skipped: sdlc.skipped + code.skipped,
@@ -78,28 +90,42 @@ impl Route for EnabledNamespacesRoute {
     }
 }
 
-fn enabled_namespace_ids(events: &[LogicalReplicationEvents]) -> Vec<i64> {
-    let mut ids: Vec<i64> = Vec::new();
+fn enabled_namespace_changes(
+    events: &[LogicalReplicationEvents],
+    fallback_now_micros: i64,
+) -> Vec<(i64, bool, i64)> {
+    let mut state_by_id: BTreeMap<i64, (bool, i64)> = BTreeMap::new();
 
     for batch in events {
         let extractor = ColumnExtractor::new(batch);
         for event in &batch.events {
-            let dispatchable = event.operation == Operation::Insert as i32
+            let (enabled, version_micros) = if event.operation == Operation::Insert as i32
                 || event.operation == Operation::InitialSnapshot as i32
-                || event.operation == Operation::Update as i32;
-            if !dispatchable {
+                || event.operation == Operation::Update as i32
+            {
+                let version = extractor
+                    .get_timestamp_micros(event, "updated_at")
+                    .or_else(|| extractor.get_timestamp_micros(event, "created_at"))
+                    .unwrap_or(fallback_now_micros);
+                (true, version)
+            } else if event.operation == Operation::Delete as i32 {
+                (false, fallback_now_micros)
+            } else {
                 continue;
-            }
+            };
             match extractor.get_i64(event, "root_namespace_id") {
-                Some(id) => ids.push(id),
+                Some(id) => {
+                    state_by_id.insert(id, (enabled, version_micros));
+                }
                 None => warn!("failed to extract root_namespace_id, skipping"),
             }
         }
     }
 
-    ids.sort_unstable();
-    ids.dedup();
-    ids
+    state_by_id
+        .into_iter()
+        .map(|(id, (enabled, version_micros))| (id, enabled, version_micros))
+        .collect()
 }
 
 async fn lookup_paths(
@@ -142,6 +168,8 @@ mod tests {
     use crate::modules::code::test_helpers::{EventBuilder, build_replication_events_for_table};
     use crate::orchestrator::siphon::decoder::decode_logical_replication_events;
 
+    const FALLBACK_NOW_MICROS: i64 = 2_000_000_000_000_000;
+
     fn enabled_namespace_event(root_namespace_id: i64) -> EventBuilder {
         EventBuilder::new().with_i64("root_namespace_id", root_namespace_id)
     }
@@ -162,20 +190,52 @@ mod tests {
             enabled_namespace_event(100).build(),
         ]);
 
-        let ids = enabled_namespace_ids(std::slice::from_ref(&decoded));
+        let changes =
+            enabled_namespace_changes(std::slice::from_ref(&decoded), FALLBACK_NOW_MICROS);
 
-        assert_eq!(ids, vec![100, 200]);
+        assert_eq!(
+            changes,
+            vec![
+                (100, true, FALLBACK_NOW_MICROS),
+                (200, true, FALLBACK_NOW_MICROS)
+            ]
+        );
     }
 
     #[test]
-    fn skips_delete_events() {
+    fn marks_delete_events_as_disabled() {
         let decoded = decode(vec![
             enabled_namespace_event(100)
                 .with_operation(Operation::Delete as i32)
                 .build(),
         ]);
 
-        assert!(enabled_namespace_ids(std::slice::from_ref(&decoded)).is_empty());
+        assert_eq!(
+            enabled_namespace_changes(std::slice::from_ref(&decoded), FALLBACK_NOW_MICROS),
+            vec![(100, false, FALLBACK_NOW_MICROS)]
+        );
+    }
+
+    #[test]
+    fn latest_operation_in_batch_wins() {
+        let decoded = decode(vec![
+            enabled_namespace_event(100).build(),
+            enabled_namespace_event(100)
+                .with_operation(Operation::Delete as i32)
+                .build(),
+            enabled_namespace_event(200)
+                .with_operation(Operation::Delete as i32)
+                .build(),
+            enabled_namespace_event(200).build(),
+        ]);
+
+        assert_eq!(
+            enabled_namespace_changes(std::slice::from_ref(&decoded), FALLBACK_NOW_MICROS),
+            vec![
+                (100, false, FALLBACK_NOW_MICROS),
+                (200, true, FALLBACK_NOW_MICROS)
+            ]
+        );
     }
 
     #[test]
@@ -189,13 +249,64 @@ mod tests {
                 .build(),
         ]);
 
-        let ids = enabled_namespace_ids(std::slice::from_ref(&decoded));
+        let changes =
+            enabled_namespace_changes(std::slice::from_ref(&decoded), FALLBACK_NOW_MICROS);
 
-        assert_eq!(ids, vec![300, 400]);
+        assert_eq!(
+            changes,
+            vec![
+                (300, true, FALLBACK_NOW_MICROS),
+                (400, true, FALLBACK_NOW_MICROS)
+            ]
+        );
     }
 
     #[test]
-    fn no_events_produce_no_ids() {
-        assert!(enabled_namespace_ids(&[]).is_empty());
+    fn replayed_insert_uses_event_updated_at_instead_of_redelivery_wall_clock() {
+        use siphon_proto::replication_event::Column;
+        use siphon_proto::{ReplicationEvent, Value, value};
+
+        let event_ts_seconds: i64 = 1_767_225_600;
+        let event_ts_micros = event_ts_seconds * 1_000_000;
+        let event = ReplicationEvent {
+            operation: Operation::Insert as i32,
+            columns: vec![
+                Column {
+                    column_index: 0,
+                    value: Some(Value {
+                        value: Some(value::Value::Int64Value(100)),
+                    }),
+                },
+                Column {
+                    column_index: 1,
+                    value: Some(Value {
+                        value: Some(value::Value::TimestampValue(prost_types::Timestamp {
+                            seconds: event_ts_seconds,
+                            nanos: 0,
+                        })),
+                    }),
+                },
+            ],
+        };
+        let batch = LogicalReplicationEvents {
+            event: 1,
+            table: "knowledge_graph_enabled_namespaces".to_string(),
+            schema: "public".to_string(),
+            application_identifier: "test".to_string(),
+            events: vec![event],
+            columns: vec!["root_namespace_id".to_string(), "updated_at".to_string()],
+            version_hash: 0,
+        };
+
+        let redelivery_now_micros = event_ts_micros + 60_000_000;
+        let changes = enabled_namespace_changes(&[batch], redelivery_now_micros);
+
+        assert_eq!(changes, vec![(100, true, event_ts_micros)]);
+        assert!(changes[0].2 < redelivery_now_micros);
+    }
+
+    #[test]
+    fn no_events_produce_no_changes() {
+        assert!(enabled_namespace_changes(&[], FALLBACK_NOW_MICROS).is_empty());
     }
 }

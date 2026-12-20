@@ -2,14 +2,16 @@ use std::collections::HashMap;
 
 use clickhouse_client::{ArrowClickHouseClient, FromArrowColumn};
 use indexer::orchestrator::dispatch::code_backfill::MAX_CODE_ATTEMPTS;
-use ontology::Ontology;
+use ontology::{InternalVisibility, Ontology};
 use orbit_utils::traversal_path::TraversalPath;
+use query_engine::compiler::{DEFAULT_PATH_ACCESS_LEVEL, SecurityContext};
 use tonic::Status;
 
 use super::phase::Phase;
+use crate::active_schema::SchemaSnapshot;
 use crate::status_query::{
-    bind_prefix_parameters, build_prefix_match_condition, fetch_status_query_batches,
-    map_column_extraction_error, uncached_query_config,
+    AuthorizedEntityPaths, PathFilterPlan, bind_prefix_parameters, build_prefix_match_condition,
+    fetch_status_query_batches, map_column_extraction_error, uncached_query_config,
 };
 
 pub(super) const PROJECT_NODE: &str = "Project";
@@ -22,7 +24,8 @@ WITH projects AS (
                          range(1, length(splitByChar('/', traversal_path)))) AS path_prefixes
          FROM {project_table:Identifier} FINAL
          WHERE _deleted = 0
-           AND {in_scopes}),
+           AND {in_scopes}
+           AND {visible}),
      code AS (
          SELECT project_id,
                 countIf(indexed_at IS NOT NULL) > 0 AS is_indexed,
@@ -71,21 +74,47 @@ impl ProjectCoverage {
 
 pub async fn read_project_coverage(
     client: &ArrowClickHouseClient,
-    ontology: &Ontology,
+    schema: &SchemaSnapshot,
     scopes: &[TraversalPath],
+    security_context: &SecurityContext,
 ) -> Result<HashMap<String, ProjectCoverage>, Status> {
-    let (project_table, code_checkpoint_table) = find_coverage_tables(ontology)?;
+    let (project_table, code_checkpoint_table) = find_coverage_tables(&schema.ontology)?;
+    let visible = if security_context.admin {
+        None
+    } else {
+        let plan = AuthorizedEntityPaths::new(
+            security_context,
+            Some(InternalVisibility::Project),
+            DEFAULT_PATH_ACCESS_LEVEL,
+        )
+        .filter_for_paths(scopes);
+        match plan {
+            PathFilterPlan::NoVisiblePaths => return Ok(HashMap::new()),
+            PathFilterPlan::Unfiltered => None,
+            PathFilterPlan::Filtered(filter) => Some(filter),
+        }
+    };
     let in_scopes = build_prefix_match_condition("traversal_path", "scope", scopes.len());
-    let sql = PROJECT_COVERAGE_SQL.replace("{in_scopes}", &in_scopes);
+    let visible_condition = visible.as_ref().map_or_else(
+        || "true".to_string(),
+        |filter| filter.condition("traversal_path", "visible"),
+    );
+    let sql = PROJECT_COVERAGE_SQL
+        .replace("{in_scopes}", &in_scopes)
+        .replace("{visible}", &visible_condition);
     let scopes: Vec<&str> = scopes.iter().map(TraversalPath::as_str).collect();
-    let config = uncached_query_config();
+    let config = uncached_query_config(schema.data_model.settings());
     let batches = fetch_status_query_batches(client, &sql, "project coverage", &config, |query| {
         let query = query
             .param("project_table", project_table)
             .param("code_checkpoint_table", code_checkpoint_table)
             .param("scopes", &scopes)
             .param("max_code_attempts", MAX_CODE_ATTEMPTS);
-        bind_prefix_parameters(query, "scope", &scopes)
+        let query = bind_prefix_parameters(query, "scope", &scopes);
+        match &visible {
+            Some(filter) => filter.bind(query, "visible"),
+            None => query,
+        }
     })
     .await?;
 

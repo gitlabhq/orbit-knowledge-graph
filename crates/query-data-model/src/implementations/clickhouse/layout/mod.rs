@@ -111,9 +111,18 @@ pub struct AuxiliaryTable {
 }
 
 #[derive(Debug, Clone)]
+pub enum DictionarySource {
+    Table(String),
+    Query {
+        query_template: String,
+        invalidate_query_template: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct Dictionary {
     pub name: String,
-    pub source_table: String,
+    pub source: DictionarySource,
     pub key: String,
     pub attributes: Vec<Column>,
     pub layout: String,
@@ -202,6 +211,7 @@ pub struct Metadata {
     dependencies: BTreeMap<String, BTreeSet<String>>,
     pub(crate) entities: Vec<crate::implementations::EntityFacts>,
     pub(crate) default_edge_table: String,
+    pub(crate) edge_internal_visibility: BTreeMap<String, ontology::InternalVisibility>,
     pub(crate) denormalized: Vec<ontology::DenormalizedProperty>,
     pub(crate) traversal_path_lookups: Vec<ontology::TraversalPathLookup>,
     auxiliary_tables: Vec<AuxiliaryTable>,

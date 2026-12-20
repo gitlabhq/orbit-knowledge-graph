@@ -59,9 +59,11 @@ uuid = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
+indexing-engine-next = { workspace = true, features = ["testkit"] }
 orbit-analytics = { workspace = true, features = ["testkit"] }
 jsonschema = { workspace = true }
 nats-client = { workspace = true, features = ["testkit"] }
+prost-types = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "test-util", "macros"] }
 tokio-stream = { workspace = true }
 tracing-subscriber = { workspace = true }

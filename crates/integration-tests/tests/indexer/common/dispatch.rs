@@ -145,10 +145,21 @@ async fn dispatch_enabled_namespace_cdc(
             .publish_window,
         root_namespace_allowlist.to_vec(),
     ));
+    let graph = ctx.config.build_client("graph");
+    let ontology = ontology::Ontology::load_embedded().unwrap();
+    let schema = orbit_migrations::schema::GraphSchema::from_ontology_replicated(
+        &ontology,
+        graph.is_replicated(),
+    )
+    .unwrap();
+    orbit_migrations::execute::create_unversioned_definitions(&graph, &schema)
+        .await
+        .unwrap();
     let route = EnabledNamespacesRoute::new(
         NamespaceIndexingDispatch::new(services.nats),
         backfill,
         ctx.config.build_client("graph"),
+        graph,
         root_namespace_allowlist.to_vec(),
     );
     let events: Vec<LogicalReplicationEvents> = cdc.iter().map(replication_event).collect();

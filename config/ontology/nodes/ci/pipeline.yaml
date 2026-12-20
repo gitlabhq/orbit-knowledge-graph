@@ -215,6 +215,39 @@ properties:
     nullable: true
     description: "Pipeline ID that auto-canceled this one."
 
+  gitlab_observability_trace_id:
+    type: string
+    nullable: true
+    virtual:
+      service: gitlab_observability
+      lookup: pipeline_trace_id
+      disabled: true
+      depends_on: [id, traversal_path, created_at, finished_at]
+      allowed_ops: [is_null, is_not_null]
+    description: "Experimental. Moves to the `Trace` and `Span` nodes. Pipeline trace ID from GitLab Observability, shared by child pipelines. Null without an Observability instance or an exported, unexpired trace."
+
+  gitlab_observability_trace_duration_nano:
+    type: int64
+    nullable: true
+    virtual:
+      service: gitlab_observability
+      lookup: pipeline_trace_duration
+      disabled: true
+      depends_on: [id, traversal_path, created_at, finished_at]
+      allowed_ops: [is_null, is_not_null]
+    description: "Experimental. Moves to the `Trace` and `Span` nodes. Pipeline trace duration in nanoseconds (duration is in seconds). May differ from duration. Null when gitlab_observability_trace_id is null."
+
+  gitlab_observability_trace_error_count:
+    type: int64
+    nullable: true
+    virtual:
+      service: gitlab_observability
+      lookup: pipeline_trace_error_count
+      disabled: true
+      depends_on: [id, traversal_path, created_at, finished_at]
+      allowed_ops: [is_null, is_not_null]
+    description: "Experimental. Moves to the `Trace` and `Span` nodes. Error spans in the root pipeline's trace within the queried time window, shared by child pipelines. Null when the trace ID is null."
+
   traversal_path:
     type: string
     source: traversal_path

@@ -1,0 +1,148 @@
+name: "Rust: Box, Rc, Arc and Option bindings use the inner type"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "wrapper_type_bindings"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      use std::rc::Rc;
+      use std::sync::Arc;
+
+      #[derive(Clone, Copy)]
+      pub struct Client;
+
+      impl Client {
+          pub fn get(&self) {}
+      }
+
+      pub struct Other;
+
+      impl Other {
+          pub fn get(&self) {}
+          pub fn client(&self) -> Client { Client }
+      }
+
+      pub struct Wrap<T>(pub T);
+
+      impl<T> Wrap<T> {
+          pub fn get(&self) {}
+      }
+
+      pub struct Holder {
+          pub boxed: Box<Client>,
+          shared: Rc<Other>,
+          maybe: Option<Client>,
+          wrap: Wrap<Client>,
+      }
+
+      impl Holder {
+          pub fn boxed_field(&self) { self.boxed.get(); }
+          pub fn rc_field(&self) { self.shared.get(); }
+          pub fn option_field(&self) { self.maybe.unwrap().get(); }
+          pub fn wrapped_field(&self) { self.wrap.get(); }
+      }
+
+      pub fn boxed(c: Box<Client>) { c.get(); }
+      pub fn rc(c: Rc<Other>) { c.get(); }
+      pub fn arc(mut c: Arc<Client>) { c.get(); }
+      pub fn arc_ref(c: &Arc<Other>) { c.get(); }
+      pub fn unwrapped(o: Option<Client>) { o.unwrap().get(); }
+      pub fn local_chain() { let o = make(); o.unwrap().get(); }
+      pub fn wrapped(w: Wrap<Client>) { w.get(); }
+      pub fn wrapped_ref(w: &Wrap<Client>) { w.get(); }
+      pub fn via_method(o: Other) { o.client().get(); }
+      pub fn listed(v: Vec<Client>) { v.get(0); }
+
+      fn make() -> Option<Client> { None }
+
+      pub trait Svc { fn serve(&self); }
+
+      impl Svc for Other { fn serve(&self) {} }
+
+      pub fn boxed_dyn(s: Box<dyn Svc>) { s.serve(); }
+      pub fn ref_dyn(s: &dyn Svc) { s.serve(); }
+      pub fn impl_arg(s: impl Svc) { s.serve(); }
+      pub fn boxed_generic(w: Box<Wrap<Client>>) { w.get(); }
+      pub fn rc_generic_ref(w: &Rc<Wrap<Client>>) { w.get(); }
+      pub fn optional_box(o: Option<Box<Client>>) { o.unwrap().get(); }
+      pub fn listed_boxes(v: Vec<Box<Client>>) { v.get(0); }
+
+      pub struct Cache;
+
+      impl Cache {
+          pub fn take(&self) {}
+      }
+
+      pub fn optional_take(o: Option<Cache>) { o.take(); }
+
+tests:
+  - name: "Wrapper parameters and fields call methods on the inner type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'get'
+        AND caller.name IN ['boxed_field', 'rc_field', 'option_field', 'boxed', 'rc', 'arc', 'arc_ref', 'unwrapped', 'local_chain']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 9 }
+      - { row: { caller: boxed_field, target: "Client::get" } }
+      - { row: { caller: rc_field, target: "Other::get" } }
+      - { row: { caller: option_field, target: "Client::get" } }
+      - { row: { caller: boxed, target: "Client::get" } }
+      - { row: { caller: rc, target: "Other::get" } }
+      - { row: { caller: arc, target: "Client::get" } }
+      - { row: { caller: arc_ref, target: "Other::get" } }
+      - { row: { caller: unwrapped, target: "Client::get" } }
+      - { row: { caller: local_chain, target: "Client::get" } }
+
+  - name: "Other generic types keep their own methods"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'get' AND caller.name IN ['wrapped', 'wrapped_ref', 'wrapped_field', 'via_method', 'listed']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: wrapped, target: "Wrap::get" } }
+      - { row: { caller: wrapped_ref, target: "Wrap::get" } }
+      - { row: { caller: via_method, target: "Client::get" } }
+
+  - name: "A Box of a trait object, a trait object reference and an impl Trait parameter call the trait method"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['boxed_dyn', 'ref_dyn', 'impl_arg'] AND callee.fqn = 'Svc::serve'
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 3 }
+      - { column_values: { field: caller, values: ["boxed_dyn", "ref_dyn", "impl_arg"] } }
+
+  - name: "A wrapper around a generic type or another wrapper uses the inner type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'get' AND caller.name IN ['boxed_generic', 'rc_generic_ref', 'optional_box']
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: boxed_generic, target: "Wrap::get" } }
+      - { row: { caller: rc_generic_ref, target: "Wrap::get" } }
+      - { row: { caller: optional_box, target: "Client::get" } }
+
+  - name: "Control: a Vec of boxes keeps the Vec type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'listed_boxes'
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "An Option method on an Option parameter does not call a same-named method of the inner type"
+    known_gap: "Option<T> is typed as T, as the return-type rule does, so Option::take binds to T::take; a fix needs the resolver to try Option's own methods first."
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'optional_take'
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

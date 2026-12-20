@@ -399,16 +399,8 @@ impl<'a> GraphStatsCounters<'a> {
             .fetch_add(graph.definitions().count(), Ordering::Relaxed);
         self.imports
             .fetch_add(graph.imports_iter().count(), Ordering::Relaxed);
-        let emitted_edges = if graph.output.writes_repository_structure() {
-            graph.edge_count()
-        } else {
-            graph
-                .graph
-                .edge_indices()
-                .filter(|&idx| graph.graph[idx].relationship.edge_kind.as_ref() != "CONTAINS")
-                .count()
-        };
-        self.edges.fetch_add(emitted_edges, Ordering::Relaxed);
+        self.edges
+            .fetch_add(graph.stored_edge_count(), Ordering::Relaxed);
     }
 }
 
@@ -436,33 +428,14 @@ impl<'a> BatchTx<'a> {
 }
 
 impl BatchTx<'_> {
-    pub fn send_graph(&self, mut graph: CodeGraph) {
-        graph.release_resolution_state();
-        self.stats.record_graph(&graph);
-        let batches = match self.converter.convert(graph) {
-            Ok(batches) => batches,
-            Err(error) => {
-                self.errors.lock().unwrap().push(
-                    crate::v2::error::CodeGraphError::ArrowConversion {
-                        message: error.to_string(),
-                    }
-                    .into(),
-                );
-                return;
-            }
-        };
-        for (table, batch) in batches {
-            if let Err(error) = (self.on_batch)(&table, batch) {
-                self.errors.lock().unwrap().push(
-                    crate::v2::error::CodeGraphError::SinkWrite {
-                        table,
-                        message: error.to_string(),
-                    }
-                    .into(),
-                );
-                return;
-            }
-        }
+    pub fn send_graph(&self, graph: CodeGraph) {
+        write_graph_direct(
+            graph,
+            self.converter,
+            self.on_batch,
+            self.errors,
+            self.stats,
+        );
     }
 
     pub fn send_raw(&self, table: String, batch: RecordBatch) {
@@ -487,30 +460,24 @@ fn write_graph_direct(
 ) {
     graph.release_resolution_state();
     stats.record_graph(&graph);
-    let batches = match converter.convert(graph) {
-        Ok(batches) => batches,
-        Err(error) => {
-            errors.lock().unwrap().push(
-                crate::v2::error::CodeGraphError::ArrowConversion {
-                    message: error.to_string(),
-                }
-                .into(),
-            );
-            return;
+    let mut sink_failure = None;
+    let converted = converter.convert_streaming(graph, &mut |table, batch| {
+        on_batch(&table, batch).map_err(|error| {
+            let message = error.to_string();
+            sink_failure = Some((table, message.clone()));
+            crate::v2::sink::SinkError(message)
+        })
+    });
+    let error = match (sink_failure, converted) {
+        (Some((table, message)), _) => {
+            crate::v2::error::CodeGraphError::SinkWrite { table, message }
         }
+        (None, Err(error)) => crate::v2::error::CodeGraphError::ArrowConversion {
+            message: error.to_string(),
+        },
+        (None, Ok(())) => return,
     };
-    for (table, batch) in batches {
-        if let Err(error) = on_batch(&table, batch) {
-            errors.lock().unwrap().push(
-                crate::v2::error::CodeGraphError::SinkWrite {
-                    table,
-                    message: error.to_string(),
-                }
-                .into(),
-            );
-            return;
-        }
-    }
+    errors.lock().unwrap().push(error.into());
 }
 
 pub trait LanguagePipeline {

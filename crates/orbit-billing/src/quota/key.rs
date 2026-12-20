@@ -3,11 +3,20 @@ use secrecy::SecretString;
 use super::inputs::QuotaCheckInputs;
 use crate::constants;
 
+const ALLOWED_BILLING_ENTITY_TYPES: &[&str] = &["top_level_group"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestBuildError {
+    MissingRequiredFields,
+    InvalidBillingEntityPair,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CacheKey {
     pub realm: String,
     pub user_id: String,
     pub root_namespace_id: String,
+    pub billing_entity: Option<(&'static str, String)>,
     pub instance_id: String,
     pub unique_instance_id: String,
     pub event_type: String,
@@ -26,16 +35,39 @@ pub(crate) struct CdotRequest {
 }
 
 impl CdotRequest {
-    pub(crate) fn from_inputs(inputs: &QuotaCheckInputs, correlation_id: &str) -> Option<Self> {
-        let realm = inputs.realm.clone()?;
+    pub(crate) fn from_inputs(
+        inputs: &QuotaCheckInputs,
+        correlation_id: &str,
+    ) -> Result<Self, RequestBuildError> {
+        let realm = inputs
+            .realm
+            .clone()
+            .ok_or(RequestBuildError::MissingRequiredFields)?;
+        let is_saas = constants::normalize_realm(&realm) == Some(constants::REALM_SAAS);
 
-        if constants::normalize_realm(&realm) == Some(constants::REALM_SAAS)
-            && inputs.root_namespace_id.is_none()
-        {
-            return None;
+        if is_saas && inputs.root_namespace_id.is_none() {
+            return Err(RequestBuildError::MissingRequiredFields);
         }
 
-        Some(Self {
+        let billing_entity = if is_saas {
+            match (&inputs.billing_entity_type, inputs.billing_entity_id) {
+                (None, None) => None,
+                (Some(entity_type), Some(entity_id))
+                    if (1..=i64::from(i32::MAX)).contains(&entity_id) =>
+                {
+                    let &canonical = ALLOWED_BILLING_ENTITY_TYPES
+                        .iter()
+                        .find(|&&allowed| allowed == entity_type)
+                        .ok_or(RequestBuildError::InvalidBillingEntityPair)?;
+                    Some((canonical, entity_id.to_string()))
+                }
+                _ => return Err(RequestBuildError::InvalidBillingEntityPair),
+            }
+        } else {
+            None
+        };
+
+        Ok(Self {
             key: CacheKey {
                 realm,
                 user_id: inputs.user_id.to_string(),
@@ -43,6 +75,7 @@ impl CdotRequest {
                     .root_namespace_id
                     .map(|n| n.to_string())
                     .unwrap_or_default(),
+                billing_entity,
                 instance_id: inputs.instance_id.clone().unwrap_or_default(),
                 unique_instance_id: inputs.unique_instance_id.clone().unwrap_or_default(),
                 event_type: constants::EVENT_TYPE.to_string(),
@@ -56,18 +89,26 @@ impl CdotRequest {
     }
 
     pub(crate) fn as_query_params(&self) -> Vec<(&'static str, &str)> {
-        vec![
-            ("realm", &self.key.realm),
-            ("user_id", &self.key.user_id),
-            ("global_user_id", &self.global_user_id),
-            ("root_namespace_id", &self.key.root_namespace_id),
-            ("instance_id", &self.key.instance_id),
-            ("unique_instance_id", &self.key.unique_instance_id),
-            ("instance_version", &self.instance_version),
-            ("event_type", &self.key.event_type),
-            ("feature_qualified_name", &self.key.feature_qualified_name),
-            ("correlation_id", &self.correlation_id),
-        ]
+        let mut params = vec![
+            ("realm", self.key.realm.as_str()),
+            ("user_id", self.key.user_id.as_str()),
+            ("global_user_id", self.global_user_id.as_str()),
+            ("root_namespace_id", self.key.root_namespace_id.as_str()),
+            ("instance_id", self.key.instance_id.as_str()),
+            ("unique_instance_id", self.key.unique_instance_id.as_str()),
+            ("instance_version", self.instance_version.as_str()),
+            ("event_type", self.key.event_type.as_str()),
+            (
+                "feature_qualified_name",
+                self.key.feature_qualified_name.as_str(),
+            ),
+            ("correlation_id", self.correlation_id.as_str()),
+        ];
+        if let Some((entity_type, entity_id)) = &self.key.billing_entity {
+            params.push(("billing_entity_type", entity_type));
+            params.push(("billing_entity_id", entity_id.as_str()));
+        }
+        params
     }
 }
 
@@ -87,6 +128,8 @@ mod tests {
             realm: realm.map(Into::into),
             global_user_id: guid.map(Into::into),
             root_namespace_id: rnid,
+            billing_entity_type: None,
+            billing_entity_id: None,
             instance_id: None,
             unique_instance_id: uiid.map(Into::into),
             instance_version: None,
@@ -121,15 +164,21 @@ mod tests {
     }
 
     #[test]
-    fn returns_none_when_realm_missing() {
+    fn returns_error_when_realm_missing() {
         let inputs = inputs_with(None, None, None, None);
-        assert!(CdotRequest::from_inputs(&inputs, "").is_none());
+        assert_eq!(
+            CdotRequest::from_inputs(&inputs, "").err(),
+            Some(RequestBuildError::MissingRequiredFields)
+        );
     }
 
     #[test]
-    fn returns_none_for_saas_without_root_namespace_id() {
+    fn returns_error_for_saas_without_root_namespace_id() {
         let inputs = inputs_with(Some("SaaS"), None, None, None);
-        assert!(CdotRequest::from_inputs(&inputs, "").is_none());
+        assert_eq!(
+            CdotRequest::from_inputs(&inputs, "").err(),
+            Some(RequestBuildError::MissingRequiredFields)
+        );
     }
 
     #[test]
@@ -188,5 +237,106 @@ mod tests {
             .find(|(k, _)| *k == "correlation_id")
             .map(|(_, v)| *v);
         assert_eq!(correlation_id, Some("req-123"));
+    }
+
+    #[test]
+    fn billing_entity_pair_is_included_in_query_params_and_cache_key_on_saas() {
+        let mut inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+        inputs.billing_entity_type = Some("top_level_group".into());
+        inputs.billing_entity_id = Some(42);
+
+        let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+        let params = req.as_query_params();
+        let get = |key: &str| params.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+
+        assert_eq!(
+            req.key.billing_entity,
+            Some(("top_level_group", "42".into()))
+        );
+        assert_eq!(get("billing_entity_type"), Some("top_level_group"));
+        assert_eq!(get("billing_entity_id"), Some("42"));
+    }
+
+    #[test]
+    fn billing_entity_pair_is_omitted_when_absent() {
+        let inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+        let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+        let params = req.as_query_params();
+
+        assert!(req.key.billing_entity.is_none());
+        assert!(params.iter().all(|(k, _)| *k != "billing_entity_type"));
+        assert!(params.iter().all(|(k, _)| *k != "billing_entity_id"));
+    }
+
+    #[test]
+    fn billing_entity_id_valid_bounds_on_saas() {
+        for id in [1, i64::from(i32::MAX)] {
+            let mut inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+            inputs.billing_entity_type = Some("top_level_group".into());
+            inputs.billing_entity_id = Some(id);
+
+            let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+            assert_eq!(
+                req.key.billing_entity,
+                Some(("top_level_group", id.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_billing_entity_pair_on_saas_returns_invalid_pair_error() {
+        for (entity_type, entity_id) in [
+            (Some("top_level_group".into()), None),
+            (None, Some(42)),
+            (Some(String::new()), Some(42)),
+            (Some("organization".into()), Some(42)),
+            (Some("top_level_group".into()), Some(0)),
+            (Some("top_level_group".into()), Some(-1)),
+            (
+                Some("top_level_group".into()),
+                Some(i64::from(i32::MAX) + 1),
+            ),
+        ] {
+            let mut inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+            inputs.billing_entity_type = entity_type.clone();
+            inputs.billing_entity_id = entity_id;
+
+            assert_eq!(
+                CdotRequest::from_inputs(&inputs, "").err(),
+                Some(RequestBuildError::InvalidBillingEntityPair),
+                "pair ({entity_type:?}, {entity_id:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn billing_entity_pair_is_ignored_off_saas() {
+        for realm in ["self-managed", "SM", "Dedicated"] {
+            for (entity_type, entity_id) in [
+                (Some("top_level_group"), Some(42)),
+                (Some("organization"), None),
+                (Some("top_level_group"), Some(0)),
+            ] {
+                let mut inputs = inputs_with(Some(realm), None, Some("uid-1"), None);
+                inputs.billing_entity_type = entity_type.map(Into::into);
+                inputs.billing_entity_id = entity_id;
+
+                let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+                let params = req.as_query_params();
+
+                assert!(
+                    req.key.billing_entity.is_none(),
+                    "realm {realm} pair ({entity_type:?}, {entity_id:?})"
+                );
+                assert!(
+                    params.iter().all(|(k, _)| *k != "billing_entity_type"),
+                    "realm {realm} pair ({entity_type:?}, {entity_id:?})"
+                );
+                assert!(
+                    params.iter().all(|(k, _)| *k != "billing_entity_id"),
+                    "realm {realm} pair ({entity_type:?}, {entity_id:?})"
+                );
+            }
+        }
     }
 }

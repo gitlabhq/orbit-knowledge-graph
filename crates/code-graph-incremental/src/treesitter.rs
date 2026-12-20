@@ -33,6 +33,7 @@ pub enum SupportLang {
     Swift,
     TypeScript,
     Tsx,
+    Yaml,
     Zig,
 }
 
@@ -50,6 +51,8 @@ pub struct LangEntry {
     _package_markers: Vec<String>,
     #[serde(default)]
     index_names: Vec<String>,
+    #[serde(default)]
+    emitted_extensions: std::collections::HashMap<String, Vec<String>>,
     #[serde(default, rename = "source_root")]
     _source_root: Option<String>,
 }
@@ -89,6 +92,8 @@ impl LangEntry {
 #[derive(serde::Deserialize)]
 struct Family {
     members: Vec<SupportLang>,
+    #[serde(default)]
+    resolution_order: Vec<SupportLang>,
 }
 
 #[derive(serde::Deserialize)]
@@ -129,6 +134,7 @@ pub fn lang_yaml(lang_id: SupportLang) -> Option<&'static str> {
         SupportLang::Lua => Some(include_str!("../langs/lua.yaml")),
         SupportLang::Swift => Some(include_str!("../langs/swift.yaml")),
         SupportLang::Zig => Some(include_str!("../langs/zig.yaml")),
+        SupportLang::Yaml => Some(include_str!("../langs/yaml.yaml")),
         SupportLang::Markdown => Some(include_str!("../langs/markdown.yaml")),
         _ => None,
     }
@@ -180,6 +186,19 @@ impl SupportLang {
         }
     }
 
+    pub fn resolution_rank(self, path: &str) -> (usize, usize) {
+        let family = LANG_CONFIG.families.get(self.family());
+        let order = family.map_or(&[][..], |family| family.resolution_order.as_slice());
+        let lang_rank = order.iter().position(|lang| *lang == self);
+        let extensions = &LANG_CONFIG.languages[&self].extensions;
+        let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+        let ext_rank = extensions.iter().position(|known| known == ext);
+        (
+            lang_rank.unwrap_or(order.len()),
+            ext_rank.unwrap_or(extensions.len()),
+        )
+    }
+
     pub fn family_members(self) -> Vec<Self> {
         LANG_CONFIG
             .families
@@ -205,6 +224,15 @@ impl SupportLang {
 
     pub fn index_names(&self) -> &[String] {
         &LANG_CONFIG.languages[self].index_names
+    }
+
+    pub fn emitted_paths<'a>(&self, path: &'a str) -> impl Iterator<Item = String> + 'a {
+        let (stem, ext) = path.rsplit_once('.').unwrap_or((path, ""));
+        let outputs = LANG_CONFIG.languages[self].emitted_extensions.get(ext);
+        outputs
+            .into_iter()
+            .flatten()
+            .map(move |out| format!("{stem}.{out}"))
     }
 
     pub fn from_alias(s: &str) -> Option<Self> {
@@ -266,6 +294,7 @@ fn grammar_to_ts_language(grammar: &str) -> tree_sitter::Language {
         "tree-sitter-typescript-tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
         "tree-sitter-haskell" => tree_sitter_haskell::LANGUAGE.into(),
         "tree-sitter-ocaml" => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
+        "tree-sitter-yaml" => tree_sitter_yaml::LANGUAGE.into(),
         "tree-sitter-zig" => tree_sitter_zig::LANGUAGE.into(),
         _ => panic!("unknown grammar: {grammar}"),
     }

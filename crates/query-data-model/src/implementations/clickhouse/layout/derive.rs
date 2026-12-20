@@ -277,6 +277,14 @@ impl crate::Relational<ClickHouse> {
                 dependencies,
                 entities: crate::implementations::entity_facts(ontology, false),
                 default_edge_table: ontology.edge_table().to_string(),
+                edge_internal_visibility: ontology
+                    .edge_tables()
+                    .into_iter()
+                    .filter_map(|name| {
+                        let visibility = ontology.edge_table_config(name)?.internal_visibility?;
+                        Some((name.to_string(), visibility))
+                    })
+                    .collect(),
                 denormalized: ontology.denormalized_properties().to_vec(),
                 traversal_path_lookups: ontology.traversal_path_lookups().to_vec(),
                 auxiliary_tables: ontology

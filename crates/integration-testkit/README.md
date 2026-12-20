@@ -255,7 +255,7 @@ Use the suite-wide `GKG_TEST_ONTOLOGY_OVERLAY` when the overlay also changes DDL
 |---|---|---|---|
 | `description` | string | no | Human-readable summary |
 | `config` | `ScenarioConfig` | no | Security, redaction, and seed overrides |
-| `query` | map | one of `query`/`steps` | Query strings keyed by frontend (`json`, `gql`) |
+| `query` | map | one of `query`/`steps` | Query strings keyed by frontend (`gql`); unknown keys fail the scenario |
 | `expect` | `QueryExpect` | with `query` | Assertions on the result |
 | `steps` | [`QueryStep`] | one of `query`/`steps` | Ordered steps, each with an optional `seed` (rows inserted before the step runs), a `query` map, and an `expect`. Use it when a later query must observe a write made after an earlier one |
 | `generate` | generator or [generators] | no | Seed rows built before the scenario runs (below) |
@@ -314,7 +314,7 @@ Scenarios with the same `seed`, `extra_seed`, `unmerged_seed`, and `ontology_ove
 | `edges` | {TYPE: [[from, to]]} | Exact edge set |
 | `edge_exists` | {TYPE: [edge]} | Subset check; each edge is an ID pair or a typed object |
 | `edge_absent` | {TYPE: [edge]} | Negative check; each edge is an ID pair or a typed object |
-| `edge_prop_absent` | [depth / path_id / step] | No edge in the response has any listed field |
+| `edge_prop_absent` | [path_id / step] | No edge in the response has any listed field |
 | `edge_count` | {TYPE: N} | Per-type edge count |
 | `referential_integrity` | bool | All edge endpoints have nodes |
 | `has_more` | bool | Pagination flag |
@@ -354,13 +354,13 @@ only IDs and the relationship type.
 | `absent` | [key] | The decoded value has none of these top-level keys |
 | `value` | object | A partial match on the decoded value: objects may have extra keys, arrays match item by item |
 
-Each format also checks its format name and version. TOON decodes to its JSON value, must be the canonical encoding, and, for queries other than aggregations, must have the same node and edge counts as the graph response. GQL decodes to `{header, rows, columns}` from its result table: `header` lists the column names, `rows` holds the cells by row, and `columns` maps each column name to its cells. Every format runs for every query language of the case, because a JSON query can also ask for GQL output. A new format is one module in `src/query_scenario/output_format/` that implements `Encoding`, plus one `OutputFormat` variant.
+Each format also checks its format name and version. TOON decodes to its JSON value, must be the canonical encoding, and, for queries other than aggregations, must have the same node and edge counts as the graph response. GQL decodes to `{header, rows, columns}` from its result table: `header` lists the column names, `rows` holds the cells by row, and `columns` maps each column name to its cells. Every format runs for every query language of the case. A new format is one module in `src/query_scenario/output_format/` that implements `Encoding`, plus one `OutputFormat` variant.
 
 **Compilation:**
 
 | Field | Type | Description |
 |---|---|---|
-| `compile_error` | reason / {key: reason} | Expect the compiler to reject the query for this reason. A key is a backend (`clickhouse`, `duckdb`) or a frontend (`json`, `gql`); a backend key wins. Reasons: `parse`, `schema`, `reference`, `ontology`, `authorization`, `restrict`, `ontology_internal`, `depth`, `limit`, `security`, `lowering`, `codegen`, `pipeline` |
+| `compile_error` | reason / {key: reason} | Expect the compiler to reject the query for this reason. A key is a backend (`clickhouse`, `duckdb`) or a frontend (`gql`); a backend key wins. Reasons: `parse`, `schema`, `reference`, `ontology`, `authorization`, `restrict`, `ontology_internal`, `depth`, `limit`, `security`, `lowering`, `codegen`, `pipeline` |
 | `compile_error_not_contains` | [regex] | The error message must not match any listed regex, for a literal from this query. Requires `compile_error`. Every compile error is also checked for a traversal path, an email address, a physical table name, and the fixtures' private markers |
 
 **Pagination:**
@@ -458,14 +458,6 @@ parses every file with no Docker.
 description: User search returns correct properties
 
 query:
-  json: |
-    {
-      "query_type": "traversal",
-      "nodes": [{"id": "u", "entity": "User", "id_range": {"start": 1, "end": 10000},
-                 "columns": ["username", "state"]}],
-      "order_by": "u.id",
-      "limit": 10
-    }
   gql: |
     MATCH (u:User)
     WHERE u.id >= 1 AND u.id <= 10000
@@ -483,5 +475,6 @@ expect:
 ```
 
 This scenario queries users by ID range, asserts 7 nodes returned in order, and
-spot-checks properties on two of them. Both JSON and GQL frontends are tested.
+spot-checks properties on two of them. Every frontend key under `query` is tested
+against the same expectations.
 The default security and redaction presets apply since `config` is omitted.

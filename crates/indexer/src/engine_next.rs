@@ -4,8 +4,8 @@ use std::time::Duration;
 use indexing_engine_next::backend::Backend;
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::{
-    BuildError, Engine, EngineConfig, InvalidDuration, InvalidLaneId, LaneConfig, LaneId,
-    NonZeroDuration, TimerConfig, read_duration,
+    BuildError, Engine, EngineConfig, InvalidDuration, InvalidLane, InvalidLaneId, LaneConfig,
+    LaneId, NonZeroDuration, TimerConfig, read_duration,
 };
 use orbit_server_config::{EngineNextConfiguration, EngineNextNats, IndexerModule};
 use thiserror::Error;
@@ -39,6 +39,8 @@ pub enum EngineNextConfigError {
     Zero { field: String },
     #[error("engine_next.lanes names an invalid lane: {0}")]
     Lane(#[from] InvalidLaneId),
+    #[error("engine_next.lanes names an invalid on_timeout lane: {0}")]
+    TimeoutLane(#[from] InvalidLane),
 }
 
 pub async fn build_on_nats(

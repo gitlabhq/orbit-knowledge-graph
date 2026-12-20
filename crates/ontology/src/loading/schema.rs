@@ -29,6 +29,8 @@ pub(super) struct EdgeTableYaml {
     pub columns: Vec<EdgeColumnYaml>,
     #[serde(default)]
     pub storage: Option<EdgeTableStorageYaml>,
+    #[serde(default)]
+    pub internal_visibility: Option<crate::InternalVisibility>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -75,6 +77,8 @@ pub(super) struct SettingsYaml {
     pub refreshable_materialized_views: Vec<RefreshableMaterializedViewYaml>,
     #[serde(default)]
     pub auxiliary_dictionaries: Vec<AuxiliaryDictionaryYaml>,
+    #[serde(default)]
+    pub query_dictionaries: Vec<QueryDictionaryYaml>,
     #[serde(default)]
     pub gc_preserve_patterns: Vec<String>,
 }
@@ -245,6 +249,20 @@ pub(super) struct AuxiliaryColumnYaml {
 pub(super) struct AuxiliaryDictionaryYaml {
     pub name: String,
     pub source_table: String,
+    pub key: String,
+    #[serde(default)]
+    pub key_type: Option<DataType>,
+    pub attributes: Vec<AuxiliaryColumnYaml>,
+    pub layout: DictionaryLayoutYaml,
+    pub lifetime: DictionaryLifetimeYaml,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct QueryDictionaryYaml {
+    pub name: String,
+    pub query_file: String,
+    #[serde(default)]
+    pub invalidate_query_file: Option<String>,
     pub key: String,
     #[serde(default)]
     pub key_type: Option<DataType>,

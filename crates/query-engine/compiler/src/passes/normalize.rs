@@ -1,18 +1,8 @@
 use crate::error::{QueryError, Result};
 use crate::input::{ColumnSelection, Direction, Input, InputFilter, PredicateTarget, QueryType};
 use ontology::EnumType;
-#[cfg(test)]
-use ontology::Ontology;
-use query_data_model::ClickHouseDataModel;
-use query_data_model::EntityAuthConfig;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-
-pub fn build_entity_auth(ontology: &ontology::Ontology) -> HashMap<String, EntityAuthConfig> {
-    ClickHouseDataModel::derive(std::sync::Arc::new(ontology.clone()))
-        .map(|model| model.authorization().entity_auth().clone())
-        .unwrap_or_default()
-}
 
 pub fn normalize<M: query_data_model::OrbitQueryModel>(input: Input, model: &M) -> Result<Input> {
     let mut input = input;
@@ -41,6 +31,7 @@ pub fn normalize<M: query_data_model::OrbitQueryModel>(input: Input, model: &M) 
                 .iter()
                 .filter(|property| model.property_realization(**property).is_some())
                 .filter(|property| !model.property_is_hidden(**property))
+                .filter(|property| !model.property_is_unresolvable(**property))
                 .filter(|property| !model.property_is_admin_only(**property))
                 .map(|property| model.graph().property(*property).name.clone())
                 .collect();
@@ -229,39 +220,5 @@ fn coerce_filter(filter: &mut InputFilter, property: Option<&query_data_model::P
         && let Some(value) = &filter.value
     {
         filter.value = Some(coerce_value(value, enum_values));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::input::parse_input;
-    use serde_json::json;
-
-    fn model() -> std::sync::Arc<ClickHouseDataModel> {
-        let ontology = Ontology::load_embedded().unwrap();
-        crate::data_model::clickhouse(std::sync::Arc::new(ontology)).unwrap()
-    }
-
-    #[test]
-    fn leaves_unknown_fields_and_rejects_unknown_entities() {
-        let input = parse_input(
-            r#"{"query_type": "traversal", "nodes": [{"id": "mr", "entity": "MergeRequest", "filters": {"nonexistent_field": 42}}]}"#,
-        )
-        .unwrap();
-        let r = normalize(input, model().as_ref()).unwrap();
-        assert_eq!(
-            r.nodes[0].filters.get("nonexistent_field").unwrap()[0].value,
-            Some(json!(42))
-        );
-
-        let input = parse_input(
-            r#"{"query_type": "traversal", "nodes": [{"id": "x", "entity": "UnknownEntity", "filters": {"foo": 123}}]}"#,
-        ).unwrap();
-        let err = normalize(input, model().as_ref()).unwrap_err();
-        assert!(
-            matches!(err, QueryError::AllowlistRejected(_)),
-            "unknown entity should be AllowlistRejected, got: {err}"
-        );
     }
 }

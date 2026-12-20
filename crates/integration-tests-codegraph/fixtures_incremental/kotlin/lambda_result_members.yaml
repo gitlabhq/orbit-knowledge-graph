@@ -1,0 +1,221 @@
+name: "Kotlin: a property typed by its value is typed through its owner"
+
+fixtures:
+  - path: App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      class Conf {
+          val client = Client()
+      }
+
+      val conf = Conf()
+
+      fun make(): Client = Client()
+
+      fun log() {}
+
+      fun <T> viewModels(factory: () -> T): Lazy<T> = TODO()
+
+      class Lazy {
+          val client by lazy { Client() }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaLazy(holder: Lazy) {
+          holder.client.get()
+      }
+
+      class LazyMode {
+          val client by lazy(LazyThreadSafetyMode.NONE) { make() }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaLazyMode(holder: LazyMode) {
+          holder.client.get()
+      }
+
+      class LastExpression {
+          val client by lazy {
+              log()
+              Client()
+          }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaLastExpression(holder: LastExpression) {
+          holder.client.get()
+      }
+
+      class Run {
+          val client = run { Client() }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaRun(holder: Run) {
+          holder.client.get()
+      }
+
+      class With {
+          val client = with(conf) { Client() }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaWith(holder: With) {
+          holder.client.get()
+      }
+
+      class Let {
+          val client = conf.let { Client() }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaLet(holder: Let) {
+          holder.client.get()
+      }
+
+      class UnitLast {
+          val client by lazy {
+              Client()
+              log()
+          }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaUnitLast(holder: UnitLast) {
+          holder.client.get()
+      }
+
+      class OtherDelegate {
+          val client by viewModels { Client() }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaOtherDelegate(holder: OtherDelegate) {
+          holder.client.get()
+      }
+
+      class LocalTail {
+          val client by lazy {
+              val tmp = Client()
+              tmp
+          }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaLocalTail(holder: LocalTail) {
+          holder.client.get()
+      }
+
+      class FromMember {
+          val client = conf.client
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaFromMember(holder: FromMember) {
+          holder.client.get()
+      }
+
+      class LocalOnly {
+          val client = 1
+
+          fun shadow() {
+              val client by lazy { Client() }
+          }
+
+          fun viaThis() {
+              this.client.get()
+          }
+      }
+
+      fun viaLocalOnly(holder: LocalOnly) {
+          holder.client.get()
+      }
+
+tests:
+  - name: "a call through this links to the class of the property's value"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "viaThis" AND callee.name = "get"
+      RETURN caller.fqn AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 8 }
+      - { row: { caller: com.example.Lazy.viaThis, target: com.example.Client.get } }
+      - { row: { caller: com.example.LazyMode.viaThis, target: com.example.Client.get } }
+      - { row: { caller: com.example.LastExpression.viaThis, target: com.example.Client.get } }
+      - { row: { caller: com.example.Run.viaThis, target: com.example.Client.get } }
+      - { row: { caller: com.example.With.viaThis, target: com.example.Client.get } }
+      - { row: { caller: com.example.Let.viaThis, target: com.example.Client.get } }
+      - { row: { caller: com.example.LocalTail.viaThis, target: com.example.Client.get } }
+      - { row: { caller: com.example.FromMember.viaThis, target: com.example.Client.get } }
+
+  - name: "a call through a receiver links to the class of the property's value"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name STARTS WITH "via" AND caller.name <> "viaThis" AND callee.name = "get"
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 8 }
+      - { row: { caller: viaLazy, target: com.example.Client.get } }
+      - { row: { caller: viaLazyMode, target: com.example.Client.get } }
+      - { row: { caller: viaLastExpression, target: com.example.Client.get } }
+      - { row: { caller: viaRun, target: com.example.Client.get } }
+      - { row: { caller: viaWith, target: com.example.Client.get } }
+      - { row: { caller: viaLet, target: com.example.Client.get } }
+      - { row: { caller: viaLocalTail, target: com.example.Client.get } }
+      - { row: { caller: viaFromMember, target: com.example.Client.get } }
+
+  - name: "Control: a Unit tail, another delegate or a local of the same name does not type the property"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ["com.example.UnitLast.viaThis", "com.example.OtherDelegate.viaThis", "com.example.LocalOnly.viaThis", "com.example.viaUnitLast", "com.example.viaOtherDelegate", "com.example.viaLocalOnly"]
+        AND callee.name = "get"
+      RETURN caller.fqn AS caller
+    assert:
+      - { empty: true }
+
+  - name: "Control: the calls inside a lambda are not linked twice"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name IN ["Client", "make", "log"]
+      RETURN caller.fqn AS caller, callee.name AS callee
+    assert:
+      - { row_count: 16 }
+      - { row: { caller: com.example.Conf, callee: Client } }
+      - { row: { caller: com.example.Conf.client, callee: Client } }
+      - { row: { caller: com.example.LocalTail, callee: Client } }
+      - { row: { caller: com.example.LocalTail.tmp, callee: Client } }

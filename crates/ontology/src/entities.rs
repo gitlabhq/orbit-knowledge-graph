@@ -165,9 +165,18 @@ pub struct AuxiliaryColumn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictionarySource {
+    Table(String),
+    Query {
+        query_template: String,
+        invalidate_query_template: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuxiliaryDictionary {
     pub name: String,
-    pub source_table: String,
+    pub source: DictionarySource,
     pub key: String,
     pub key_type: Option<DataType>,
     pub attributes: Vec<AuxiliaryColumn>,
@@ -244,6 +253,14 @@ impl RequiredRole {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InternalVisibility {
+    Group,
+    Project,
+    Code,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RedactionConfig {
     /// Rails resource type (e.g., "projects", "merge_requests", "groups", "users").
@@ -253,6 +270,8 @@ pub struct RedactionConfig {
     pub ability: String,
     #[serde(default = "RedactionConfig::default_required_role")]
     pub required_role: RequiredRole,
+    #[serde(default)]
+    pub internal_visibility: Option<InternalVisibility>,
 }
 
 impl RedactionConfig {
@@ -333,7 +352,9 @@ impl NodeEntity {
     }
 
     pub fn listed_fields(&self) -> impl Iterator<Item = &Field> {
-        self.fields.iter().filter(|field| !field.hidden)
+        self.fields
+            .iter()
+            .filter(|field| !field.hidden && !field.is_disabled_virtual())
     }
 
     pub fn is_default_column(&self, field: &Field) -> bool {
@@ -547,6 +568,10 @@ impl Field {
         matches!(self.source, FieldSource::Virtual(_))
     }
 
+    pub fn is_disabled_virtual(&self) -> bool {
+        matches!(&self.source, FieldSource::Virtual(v) if v.disabled)
+    }
+
     pub fn is_text_searchable(&self) -> bool {
         self.like_allowed
             && self.filterable
@@ -647,5 +672,58 @@ impl fmt::Display for DataType {
             DataType::Enum => write!(f, "Enum"),
             DataType::Uuid => write!(f, "Uuid"),
         }
+    }
+}
+
+#[cfg(test)]
+mod listed_fields_tests {
+    use super::*;
+
+    fn field(name: &str, source: FieldSource) -> Field {
+        Field {
+            name: name.to_string(),
+            source,
+            nullable: true,
+            ..Field::default()
+        }
+    }
+
+    fn virtual_source(disabled: bool) -> FieldSource {
+        FieldSource::Virtual(VirtualSource {
+            service: "gitlab_observability".to_string(),
+            lookup: "pipeline_trace_id".to_string(),
+            disabled,
+            depends_on: Vec::new(),
+            allowed_ops: VirtualSource::DEFAULT_ALLOWED_OPS
+                .iter()
+                .map(|op| op.to_string())
+                .collect(),
+        })
+    }
+
+    fn node_with(fields: Vec<Field>) -> NodeEntity {
+        NodeEntity {
+            fields,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_disabled_virtual_field_is_not_listed() {
+        let node = node_with(vec![
+            field("id", FieldSource::DatabaseColumn("id".to_string())),
+            field("gitlab_observability_trace_id", virtual_source(true)),
+        ]);
+
+        let listed: Vec<&str> = node.listed_fields().map(|f| f.name.as_str()).collect();
+
+        assert_eq!(listed, vec!["id"]);
+    }
+
+    #[test]
+    fn a_resolvable_virtual_field_is_listed() {
+        let node = node_with(vec![field("content", virtual_source(false))]);
+
+        assert_eq!(node.listed_fields().count(), 1);
     }
 }

@@ -19,6 +19,7 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
+use crate::endpoints;
 use crate::error::GitlabClientError;
 use crate::types::{CloudConnectorToken, GitlabInstance, MergeRequestDiffBatch, ProjectInfo};
 use orbit_server_config::GitlabClientConfiguration;
@@ -260,10 +261,7 @@ impl GitlabClient {
     }
 
     pub async fn project_info(&self, project_id: i64) -> Result<ProjectInfo, GitlabClientError> {
-        let url = format!(
-            "{}/api/v4/internal/orbit/project/{}/info",
-            self.base_url, project_id
-        );
+        let url = endpoints::project_info(&self.base_url, project_id);
 
         debug!(
             safe(GL_PROJECT_ID) = project_id,
@@ -279,10 +277,7 @@ impl GitlabClient {
     }
 
     pub async fn cloud_connector_token(&self) -> Result<CloudConnectorToken, GitlabClientError> {
-        let url = format!(
-            "{}/api/v4/internal/orbit/cloud_connector_token",
-            self.base_url
-        );
+        let url = endpoints::cloud_connector_token(&self.base_url);
 
         info!(expanded(URL) = %url, "fetching cloud connector token from GitLab");
 
@@ -298,7 +293,7 @@ impl GitlabClient {
     }
 
     pub async fn instance(&self) -> Result<Option<GitlabInstance>, GitlabClientError> {
-        let url = format!("{}/api/v4/internal/orbit/instance", self.base_url);
+        let url = endpoints::instance(&self.base_url);
 
         let response = self.authenticated_get(&url).await?;
         match response.status() {
@@ -316,10 +311,7 @@ impl GitlabClient {
         project_id: i64,
         ref_name: &str,
     ) -> Result<ByteStream, GitlabClientError> {
-        let base = format!(
-            "{}/api/v4/internal/orbit/project/{}/repository/archive",
-            self.base_url, project_id
-        );
+        let base = endpoints::download_archive(&self.base_url, project_id);
         let url = reqwest::Url::parse_with_params(
             &base,
             &[("ref", ref_name), ("include_lfs_blobs", "false")],
@@ -345,10 +337,7 @@ impl GitlabClient {
         from_sha: &str,
         to_sha: &str,
     ) -> Result<ByteStream, GitlabClientError> {
-        let base = format!(
-            "{}/api/v4/internal/orbit/project/{}/repository/changed_paths",
-            self.base_url, project_id
-        );
+        let base = endpoints::changed_paths(&self.base_url, project_id);
         let url = reqwest::Url::parse_with_params(
             &base,
             &[
@@ -373,10 +362,7 @@ impl GitlabClient {
         project_id: i64,
         oids: &[String],
     ) -> Result<ByteStream, GitlabClientError> {
-        let url = format!(
-            "{}/api/v4/internal/orbit/project/{}/repository/list_blobs",
-            self.base_url, project_id
-        );
+        let url = endpoints::list_blobs(&self.base_url, project_id);
 
         debug!(
             safe(GL_PROJECT_ID) = project_id,
@@ -399,10 +385,7 @@ impl GitlabClient {
         diff_id: i64,
         paths: &[String],
     ) -> Result<MergeRequestDiffBatch, GitlabClientError> {
-        let base = format!(
-            "{}/api/v4/internal/orbit/project/{}/merge_request_diffs/{}",
-            self.base_url, project_id, diff_id,
-        );
+        let base = endpoints::list_merge_request_diff_files(&self.base_url, project_id, diff_id);
         let mut url = reqwest::Url::parse(&base)
             .map_err(|e| GitlabClientError::Unexpected(format!("invalid URL: {e}")))?;
 
@@ -430,10 +413,7 @@ impl GitlabClient {
         project_id: i64,
         diff_id: i64,
     ) -> Result<ByteStream, GitlabClientError> {
-        let url = format!(
-            "{}/api/v4/internal/orbit/project/{}/merge_request_diffs/{}/raw_diffs",
-            self.base_url, project_id, diff_id,
-        );
+        let url = endpoints::get_merge_request_raw_diff(&self.base_url, project_id, diff_id);
 
         debug!(
             safe(GL_PROJECT_ID) = project_id,
@@ -451,9 +431,10 @@ impl GitlabClient {
         project_id: i64,
         merge_request_iid: i64,
     ) -> Result<ByteStream, GitlabClientError> {
-        let url = format!(
-            "{}/api/v4/internal/orbit/project/{}/merge_requests/{}/raw_diffs",
-            self.base_url, project_id, merge_request_iid,
+        let url = endpoints::get_merge_request_raw_diff_by_iid(
+            &self.base_url,
+            project_id,
+            merge_request_iid,
         );
 
         debug!(

@@ -29,8 +29,7 @@ Prerequisites:
 - GitLab Orbit 1.3.0 or later, with Helm chart 7.1.0 or later.
 - GitLab 19.6 or later.
   The exporter reads the Service Ping settings through an API that earlier versions do not have.
-  On GitLab 19.6, also turn on **Enable Registration Features** under **Admin** > **Settings** > **Metrics and profiling** > **Usage statistics**. Without it, the exporter sends no GitLab Orbit metrics. GitLab 19.7 and later do not need it.
-  <!-- TODO: name the first 19.6 patch release that carries gitlab-org/gitlab!274430, after 19.6.2, here and in the verify step. -->
+  On GitLab 19.6.0 to 19.6.2, also turn on **Enable Registration Features** under **Admin** > **Settings** > **Metrics and profiling** > **Usage statistics**. Without it, the exporter sends no GitLab Orbit metrics. GitLab 19.6.3 and later do not need it.
 - The NATS server and the ClickHouse server that GitLab Orbit uses.
 - A ClickHouse account that can create databases and users, for the DIP migrations.
 - Outbound HTTPS from the exporter pod to `version.gitlab.com`.
@@ -270,8 +269,8 @@ To verify the setup:
    A window closes on Monday at 00:00 UTC, so the first payload appears after the first Monday that follows your first event.
    Until then, the log shows `nothing to send`.
    If **Include optional data in Service Ping** is off in GitLab, the log shows `nothing to send, the Service Ping settings allow no metrics`, because every GitLab Orbit metric is optional.
-   On GitLab 19.6, the log shows the same line while **Enable Registration Features** is off.
-   If Service Ping itself is off, `dry-run` still prints the payloads, except on GitLab 19.6.
+   On GitLab 19.6.0 to 19.6.2, the log shows the same line while **Enable Registration Features** is off.
+   If Service Ping itself is off, `dry-run` still prints the payloads, except on GitLab 19.6.0 to 19.6.2.
    `run` sends nothing and keeps each new window as `held`.
    The exporter never sends a held window, even after you turn Service Ping back on, so make sure Service Ping is on before you set `command: run`.
    To change the Service Ping settings, see [Usage statistics](https://docs.gitlab.com/administration/settings/usage_statistics/).

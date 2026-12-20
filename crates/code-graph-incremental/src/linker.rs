@@ -131,6 +131,7 @@ struct Fold<'t> {
     shadowed_calls: FxHashSet<u32>,
     fields: FxHashMap<u32, FxHashMap<u32, u32>>,
     scopes: Vec<(u32, Undo)>,
+    member_scopes: Vec<usize>,
     visible: FxHashMap<u32, (u32, usize)>,
     statics: FxHashMap<u32, Value>,
     keys: RefCell<FxHashMap<BindingKey, u32>>,
@@ -939,9 +940,23 @@ impl<'t> Fold<'t> {
     }
 
     fn binding(&self, name: u32) -> u32 {
-        self.visible
-            .get(&name)
-            .map_or_else(|| self.key(BindingKey::Name(name)), |&(binding, _)| binding)
+        self.visible_at(name)
+            .unwrap_or_else(|| self.key(BindingKey::Name(name)))
+    }
+
+    fn visible_at(&self, name: u32) -> Option<u32> {
+        let mut hit = self.visible.get(&name).copied();
+        while let Some((_, depth)) = hit
+            && depth + 1 < self.scopes.len()
+            && self.member_scopes.contains(&depth)
+        {
+            hit = self.scopes[depth]
+                .1
+                .iter()
+                .find(|&&(bound, _)| bound == name)
+                .and_then(|&(_, previous)| previous);
+        }
+        hit.map(|(binding, _)| binding)
     }
 
     fn bound_at(&self, name: u32, at: usize) -> Option<u32> {
@@ -966,6 +981,7 @@ impl<'t> Fold<'t> {
 
     fn exit_scope(&mut self) {
         let undo = self.scopes.pop().map(|(_, undo)| undo).unwrap_or_default();
+        self.member_scopes.pop_if(|at| *at == self.scopes.len());
         for (name, previous) in undo.into_iter().rev() {
             match previous {
                 Some(previous) => self.visible.insert(name, previous),
@@ -1021,6 +1037,12 @@ impl<'t> Fold<'t> {
 
     fn enter_scope(&mut self, scope: Cursor<'t>) {
         let label = scope.tag(self.tags.scoped).unwrap_or(scope.sym());
+        if scope.is_class()
+            && !scope.has_tag(self.tags.lexical_scope)
+            && self.tree.root().has_tag(self.tags.explicit_self)
+        {
+            self.member_scopes.push(self.scopes.len());
+        }
         self.scopes.push((label, Vec::new()));
         if scope.has_tag(self.tags.hoisted) {
             self.predeclare(scope);
@@ -1332,8 +1354,17 @@ impl<'t> Fold<'t> {
     }
 
     fn lookup(&mut self, sym: u32) -> Vec<Value> {
+        self.lookup_binding(sym, self.binding(sym))
+    }
+
+    fn lookup_annotation(&mut self, sym: u32) -> Vec<Value> {
+        let binding = self.visible.get(&sym).map(|&(binding, _)| binding);
+        self.lookup_binding(sym, binding.unwrap_or_else(|| self.binding(sym)))
+    }
+
+    fn lookup_binding(&mut self, sym: u32, binding: u32) -> Vec<Value> {
         for block in [self.name_block(sym), BlockId(0)] {
-            let result = self.ssa.read_variable(self.binding(sym), block);
+            let result = self.ssa.read_variable(binding, block);
             if !result.is_empty() {
                 return result;
             }
@@ -1512,13 +1543,23 @@ impl<'t> Fold<'t> {
         let mut ivars = self.ivars.borrow_mut();
         let index = ivars.entry(class).or_insert_with(|| {
             let mut m = FxHashMap::default();
-            for n in self.tree.cursor(class).descendants() {
-                if n.is(C::Binding)
-                    && let Some(iv) = n.child_sym(C::Ivar)
-                    && n.typed().is_some()
-                {
-                    m.entry(iv).or_insert(n.index());
-                }
+            let owner = self.tree.cursor(class);
+            let nodes = || {
+                let nested = |n: Cursor<'t>| n.is_class() && !n.has(C::ImplBlock);
+                owner.descendants_pruned(nested)
+            };
+            let ivars = || {
+                nodes()
+                    .filter(|n| n.is(C::Binding))
+                    .filter_map(|n| Some((n.child_sym(C::Ivar)?, n)))
+            };
+            let declared = nodes()
+                .filter(|d| d.is(C::Def) && d.is_member_of(owner))
+                .filter_map(|d| Some((d.child_sym(C::DefName)?, d.annotation()?)));
+            let typed = ivars().chain(declared).filter(|(_, n)| n.typed().is_some());
+            let stored = ivars().filter_map(|(iv, n)| Some((iv, n.stored_param()?)));
+            for (iv, n) in typed.chain(stored) {
+                m.entry(iv).or_insert(n.index());
             }
             m
         });
@@ -1607,10 +1648,13 @@ impl<'t> Fold<'t> {
             let sym = ivar.map_or(c.sym(), |iv| iv.sym());
             let mut bound = if ivar.is_some() {
                 vec![]
+            } else if c.in_annotation() {
+                self.lookup_annotation(sym)
             } else {
                 self.lookup(sym)
             };
-            if bound.is_empty() {
+            let reads_field = ivar.is_some() || !self.tree.root().has_tag(self.tags.explicit_self);
+            if bound.is_empty() && reads_field {
                 let field = self
                     .enclosing_class(self.enclosing())
                     .and_then(|cls| self.ivar_type(cls, sym));
@@ -1757,6 +1801,7 @@ pub fn link(tree: &Tree, env: &Env, run: &Sentinel) -> Result<(Vec<Edge>, Option
         shadowed_calls: FxHashSet::default(),
         fields: FxHashMap::default(),
         scopes: vec![(root_label, Vec::new())],
+        member_scopes: Vec::new(),
         visible: FxHashMap::default(),
         statics: FxHashMap::default(),
         keys: RefCell::default(),

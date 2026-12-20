@@ -5,14 +5,13 @@ use orbit_server::indexing_status::{IndexingStatusService, Phase, ProjectCoverag
 use orbit_utils::traversal_path::TraversalPath;
 
 use super::fixtures::{
-    FAILED_FIRST_PASS, PAGING_FIRST_PASS, STALE_FIRST_PASS, pinned_schema, seed_namespaces,
-    seed_plans, seed_project_gap, use_production_query_settings,
+    FAILED_FIRST_PASS, PAGING_FIRST_PASS, STALE_FIRST_PASS, admin_context, pinned_schema,
+    seed_namespaces, seed_plans, seed_project_gap,
 };
 use crate::common::{GRAPH_SCHEMA_SQL, TestContext};
 
 #[tokio::test]
 async fn indexing_status() {
-    use_production_query_settings();
     let ctx = TestContext::new(&[*GRAPH_SCHEMA_SQL]).await;
     seed_namespaces(&ctx).await;
     seed_gaps(&ctx).await;
@@ -96,7 +95,7 @@ async fn read(ctx: &TestContext, scopes: &[&str]) -> Vec<ScopeStatus> {
         .map(|s| TraversalPath::new_unchecked(*s))
         .collect();
     IndexingStatusService::new(Arc::new(ctx.create_client()))
-        .read_scope_statuses(&pinned_schema(), &scopes)
+        .read_scope_statuses(&pinned_schema(), &scopes, &admin_context())
         .await
 }
 
@@ -111,7 +110,7 @@ async fn read_with_allowlist(
         .collect();
     IndexingStatusService::new(Arc::new(ctx.create_client()))
         .with_root_namespace_allowlist(root_namespace_allowlist)
-        .read_scope_statuses(&pinned_schema(), &scopes)
+        .read_scope_statuses(&pinned_schema(), &scopes, &admin_context())
         .await
 }
 

@@ -1,0 +1,14 @@
+description: Exact grants for every capability never open an entity without an internal visibility, even at the exact path its rows sit on
+
+config:
+  security:
+    org_id: 1
+    authorized_paths:
+      - { path: "1/100/", access_level: 20, exact_visibility: [group, project, code] }
+
+query:
+  gql: |
+    MATCH (wi:WorkItem) WHERE wi.id >= 1 AND wi.id <= 10000 RETURN wi.title LIMIT 20
+
+expect:
+  node_count: 0

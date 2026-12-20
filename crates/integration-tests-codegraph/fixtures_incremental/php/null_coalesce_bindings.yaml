@@ -1,0 +1,169 @@
+name: "PHP: a local assigned from ?? or ?: takes the types of its operands"
+
+fixtures:
+  - path: src/Probe.php
+    content: |
+      <?php
+      namespace App;
+
+      class Client
+      {
+          public function get() {}
+      }
+
+      class Other
+      {
+          public function get() {}
+      }
+
+      function makeOther(): Other
+      {
+          return new Other();
+      }
+
+      function coalesce($x)
+      {
+          $c = $x ?? new Client();
+          $c->get();
+      }
+
+      function shortTernary($x)
+      {
+          $c = $x ?: new Client();
+          $c->get();
+      }
+
+      function coalesceBoth()
+      {
+          $c = makeOther() ?? new Client();
+          $c->get();
+      }
+
+      function shortTernaryBoth()
+      {
+          $c = makeOther() ?: new Client();
+          $c->get();
+      }
+
+      function concat($x)
+      {
+          $c = $x . new Client();
+          $c->get();
+      }
+
+      function typedLeft(Other $o)
+      {
+          $c = $o ?? new Client();
+          $c->get();
+      }
+
+      function typedLeftElvis(Other $o)
+      {
+          $c = $o ?: new Client();
+          $c->get();
+      }
+
+      function localLeft()
+      {
+          $o = new Other();
+          $c = $o ?? new Client();
+          $c->get();
+      }
+
+      function typedRight(Other $o)
+      {
+          $c = new Client() ?? $o;
+          $c->get();
+      }
+
+      function typedTernary(Other $o, $flag)
+      {
+          $c = $flag ? $o : new Client();
+          $c->get();
+      }
+
+      function typedMatch(Other $o, $k)
+      {
+          $c = match ($k) { 1 => $o, default => new Client() };
+          $c->get();
+      }
+
+      function untypedBoth($x, $y)
+      {
+          $c = $x ?? $y;
+          $c->get();
+      }
+
+      function parenthesized($x)
+      {
+          ($x ?? new Client())->get();
+      }
+
+tests:
+  - name: "a local assigned from ?? or ?: is typed from both operands"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["coalesce", "shortTernary", "coalesceBoth", "shortTernaryBoth"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: coalesce, owner: Client } }
+      - { row: { caller: shortTernary, owner: Client } }
+      - { row: { caller: coalesceBoth, owner: Other } }
+      - { row: { caller: coalesceBoth, owner: Client } }
+      - { row: { caller: shortTernaryBoth, owner: Other } }
+      - { row: { caller: shortTernaryBoth, owner: Client } }
+
+  - name: "the left operand's call still links"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["coalesceBoth", "shortTernaryBoth"] AND callee.name = "makeOther"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+
+  - name: "Control: a local assigned from string concatenation is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "concat" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a typed variable operand of ??, ?:, a ternary, or match keeps its type"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["typedLeft", "typedLeftElvis", "localLeft", "typedRight", "typedTernary", "typedMatch"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 12 }
+      - { row: { caller: typedLeft, owner: Other } }
+      - { row: { caller: typedLeft, owner: Client } }
+      - { row: { caller: typedLeftElvis, owner: Other } }
+      - { row: { caller: typedLeftElvis, owner: Client } }
+      - { row: { caller: localLeft, owner: Other } }
+      - { row: { caller: localLeft, owner: Client } }
+      - { row: { caller: typedRight, owner: Other } }
+      - { row: { caller: typedRight, owner: Client } }
+      - { row: { caller: typedTernary, owner: Other } }
+      - { row: { caller: typedTernary, owner: Client } }
+      - { row: { caller: typedMatch, owner: Other } }
+      - { row: { caller: typedMatch, owner: Client } }
+
+  - name: "Control: ?? of two untyped variables is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "untypedBoth" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
+
+  - name: "a call on a parenthesized ?? resolves to its operands"
+    known_gap: "the resolver has no type for a member call whose object is an __ssa_branch"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "parenthesized" AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: parenthesized, owner: Client } }

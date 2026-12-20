@@ -20,6 +20,117 @@ use super::helpers::*;
 use orbit_utils::traversal_path::TraversalPath;
 
 #[tokio::test]
+async fn repeated_call_sites_write_one_edge_row() {
+    let mut clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+    clickhouse
+        .config
+        .insert_settings
+        .insert("optimize_on_insert".to_string(), "0".to_string());
+    let mock = MockGitlabServer::start().await;
+    let project = 2791;
+    mock.add_project(
+        project,
+        "main",
+        &[(
+            "main.py",
+            "def helper():\n    pass\n\ndef caller():\n    try:\n        helper()\n    finally:\n        helper()\n",
+        )],
+    );
+    let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+    index_code(
+        &deps.code_indexing_task_handler(),
+        &clickhouse,
+        project,
+        "first",
+        1,
+        "1/2791/",
+    )
+    .await;
+
+    let rows: usize = clickhouse
+        .query(&format!(
+            "SELECT source_id FROM {} WHERE project_id = {project} AND relationship_kind = 'CALLS'",
+            t("gl_code_edge")
+        ))
+        .await
+        .iter()
+        .map(|batch| batch.num_rows())
+        .sum();
+    assert_eq!(rows, 1, "two calls to helper() are one edge");
+}
+
+#[tokio::test]
+async fn edges_split_across_many_inserts_store_the_same_rows() {
+    let project = 2792;
+    let traversal_path = "1/2792/";
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project,
+        "main",
+        &[
+            ("pkg/a.py", "def helper():\n    pass\n"),
+            (
+                "pkg/b.py",
+                "from pkg.a import helper\n\ndef caller():\n    helper()\n",
+            ),
+        ],
+    );
+
+    let mut stored = Vec::new();
+    for write_slice_rows in [1_000_000, 2] {
+        let clickhouse = integration_testkit::TestContext::new(&[
+            integration_testkit::SIPHON_SCHEMA_SQL,
+            *integration_testkit::GRAPH_SCHEMA_SQL,
+        ])
+        .await;
+        let config = orbit_server_config::CodeIndexingPipelineConfig {
+            write_slice_rows,
+            ..indexer::testkit::test_pipeline_configuration()
+        };
+        let deps = CodeIndexingDeps::new_with_pipeline_config(&mock, &clickhouse, config);
+        index_code(
+            &deps.code_indexing_task_handler(),
+            &clickhouse,
+            project,
+            "first",
+            1,
+            traversal_path,
+        )
+        .await;
+        stored.push(edge_keys(&clickhouse, traversal_path).await);
+    }
+
+    assert!(
+        stored[0].len() > 4,
+        "the graph must span several 2-row chunks"
+    );
+    assert_eq!(stored[0], stored[1]);
+}
+
+async fn edge_keys(
+    clickhouse: &integration_testkit::TestContext,
+    traversal_path: &str,
+) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for table in ["gl_code_edge", "gl_edge"] {
+        let query = format!(
+            "SELECT concat(toString(source_id), ' ', relationship_kind, ' ', toString(target_id)) AS key \
+             FROM {} FINAL WHERE traversal_path = '{traversal_path}'",
+            t(table)
+        );
+        for batch in clickhouse.query(&query).await {
+            let column = ArrowUtils::get_column_by_name::<StringArray>(&batch, "key").unwrap();
+            keys.extend(column.iter().flatten().map(str::to_string));
+        }
+    }
+    keys
+}
+
+#[tokio::test]
 async fn incremental_flag_indexes_archives_and_replaces_stale_definitions() {
     enable_incremental("1/2790/");
     let clickhouse = integration_testkit::TestContext::new(&[
@@ -531,23 +642,21 @@ async fn indexes_calls_and_extends_edges() {
         "expected at least one EXTENDS edge for Dog extends Animal, got {extends}"
     );
 
-    let json = format!(
-        r#"{{
-        "query_type": "traversal",
-        "nodes": [
-            {{"id": "caller", "entity": "Definition", "filters": {{"project_id": {project_id}}}, "columns": ["name", "fqn"]}},
-            {{"id": "callee", "entity": "Definition", "columns": ["name", "fqn"]}}
-        ],
-        "relationships": [{{"type": "CALLS", "from": "caller", "to": "callee"}}],
-        "limit": 25
-    }}"#
+    let query = format!(
+        "MATCH (caller:Definition {{project_id: {project_id}}})-[:CALLS]->(callee:Definition) \
+         RETURN caller{{.name, .fqn}}, callee{{.name, .fqn}} LIMIT 25"
     );
-    let json = json.as_str();
     let security_ctx = compiler::SecurityContext::new(1, vec!["1/".into()])
         .expect("security context")
         .with_role(true, None);
-    let compiled = compiler::compile(json, compiler::Frontend::JsonDsl, &ontology, &security_ctx)
-        .expect("CALLS query compiles");
+    let data_model = integration_testkit::derive_clickhouse_data_model(&ontology);
+    let compiled = compiler::compile_model(
+        &query,
+        compiler::Frontend::Gql,
+        &data_model,
+        Some(&security_ctx),
+    )
+    .expect("CALLS query compiles");
     let sql = compiled.base.render();
     assert!(
         sql.contains("gl_code_edge"),
@@ -1927,6 +2036,62 @@ async fn an_empty_archive_on_the_last_delivery_is_checkpointed_empty() {
 
     mock.replace_archive(project_id, &[("src/Main.java", "public class Main {}")]);
     let envelope = code_indexing_task_envelope(project_id, "abc123", 12, traversal_path);
+    handler
+        .handle(handler_context(), envelope)
+        .await
+        .expect("the next task indexes the project");
+
+    assert_eq!(
+        latest_checkpoint_task_id(&clickhouse, traversal_path, project_id, "main").await,
+        Some(12)
+    );
+    assert_eq!(attempts(&clickhouse, traversal_path, project_id).await, [0]);
+    assert_file_is_active(&clickhouse, project_id, "src/Main.java").await;
+}
+
+#[tokio::test]
+async fn archive_not_found_on_the_last_delivery_is_checkpointed_empty() {
+    let project_id: i64 = 71;
+    let traversal_path = "1/71/";
+
+    let clickhouse = integration_testkit::TestContext::new(&[
+        integration_testkit::SIPHON_SCHEMA_SQL,
+        *integration_testkit::GRAPH_SCHEMA_SQL,
+    ])
+    .await;
+
+    let mock = MockGitlabServer::start().await;
+    mock.add_project(
+        project_id,
+        "main",
+        &[("src/Main.java", "public class Main {}")],
+    );
+    mock.set_archive_status(project_id, Some(axum::http::StatusCode::NOT_FOUND));
+    let deps = CodeIndexingDeps::new(&mock, &clickhouse);
+    let handler = deps.code_indexing_task_handler();
+
+    let envelope = code_indexing_task_envelope(project_id, "abc123", 11, traversal_path);
+    handler
+        .handle(handler_context_redelivered(true), envelope)
+        .await
+        .expect_err("earlier deliveries keep the redelivery window open");
+
+    let mut envelope = code_indexing_task_envelope(project_id, "abc123", 11, traversal_path);
+    envelope.attempt = 5;
+    handler
+        .handle(handler_context_redelivered(false), envelope)
+        .await
+        .expect(
+            "the last delivery checkpoints the project as indexed-empty instead of dead-lettering",
+        );
+    assert_eq!(
+        latest_checkpoint_task_id(&clickhouse, traversal_path, project_id, "main").await,
+        Some(11)
+    );
+    assert_eq!(attempts(&clickhouse, traversal_path, project_id).await, [0]);
+
+    mock.set_archive_status(project_id, None);
+    let envelope = code_indexing_task_envelope(project_id, "def456", 12, traversal_path);
     handler
         .handle(handler_context(), envelope)
         .await

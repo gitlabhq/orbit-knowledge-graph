@@ -1,11 +1,11 @@
-use std::process::Command;
+use crate::repository::git::git_command;
 
 pub fn get_current_branch(repo_path: &str) -> Result<String, std::io::Error> {
     if let Some(branch_name) = get_current_branch_name(repo_path)? {
         return Ok(branch_name);
     }
 
-    let rev_parse_output = Command::new("git")
+    let rev_parse_output = git_command()?
         .args(["rev-parse", "--short", "HEAD"])
         .current_dir(repo_path)
         .output()?;
@@ -28,7 +28,7 @@ pub fn get_current_branch(repo_path: &str) -> Result<String, std::io::Error> {
 }
 
 pub fn get_current_branch_name(repo_path: &str) -> Result<Option<String>, std::io::Error> {
-    let output = Command::new("git")
+    let output = git_command()?
         .args(["symbolic-ref", "--short", "-q", "HEAD"])
         .current_dir(repo_path)
         .output()?;

@@ -1,0 +1,45 @@
+id: unit-test-opt-in
+language: rust
+severity: error
+message: 'Behavior tests belong in YAML fixtures or scenarios. A Rust test needs `// unit-test: <why YAML cannot check this>` on the line above `fn`.'
+note: 'Good reasons name logic YAML cannot reach: cryptography, data structure invariants, security policy edge cases, exact byte-level encoders, concurrency primitives. See scripts/linting/README.md.'
+files:
+  - crates/query-engine/**/*.rs
+rule:
+  kind: function_item
+  follows:
+    stopBy:
+      not:
+        any:
+          - kind: attribute_item
+          - kind: line_comment
+    kind: attribute_item
+    regex: '^#\[(tokio::test|test|rstest)\b'
+  not:
+    follows:
+      kind: line_comment
+      regex: '^// unit-test: \S.{9,}$'
+---
+id: unit-test-opt-in-placement
+language: rust
+severity: error
+message: 'A `// unit-test:` opt-in goes directly above the `fn` of a `#[test]`, `#[tokio::test]` or `#[rstest]` function, with a reason of at least 10 characters.'
+files:
+  - crates/**/*.rs
+rule:
+  kind: line_comment
+  regex: '^//\s*unit-test:'
+  any:
+    - not:
+        regex: '^// unit-test: \S.{9,}$'
+    - not:
+        precedes:
+          kind: function_item
+          follows:
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+            kind: attribute_item
+            regex: '^#\[(tokio::test|test|rstest)\b'

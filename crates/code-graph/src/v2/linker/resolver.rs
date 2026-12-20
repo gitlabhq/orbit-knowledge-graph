@@ -2,7 +2,7 @@ use crate::trace_event;
 use crate::v2::pipeline::LanguageContext;
 use crate::v2::sentinel::{FileGuard, Killed};
 use crate::v2::trace::Tracer;
-use crate::v2::types::ssa::ParseValue;
+use crate::v2::types::ssa::{CallResult, ParseValue};
 use crate::v2::types::{
     DefKind, EdgeKind, ExpressionStep, ImportBindingKind, NodeKind, Relationship,
 };
@@ -533,11 +533,18 @@ impl<'a> ResolveCtx<'a> {
 
     fn has_unresolved_import_ref(&mut self, reaching: &[ParseValue]) -> bool {
         for value in reaching {
-            if let ParseValue::ImportRef(i) = value
-                && let Some(&import_node) = self.import_nodes.get(*i as usize)
-                && !self.import_resolves_locally(import_node)
-            {
-                return true;
+            match value {
+                ParseValue::ImportRef(i) => {
+                    if let Some(&import_node) = self.import_nodes.get(*i as usize)
+                        && !self.import_resolves_locally(import_node)
+                    {
+                        return true;
+                    }
+                }
+                ParseValue::CallResult(call) if self.has_unresolved_import_ref(&call.base) => {
+                    return true;
+                }
+                _ => {}
             }
         }
         false
@@ -883,46 +890,55 @@ impl<'a> ResolveCtx<'a> {
                     }
                 }
                 ParseValue::Type(type_fqn) => {
-                    let before = result.len();
-                    if !self.lookup_nested_cached(type_fqn, ref_name, &mut result) {
-                        if let Some(call_method) = self.rules.hooks.call_method {
-                            self.lookup_nested_cached(type_fqn, call_method, &mut result);
-                            trace_event!(
-                                self.tracer,
-                                ReachingDefResolved {
-                                    value: format!("Type({type_fqn})"),
-                                    result: if result.len() > before {
-                                        format!("call_method({call_method}) found")
-                                    } else {
-                                        format!(
-                                            "{type_fqn}.{ref_name} not found, call_method({call_method}) not found"
-                                        )
-                                    },
-                                }
-                            );
-                        } else {
-                            trace_event!(
-                                self.tracer,
-                                ReachingDefResolved {
-                                    value: format!("Type({type_fqn})"),
-                                    result: format!("{type_fqn}.{ref_name} not found"),
-                                }
-                            );
-                        }
-                    } else {
-                        trace_event!(
-                            self.tracer,
-                            ReachingDefResolved {
-                                value: format!("Type({type_fqn})"),
-                                result: format!("nested {type_fqn}.{ref_name} found"),
-                            }
-                        );
+                    self.resolve_type_member(type_fqn, ref_name, &mut result);
+                }
+                ParseValue::CallResult(call) => {
+                    for type_fqn in self.call_result_types(call)? {
+                        self.resolve_type_member(&type_fqn, ref_name, &mut result);
                     }
                 }
                 ParseValue::Opaque => {}
             }
         }
         Ok(result)
+    }
+
+    fn resolve_type_member(&mut self, type_fqn: &str, ref_name: &str, result: &mut Vec<NodeIndex>) {
+        let before = result.len();
+        if !self.lookup_nested_cached(type_fqn, ref_name, result) {
+            if let Some(call_method) = self.rules.hooks.call_method {
+                self.lookup_nested_cached(type_fqn, call_method, result);
+                trace_event!(
+                    self.tracer,
+                    ReachingDefResolved {
+                        value: format!("Type({type_fqn})"),
+                        result: if result.len() > before {
+                            format!("call_method({call_method}) found")
+                        } else {
+                            format!(
+                                "{type_fqn}.{ref_name} not found, call_method({call_method}) not found"
+                            )
+                        },
+                    }
+                );
+            } else {
+                trace_event!(
+                    self.tracer,
+                    ReachingDefResolved {
+                        value: format!("Type({type_fqn})"),
+                        result: format!("{type_fqn}.{ref_name} not found"),
+                    }
+                );
+            }
+        } else {
+            trace_event!(
+                self.tracer,
+                ReachingDefResolved {
+                    value: format!("Type({type_fqn})"),
+                    result: format!("nested {type_fqn}.{ref_name} found"),
+                }
+            );
+        }
     }
 
     fn resolve_chain(&mut self, r: &RefData<'_>) -> Result<Vec<NodeIndex>, Killed> {
@@ -952,6 +968,10 @@ impl<'a> ResolveCtx<'a> {
                 None => self.resolve_base_type_fqns(&chain[0], r.reaching)?,
             };
         let base_has_unresolved_import_ref = self.has_unresolved_import_ref(r.reaching);
+        let base_from_call_result = r
+            .reaching
+            .iter()
+            .any(|v| matches!(v, ParseValue::CallResult(_)));
 
         trace_event!(
             self.tracer,
@@ -1055,7 +1075,11 @@ impl<'a> ResolveCtx<'a> {
             current_types = next_types;
         }
 
-        if start == 2 || base_has_unresolved_import_ref || self.has_imported_symbol_candidates(r) {
+        if start == 2
+            || base_from_call_result
+            || base_has_unresolved_import_ref
+            || self.has_imported_symbol_candidates(r)
+        {
             return Ok(vec![]);
         }
 
@@ -1107,6 +1131,32 @@ impl<'a> ResolveCtx<'a> {
                 }
             }
         }
+    }
+
+    fn call_result_types(&mut self, call: &CallResult) -> Result<Vec<String>, Killed> {
+        let Some(last @ ExpressionStep::Call(name)) = call.chain.last() else {
+            return Ok(vec![]);
+        };
+        let mut types = Vec::new();
+        if call.chain.len() == 1 {
+            types = self.resolve_base_type_fqns(last, &call.base)?;
+            if !types.is_empty() {
+                return Ok(types);
+            }
+        }
+        let inner = RefData {
+            name,
+            chain: (call.chain.len() > 1).then_some(call.chain.as_slice()),
+            reaching: &call.base,
+            enclosing_def: None,
+        };
+        let nodes = if inner.chain.is_some() {
+            self.resolve_chain(&inner)?
+        } else {
+            self.resolve_bare(&inner)?
+        };
+        self.push_member_types(last, &nodes, &mut types);
+        Ok(types)
     }
 
     fn chain_fallback(
@@ -1290,6 +1340,17 @@ impl<'a> ResolveCtx<'a> {
                                 }
                             }
                         }
+                        ParseValue::CallResult(call) => {
+                            let resolved = self.call_result_types(call)?;
+                            trace_event!(
+                                self.tracer,
+                                ReachingDefResolved {
+                                    value: format!("CallResult({:?})", call.chain),
+                                    result: format!("base type (call result) -> {resolved:?}"),
+                                }
+                            );
+                            types.extend(resolved);
+                        }
                         ParseValue::Opaque => {}
                     }
                 }
@@ -1317,19 +1378,24 @@ impl<'a> ResolveCtx<'a> {
                     if nodes.is_empty() {
                         nodes = self.import_resolver().global_name(name);
                     }
-                    for n in nodes {
-                        if let Some(did) = self.graph.graph[n].def_id() {
-                            let gdef = &self.graph.defs[did.0 as usize];
-                            if gdef.kind.is_type_container() {
-                                let fqn = self.graph.str(gdef.fqn).to_string();
-                                trace_event!(
-                                    self.tracer,
-                                    ReachingDefResolved {
-                                        value: format!("bare({name})"),
-                                        result: format!("base type (import fallback) -> {fqn}"),
-                                    }
-                                );
-                                types.push(fqn);
+
+                    if matches!(base_step, ExpressionStep::Call(_)) {
+                        self.push_member_types(base_step, &nodes, &mut types);
+                    } else {
+                        for n in nodes {
+                            if let Some(did) = self.graph.graph[n].def_id() {
+                                let gdef = &self.graph.defs[did.0 as usize];
+                                if gdef.kind.is_type_container() {
+                                    let fqn = self.graph.str(gdef.fqn).to_string();
+                                    trace_event!(
+                                        self.tracer,
+                                        ReachingDefResolved {
+                                            value: format!("bare({name})"),
+                                            result: format!("base type (import fallback) -> {fqn}"),
+                                        }
+                                    );
+                                    types.push(fqn);
+                                }
                             }
                         }
                     }
@@ -1439,6 +1505,7 @@ fn format_reaching(reaching: &[ParseValue]) -> Vec<String> {
             ParseValue::LocalDef(i) => format!("LocalDef({i})"),
             ParseValue::ImportRef(i) => format!("ImportRef({i})"),
             ParseValue::Type(t) => format!("Type({t})"),
+            ParseValue::CallResult(call) => format!("CallResult({:?})", call.chain),
             ParseValue::Opaque => "Opaque".to_string(),
         })
         .collect()

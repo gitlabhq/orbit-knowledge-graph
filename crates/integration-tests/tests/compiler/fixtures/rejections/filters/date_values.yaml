@@ -1,8 +1,6 @@
 cases:
   - name: A date field takes only YYYY-MM-DD, because a time of day has no meaning on a date
     query:
-      json: |
-        {"query_type": "traversal", "nodes": [{"id": "w", "entity": "WorkItem", "node_ids": [4000], "filters": {"due_date": "2024-06-10T10:00:00Z"}}]}
       gql: |
         MATCH (w:WorkItem {id: 4000}) WHERE w.due_date = datetime('2024-06-10T10:00:00Z') RETURN w
     physical:
@@ -14,3 +12,36 @@ cases:
             - is not a valid date; use YYYY-MM-DD
           not_contains:
             - HH:MM:SS
+
+  - name: A timestamp bound on or before the epoch is rejected, because stored epochs stand for null
+    query:
+      gql: |
+        MATCH (mr:MergeRequest {id: 1}) WHERE mr.merged_at <= datetime('1970-01-01T00:00:00Z') RETURN mr
+    physical:
+      clickhouse:
+        rejected:
+          phase: validate
+          reason: schema
+          contains:
+            - values on or before 1970-01-01 stand for null; use is_null or is_not_null
+
+  - name: A timestamp bound before the epoch is rejected too
+    query:
+      gql: |
+        MATCH (mr:MergeRequest {id: 1}) WHERE mr.merged_at > datetime('1969-12-31T23:59:59Z') RETURN mr
+    physical:
+      clickhouse:
+        rejected:
+          phase: validate
+          reason: schema
+          contains:
+            - values on or before 1970-01-01 stand for null
+
+  - name: A timestamp bound on the day after the epoch compiles
+    query:
+      gql: |
+        MATCH (mr:MergeRequest {id: 1}) WHERE mr.merged_at >= datetime('1970-01-02T00:00:00Z') RETURN mr
+    physical:
+      clickhouse:
+        sql:
+          contains: ["(mr.merged_at >= toDateTime64('1970-01-02T00:00:00', 6, 'UTC')) AND (mr.merged_at != toDateTime64('1970-01-01 00:00:00', 6, 'UTC'))"]

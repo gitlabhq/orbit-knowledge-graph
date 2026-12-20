@@ -81,6 +81,19 @@ tests:
       - { row_count: 1 }
       - { row: { name: "Point" } }
 
+  - name: "struct fields X and Y are extracted as Field definitions"
+    query: |
+      MATCH (s:Definition)-[:DEFINES]->(f:Definition)
+      WHERE s.fqn = 'Geometry.Point'
+        AND f.definition_type = 'Field'
+      RETURN f.name AS name
+      ORDER BY f.name
+    assert:
+      - { row_count: 2 }
+      - { unique: name }
+      - { row: { name: "X" } }
+      - { row: { name: "Y" } }
+
   - name: "readonly-struct properties Width and Height are extracted as Property definitions"
     query: |
       MATCH (s:Definition)-[:CALLS|DEFINES|EXTENDS]->(p:Definition)

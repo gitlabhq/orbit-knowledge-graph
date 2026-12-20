@@ -30,7 +30,11 @@ pre-commit:
       run: mise run lint:comments
     - name: log-safety
       run: mise run lint:logs
-      glob: "crates/**/*.rs"
+      glob:
+        - "crates/**/*.rs"
+        - "scripts/linting/indexing-engine-next/**/*.yml"
+        - "scripts/linting/logs/**/*.yml"
+        - "scripts/linting/unit-tests/**/*.yml"
     - name: prose
       run: mise exec -- uv run --quiet scripts/linting/prose_lint.py {staged_files}
       glob:
@@ -77,8 +81,8 @@ pre-commit:
         - "crates/query-engine/formatters/src/**/*.rs"
         - "crates/query-engine/compiler/src/input.rs"
         - "crates/query-engine/compiler/src/passes/validate.rs"
+        - "crates/query-engine/compiler/src/passes/frontend/**/*"
         - "config/schemas/query_response.json"
-        - "config/schemas/graph_query.schema.json"
     - name: metrics-catalog-check
       run: mise run metrics:catalog:check
       glob:

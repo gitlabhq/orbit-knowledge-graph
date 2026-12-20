@@ -5,6 +5,7 @@ families:
     members: [java, kotlin, scala]
   js_ts:
     members: [javascript, typescript, tsx]
+    resolution_order: [typescript, tsx, javascript]
 
 languages:
   bash:
@@ -137,6 +138,7 @@ languages:
     fqn_separator: "::"
     package_markers: [package.json]
     index_names: [index]
+    emitted_extensions: { ts: [js], mts: [mjs], cts: [cjs] }
 
   tsx:
     extensions: [tsx]
@@ -145,6 +147,18 @@ languages:
     fqn_separator: "::"
     package_markers: [package.json]
     index_names: [index]
+    emitted_extensions: { tsx: [js, jsx] }
+
+  yaml:
+    extensions: []
+    file_names:
+      exact: [.gitlab-ci.yml, .gitlab-ci.yaml]
+      prefixes: [".gitlab-ci-", ".gitlab-ci."]
+      suffixes: [".gitlab-ci.yml", ".gitlab-ci.yaml"]
+      ignored_extensions: [
+        bak, orig, md, txt, json, toml, lock, diff, patch, in, j2, jinja, jinja2, erb, tpl, tmpl, template, example, sample, dist,
+      ]
+    grammar: tree-sitter-yaml
 
   zig:
     extensions: [zig]

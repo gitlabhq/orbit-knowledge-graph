@@ -1,5 +1,6 @@
 mod cc_token;
 mod client;
+mod endpoints;
 mod error;
 #[cfg(test)]
 mod testing;

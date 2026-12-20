@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use compiler::{AccessLevel, AuthorizedPath, Frontend, SecurityContext, compile};
+use compiler::{AccessLevel, AuthorizedPath, Frontend, SecurityContext, compile_model};
 use named_queries::{BindingValues, Language, NamedQueries};
 use ontology::Ontology;
+use query_data_model::ClickHouseDataModel;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -28,7 +29,7 @@ pub struct CheckReport {
 
 pub struct CheckEnv {
     pub named_queries: NamedQueries,
-    pub ontology: Arc<Ontology>,
+    pub data_model: Arc<ClickHouseDataModel>,
 }
 
 impl CheckEnv {
@@ -36,21 +37,25 @@ impl CheckEnv {
         Ok(Self {
             named_queries: NamedQueries::load_embedded()
                 .map_err(|e| PlaybookError::Invalid(e.to_string()))?,
-            ontology: Arc::new(
-                Ontology::load_embedded().map_err(|e| PlaybookError::Invalid(e.to_string()))?,
-            ),
+            data_model: compiler::data_model::clickhouse(
+                Arc::new(
+                    Ontology::load_embedded().map_err(|e| PlaybookError::Invalid(e.to_string()))?,
+                ),
+                orbit_server_config::AppConfig::embedded_defaults().query,
+            )
+            .map_err(|e| PlaybookError::Invalid(e.to_string()))?,
         })
     }
 
     pub fn check(&self, playbook: &Playbook) -> CheckReport {
-        check_playbook(playbook, &self.named_queries, &self.ontology)
+        check_playbook(playbook, &self.named_queries, &self.data_model)
     }
 }
 
 pub fn check_playbook(
     playbook: &Playbook,
     named_queries: &NamedQueries,
-    ontology: &Arc<Ontology>,
+    data_model: &Arc<ClickHouseDataModel>,
 ) -> CheckReport {
     let mut errors: Vec<String> = playbook
         .validate_structure(None)
@@ -95,17 +100,17 @@ pub fn check_playbook(
                     json!({ "name": name, "parameters": parameters })
                 };
                 let r = named_queries
-                    .render_request_language(&env.to_string(), Language::Gql, &bindings)
+                    .render_request(&env.to_string(), Language::Gql, &bindings)
                     .map_err(|e| format!("step `{}` ({name}): {e}", step.id))
                     .and_then(|q| {
-                        compile(&q.text, Frontend::Gql, ontology, &ctx)
+                        compile_model(&q.text, Frontend::Gql, data_model, Some(&ctx))
                             .map(|_| "ok".into())
                             .map_err(|e| format!("step `{}` ({name}): {e}", step.id))
                     });
                 (format!("named:{name}"), r)
             }
             RenderedQuery::Gql { query } => {
-                let r = compile(query, Frontend::Gql, ontology, &ctx)
+                let r = compile_model(query, Frontend::Gql, data_model, Some(&ctx))
                     .map(|_| "ok".into())
                     .map_err(|e| format!("step `{}`: {e}", step.id));
                 ("gql".into(), r)

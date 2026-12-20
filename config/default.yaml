@@ -47,10 +47,6 @@ graph:
     use_text_index_postings_cache: "1"
   insert_settings:
     optimize_on_insert: "0"
-    async_insert: "1"
-    wait_for_async_insert: "1"
-    async_insert_busy_timeout_min_ms: "1000"
-    async_insert_busy_timeout_max_ms: "1000"
   profiling:
     enabled: false
     explain: false
@@ -94,9 +90,9 @@ engine:
         worker_threads: 0
         max_concurrent_languages: 0
         per_file_timeout_ms: 2000
-        per_file_parse_timeout_ms: 100
-        per_file_walk_timeout_ms: 100
-        per_file_ssa_timeout_ms: 100
+        per_file_parse_timeout_ms: 500
+        per_file_walk_timeout_ms: 500
+        per_file_ssa_timeout_ms: 500
         cross_file_resolve_timeout_ms: 180000
         max_tree_depth: 4096
         max_cross_file_names: 40000000
@@ -223,3 +219,10 @@ object_storage:
   auth: identity
   path_style: false
   allow_http: false
+
+gitlab_observability:
+  host_map_refresh_seconds: 300
+  host_map_retry_after_seconds: 30
+  request_timeout_seconds: 10
+  query_timeout_seconds: 15
+  allow_plain_http_tenant_routes: false

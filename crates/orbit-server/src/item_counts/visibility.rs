@@ -1,25 +1,33 @@
-use std::collections::HashMap;
-
 use ontology::Ontology;
 use orbit_utils::traversal_path::TraversalPath;
 use query_engine::compiler::{DEFAULT_PATH_ACCESS_LEVEL, SecurityContext};
 
+use crate::status_query::{AuthorizedEntityPaths, PathFilter, PathFilterPlan};
+
 pub struct Visibility {
-    pub scope_groups: Vec<Vec<usize>>,
     pub entities: Vec<VisibleEntity>,
 }
 
 pub struct VisibleEntity {
     pub name: String,
     pub table: String,
-    pub scope_group: usize,
+    scope_plans: Vec<PathFilterPlan>,
+}
+
+impl VisibleEntity {
+    pub fn filter_in(&self, index: usize) -> Option<&PathFilter> {
+        match &self.scope_plans[index] {
+            PathFilterPlan::Filtered(filter) => Some(filter),
+            PathFilterPlan::Unfiltered | PathFilterPlan::NoVisiblePaths => None,
+        }
+    }
 }
 
 impl Visibility {
     pub fn entities_in_scope(&self, index: usize) -> Vec<&VisibleEntity> {
         self.entities
             .iter()
-            .filter(|entity| self.scope_groups[entity.scope_group].contains(&index))
+            .filter(|entity| entity.scope_plans[index] != PathFilterPlan::NoVisiblePaths)
             .collect()
     }
 }
@@ -29,35 +37,29 @@ pub fn get_visibility(
     security_context: &SecurityContext,
     scopes: &[&TraversalPath],
 ) -> Visibility {
-    let mut scope_groups: Vec<Vec<usize>> = Vec::new();
-    let mut group_by_role: HashMap<u32, usize> = HashMap::new();
     let entities = ontology
         .nodes()
         .filter(|node| node.has_traversal_path)
         .filter_map(|node| {
-            let required_role = node
-                .redaction
-                .as_ref()
+            let redaction = node.redaction.as_ref();
+            let required_role = redaction
                 .map(|redaction| redaction.required_role.as_access_level())
                 .unwrap_or(DEFAULT_PATH_ACCESS_LEVEL);
-            let scope_group = *group_by_role.entry(required_role).or_insert_with(|| {
-                let paths_with_role = security_context.paths_at_least(required_role);
-                scope_groups.push(
-                    (0..scopes.len())
-                        .filter(|&index| scopes[index].is_within_scope(&paths_with_role))
-                        .collect(),
-                );
-                scope_groups.len() - 1
-            });
-            (!scope_groups[scope_group].is_empty()).then(|| VisibleEntity {
-                name: node.name.clone(),
-                table: node.destination_table.clone(),
-                scope_group,
-            })
+            let visibility = redaction.and_then(|redaction| redaction.internal_visibility);
+            let paths = AuthorizedEntityPaths::new(security_context, visibility, required_role);
+            let scope_plans: Vec<PathFilterPlan> = scopes
+                .iter()
+                .map(|scope| paths.filter_for_paths(std::slice::from_ref(*scope)))
+                .collect();
+            scope_plans
+                .iter()
+                .any(|plan| *plan != PathFilterPlan::NoVisiblePaths)
+                .then(|| VisibleEntity {
+                    name: node.name.clone(),
+                    table: node.destination_table.clone(),
+                    scope_plans,
+                })
         })
         .collect();
-    Visibility {
-        scope_groups,
-        entities,
-    }
+    Visibility { entities }
 }

@@ -1,5 +1,3 @@
-use orbit_server_config::QueryConfig;
-
 use crate::ast::{Cte, Expr, Function, Node, Op, Query, SqlType, TableRef, TextMatch};
 use crate::error::{QueryError, Result};
 use crate::passes::result_contract::ResultContext;
@@ -47,7 +45,6 @@ pub fn codegen(ast: &Node, result_context: ResultContext) -> Result<Parameterize
         sql,
         params: ctx.params,
         result_context,
-        query_config: QueryConfig::default(),
         dialect: SqlDialect::DuckDb,
     })
 }
@@ -470,40 +467,5 @@ fn strip_deleted_predicates(expr: &Expr) -> Option<Expr> {
             }
         }
         other => Some(other.clone()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ast::SelectExpr;
-
-    fn empty_ctx() -> ResultContext {
-        ResultContext::new()
-    }
-
-    #[test]
-    fn function_remapping() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("n", "id"), "id")],
-            from: TableRef::scan("nodes", "n"),
-            where_clause: Some(Expr::func(
-                Function::StartsWith,
-                vec![Expr::col("n", "path"), Expr::lit("src/")],
-            )),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("starts_with("),
-            "expected starts_with: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("startsWith("),
-            "should not contain CH function: {}",
-            result.sql
-        );
     }
 }

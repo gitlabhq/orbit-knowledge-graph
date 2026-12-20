@@ -53,9 +53,10 @@ impl GraphStatusService {
 
         let scopes = slice::from_ref(traversal_path);
         let (statuses, counts) = tokio::join!(
-            self.indexing_status.read_scope_statuses(schema, scopes),
+            self.indexing_status
+                .read_scope_statuses(schema, scopes, security_context),
             self.item_counts
-                .count_items_or_zeros(&schema.ontology, security_context, scopes),
+                .count_items_or_zeros(schema, security_context, scopes),
         );
         let status = statuses
             .into_iter()

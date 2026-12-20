@@ -202,6 +202,7 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
                     })
                     .collect(),
                 storage: storage.unwrap_or_default(),
+                internal_visibility: cfg.internal_visibility,
             };
             (name, config)
         })
@@ -639,30 +640,19 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
         .refreshable_materialized_views
         .into_iter()
         .map(|view| {
-            let select_path = Path::new(&view.select_file);
-            if select_path.is_absolute()
-                || select_path
-                    .components()
-                    .any(|component| matches!(component, std::path::Component::ParentDir))
-            {
-                return Err(OntologyError::Validation(format!(
-                    "refreshable_materialized_view '{}': select_file '{}' must stay within the ontology directory",
-                    view.name, view.select_file
-                )));
-            }
             if !all_table_names.contains(&view.append_to) {
                 return Err(OntologyError::Validation(format!(
                     "refreshable_materialized_view '{}': append_to '{}' is not an ontology-tracked table",
                     view.name, view.append_to
                 )));
             }
-            let select_query = reader.read(&view.select_file)?;
-            if select_query.trim().is_empty() {
-                return Err(OntologyError::Validation(format!(
-                    "refreshable_materialized_view '{}': select_file '{}' is empty",
-                    view.name, view.select_file
-                )));
-            }
+            let select_query = read_sql_template(
+                reader,
+                "refreshable_materialized_view",
+                &view.name,
+                "select_file",
+                &view.select_file,
+            )?;
             Ok(crate::entities::RefreshableMaterializedViewDefinition {
                 name: view.name,
                 versioned: view.versioned,
@@ -673,26 +663,16 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    ontology.auxiliary_dictionaries = schema
+    let mut dictionaries: Vec<crate::entities::AuxiliaryDictionary> = schema
         .settings
         .auxiliary_dictionaries
         .into_iter()
         .map(|d| crate::entities::AuxiliaryDictionary {
             name: d.name,
-            source_table: d.source_table,
+            source: crate::entities::DictionarySource::Table(d.source_table),
             key: d.key,
             key_type: d.key_type,
-            attributes: d
-                .attributes
-                .into_iter()
-                .map(|c| crate::entities::AuxiliaryColumn {
-                    name: c.name,
-                    data_type: c.data_type,
-                    nullable: c.nullable,
-                    codec: c.codec,
-                    default: c.default,
-                })
-                .collect(),
+            attributes: convert_auxiliary_columns(d.attributes),
             layout: crate::entities::DictionaryLayout {
                 kind: d.layout.kind,
                 size_in_cells: d.layout.size_in_cells,
@@ -703,6 +683,47 @@ pub(crate) fn load_with(reader: &impl ReadOntologyFile) -> Result<Ontology, Onto
             },
         })
         .collect();
+
+    for d in schema.settings.query_dictionaries {
+        let query_template = read_sql_template(
+            reader,
+            "query_dictionary",
+            &d.name,
+            "query_file",
+            &d.query_file,
+        )?;
+        let invalidate_query_template = d
+            .invalidate_query_file
+            .map(|path| {
+                read_sql_template(
+                    reader,
+                    "query_dictionary",
+                    &d.name,
+                    "invalidate_query_file",
+                    &path,
+                )
+            })
+            .transpose()?;
+        dictionaries.push(crate::entities::AuxiliaryDictionary {
+            name: d.name,
+            source: crate::entities::DictionarySource::Query {
+                query_template,
+                invalidate_query_template,
+            },
+            key: d.key,
+            key_type: d.key_type,
+            attributes: convert_auxiliary_columns(d.attributes),
+            layout: crate::entities::DictionaryLayout {
+                kind: d.layout.kind,
+                size_in_cells: d.layout.size_in_cells,
+            },
+            lifetime: crate::entities::DictionaryLifetime {
+                min: d.lifetime.min,
+                max: d.lifetime.max,
+            },
+        });
+    }
+    ontology.auxiliary_dictionaries = dictionaries;
 
     ontology.statistics = schema
         .settings
@@ -1309,15 +1330,59 @@ fn validate_traversal_path_lookups(ontology: &crate::Ontology) -> Result<(), Ont
     Ok(())
 }
 
+fn convert_auxiliary_columns(
+    columns: Vec<schema::AuxiliaryColumnYaml>,
+) -> Vec<crate::entities::AuxiliaryColumn> {
+    columns
+        .into_iter()
+        .map(|c| crate::entities::AuxiliaryColumn {
+            name: c.name,
+            data_type: c.data_type,
+            nullable: c.nullable,
+            codec: c.codec,
+            default: c.default,
+        })
+        .collect()
+}
+
+fn read_sql_template(
+    reader: &impl ReadOntologyFile,
+    kind: &str,
+    name: &str,
+    field: &str,
+    file_path: &str,
+) -> Result<String, OntologyError> {
+    let path = Path::new(file_path);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(OntologyError::Validation(format!(
+            "{kind} '{name}': {field} '{file_path}' must stay within the ontology directory"
+        )));
+    }
+    let content = reader.read(file_path)?;
+    if content.trim().is_empty() {
+        return Err(OntologyError::Validation(format!(
+            "{kind} '{name}': {field} '{file_path}' is empty"
+        )));
+    }
+    Ok(content)
+}
+
 fn validate_auxiliary_dictionaries(ontology: &crate::Ontology) -> Result<(), OntologyError> {
     for dict in ontology.auxiliary_dictionaries() {
+        let crate::entities::DictionarySource::Table(source_table) = &dict.source else {
+            continue;
+        };
         let node = ontology
             .nodes()
-            .find(|n| n.destination_table == dict.source_table)
+            .find(|n| n.destination_table == *source_table)
             .ok_or_else(|| {
                 OntologyError::Validation(format!(
                     "dictionary '{}': source_table '{}' is not a known node table",
-                    dict.name, dict.source_table
+                    dict.name, source_table
                 ))
             })?;
 
@@ -1329,7 +1394,7 @@ fn validate_auxiliary_dictionaries(ontology: &crate::Ontology) -> Result<(), Ont
         {
             return Err(OntologyError::Validation(format!(
                 "dictionary '{}': key '{}' is not a storage column on '{}'",
-                dict.name, dict.key, dict.source_table
+                dict.name, dict.key, source_table
             )));
         }
     }

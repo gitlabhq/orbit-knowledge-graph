@@ -41,9 +41,7 @@ fn on_batch_for(client: &Arc<Mutex<DuckDbClient>>) -> Arc<OnBatch> {
 }
 
 pub fn run_yaml_suite(yaml: &str) {
-    let Some(suite) = load_suite(yaml) else {
-        return;
-    };
+    let suite = load_suite(yaml);
     assert!(
         suite.steps.is_empty(),
         "suite {:?} has incremental steps; only the incremental runner executes them",

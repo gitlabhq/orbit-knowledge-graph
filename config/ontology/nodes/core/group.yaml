@@ -13,6 +13,7 @@ redaction:
   resource_type: group
   id_column: id
   ability: read_group
+  internal_visibility: group
 
 properties:
   id:

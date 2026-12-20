@@ -1,0 +1,192 @@
+name: "Python: methods named like functions"
+
+fixtures:
+  - path: util.py
+    content: |
+      def fetch():
+          pass
+
+  - path: app.py
+    content: |
+      from util import fetch
+
+
+      class Client:
+          def get(self):
+              pass
+
+
+      class Other:
+          def get(self):
+              pass
+
+
+      def load():
+          pass
+
+
+      conf = Client()
+      Alias = Client
+
+
+      class Holder:
+          conf: Other
+          only_attribute: Other
+
+          class Inner:
+              def get(self):
+                  pass
+
+              def load(self):
+                  load()
+
+          def load(self):
+              load()
+
+          def fetch(self):
+              fetch()
+
+          def sibling(self):
+              load()
+
+          def in_lambda(self):
+              return lambda: load()
+
+          def read_module_conf(self):
+              conf.get()
+
+          def read_only_attribute(self):
+              only_attribute.get()
+
+          def typed_by_alias(self, item: Alias):
+              item.get()
+
+          def only_method(self):
+              pass
+
+          def calls_only_method(self):
+              only_method()
+
+          def through_self(self):
+              self.conf.get()
+              self.load()
+
+          def typed_by_nested_class(self, item: Inner):
+              item.get()
+
+          def constructs_nested_class(self):
+              Inner()
+
+          table = load()
+
+          class Late:
+              def load(self):
+                  load()
+
+
+      def after_the_class():
+          conf = Other()
+          return lambda: conf.get()
+
+tests:
+  - name: "a bare call in a method skips the method of the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.load', 'app.Holder.fetch', 'app.Holder.sibling', 'app.Holder.in_lambda']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: "app.Holder.load", callee: "app.load" } }
+      - { row: { caller: "app.Holder.fetch", callee: "util.fetch" } }
+      - { row: { caller: "app.Holder.sibling", callee: "app.load" } }
+      - { row: { caller: "app.Holder.in_lambda", callee: "app.load" } }
+
+  - name: "a bare variable in a method skips the class attribute"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.read_module_conf']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "app.Holder.read_module_conf", callee: "app.Client.get" } }
+
+  - name: "a bare call to a name that is only a method links to nothing"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.calls_only_method']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "a bare variable that is only a class attribute links to nothing"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.read_only_attribute']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "an annotation still follows a module alias"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.typed_by_alias']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "app.Holder.typed_by_alias", callee: "app.Client.get" } }
+
+  - name: "self still reaches the members"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.through_self']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: "app.Holder.through_self", callee: "app.Other.get" } }
+      - { row: { caller: "app.Holder.through_self", callee: "app.Holder.load" } }
+
+  - name: "an annotation still sees a nested class"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.typed_by_nested_class']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "app.Holder.typed_by_nested_class", callee: "app.Holder.Inner.get" } }
+
+  - name: "a class nested in the class hides both sets of methods"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.Inner.load', 'app.Holder.Late.load']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: "app.Holder.Inner.load", callee: "app.load" } }
+      - { row: { caller: "app.Holder.Late.load", callee: "app.load" } }
+
+  - name: "a bare nested class name in a method links to nothing"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder.constructs_nested_class']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "a function after the class still shares its locals with a lambda"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.after_the_class']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: "app.after_the_class", callee: "app.Other" } }
+      - { row: { caller: "app.after_the_class", callee: "app.Other.get" } }
+
+  - name: "the class body still sees its own methods"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn IN ['app.Holder']
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "app.Holder", callee: "app.Holder.load" } }

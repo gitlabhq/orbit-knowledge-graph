@@ -1,5 +1,4 @@
 pub mod codegen;
-mod errors;
 pub mod frontend;
 pub mod hydrate;
 pub mod lower;

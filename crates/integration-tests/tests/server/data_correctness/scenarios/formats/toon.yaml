@@ -30,15 +30,11 @@ cases:
   - name: traversal_groups_nodes_by_type_into_tables
     description: A traversal encodes one TOON table per node type and one edge table
     query:
-      json: |
-        {"query_type": "traversal",
-         "nodes": [
-           {"id": "u", "entity": "User", "columns": ["username", "name"]},
-           {"id": "g", "entity": "Group", "node_ids": [500]}
-         ],
-         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
-         "order_by": "u.id",
-         "limit": 10}
+      gql: |
+        MATCH (u:User)-[:MEMBER_OF]->(g:Group {id: 500})
+        RETURN u{.username, .name}, g{.id}
+        ORDER BY u.id
+        LIMIT 10
     expect:
       node_count: 4
       nodes:
@@ -69,10 +65,11 @@ cases:
   - name: empty_result_omits_nodes_and_edges
     description: An empty result encodes no node or edge tables
     query:
-      json: |
-        {"query_type": "traversal",
-         "nodes": [{"id": "u", "entity": "User", "id_range": {"start": 99000, "end": 99999}, "columns": ["username"]}],
-         "limit": 10}
+      gql: |
+        MATCH (u:User)
+        WHERE u.id >= 99000 AND u.id <= 99999
+        RETURN u{.username}
+        LIMIT 10
     expect:
       node_count: 0
       format:
@@ -83,10 +80,8 @@ cases:
   - name: quoted_strings_round_trip
     description: A string with double quotes decodes to the same value
     query:
-      json: |
-        {"query_type": "traversal",
-         "nodes": [{"id": "u", "entity": "User", "node_ids": [502], "columns": ["name"]}],
-         "limit": 1}
+      gql: |
+        MATCH (u:User {id: 502}) RETURN u{.name} LIMIT 1
     expect:
       nodes:
         User:
@@ -103,10 +98,8 @@ cases:
   - name: escaped_strings_round_trip
     description: A title with a newline and a tab decodes to the same text
     query:
-      json: |
-        {"query_type": "traversal",
-         "nodes": [{"id": "m", "entity": "MergeRequest", "node_ids": [5001], "columns": ["title"]}],
-         "limit": 1}
+      gql: |
+        MATCH (m:MergeRequest {id: 5001}) RETURN m{.title} LIMIT 1
     expect:
       nodes:
         MergeRequest:
@@ -123,11 +116,12 @@ cases:
   - name: booleans_round_trip
     description: Boolean columns decode as booleans, and a null boolean decodes as null
     query:
-      json: |
-        {"query_type": "traversal",
-         "nodes": [{"id": "n", "entity": "Note", "node_ids": [5100, 5101], "columns": ["note", "internal", "confidential"]}],
-         "order_by": "n.id",
-         "limit": 10}
+      gql: |
+        MATCH (n:Note)
+        WHERE n.id IN [5100, 5101]
+        RETURN n{.note, .internal, .confidential}
+        ORDER BY n.id
+        LIMIT 10
     expect:
       nodes:
         Note: { order: [5100, 5101] }
@@ -142,10 +136,9 @@ cases:
   - name: path_edges_carry_path_and_step
     description: Path-finding edges carry the path id and the step
     query:
-      json: |
-        {"query_type": "path_finding",
-         "nodes": [{"id": "u", "entity": "User", "node_ids": [501]}, {"id": "g", "entity": "Group", "node_ids": [500]}],
-         "path": {"type": "shortest", "from": "u", "to": "g", "max_depth": 2, "rel_types": ["MEMBER_OF"]}}
+      gql: |
+        MATCH p = ANY SHORTEST (u:User {id: 501})-[:MEMBER_OF*1..2]->(g:Group {id: 500})
+        RETURN p
     expect:
       path_count: 1
       format:
@@ -158,16 +151,10 @@ cases:
   - name: aggregation_lifts_group_nodes_and_references_them_by_id
     description: An aggregation grouped by a node lists the group nodes and references them by id in the rows
     query:
-      json: |
-        {"query_type": "aggregation",
-         "nodes": [
-           {"id": "g", "entity": "Group", "node_ids": [500], "columns": ["name"]},
-           {"id": "u", "entity": "User"}
-         ],
-         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
-         "group_by": ["g"],
-         "aggregations": [{"count": "u", "as": "user_count"}],
-         "limit": 10}
+      gql: |
+        MATCH (u:User)-[:MEMBER_OF]->(g:Group {id: 500})
+        RETURN g{.name}, count(u) AS user_count
+        LIMIT 10
     expect:
       groups:
         g:
@@ -187,13 +174,10 @@ cases:
   - name: aggregation_by_property_emits_scalar_rows
     description: An aggregation grouped by a property has no node tables
     query:
-      json: |
-        {"query_type": "aggregation",
-         "nodes": [{"id": "g", "entity": "Group", "node_ids": [500]}, {"id": "u", "entity": "User"}],
-         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
-         "group_by": ["u.state"],
-         "aggregations": [{"count": "u", "as": "user_count"}],
-         "limit": 10}
+      gql: |
+        MATCH (u:User)-[:MEMBER_OF]->(g:Group {id: 500})
+        RETURN u.state, count(u) AS user_count
+        LIMIT 10
     expect:
       row_values:
         - { u_state: active, user_count: 3 }
@@ -207,12 +191,10 @@ cases:
   - name: aggregation_without_groups_emits_one_row
     description: An aggregation without a group key has no group columns
     query:
-      json: |
-        {"query_type": "aggregation",
-         "nodes": [{"id": "g", "entity": "Group", "node_ids": [500]}, {"id": "u", "entity": "User"}],
-         "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "g"}],
-         "aggregations": [{"count": "u", "as": "total"}],
-         "limit": 1}
+      gql: |
+        MATCH (u:User)-[:MEMBER_OF]->(g:Group {id: 500})
+        RETURN count(u) AS total
+        LIMIT 1
     expect:
       row_values:
         - { total: 3 }
@@ -222,3 +204,134 @@ cases:
           value:
             rows:
               - { total: 3 }
+
+  - name: neighbors_list_relationships_by_label
+    description: Neighbors list each relationship group under the center with the neighbors' labels, quoting labels that look like numbers or hold commas, and fall back to the id for a neighbor without a stored row
+    config:
+      redaction:
+        allow:
+          user: [504, 505]
+          group: [500]
+          project: [5502]
+      extra_seed:
+        gl_group:
+          - { id: 500, name: Public Group, visibility_level: public, traversal_path: "1/500/" }
+        gl_user:
+          - { id: 504, username: "1234", name: Numeric Name, state: active, user_type: human }
+          - { id: 505, username: "front, end", name: Comma Name, state: active, user_type: human }
+        gl_edge:
+          - { traversal_path: "1/500/", source_id: 504, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 505, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5502, target_kind: Project, source_tags: [], target_tags: [] }
+    query:
+      gql: |
+        MATCH (g:Group {id: 500})-[r]-(n) RETURN g, n LIMIT 10
+    expect:
+      edges:
+        MEMBER_OF: [[504, 500], [505, 500]]
+        CONTAINS: [[500, 5502]]
+      format:
+        toon:
+          contains:
+            - "query_type: neighbors\nrelationships:\n"
+            - "\n  \"MEMBER_OF <- User\"[2]: \"1234\",\"front, end\"\n"
+            - "\n  \"CONTAINS -> Project\"[1]: 5502\n"
+
+  - name: node_tables_fill_nulls_keep_long_text_and_drop_control_characters
+    description: Node rows fill a null column, keep a 250-character title whole, and drop control characters but keep tabs
+    config:
+      redaction:
+        allow:
+          merge_request: [5002, 5003]
+      extra_seed:
+        gl_merge_request:
+          - { id: 5002, iid: 503, title: { sql: "concat(repeat('t', 250), char(27), '[31m')" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
+          - { id: 5003, iid: 504, title: { sql: "concat('a', char(127), 'b', char(9), 'c')" }, state: merged, merged_at: { sql: "toDateTime64('2024-03-15 12:00:00.000000', 6, 'UTC')" }, source_branch: ctrl, target_branch: main, traversal_path: "1/500/5003/" }
+    query:
+      gql: |
+        MATCH (mr:MergeRequest) WHERE mr.id IN [5002, 5003] RETURN mr{.title, .merged_at} ORDER BY mr.id LIMIT 10
+    expect:
+      nodes:
+        MergeRequest:
+          order: [5002, 5003]
+          rows:
+            - { id: 5002, title: { repeat: t, count: 250, suffix: "\e[31m" }, merged_at: null }
+            - { id: 5003, title: "a\x7Fb\tc", merged_at: "2024-03-15T12:00:00Z" }
+      format:
+        toon:
+          value:
+            nodes:
+              MergeRequest:
+                - { id: 5002, title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt[31m", merged_at: null }
+                - { id: 5003, title: "ab\tc", merged_at: "2024-03-15T12:00:00Z" }
+
+  - name: edge_tables_list_only_columns_an_edge_carries
+    description: A traversal edge table lists only the columns its edges carry, so a one-hop variable-length edge adds no depth column
+    config:
+      redaction:
+        allow:
+          user: [501]
+          group: [500]
+          project: [5500]
+      extra_seed:
+        gl_project:
+          - { id: 5500, name: Toon Project, full_path: public-group/toon-project, visibility_level: public, traversal_path: "1/500/5500/" }
+        gl_edge:
+          - { traversal_path: "1/500/", source_id: 501, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 500, source_kind: Group, relationship_kind: CONTAINS, target_id: 5500, target_kind: Project, source_tags: ["visibility_level:public"], target_tags: ["visibility_level:public"] }
+    query:
+      gql: |
+        MATCH (u:User {id: 501})-[:MEMBER_OF]->(g:Group)-[:CONTAINS*1..2]->(p:Project) RETURN u, g, p LIMIT 10
+    expect:
+      edges:
+        MEMBER_OF: [[501, 500]]
+        CONTAINS: [[500, 5500]]
+      format:
+        toon:
+          contains:
+            - "edges[2]{from,from_id,type,to,to_id}:\n"
+            - "User,501,MEMBER_OF,Group,500\n"
+            - "Group,500,CONTAINS,Project,5500\n"
+
+  - name: aggregation_rows_keep_long_text_whole
+    description: A 250-character group key stays whole in TOON aggregation rows
+    config:
+      redaction:
+        allow:
+          merge_request: [5002]
+      extra_seed:
+        gl_merge_request:
+          - { id: 5002, iid: 503, title: { sql: "repeat('t', 250)" }, state: opened, source_branch: long, target_branch: main, traversal_path: "1/500/5002/" }
+    query:
+      gql: |
+        MATCH (mr:MergeRequest {id: 5002}) RETURN mr.title, count(mr) AS n LIMIT 10
+    expect:
+      row_values:
+        - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
+      format:
+        toon:
+          value:
+            rows:
+              - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
+
+  - name: ids_beyond_two_to_the_53_keep_full_precision
+    description: A node id above 2^53 survives every format without rounding
+    config:
+      redaction:
+        allow:
+          user: [9007199254740993]
+      extra_seed:
+        gl_user:
+          - { id: 9007199254740993, username: big, name: Big Id, state: active, user_type: human }
+    query:
+      gql: |
+        MATCH (u:User {id: 9007199254740993}) RETURN u{.username} LIMIT 10
+    expect:
+      nodes:
+        User: { ids: [9007199254740993] }
+      format:
+        toon:
+          value:
+            nodes:
+              User:
+                - { id: 9007199254740993, username: big }

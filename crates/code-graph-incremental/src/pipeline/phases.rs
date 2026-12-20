@@ -319,8 +319,8 @@ impl ItemPhase<Parsed> for Rewrite {
         run: &Sentinel,
         Parsed(mut tree, cut): Parsed,
     ) -> Result<Rewritten, Killed> {
-        let budget =
-            Sentinel::new("rewrite", &tree.label, env.limits.file_rewrite_ms).on_thread_cpu();
+        let budget = Sentinel::new("rewrite", &tree.label, env.limits.file_rewrite_ms)
+            .on_thread_cpu_sampled();
         let root = tree.root;
         if tree.root().kind() == 0 {
             tree.node_mut(root).kind = crate::canonical::Canonical::SourceFile.into();
@@ -531,7 +531,7 @@ impl Phase<DirtyGraph> for Resolve {
                 state.trees[i].set_tag(0, tag.key, tag.val);
             }
         }
-        let mut touched: FxHashSet<u32> = inserted.collect();
+        let mut touched: FxHashSet<u32> = inserted.clone().collect();
         touched.extend(
             state
                 .trees
@@ -546,6 +546,7 @@ impl Phase<DirtyGraph> for Resolve {
             &mut state.edges,
             &env.lang,
             &dirty,
+            inserted,
             env.lang_id,
             &walk.lookup,
             &env.resolve.config,

@@ -1,10 +1,13 @@
 use query_data_model::GitLabPolicy;
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::ast::visit::{visit_queries, visit_relations};
 use crate::ast::{Expr, Function, Node, Op, Query, TableRef};
 use crate::error::{QueryError, Result};
 use crate::types::SecurityContext;
+use orbit_utils::traversal_path::TraversalPath;
 
 pub fn verify(
     node: &Node,
@@ -40,13 +43,16 @@ fn check_query(
                     .entity
                     .and_then(|entity| model.query_authorization().required_access_level(entity))
                     .unwrap_or(ontology::RequiredRole::Reporter.as_access_level());
-                let eligible_paths = ctx.paths_at_least(access_level);
-                if !has_valid_path_filter(
-                    q.where_clause.as_ref(),
-                    alias,
-                    &column.name,
-                    &eligible_paths,
-                ) {
+                let eligible = EligiblePaths {
+                    prefixes: ctx.prefix_paths_at_least(access_level),
+                    exacts: model
+                        .table_internal_visibility(table)
+                        .into_iter()
+                        .flat_map(|visibility| ctx.exact_paths_for(visibility, access_level))
+                        .map(TraversalPath::as_str)
+                        .collect(),
+                };
+                if !has_valid_path_filter(q.where_clause.as_ref(), alias, &column.name, &eligible) {
                     error = Some(QueryError::Security(format!(
                         "post-check failed: column '{alias}.{}' missing valid traversal_path filter at access level {access_level}",
                         column.name
@@ -59,11 +65,16 @@ fn check_query(
     error.map_or(Ok(()), Err)
 }
 
+struct EligiblePaths<'a> {
+    prefixes: Vec<&'a TraversalPath>,
+    exacts: HashSet<&'a str>,
+}
+
 fn has_valid_path_filter(
     expr: Option<&Expr>,
     alias: &str,
     column: &str,
-    eligible_paths: &[&orbit_utils::traversal_path::TraversalPath],
+    eligible: &EligiblePaths,
 ) -> bool {
     let Some(expr) = expr else { return false };
     match expr {
@@ -77,16 +88,16 @@ fn has_valid_path_filter(
             left,
             right,
         } => {
-            has_valid_path_filter(Some(left), alias, column, eligible_paths)
-                || has_valid_path_filter(Some(right), alias, column, eligible_paths)
+            has_valid_path_filter(Some(left), alias, column, eligible)
+                || has_valid_path_filter(Some(right), alias, column, eligible)
         }
         Expr::BinaryOp {
             op: Op::Or,
             left,
             right,
         } => {
-            has_valid_path_filter(Some(left), alias, column, eligible_paths)
-                && has_valid_path_filter(Some(right), alias, column, eligible_paths)
+            has_valid_path_filter(Some(left), alias, column, eligible)
+                && has_valid_path_filter(Some(right), alias, column, eligible)
         }
         Expr::FuncCall {
             name: Function::StartsWith,
@@ -110,11 +121,38 @@ fn has_valid_path_filter(
                 | Expr::Param {
                     value: Value::String(path),
                     ..
-                } => eligible_paths
+                } => eligible
+                    .prefixes
                     .iter()
                     .any(|authorized| path.starts_with(authorized.as_str())),
                 _ => false,
             }
+        }
+        Expr::BinaryOp {
+            op: Op::In,
+            left,
+            right,
+        } => {
+            let (
+                Expr::Column {
+                    table,
+                    column: actual,
+                },
+                Expr::Param {
+                    value: Value::Array(values),
+                    ..
+                },
+            ) = (left.as_ref(), right.as_ref())
+            else {
+                return false;
+            };
+            table == alias
+                && actual == column
+                && values.iter().all(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|path| eligible.exacts.contains(path))
+                })
         }
         _ => false,
     }
@@ -131,14 +169,17 @@ mod tests {
 
     fn model() -> &'static ClickHouseDataModel {
         static MODEL: LazyLock<ClickHouseDataModel> = LazyLock::new(|| {
-            ClickHouseDataModel::derive(Arc::new(ontology::Ontology::load_embedded().unwrap()))
-                .unwrap()
+            ClickHouseDataModel::derive(
+                Arc::new(ontology::Ontology::load_embedded().unwrap()),
+                crate::testkit::query_settings(),
+            )
+            .unwrap()
         });
         &MODEL
     }
 
     fn derive_model(ontology: ontology::Ontology) -> ClickHouseDataModel {
-        ClickHouseDataModel::derive(Arc::new(ontology)).unwrap()
+        ClickHouseDataModel::derive(Arc::new(ontology), crate::testkit::query_settings()).unwrap()
     }
 
     fn apply_security(node: &mut Node, context: &SecurityContext, model: &ClickHouseDataModel) {
@@ -162,6 +203,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: the check must reject an unfiltered scan in each of 12 AST positions (lambda, IN operand, nested CTE, table union); lowering never leaves one unfiltered, so the rejection side is unreachable from queries
     fn security_injection_and_check_cover_nested_query_positions() {
         use crate::ast::{Cte, JoinType, OrderExpr};
 
@@ -271,6 +313,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: a correct injector never emits OR true, NOT, = false, a parent prefix, or swapped StartsWith arguments, so these bypass shapes exist only as hand-built predicates
     fn rejects_path_filters_that_do_not_restrict_every_result() {
         let context = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
         let column = Expr::col("p", TRAVERSAL_PATH_COLUMN);
@@ -301,6 +344,86 @@ mod tests {
     }
 
     #[test]
+    // unit-test: the check must reject a hand-built IN predicate that lists a path outside the context, or an exact path used as a prefix; the injector never emits either
+    fn exact_paths_are_checked_by_equality_not_prefix() {
+        let context = SecurityContext::new_with_roles(
+            1,
+            vec![
+                crate::AuthorizedPath::exact(
+                    "1/100/",
+                    20,
+                    vec![ontology::InternalVisibility::Project],
+                ),
+                crate::AuthorizedPath::exact(
+                    "1/101/",
+                    20,
+                    vec![ontology::InternalVisibility::Project],
+                ),
+            ],
+        )
+        .unwrap();
+        let in_list = |paths: &[&str]| {
+            Expr::binary(
+                Op::In,
+                Expr::col("p", TRAVERSAL_PATH_COLUMN),
+                Expr::Param {
+                    data_type: crate::ast::SqlType::String.to_array(),
+                    value: serde_json::json!(paths),
+                },
+            )
+        };
+        let starts_with = |path: &str| {
+            Expr::func(
+                Function::StartsWith,
+                vec![Expr::col("p", TRAVERSAL_PATH_COLUMN), Expr::string(path)],
+            )
+        };
+
+        for (predicate, valid) in [
+            (in_list(&["1/100/", "1/101/"]), true),
+            (in_list(&["1/100/", "1/100/5/"]), false),
+            (in_list(&["1/102/"]), false),
+            (starts_with("1/100/"), false),
+        ] {
+            let node = project_query(Some(predicate));
+            assert_eq!(check(&node, &context, model()).is_ok(), valid, "{node:?}");
+        }
+
+        let mut node = project_query(None);
+        apply_security(&mut node, &context, model());
+        assert!(check(&node, &context, model()).is_ok());
+    }
+
+    #[test]
+    // unit-test: pins that an exact grant opens only tables in its scopes: a Group-only grant must leave gl_project closed, and the check must reject an IN list on a table the grant does not scope
+    fn exact_paths_open_only_tables_in_their_scope() {
+        let context = SecurityContext::new_with_roles(
+            1,
+            vec![crate::AuthorizedPath::exact(
+                "1/100/",
+                20,
+                vec![ontology::InternalVisibility::Group],
+            )],
+        )
+        .unwrap();
+        let in_list = Expr::binary(
+            Op::In,
+            Expr::col("p", TRAVERSAL_PATH_COLUMN),
+            Expr::Param {
+                data_type: crate::ast::SqlType::String.to_array(),
+                value: serde_json::json!(["1/100/"]),
+            },
+        );
+        assert!(check(&project_query(Some(in_list)), &context, model()).is_err());
+
+        let mut node = project_query(None);
+        apply_security(&mut node, &context, model());
+        assert!(!format!("{node:?}").contains("1/100/"));
+        assert!(check(&node, &context, model()).is_ok());
+    }
+
+    #[test]
+    // unit-test: restrict rejects an entity whose role floor no path meets, so a compiled query never carries the false path filter that injection emits for an empty path set
     fn accepts_bool_false_as_dead_alias_filter() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -310,6 +433,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: needs a scan whose filter uses a Reporter path on a SecurityManager table; the injector never emits that, so only a hand-built AST on a synthetic ontology reaches it
     fn rejects_reporter_path_for_security_manager_table() {
         let context = SecurityContext::new(1, vec!["1/100/".into()]).unwrap();
         let model = derive_model(
@@ -335,6 +459,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: checks the t2_traversal_path floor of a denormalized join against a wrong-role path; no shipped edge table has a role floor above the default, and the injector never emits a wrong path
     fn validates_role_floor_for_denormalized_join() {
         let context = SecurityContext::new(1, vec!["1/100/".into()]).unwrap();
         let model = derive_model(
@@ -367,6 +492,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: col = false is not a dead-alias filter; the injector never emits it, so this bypass attempt exists only as a hand-built predicate
     fn rejects_bool_false_nested_inside_comparison() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -385,6 +511,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: false OR true must not pass as a dead-alias filter; the injector never emits it, so this bypass attempt exists only as a hand-built predicate
     fn rejects_bool_false_ored_with_true() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -403,6 +530,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: an AND chain with col = false and no StartsWith must be rejected; the injector always adds StartsWith, so the shape exists only as a hand-built predicate
     fn rejects_and_chain_with_col_eq_false_and_no_starts_with() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -425,6 +553,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: an unknown gl_* or versioned table name must fail closed; lowering only emits tables from the data model, so no query scans an unknown one
     fn rejects_unknown_graph_tables() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         for table in ["gl_unknown", "v42_gl_unknown"] {

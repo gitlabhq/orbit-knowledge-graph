@@ -13,8 +13,11 @@ pub struct ReservedTags {
     pub resolved_source: u32,
     pub original_source_path: u32,
     pub alias_scope: u32,
+    pub source_root_anchored: u32,
     pub visible_from: u32,
     pub implicit_self: u32,
+    pub explicit_self: u32,
+    pub lexical_scope: u32,
 }
 
 impl ReservedTags {
@@ -32,8 +35,11 @@ impl ReservedTags {
             resolved_source: k("resolved_source"),
             original_source_path: k("original_source_path"),
             alias_scope: k("alias_scope"),
+            source_root_anchored: k("source_root_anchored"),
             visible_from: k("visible_from"),
             implicit_self: k("implicit_self"),
+            explicit_self: k("explicit_self"),
+            lexical_scope: k("lexical_scope"),
         }
     }
 }

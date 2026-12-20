@@ -64,6 +64,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: compares two source files, the response schema $id and the version pin; no query output carries the schema $id
     fn query_response_schema_id_major_matches_raw_output_format_version() {
         let schema: Value = serde_json::from_str(include_str!(concat!(
             env!("SCHEMA_DIR"),

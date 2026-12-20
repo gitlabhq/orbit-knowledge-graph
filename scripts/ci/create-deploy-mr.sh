@@ -60,18 +60,14 @@ git clone --quiet --depth 1 "https://gkg-automation:${TOKEN}@${SERVER_HOST}/${AP
 read_tag() { grep -m1 '^  tag: "' "$1" | sed 's/.*"\(.*\)".*/\1/'; }
 
 deployed="$(read_tag "$workdir/apps/services/gkg/env/orbit-prd/values.yaml")"
-deployed_stg="$(read_tag "$workdir/apps/services/gkg/env/orbit-stg/values.yaml")"
-if [[ "$deployed" == "$VERSION" && "$deployed_stg" == "$VERSION" ]]; then
-  log "Both environments already run ${VERSION}; nothing to deploy."
+if [[ "$deployed" == "$VERSION" ]]; then
+  log "orbit-prd already runs ${VERSION}; nothing to deploy."
   exit 0
 fi
 
-for env in orbit-stg orbit-prd; do
-  values="$workdir/apps/services/gkg/env/${env}/values.yaml"
-  current="$(read_tag "$values")"
-  sed -i "s/^  tag: \"${current//./\\.}\"/  tag: \"${VERSION}\"/" "$values"
-  [[ "$(read_tag "$values")" == "$VERSION" ]] || { log "Failed to bump ${env} to ${VERSION}"; exit 1; }
-done
+values="$workdir/apps/services/gkg/env/orbit-prd/values.yaml"
+sed -i "s/^  tag: \"${deployed//./\\.}\"/  tag: \"${VERSION}\"/" "$values"
+[[ "$(read_tag "$values")" == "$VERSION" ]] || { log "Failed to bump orbit-prd to ${VERSION}"; exit 1; }
 
 # The deployed tag predates the shallow CI clone, so fetch it explicitly to
 # read its schema version.
@@ -88,8 +84,8 @@ else
   schema_sentence="Schema migration v${old_schema} to v${new_schema}: full backfill expected (hours at prod scale); merge during working hours and monitor the rollout."
 fi
 
-mr_title="chore(gkg): bump orbit-stg + orbit-prd image to ${VERSION}"
-mr_description="Rolls out [Orbit ${VERSION}](${SOURCE_PROJECT_URL}/-/releases/${TAG}) to orbit-stg and orbit-prd.
+mr_title="chore(gkg): bump orbit-prd image to ${VERSION}"
+mr_description="Rolls out [Orbit ${VERSION}](${SOURCE_PROJECT_URL}/-/releases/${TAG}) to orbit-prd.
 
 ${schema_sentence}
 

@@ -168,7 +168,9 @@ impl Resolver {
         env: &Env,
         entrypoints: &[(String, String)],
     ) -> FileIndex {
-        let mut index = build_file_index(trees, &env.lang, env.lang_id, env.lang_id.index_names());
+        let index_names = env.lang_id.index_names();
+        let root_items = env.resolve.config.submodule_imports;
+        let mut index = build_file_index(trees, &env.lang, env.lang_id, index_names, root_items);
         index.insert_entrypoints(entrypoints);
         std::mem::replace(&mut self.file_index, index)
     }
@@ -178,12 +180,14 @@ impl Resolver {
         previous_index: &FileIndex,
         trees: &[Tree],
         dirty_fis: &FxHashSet<u32>,
+        parsed: std::ops::Range<u32>,
         lookup: &LookupConfig,
         env: &Env,
     ) -> FxHashSet<u32> {
         if self.visible.is_empty() {
             return (0..trees.len() as u32).collect();
         }
+        let root_relative = env.lang.syms.lookup("source_root_rel");
         let mut invalidated: FxHashSet<u32> = self
             .reqs
             .par_iter()
@@ -191,40 +195,68 @@ impl Resolver {
                 if self.lookup != *lookup {
                     return true;
                 }
-                let mut found = resolve_glob(&req.target_path, &self.file_index, &lookup.prefixes);
+                let own_root = source_root(&trees[req.fi as usize], &env.lang, root_relative);
+                let mut found = resolve_glob(
+                    &req.target_path,
+                    &self.file_index,
+                    own_root,
+                    &lookup.prefixes,
+                );
                 if found.is_empty()
                     && let Some(fallback) = &req.fallback_path
                 {
-                    found = resolve_glob(fallback, &self.file_index, &lookup.prefixes);
+                    found = resolve_glob(fallback, &self.file_index, own_root, &lookup.prefixes);
                 }
                 !found.contains(&Loc::new(req.target_fi as usize, req.anchor))
             })
             .map(|req| req.fi)
             .collect();
         invalidated.extend(dirty_fis);
-        if env.resolve.config.submodule_imports {
-            let roots: FxHashSet<&str> = dirty_fis
+        let added_keys: Vec<&str> = new_keys(&self.file_index, previous_index).collect();
+        let roots: FxHashSet<&str> = match env.resolve.config.submodule_imports {
+            true => {
+                let index_names = env.lang_id.index_names();
+                let deleted_keys = new_keys(previous_index, &self.file_index);
+                let moved_index_files = added_keys.iter().copied().chain(deleted_keys);
+                let moved_roots =
+                    moved_index_files.filter_map(|key| index_file_root(key, index_names));
+                let parsed_main_roots =
+                    parsed.filter_map(|fi| main_rs_root(&trees[fi as usize].label));
+                parsed_main_roots.chain(moved_roots).collect()
+            }
+            false => FxHashSet::default(),
+        };
+        if !roots.is_empty() {
+            let root_files: Vec<String> = roots
                 .iter()
-                .filter_map(|&fi| main_rs_root(&trees[fi as usize].label))
+                .flat_map(|root| {
+                    let names = env.lang_id.index_names().iter();
+                    names.map(move |name| join_path(root, name))
+                })
                 .collect();
             invalidated.extend(
                 self.reqs
                     .iter()
-                    .filter(|req| roots.contains(req.target_path.as_str()))
+                    .filter(|req| {
+                        roots.contains(req.target_path.as_str())
+                            || root_files
+                                .iter()
+                                .any(|file| path_is_under(&req.target_path, file))
+                    })
                     .map(|req| req.fi),
             );
         }
-        let added_keys = self
-            .file_index
-            .keys
-            .keys()
-            .any(|key| !previous_index.keys.contains_key(key));
-        if added_keys || self.lookup != *lookup {
+        let discover_all = !added_keys.is_empty() || self.lookup != *lookup;
+        let discovery_files: FxHashSet<u32> = (0..trees.len() as u32)
+            .filter(|fi| !dirty_fis.contains(fi))
+            .filter(|&fi| {
+                let label = &trees[fi as usize].label;
+                discover_all || roots.iter().any(|root| path_is_under(label, root))
+            })
+            .collect();
+        if !discovery_files.is_empty() {
             let known_imports: FxHashSet<_> =
                 self.reqs.iter().map(|req| (req.fi, req.node)).collect();
-            let discovery_files = (0..trees.len() as u32)
-                .filter(|fi| !dirty_fis.contains(fi))
-                .collect();
             let (discovered, _) = gather_imports_for(
                 trees,
                 &env.lang,
@@ -329,6 +361,7 @@ impl Resolver {
         edges: &mut Vec<Edge>,
         lang: &Lang,
         dirty_fis: &FxHashSet<u32>,
+        parsed: std::ops::Range<u32>,
         support_lang: SupportLang,
         lookup: &LookupConfig,
         config: &ResolveConfig,
@@ -338,7 +371,7 @@ impl Resolver {
     ) -> Result<ResolveResult, Killed> {
         let index_names = support_lang.index_names();
         let previous_index = self.rebuild_file_index(trees, env, entrypoints);
-        let mut dirty = self.invalidate(&previous_index, trees, dirty_fis, lookup, env);
+        let mut dirty = self.invalidate(&previous_index, trees, dirty_fis, parsed, lookup, env);
         self.lookup = lookup.clone();
 
         self.reqs.retain(|r| !dirty.contains(&r.fi));
@@ -911,6 +944,22 @@ fn gather_imports_for(
         .par_iter()
         .map(|&fi| {
             let tree = &trees[fi as usize];
+            let own_root = source_root(tree, lang, root_relative);
+            let crate_path = own_root.filter(|_| config.submodule_imports).map(|root| {
+                binary_crate_root(tree, root, lang, root_relative, trees, file_index)
+                    .unwrap_or_else(|| root.to_owned())
+            });
+            let crate_root = own_root.filter(|root| !root.is_empty() || is_file(file_index, root));
+            let root_item = |name: &str| {
+                let root_file = file_index
+                    .get(crate_path.as_deref()?)
+                    .filter(|loc| loc.node == 0)?;
+                let label = trees[root_file.fi as usize].label.as_str();
+                let stem = SupportLang::from_path(label)?.strip_extension(label);
+                let key = format!("{stem}{PATH_SEP}{name}");
+                let item = file_index.get(&key).filter(|loc| loc.fi == root_file.fi)?;
+                Some((item, key))
+            };
             tree.root()
                 .fold_tree((Vec::new(), Vec::new()), |(reqs, edges), cur, _w| {
                     if cur.kind() != C::Import && cur.kind() != C::ImportType {
@@ -927,40 +976,58 @@ fn gather_imports_for(
                         return;
                     };
                     let raw_path = lang.syms.resolve(resolved_sym);
-                    let mapped = lookup.aliases.iter().find_map(|alias| {
-                        if alias.scope.is_some() && alias.scope != cur.tag(tags.alias_scope) {
-                            return None;
-                        }
-                        let path = apply_alias(source_str, &alias.pattern, &alias.replacement)?;
-                        (!alias.if_exists || !resolve_glob(&path, file_index, &[]).is_empty())
+                    let anchored =
+                        cur.tag(tags.source_root_anchored).is_some() && !raw_path.is_empty();
+                    let mapped = match anchored {
+                        true => None,
+                        false => lookup.aliases.iter().find_map(|alias| {
+                            if alias.scope.is_some() && alias.scope != cur.tag(tags.alias_scope) {
+                                return None;
+                            }
+                            let path = apply_alias(source_str, &alias.pattern, &alias.replacement)?;
+                            (!alias.if_exists
+                                || !resolve_glob(&path, file_index, None, &[]).is_empty())
                             .then_some(path)
-                    });
-                    if mapped.is_none() && is_external(source_str, &config.external) {
+                        }),
+                    };
+                    let unmapped = mapped.is_none() && !anchored;
+                    if unmapped && is_external(source_str, &config.external) {
                         return;
                     }
                     let node_idx = cur.index();
-                    let stdlib = mapped.is_none() && is_external(source_str, &config.stdlib);
+                    let stdlib = unmapped && is_external(source_str, &config.stdlib);
                     let prefixes = if stdlib {
                         &stdlib_prefixes
                     } else {
                         &lookup.prefixes
                     };
                     let mut target_path = mapped.unwrap_or_else(|| raw_path.to_owned());
-                    if config.submodule_imports
-                        && target_path.is_empty()
-                        && let Some(root) = source_root(tree, lang, root_relative)
+                    if target_path.is_empty()
+                        && let Some(path) = &crate_path
                     {
-                        target_path =
-                            binary_crate_root(tree, root, lang, root_relative, trees, file_index)
-                                .unwrap_or_else(|| root.to_owned());
+                        target_path = path.clone();
                     }
-                    let mut direct = resolve_glob(&target_path, file_index, prefixes);
+                    let mut direct = match anchored {
+                        true => {
+                            let (found, path) = resolve_in_root(
+                                &target_path,
+                                crate_root,
+                                &tree.label,
+                                root_item,
+                                file_index,
+                                prefixes,
+                            );
+                            target_path = path;
+                            found
+                        }
+                        false => resolve_glob(&target_path, file_index, own_root, prefixes),
+                    };
                     let mut fallback_path = None;
                     if direct.is_empty()
                         && config.root_include_fallback
                         && let Some(bare) = source_str.strip_prefix("./")
                     {
-                        direct = resolve_glob(bare, file_index, prefixes);
+                        direct = resolve_glob(bare, file_index, own_root, prefixes);
                         fallback_path = Some(bare.to_owned());
                     }
                     direct.retain(|loc| loc.fi != fi);
@@ -987,7 +1054,7 @@ fn gather_imports_for(
                         true => Either::Right(cur.names().flat_map(|c| {
                             let submod =
                                 format!("{target_path}{PATH_SEP}{}", lang.syms.resolve(c.sym()));
-                            resolve_glob(&submod, file_index, &lookup.prefixes)
+                            resolve_glob(&submod, file_index, own_root, &lookup.prefixes)
                                 .into_iter()
                                 .map(move |loc| (loc, submod.clone(), true))
                         })),
@@ -1549,6 +1616,14 @@ fn dispatch(
                     |name| method_up(ctx, class, name, usage.from_fi(), Role::Callable),
                 ),
             };
+            let targets = match call.member() {
+                Some(member) if targets.is_empty() => external_of(ctx, producer)
+                    .map(|id| {
+                        extension_members(ctx, Owner::External(id), member.sym(), usage.from_fi())
+                    })
+                    .unwrap_or_default(),
+                _ => targets,
+            };
             Some(Either::Right(call_edges(from, targets, usage.site)))
         })
         .flatten()
@@ -1616,12 +1691,15 @@ fn producer_class<'a>(ctx: &'a ResolveCtx, producer: Cursor<'a>) -> Option<Curso
     {
         return resolve_chain(ctx, rhs);
     }
-    let callee = if producer.is(C::Binding) {
-        resolve_chain(ctx, producer.typed()?)?
-    } else {
-        callee_of(ctx, producer)?
-    };
-    class_of(ctx, callee)
+    if producer.is(C::Binding) {
+        return resolve_chain(ctx, producer.typed()?)
+            .and_then(|ty| class_of(ctx, ty))
+            .or_else(|| {
+                let typed = Some(producer).filter(|p| p.has(C::SsaTyped))?;
+                producer_class(ctx, typed.child(C::Rhs)?.rhs_call()?)
+            });
+    }
+    class_of(ctx, callee_of(ctx, producer)?)
 }
 
 fn callee_of<'a>(ctx: &'a ResolveCtx, call: Cursor<'a>) -> Option<Cursor<'a>> {
@@ -1753,6 +1831,7 @@ fn chain<'a>(
         return value_type(ctx, root(c)?);
     };
     if c.labelled()
+        && !c.is(C::SsaTyped)
         && let Some(found) = root(c).and_then(|r| value_type(ctx, r))
     {
         return Some(found);
@@ -1761,6 +1840,9 @@ fn chain<'a>(
     let receiver = stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || chain(ctx, object, root))?;
     let targets = member_targets(ctx, m, receiver, c.role());
     let member = targets.into_iter().exactly_one().ok()?;
+    if let Some(ty) = member.annotation().and_then(Cursor::typed) {
+        return resolve_chain(ctx, ty);
+    }
     value_type(ctx, member)
 }
 
@@ -1773,7 +1855,8 @@ fn value_type<'a>(ctx: &'a ResolveCtx, d: Cursor<'a>) -> Option<Cursor<'a>> {
             None => Some(d),
         }
     } else if d.has(C::FieldDef) || d.has(C::Property) {
-        let declared = d.child(C::Binding).and_then(Cursor::typed);
+        let sibling = || d.annotation().filter(|_| d.has(C::Property));
+        let declared = d.child(C::Binding).or_else(sibling).and_then(Cursor::typed);
         match declared.or_else(|| d.child(C::SsaReturnType)) {
             Some(ty) => resolve_chain(ctx, ty),
             None => Some(d),
@@ -2212,27 +2295,42 @@ fn build_file_index(
     lang: &Lang,
     support_lang: SupportLang,
     index_names: &[String],
+    root_items: bool,
 ) -> FileIndex {
     let mut idx = FileIndex::default();
-    let sep = support_lang.fqn_separator();
-    for (fi, (tree, path)) in trees.iter().map(|t| (t, t.label.as_str())).enumerate() {
-        let file_lang = SupportLang::from_path(path).unwrap_or(support_lang);
-        let stem = file_lang.strip_extension(path);
-        let file = Loc::new(fi, 0);
-        idx.insert(path.to_string(), file);
-        idx.insert(stem.to_string(), file);
-        for name in index_names {
-            if let Some(pkg) = stem
-                .strip_suffix(name.as_str())
-                .and_then(|s| s.strip_suffix(PATH_SEP))
-            {
-                if !pkg.is_empty() {
-                    idx.insert(pkg.to_string(), file);
-                }
-            } else if stem == name.as_str() {
-                idx.insert(String::new(), file);
+    let file_langs: Vec<SupportLang> = trees
+        .iter()
+        .map(|tree| SupportLang::from_path(&tree.label).unwrap_or(support_lang))
+        .collect();
+    let mut by_rank: Vec<usize> = (0..trees.len()).collect();
+    by_rank.sort_by_cached_key(|&fi| file_langs[fi].resolution_rank(&trees[fi].label));
+    for &fi in &by_rank {
+        for emitted in file_langs[fi].emitted_paths(&trees[fi].label) {
+            idx.insert(emitted, Loc::new(fi, 0));
+        }
+    }
+    let stems: Vec<&str> = trees
+        .iter()
+        .zip(&file_langs)
+        .map(|(tree, file_lang)| file_lang.strip_extension(&tree.label))
+        .collect();
+    for &fi in &by_rank {
+        idx.insert(trees[fi].label.clone(), Loc::new(fi, 0));
+        idx.insert(stems[fi].to_string(), Loc::new(fi, 0));
+    }
+    for name in index_names {
+        for &fi in &by_rank {
+            if let Some(dir) = index_dir(stems[fi], name) {
+                idx.insert(dir.to_string(), Loc::new(fi, 0));
             }
         }
+    }
+    let sep = support_lang.fqn_separator();
+    for (fi, (tree, stem)) in trees.iter().zip(&stems).enumerate() {
+        let index_file = root_items
+            && index_names
+                .iter()
+                .any(|name| index_dir(stem, name).is_some());
         let root = tree.root();
         let pkg = root.child_sym(C::Package).map_or(String::new(), |s| {
             lang.syms.resolve(s).replace(sep, PATH_SEP) + PATH_SEP
@@ -2240,10 +2338,21 @@ fn build_file_index(
         let defs = root.children().filter(|d| d.is(C::Def));
         for (name, d) in defs.filter_map(|d| Some((d.child_sym(C::DefName)?, d))) {
             let key = format!("{pkg}{}", lang.syms.resolve(name).replace(sep, PATH_SEP));
+            if index_file {
+                idx.insert(format!("{stem}{PATH_SEP}{key}"), Loc::new(fi, d.index()));
+            }
             idx.insert(key, Loc::new(fi, d.index()));
         }
     }
     idx
+}
+
+fn index_dir<'a>(stem: &'a str, name: &str) -> Option<&'a str> {
+    let dir = stem.strip_suffix(name)?;
+    if dir.is_empty() {
+        return Some(dir);
+    }
+    dir.strip_suffix(PATH_SEP).filter(|dir| !dir.is_empty())
 }
 
 fn source_root<'a>(tree: &'a Tree, lang: &Lang, root_relative: u32) -> Option<&'a str> {
@@ -2253,8 +2362,35 @@ fn source_root<'a>(tree: &'a Tree, lang: &Lang, root_relative: u32) -> Option<&'
         .map(|root| root.trim_end_matches(PATH_SEP))
 }
 
+fn path_is_under(path: &str, root: &str) -> bool {
+    let rest = path.strip_prefix(root);
+    root.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(PATH_SEP))
+}
+
+fn is_file(file_index: &FileIndex, key: &str) -> bool {
+    file_index.get(key).is_some_and(|loc| loc.node == 0)
+}
+
+fn join_path(root: &str, rest: &str) -> String {
+    match root {
+        "" => rest.to_owned(),
+        _ => format!("{root}{PATH_SEP}{rest}"),
+    }
+}
+
+fn new_keys<'a>(index: &'a FileIndex, previous: &'a FileIndex) -> impl Iterator<Item = &'a str> {
+    let keys = index.keys.keys().map(String::as_str);
+    keys.filter(|key| !previous.keys.contains_key(*key))
+}
+
+fn index_file_root<'a>(path: &'a str, index_names: &[String]) -> Option<&'a str> {
+    let stem = SupportLang::from_path(path)?.strip_extension(path);
+    index_names.iter().find_map(|name| index_dir(stem, name))
+}
+
 fn main_rs_root(path: &str) -> Option<&str> {
-    path.strip_suffix("main.rs")?.strip_suffix(PATH_SEP)
+    let (root, file) = path.rsplit_once(PATH_SEP).unwrap_or(("", path));
+    (file == "main.rs").then_some(root)
 }
 
 fn binary_crate_root(
@@ -2265,8 +2401,11 @@ fn binary_crate_root(
     trees: &[Tree],
     file_index: &FileIndex,
 ) -> Option<String> {
-    let main_key = format!("{root}{PATH_SEP}main");
+    let main_key = join_path(root, "main");
     let main = file_index.get(&main_key).filter(|loc| loc.node == 0)?;
+    if tree.label == trees[main.fi as usize].label {
+        return Some(main_key);
+    }
     let relative = lang.syms.resolve(tree.root().tag(root_relative)?);
     let top = relative.split(PATH_SEP).next()?.split('.').next()?;
     let import_type = lang.syms.lookup("import_type");
@@ -2302,12 +2441,19 @@ fn submodule_files(
     found
 }
 
-fn resolve_glob(target: &str, idx: &FileIndex, prefixes: &[String]) -> Vec<Loc> {
+fn resolve_glob(
+    target: &str,
+    idx: &FileIndex,
+    own_root: Option<&str>,
+    prefixes: &[String],
+) -> Vec<Loc> {
     let Some(dir) = target
         .strip_suffix(WILDCARD)
         .map(|d| d.trim_end_matches(PATH_SEP))
     else {
-        return resolve_path(target, idx, prefixes).into_iter().collect();
+        return resolve_path(target, idx, own_root, prefixes)
+            .into_iter()
+            .collect();
     };
     let dirs = std::iter::once(dir.to_string())
         .chain(prefixes.iter().map(|p| format!("{p}{PATH_SEP}{dir}")));
@@ -2316,6 +2462,37 @@ fn resolve_glob(target: &str, idx: &FileIndex, prefixes: &[String]) -> Vec<Loc> 
         .unique()
         .map(|&fi| Loc { fi, node: 0 })
         .collect()
+}
+
+fn resolve_in_root(
+    target: &str,
+    root: Option<&str>,
+    importer: &str,
+    root_item: impl FnOnce(&str) -> Option<(Loc, String)>,
+    idx: &FileIndex,
+    prefixes: &[String],
+) -> (Vec<Loc>, String) {
+    let Some(root) = root else {
+        let own_prefixes: Vec<String> = prefixes
+            .iter()
+            .filter(|prefix| path_is_under(importer, prefix))
+            .cloned()
+            .collect();
+        return (
+            resolve_glob(target, idx, None, &own_prefixes),
+            target.to_owned(),
+        );
+    };
+    let module_path = join_path(root, target);
+    let mut module = resolve_glob(&module_path, idx, None, &[]);
+    module.retain(|loc| loc.node == 0);
+    if !module.is_empty() {
+        return (module, module_path);
+    }
+    match root_item(target) {
+        Some((item, key)) => (vec![item], key),
+        None => (Vec::new(), module_path),
+    }
 }
 
 fn is_external(source_str: &str, external: &[String]) -> bool {
@@ -2327,11 +2504,17 @@ fn is_external(source_str: &str, external: &[String]) -> bool {
     })
 }
 
-fn resolve_path(target: &str, file_index: &FileIndex, prefixes: &[String]) -> Option<Loc> {
+fn resolve_path(
+    target: &str,
+    file_index: &FileIndex,
+    own_root: Option<&str>,
+    prefixes: &[String],
+) -> Option<Loc> {
     file_index.get(target).or_else(|| {
         let mut key = String::new();
-        prefixes
-            .iter()
+        own_root
+            .into_iter()
+            .chain(prefixes.iter().map(String::as_str))
             .filter(|prefix| !prefix.is_empty())
             .find_map(|prefix| {
                 key.clear();
