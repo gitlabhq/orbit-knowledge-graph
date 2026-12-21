@@ -616,6 +616,15 @@ mod tests {
     }
 
     #[test]
+    fn commit_action_adjacent_three_dot_entries_do_not_repeat_the_boundary() {
+        let body = format!(
+            "<ul><li>{SHA1_A}...{SHA1_B} - 24 commits from branch <code>master</code></li>\
+             <li>{SHA1_B}...{SHA256_A} - 5 earlier commits</li></ul>"
+        );
+        assert_eq!(commit_shas(&body), vec![SHA1_B, SHA256_A]);
+    }
+
+    #[test]
     fn commit_action_two_dot_range_emits_both_endpoints() {
         for (a, b) in [(SHA1_A, SHA1_B), (SHA256_A, SHA256_B)] {
             let body =
