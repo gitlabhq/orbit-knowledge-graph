@@ -33,6 +33,24 @@ fixtures:
           requests.get("https://example.com")
           requests.get("https://example.org")
 
+  - path: helpers.py
+    content: |
+      def setup():
+          pass
+
+      def helper():
+          pass
+
+  - path: app.py
+    content: |
+      import helpers
+
+      helpers.setup()
+
+      def run(v):
+          helpers.helper()
+          v.helper()
+
 tests:
   - name: Two calls on an inferred receiver store one edge
     query: |
@@ -42,6 +60,15 @@ tests:
     assert:
       - { row_count: 1 }
       - { row: { caller: "handlers.handle_request", callee: "models.UserService.create" } }
+
+  - name: A phase-3 call to a definition phase 2 already linked stores one edge
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: "helpers.helper" } }
 
   - name: Two calls that fall back to the import in phase 3 still store one edge
     query: |
