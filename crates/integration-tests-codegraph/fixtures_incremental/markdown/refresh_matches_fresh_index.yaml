@@ -1,0 +1,131 @@
+name: "Markdown (incremental): links to files of any language match a fresh index after every refresh"
+pipeline: markdown
+
+fixtures:
+  - path: README.md
+    content: |
+      # Project
+
+      See [main](src/main.py), [guide](docs/guide.md) and [logo](assets/logo.png).
+
+  - path: docs/guide.md
+    content: |
+      # Guide
+
+  - path: src/main.py
+    content: |
+      def main(): pass
+
+  - path: assets/logo.png
+    content: png
+
+tests:
+  - name: the readme links to files of every language
+    query: |
+      MATCH (f:File)-[:IMPORTS]->(t:File)
+      WHERE f.path = 'README.md'
+      RETURN t.path AS target
+    assert:
+      - { row_count: 3 }
+      - column_values:
+          field: target
+          values:
+            - assets/logo.png
+            - docs/guide.md
+            - src/main.py
+
+steps:
+  - name: target content changed
+    snapshot: true
+    matches_fresh_index: true
+    modify:
+      - path: src/main.py
+        content: |
+          def main(): return 1
+
+  - name: target added together with its link
+    matches_fresh_index: true
+    add:
+      - path: src/extra.py
+        content: |
+          def extra(): pass
+    modify:
+      - path: README.md
+        content: |
+          # Project
+
+          See [main](src/main.py), [guide](docs/guide.md) and [logo](assets/logo.png).
+          [extra](src/extra.py)
+    tests:
+      - name: the new link resolves
+        query: |
+          MATCH (f:File)-[:IMPORTS]->(t:File)
+          WHERE f.path = 'README.md' AND t.path = 'src/extra.py'
+          RETURN t.path AS target
+        assert:
+          - { row_count: 1 }
+
+  - name: link added to an existing target
+    matches_fresh_index: true
+    add:
+      - path: src/late.py
+        content: |
+          def late(): pass
+    modify:
+      - path: README.md
+        content: |
+          # Project
+
+          See [main](src/main.py), [guide](docs/guide.md) and [logo](assets/logo.png).
+          [extra](src/extra.py)
+          [late](src/late.py)
+
+  - name: target renamed
+    matches_fresh_index: true
+    remove:
+      - src/main.py
+    add:
+      - path: src/app.py
+        content: |
+          def main(): return 1
+    tests:
+      - name: the old target loses its edge
+        query: |
+          MATCH (f:File)-[:IMPORTS]->(t:File)
+          WHERE f.path = 'README.md' AND t.path = 'src/main.py'
+          RETURN t.path AS target
+        assert:
+          - { row_count: 0 }
+
+  - name: target removed
+    matches_fresh_index: true
+    remove:
+      - src/extra.py
+
+  - name: link source edited after its target was removed
+    matches_fresh_index: true
+    modify:
+      - path: README.md
+        content: |
+          # Project
+
+          See [main](src/main.py), [guide](docs/guide.md) and [logo](assets/logo.png).
+          [extra](src/extra.py)
+
+          more
+
+  - name: a markdown file added after its link targets were indexed
+    matches_fresh_index: true
+    add:
+      - path: NOTES.md
+        content: |
+          [app](src/app.py)
+    tests:
+      - name: the new page links the already indexed file
+        query: |
+          MATCH (f:File)-[:IMPORTS]->(t:File)
+          WHERE f.path = 'NOTES.md'
+          RETURN t.path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: src/app.py } }
