@@ -804,7 +804,11 @@ fn resolve_targets(
                         found = named(client, git, symbol, Some(&path))?;
                     }
                     if found.is_empty() {
-                        missing.push(error);
+                        missing.push(if looks_like_path(target) {
+                            error
+                        } else {
+                            anyhow::anyhow!("no indexed definition named `{target}`")
+                        });
                         continue;
                     }
                     for id in found {
