@@ -1,0 +1,44 @@
+name: "Ruby: a test app that copies an app class links its own copy"
+
+fixtures:
+  - path: app/models/user.rb
+    content: |
+      class User
+        def self.find_active
+        end
+      end
+
+  - path: app/controllers/users_controller.rb
+    content: |
+      class UsersController
+        def index
+          User.find_active
+        end
+      end
+
+  - path: spec/dummy/app/models/user.rb
+    content: |
+      class User
+        def self.find_active
+        end
+      end
+
+  - path: spec/dummy/app/controllers/home_controller.rb
+    content: |
+      class HomeController
+        def show
+          User.find_active
+        end
+      end
+
+tests:
+  - name: "Each controller calls the model of its own app"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'find_active'
+      RETURN caller.file_path AS caller_file, callee.file_path AS callee_file
+      ORDER BY caller_file
+    assert:
+      - { row_count: 2 }
+      - { row: { caller_file: "app/controllers/users_controller.rb", callee_file: "app/models/user.rb" } }
+      - { row: { caller_file: "spec/dummy/app/controllers/home_controller.rb", callee_file: "spec/dummy/app/models/user.rb" } }

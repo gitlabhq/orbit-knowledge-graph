@@ -16,13 +16,35 @@ use orbit_utils::markdown::FRONT_MATTER_FIELDS;
 fn common_prefix_len(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
+
 use petgraph::graph::{DiGraph, EdgeIndex, NodeIndex};
 use petgraph::visit::{Bfs, EdgeFiltered, EdgeRef, VisitMap, Visitable};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 
+use super::imports::dir_of;
 use super::state::{DefinitionRangeIndex, GraphDef, GraphImport, GraphIndexes, StrId, StringPool};
+
+fn dir_components(dir: &str) -> impl DoubleEndedIterator<Item = &str> {
+    dir.split('/').filter(|component| !component.is_empty())
+}
+
+fn shared_suffix_len(a: &str, b: &str) -> usize {
+    dir_components(a)
+        .rev()
+        .zip(dir_components(b).rev())
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+fn contained_root_depth(dir: &str, suffix_len: usize, from_dir: &str) -> Option<usize> {
+    let root_len = dir_components(dir).count() - suffix_len;
+    let contains_caller = dir_components(dir)
+        .take(root_len)
+        .eq(dir_components(from_dir).take(root_len));
+    contains_caller.then_some(root_len)
+}
 
 #[derive(Debug, Clone)]
 pub enum GraphNode {
@@ -880,6 +902,44 @@ impl CodeGraph {
             .find_enclosing_or_overlapping(start, end)
     }
 
+    pub(crate) fn retain_nearest_copies(
+        &self,
+        from: NodeIndex,
+        imported_dirs: &[&str],
+        targets: &mut Vec<NodeIndex>,
+    ) {
+        if targets.len() < 2 {
+            return;
+        }
+        let fqn_and_dir = |target: NodeIndex| {
+            let def_id = self.graph[target].def_id()?;
+            Some((
+                self.defs[def_id.0 as usize].fqn,
+                dir_of(self.graph[target].path()),
+            ))
+        };
+        let mut shared_suffix: FxHashMap<StrId, (&str, usize)> = FxHashMap::default();
+        for (fqn, dir) in targets.iter().filter_map(|&t| fqn_and_dir(t)) {
+            let (first_dir, suffix_len) = shared_suffix
+                .entry(fqn)
+                .or_insert((dir, dir_components(dir).count()));
+            *suffix_len = (*suffix_len).min(shared_suffix_len(first_dir, dir));
+        }
+        let from_dir = dir_of(self.graph[from].path());
+        let rank = |fqn: StrId, dir: &str| {
+            if dir == from_dir || imported_dirs.contains(&dir) {
+                return Some(usize::MAX);
+            }
+            contained_root_depth(dir, shared_suffix[&fqn].1, from_dir)
+        };
+        let mut best: FxHashMap<StrId, Option<usize>> = FxHashMap::default();
+        for (fqn, dir) in targets.iter().filter_map(|&t| fqn_and_dir(t)) {
+            let best_rank = best.entry(fqn).or_insert(None);
+            *best_rank = (*best_rank).max(rank(fqn, dir));
+        }
+        targets.retain(|&t| fqn_and_dir(t).is_none_or(|(fqn, dir)| rank(fqn, dir) == best[&fqn]));
+    }
+
     pub fn add_call_edge(&mut self, source_node: NodeIndex, target_node: NodeIndex) {
         let (source_node_kind, source_def_kind) = self.graph[source_node]
             .def_id()
@@ -1168,8 +1228,9 @@ impl CodeGraph {
                 let child_fqn = self.strings.get(self.defs[id.0 as usize].fqn).to_string();
                 for &super_id in &meta.super_types {
                     let super_name = self.strings.get(super_id);
-                    let mut targets = self.resolve_scope_nodes(super_name);
+                    let mut targets = self.resolve_scope_nodes(super_name).into_vec();
                     targets.retain(|t| *t != idx);
+                    self.retain_nearest_copies(idx, &[], &mut targets);
                     if targets.len() > 1 {
                         let child_prefix = format!("{}.", child_fqn);
                         targets.sort_by(|&a, &b| {

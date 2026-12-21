@@ -1,0 +1,116 @@
+name: "Go: packages that share a name resolve through imports and directories"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module example.com/m
+
+      go 1.22
+
+  - path: client/client.go
+    content: |
+      package client
+
+      type Conn struct{}
+
+      func New() *Conn {
+      	return &Conn{}
+      }
+
+      func (c *Conn) Do() {}
+
+  - path: internal/x/client/client.go
+    content: |
+      package client
+
+      type Conn struct{}
+
+      func New() *Conn {
+      	return &Conn{}
+      }
+
+      func (c *Conn) Do() {}
+
+  - path: internal/x/client/wrap.go
+    content: |
+      package client
+
+      import upstream "example.com/m/client"
+
+      func Wrap() *Conn {
+      	return New()
+      }
+
+      func WrapUpstream() {
+      	upstream.New()
+      }
+
+  - path: internal/x/server/server.go
+    content: |
+      package server
+
+      import "example.com/m/client"
+
+      func Run() {
+      	c := client.New()
+      	c.Do()
+      }
+
+  - path: internal/x/store/handler.go
+    content: |
+      package store
+
+      type Handler struct {
+      	svc *Service
+      }
+
+      func (h *Handler) Get() {
+      	h.svc.Get()
+      }
+
+  - path: internal/x/store/service.go
+    content: |
+      package store
+
+      type Service struct{}
+
+      func (s *Service) Get() {}
+
+tests:
+  - name: "A call through an imported package links to that package, not a nearer one with the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'Run'
+      RETURN callee.name AS callee, callee.file_path AS callee_file
+      ORDER BY callee
+    assert:
+      - { row_count: 2 }
+      - { row: { callee: "Do", callee_file: "client/client.go" } }
+      - { row: { callee: "New", callee_file: "client/client.go" } }
+
+  - name: "A bare call stays in its own package even when a package with the same name is imported"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'Wrap' AND callee.name = 'New'
+      RETURN callee.file_path AS callee_file
+    assert:
+      - { row_count: 1 }
+      - { row: { callee_file: "internal/x/client/client.go" } }
+
+  - name: "An aliased import of a package with the same name links to the imported package"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'WrapUpstream' AND callee.name = 'New'
+      RETURN callee.file_path AS callee_file
+    assert:
+      - { row_count: 1 }
+      - { row: { callee_file: "client/client.go" } }
+
+  - name: "Methods of different types in one package are not copies of each other"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'internal/x/store/handler.go' AND callee.name = 'Get'
+      RETURN callee.file_path AS callee_file
+    assert:
+      - { row_count: 1 }
+      - { row: { callee_file: "internal/x/store/service.go" } }
