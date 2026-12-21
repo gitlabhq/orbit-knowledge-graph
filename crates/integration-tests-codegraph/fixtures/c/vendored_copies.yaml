@@ -1,0 +1,49 @@
+name: "C: a vendored copy of a source file links within its own tree"
+
+fixtures:
+  - path: src/sds.h
+    content: |
+      char *sdsnew(const char *init);
+
+  - path: src/sds.c
+    content: |
+      #include "sds.h"
+      char *sdsnew(const char *init) { return 0; }
+
+  - path: src/server.c
+    content: |
+      #include "sds.h"
+      void start(void) { sdsnew("a"); }
+
+  - path: deps/hiredis/sds.h
+    content: |
+      char *sdsnew(const char *init);
+
+  - path: deps/hiredis/sds.c
+    content: |
+      #include "sds.h"
+      char *sdsnew(const char *init) { return 0; }
+
+  - path: deps/hiredis/hiredis.c
+    content: |
+      #include "sds.h"
+      void connect(void) { sdsnew("b"); }
+
+  - path: tests/sds_test.c
+    content: |
+      #include "sds.h"
+      void test_sds(void) { sdsnew("c"); }
+
+tests:
+  - name: "Each tree calls its own copy, and an outside caller keeps both"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'sdsnew'
+      RETURN caller.file_path AS caller_file, callee.file_path AS callee_file
+      ORDER BY caller_file, callee_file
+    assert:
+      - { row_count: 4 }
+      - { row: { caller_file: "deps/hiredis/hiredis.c", callee_file: "deps/hiredis/sds.c" } }
+      - { row: { caller_file: "src/server.c", callee_file: "src/sds.c" } }
+      - { row: { caller_file: "tests/sds_test.c", callee_file: "deps/hiredis/sds.c" } }
+      - { row: { caller_file: "tests/sds_test.c", callee_file: "src/sds.c" } }
