@@ -235,7 +235,7 @@ To index without blocking a shell command that has a short timeout, use these op
 
 | Option | Behavior |
 |--------|----------|
-| `--async` | Start the index in the background and return when it holds its locks. Prints JSON with a `status`, a `pid`, and the `log` file path. `status` is `indexing` while the index runs, `indexed` if it finished before the command returned, or `queued` if another index of the repository is already running. Cannot be combined with `--wait`, `--timeout`, `--stats`, or `--verbose`. |
+| `--async` | Start the index in the background and return when it holds its locks. Prints JSON with a `status`, a `pid`, and the `log` file path. `status` is `indexing` while the index runs, `indexed` if it finished before the command returned, or `queued` if another index of the repository is already running. Cannot be combined with `--wait`, `--timeout`, `--stats`, `--verbose`, or `--profile`. |
 | `--wait` | Wait for a running index, then index in the foreground. Waiting is the default. |
 | `--timeout <seconds>` | How long to wait for a running index or open readers before the command exits with code `75`. Default: `ORBIT_WAIT_TIMEOUT_MS` if set, else 600 seconds. |
 
@@ -244,6 +244,14 @@ The background index keeps waiting, so you don't need to run it again.
 
 Commands that read the local graph also wait for a running index, up to 10 minutes, then exit with code `75`.
 To change the wait, set `ORBIT_WAIT_TIMEOUT_MS`.
+
+#### Profile an index
+
+To profile `workspace index`, use:
+
+| Option | Behavior |
+|--------|----------|
+| `--profile <directory>` | Write NDJSON profiling files to the directory, then print `Profile written to <directory>` to `stderr`. |
 
 ### Search and read code
 
@@ -321,6 +329,8 @@ The CLI reads these environment variables:
 | `GITLAB_TOKEN`, `GITLAB_URL` | Token and instance for the GitLab Orbit API when you run the CLI without `glab`. Default URL: `https://gitlab.com`. Without `GITLAB_TOKEN`, the CLI gets the token and instance of your `glab` sign-in from `glab auth credential-helper`. |
 | `ORBIT_DATA_DIR` | A directory for the settings and the local graph, instead of `~/.gitlab/orbit/`. |
 | `ORBIT_WAIT_TIMEOUT_MS` | How long, in milliseconds, a command waits for a running index before it exits with code `75`. Default: `600000` (10 minutes). |
+| `ORBIT_PROFILE` | The default directory of `workspace index --profile`. |
+| `ORBIT_MEMORY_BUDGET_MB` | The memory budget of an index, in megabytes. Default: `2048`. |
 | `ORBIT_TELEMETRY_ENABLED` | `false` or `true`. Overrides the saved telemetry setting, for example in a CI/CD job. |
 
 ## Exit codes
