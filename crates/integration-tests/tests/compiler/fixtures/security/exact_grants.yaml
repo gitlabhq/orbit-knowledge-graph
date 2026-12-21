@@ -40,8 +40,8 @@ cases:
       clickhouse:
         final_ast:
           expect:
-            - "(Filter p.traversal_path IN ['1/100/10/'], ... (_))"
-            - "(Filter false, ... (_))"
+            - "(Filter p.traversal_path IN ['1/100/10/'], StartsWith(p.traversal_path, scalar(gl_project AS _orbit_scope WHERE (_orbit_scope.traversal_path IN ['1/100/10/']) AND (_orbit_scope.id = 1000))) OR (scalar(gl_project AS _orbit_scope WHERE (_orbit_scope.traversal_path IN ['1/100/10/']) AND (_orbit_scope.id = 1000)) = '0/'), ... (_))"
+            - "(Filter false, StartsWith(b.traversal_path, scalar(gl_project AS _orbit_scope WHERE (_orbit_scope.traversal_path IN ['1/100/10/']) AND (_orbit_scope.id = 1000))) OR (scalar(gl_project AS _orbit_scope WHERE (_orbit_scope.traversal_path IN ['1/100/10/']) AND (_orbit_scope.id = 1000)) = '0/'), ... (_))"
         sql: { contains: ["p.traversal_path IN"] }
 
   - name: A code grant opens the code tables and the code edge table
@@ -55,7 +55,7 @@ cases:
       clickhouse:
         final_ast:
           expect:
-            - "(Filter d.traversal_path IN ['1/100/10/'], ... (_))"
+            - "(Filter d.traversal_path IN ['1/100/10/'], StartsWith(d.traversal_path, scalar(gl_definition AS _orbit_scope WHERE (_orbit_scope.traversal_path IN ['1/100/10/']) AND (_orbit_scope.id = 1))) OR (scalar(gl_definition AS _orbit_scope WHERE (_orbit_scope.traversal_path IN ['1/100/10/']) AND (_orbit_scope.id = 1)) = '0/'), ... (_))"
         sql: { contains: ["FROM gl_code_edge AS _orbit_edge_0 WHERE (_orbit_edge_0.traversal_path IN ['1/100/10/']"] }
 
   - name: Exact grants never open entities without an internal visibility
