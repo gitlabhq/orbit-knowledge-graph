@@ -223,17 +223,25 @@ fn extract_commit_shas_from_list(body: &str) -> Vec<Reference> {
         clippy::unwrap_used,
         reason = "static regex literal is verified by tests and cannot fail at runtime"
     )]
-    static LINE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m)^[^\w]*\b(?P<sha>[0-9a-f]{7,64})\b\s*-\s").unwrap());
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?m)(?:^|<li>)[^\w<]*(?P<sha>[0-9a-f]{7,64})(?:\.{2,3}(?P<end>[0-9a-f]{7,64}))?\s*-\s",
+        )
+        .unwrap()
+    });
 
-    LINE.captures_iter(body)
-        .filter_map(|caps| {
-            caps.name("sha").map(|m| Reference {
-                kind: RefKind::Commit,
-                project_path: None,
-                iid: None,
-                commit_sha: Some(m.as_str().to_owned()),
-            })
+    ENTRY
+        .captures_iter(body)
+        .flat_map(|caps| {
+            ["sha", "end"]
+                .into_iter()
+                .filter_map(move |name| caps.name(name))
+                .map(|m| Reference {
+                    kind: RefKind::Commit,
+                    project_path: None,
+                    iid: None,
+                    commit_sha: Some(m.as_str().to_owned()),
+                })
         })
         .collect()
 }
@@ -534,14 +542,6 @@ mod tests {
     }
 
     #[test]
-    fn commit_action_extracts_full_sha256_from_li_list() {
-        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let body = format!("added 1 commit\n\n* {sha} - Fix the bug\n");
-        let refs = extract(Action::Commit, &body);
-        assert_eq!(refs, vec![commit_ref(None, sha)]);
-    }
-
-    #[test]
     fn merge_extracts_full_sha256_auto_merge_sha() {
         let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let body = format!("enabled an automatic merge when all merge checks for {sha} pass");
@@ -549,19 +549,102 @@ mod tests {
         assert_eq!(refs, vec![commit_ref(None, sha)]);
     }
 
+    const SHA1_A: &str = "253219f690cd53bff76c9941a243e81585d28419";
+    const SHA1_B: &str = "0123456789abcdef0123456789abcdef01234567";
+    const SHA256_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SHA256_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn commit_shas(body: &str) -> Vec<String> {
+        extract(Action::Commit, body)
+            .into_iter()
+            .filter_map(|r| r.commit_sha)
+            .collect()
+    }
+
     #[test]
-    fn commit_action_extracts_short_shas_from_li_list() {
+    fn commit_action_extracts_sha1_from_rails_html_list() {
+        let body = format!(
+            "<ul><li>{SHA1_A} - test(indexer): cover cross-project SHA256 commit refs</li></ul>"
+        );
+        assert_eq!(
+            extract(Action::Commit, &body),
+            vec![commit_ref(None, SHA1_A)]
+        );
+    }
+
+    #[test]
+    fn commit_action_extracts_sha256_from_rails_html_list() {
+        let body = format!("<ul><li>{SHA256_A} - Fix the bug</li></ul>");
+        assert_eq!(
+            extract(Action::Commit, &body),
+            vec![commit_ref(None, SHA256_A)]
+        );
+    }
+
+    #[test]
+    fn commit_action_extracts_multiple_li_entries_on_one_line_in_order() {
+        let body = format!(
+            "<ul><li>{SHA1_A} - First</li><li>{SHA256_A} - Second</li><li>{SHA1_B} - Third</li></ul>"
+        );
+        assert_eq!(commit_shas(&body), vec![SHA1_A, SHA256_A, SHA1_B]);
+    }
+
+    #[test]
+    fn commit_action_extracts_both_endpoints_of_ranges() {
+        for (a, b) in [(SHA1_A, SHA1_B), (SHA256_A, SHA256_B)] {
+            for tail in [
+                "24 commits from branch <code>master</code>",
+                "3 earlier commits",
+            ] {
+                let body = format!("<ul><li>{a}...{b} - {tail}</li></ul>");
+                assert_eq!(commit_shas(&body), vec![a, b], "body: {body}");
+            }
+            let body =
+                format!("<ul><li>{a}..{b} - 15 commits from branch <code>main</code></li></ul>");
+            assert_eq!(commit_shas(&body), vec![a, b], "body: {body}");
+        }
+    }
+
+    #[test]
+    fn commit_action_full_rails_body_returns_only_list_ids() {
+        let body = format!(
+            "added 3 commits\n\n\
+             <ul><li>{SHA1_A}...{SHA1_B} - 24 commits from branch <code>master</code></li>\n \
+             <li>{SHA256_A} - Handle &lt;li&gt; &amp; deadbeef - cafebabe in titles</li></ul>\n\n\
+             [Compare with previous version](/-/compare/{SHA256_B}...{SHA1_A})"
+        );
+        assert_eq!(commit_shas(&body), vec![SHA1_A, SHA1_B, SHA256_A]);
+    }
+
+    #[test]
+    fn commit_action_li_entry_on_its_own_indented_line() {
+        let body = format!("added 1 commit\n\n<ul>\n  <li>{SHA1_A} - Title</li>\n</ul>");
+        assert_eq!(commit_shas(&body), vec![SHA1_A]);
+    }
+
+    #[test]
+    fn commit_action_ignores_hex_like_words_and_code_in_titles() {
+        let body = format!(
+            "<ul><li>{SHA1_A} - fix deadbeef - cafebabe on <code>master</code> abc1234 - x</li></ul>"
+        );
+        assert_eq!(commit_shas(&body), vec![SHA1_A]);
+    }
+
+    #[test]
+    fn commit_action_extracts_legacy_markdown_list() {
+        let body =
+            format!("added 2 commits\n\n* {SHA1_A} - Fix the bug\n- {SHA256_A} - Add a test\n");
+        assert_eq!(commit_shas(&body), vec![SHA1_A, SHA256_A]);
+    }
+
+    #[test]
+    fn commit_action_extracts_short_shas() {
         let body = "added 3 commits\n\n\
                     * abc1234 - Fix the bug\n\
                     * def5678 - Add a test\n\
                     * 0123456 - Refactor the foo\n\
                     \n[Compare with previous version](/diffs)";
-        let refs = extract(Action::Commit, body);
-        let shas: Vec<&str> = refs
-            .iter()
-            .filter_map(|r| r.commit_sha.as_deref())
-            .collect();
-        assert_eq!(shas, vec!["abc1234", "def5678", "0123456"]);
+        assert_eq!(commit_shas(body), vec!["abc1234", "def5678", "0123456"]);
     }
 
     #[test]
@@ -569,12 +652,7 @@ mod tests {
         let body = "added 1 commit\n\n\
                     * deadbee - Add feature\n\
                     \n[Compare with previous version](/-/compare/abc1234...def5678)";
-        let refs = extract(Action::Commit, body);
-        let shas: Vec<&str> = refs
-            .iter()
-            .filter_map(|r| r.commit_sha.as_deref())
-            .collect();
-        assert_eq!(shas, vec!["deadbee"]);
+        assert_eq!(commit_shas(body), vec!["deadbee"]);
     }
 
     #[test]
