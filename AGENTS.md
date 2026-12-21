@@ -39,7 +39,7 @@ pick the first kind of test that fits:
 
 1. A YAML scenario or fixture test in `crates/integration-tests` or
    `crates/integration-tests-codegraph`. Prefer it over any other integration
-   test. If a case does not fit, extend the harness.
+   test. If a case outside item 2 does not fit, extend the harness.
 2. A Rust integration test (`tests/*.rs`), only for a domain with a finite set
    of possibilities, such as the CLI.
 3. An inline `#[cfg(test)]` unit test in `src/`, strictly for low-level
