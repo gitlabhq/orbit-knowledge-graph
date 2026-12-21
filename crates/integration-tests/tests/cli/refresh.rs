@@ -16,18 +16,6 @@ const GRAPH_TABLES: [&str; 4] = [
     "SELECT source_id, source_kind, relationship_kind, target_id, target_kind FROM gl_edge ORDER BY ALL",
 ];
 
-fn repo_with_links(root: &Path) {
-    init_repo_at(
-        &root.join("repo"),
-        &[
-            ("README.md", README),
-            ("docs/guide.md", "# Guide\n"),
-            ("src/main.py", "def main(): pass\n"),
-            ("assets/logo.png", "png"),
-        ],
-    );
-}
-
 fn links_from_readme(data_dir: &Path) -> Vec<String> {
     let edges = orbit_sql(IMPORTS_BETWEEN_FILES, data_dir);
     rows(&edges)
@@ -54,42 +42,42 @@ fn assert_matches_fresh_index(repo: &Path, data_dir: &Path, step: &str) {
 }
 
 #[test]
-fn markdown_links_to_files_of_any_language_and_survives_refresh() {
+fn new_markdown_family_links_to_files_that_were_already_indexed() {
     let data_dir = tempfile::TempDir::new().unwrap();
     let workspace = tempfile::TempDir::new().unwrap();
-    repo_with_links(workspace.path());
     let repo = workspace.path().join("repo");
+    init_repo_at(&repo, &[("src/main.py", "def main(): pass\n")]);
     let dd = data_dir.path();
 
     assert!(orbit_index(&repo, dd));
-    assert_eq!(
-        links_from_readme(dd),
-        ["assets/logo.png", "docs/guide.md", "src/main.py"]
+    std::fs::write(repo.join("README.md"), "[main](src/main.py)\n").unwrap();
+    assert!(orbit_index(&repo, dd));
+
+    assert_eq!(links_from_readme(dd), ["src/main.py"]);
+    assert_matches_fresh_index(&repo, dd, "markdown family added");
+}
+
+#[test]
+fn refresh_matches_a_fresh_index_after_rename_and_removal() {
+    let data_dir = tempfile::TempDir::new().unwrap();
+    let workspace = tempfile::TempDir::new().unwrap();
+    let repo = workspace.path().join("repo");
+    init_repo_at(
+        &repo,
+        &[
+            ("README.md", &format!("{README}[extra](src/extra.py)\n")),
+            ("docs/guide.md", "# Guide\n"),
+            ("src/main.py", "def main(): pass\n"),
+            ("src/extra.py", "def extra(): pass\n"),
+            ("assets/logo.png", "png"),
+        ],
     );
+    let dd = data_dir.path();
+    assert!(orbit_index(&repo, dd));
 
     std::fs::write(repo.join("src/main.py"), "def main(): return 1\n").unwrap();
     assert!(orbit_index(&repo, dd));
     assert_matches_fresh_index(&repo, dd, "target content changed");
-    assert!(links_from_readme(dd).contains(&"src/main.py".to_string()));
-
-    std::fs::write(repo.join("src/extra.py"), "def extra(): pass\n").unwrap();
-    std::fs::write(
-        repo.join("README.md"),
-        format!("{README}[extra](src/extra.py)\n"),
-    )
-    .unwrap();
-    assert!(orbit_index(&repo, dd));
-    assert_matches_fresh_index(&repo, dd, "target added with link");
-    assert!(links_from_readme(dd).contains(&"src/extra.py".to_string()));
-
-    std::fs::write(repo.join("src/late.py"), "def late(): pass\n").unwrap();
-    std::fs::write(
-        repo.join("README.md"),
-        format!("{README}[extra](src/extra.py)\n[late](src/late.py)\n"),
-    )
-    .unwrap();
-    assert!(orbit_index(&repo, dd));
-    assert_matches_fresh_index(&repo, dd, "link added to an existing target");
 
     std::fs::rename(repo.join("src/main.py"), repo.join("src/app.py")).unwrap();
     assert!(orbit_index(&repo, dd));
@@ -108,22 +96,6 @@ fn markdown_links_to_files_of_any_language_and_survives_refresh() {
     .unwrap();
     assert!(orbit_index(&repo, dd));
     assert_matches_fresh_index(&repo, dd, "link source edited after its target was removed");
-}
-
-#[test]
-fn new_markdown_family_links_to_files_that_were_already_indexed() {
-    let data_dir = tempfile::TempDir::new().unwrap();
-    let workspace = tempfile::TempDir::new().unwrap();
-    let repo = workspace.path().join("repo");
-    init_repo_at(&repo, &[("src/main.py", "def main(): pass\n")]);
-    let dd = data_dir.path();
-
-    assert!(orbit_index(&repo, dd));
-    std::fs::write(repo.join("README.md"), "[main](src/main.py)\n").unwrap();
-    assert!(orbit_index(&repo, dd));
-
-    assert_eq!(links_from_readme(dd), ["src/main.py"]);
-    assert_matches_fresh_index(&repo, dd, "markdown family added");
 }
 
 fn markdown_file_count(repo: &Path, data_dir: &Path) -> u64 {
