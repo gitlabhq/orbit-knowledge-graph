@@ -5,6 +5,7 @@ use code_graph_incremental::treesitter::SupportLang;
 use code_graph_incremental::{
     Context, Env, Envelope, Killed, Limits, Pipeline, Scalar, State, templates,
 };
+use duckdb_client::DuckDbClient;
 use ontology::Ontology;
 
 struct FixturePolicy;
@@ -29,7 +30,7 @@ impl orbit_utils::vfs::Pass for FixturePolicy {
     }
 }
 
-use super::assertions::{SkippedFile, TestCase, TestSuite};
+use super::assertions::{Severity, SkippedFile, TestCase, TestSuite};
 use super::runner::create_test_db;
 use super::validator::{Failure, load_suite, report, run_suite, write_fixtures, write_suite_files};
 
@@ -111,18 +112,8 @@ fn index_and_check(yaml: &str) {
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
     let env = Env::with_limits(lang_id, suite_limits(&suite)).expect("rules compile");
 
-    let repository = Arc::new(
-        orbit_utils::vfs::Vfs::load(
-            orbit_utils::vfs::sources::Directory(repo.path()),
-            FixturePolicy,
-            Default::default(),
-            Default::default(),
-        )
-        .expect("load fixtures"),
-    );
-    let graph =
-        templates::index(Context::new(&env, repository)).expect("suite exceeded the total budget");
-    let (mut state, mut failures) = check(
+    let graph = index_directory(&env, repo.path());
+    let (mut state, mut failures, _) = check(
         graph,
         &ontology,
         &suite.tests,
@@ -158,11 +149,48 @@ fn index_and_check(yaml: &str) {
         );
         let graph = templates::reindex(Context::new(&env, changes), state, step.remove.clone())
             .expect("suite exceeded the total budget");
-        let (next, step_failures) = check(graph, &ontology, &step.tests, &[], &[]);
+        let (next, step_failures, db) = check(graph, &ontology, &step.tests, &[], &[]);
         state = next;
         failures.extend(step_failures);
+        if step.matches_fresh_index {
+            let fresh_env = Env::with_limits(lang_id, suite_limits(&suite)).expect("rules compile");
+            let fresh_graph = index_directory(&fresh_env, repo.path());
+            let (_, _, fresh_db) = check(fresh_graph, &ontology, &[], &[], &[]);
+            if let Some(table) = GRAPH_TABLES
+                .iter()
+                .find(|table| rows(&db, table) != rows(&fresh_db, table))
+            {
+                failures.push(Failure {
+                    test: step.name.clone(),
+                    severity: Severity::Error,
+                    message: format!("{table} differs from a fresh index of the same files"),
+                });
+            }
+        }
     }
     report(&suite, &failures);
+}
+
+const GRAPH_TABLES: [&str; 4] = ["gl_file", "gl_directory", "gl_definition", "gl_edge"];
+
+fn index_directory<'a>(env: &'a Env, root: &std::path::Path) -> Pipeline<'a, Resolved> {
+    let repository = Arc::new(
+        orbit_utils::vfs::Vfs::load(
+            orbit_utils::vfs::sources::Directory(root),
+            FixturePolicy,
+            Default::default(),
+            Default::default(),
+        )
+        .expect("load fixtures"),
+    );
+    templates::index(Context::new(env, repository)).expect("suite exceeded the total budget")
+}
+
+fn rows(db: &DuckDbClient, table: &str) -> String {
+    let batches = db
+        .query_arrow(&format!("SELECT * FROM {table} ORDER BY ALL"))
+        .expect("query graph table");
+    format!("{batches:?}")
 }
 
 fn check(
@@ -171,7 +199,7 @@ fn check(
     tests: &[TestCase],
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
-) -> (State, Vec<Failure>) {
+) -> (State, Vec<Failure>, DuckDbClient) {
     let graph = graph.then(Display).expect("display rules compile");
     let report = &graph.context().report;
     assert_files("skipped", &report.skipped, skipped);
@@ -202,7 +230,8 @@ fn check(
         tests: tests.to_vec(),
         steps: Vec::new(),
     };
-    (displayed.state, run_suite(&suite, &db, ontology, true))
+    let failures = run_suite(&suite, &db, ontology, true);
+    (displayed.state, failures, db)
 }
 
 fn assert_files(kind: &str, found: &[Killed], expected: &[SkippedFile]) {

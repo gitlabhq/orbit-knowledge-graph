@@ -76,6 +76,8 @@ pub struct IncrementalStep {
     #[serde(default)]
     pub snapshot: bool,
     #[serde(default)]
+    pub matches_fresh_index: bool,
+    #[serde(default)]
     pub add: Vec<FixtureFile>,
     #[serde(default)]
     pub modify: Vec<FixtureFile>,
