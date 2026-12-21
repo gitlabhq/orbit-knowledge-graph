@@ -10,6 +10,7 @@ members = [
   "crates/code-graph-incremental",
   "crates/gitalisk-core",
   "crates/tree-vm-next",
+  "crates/tree-vm-utils",
   "crates/clickhouse-client",
   "crates/indexer",
   "crates/indexer/duckdb",
@@ -296,6 +297,7 @@ query-data-model = { path = "crates/query-data-model" }
 query-engine = { path = "crates/query-engine" }
 settings = { path = "crates/query-engine/settings" }
 shared = { path = "crates/query-engine/shared" }
+tree-vm-next = { path = "crates/tree-vm-next" }
 treesitter-visit = { path = "crates/code-graph/treesitter-visit" }
 types = { path = "crates/query-engine/types" }
 
