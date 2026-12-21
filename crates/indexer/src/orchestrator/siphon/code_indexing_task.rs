@@ -8,6 +8,7 @@ use siphon_proto::replication_event::Operation;
 use tracing::Instrument;
 
 use crate::nats::NatsServices;
+use crate::orchestrator::dispatch::enabled_namespaces::allows_traversal_path;
 use crate::orchestrator::scheduled::{ScheduledTaskMetrics, TaskError};
 use crate::orchestrator::siphon::decoder::ColumnExtractor;
 use crate::orchestrator::siphon::route::{CdcContext, Route, RouteOutcome};
@@ -23,11 +24,20 @@ type ProjectBranch = (i64, String);
 pub struct CodeIndexingTaskRoute {
     nats: Arc<dyn NatsServices>,
     metrics: ScheduledTaskMetrics,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl CodeIndexingTaskRoute {
-    pub fn new(nats: Arc<dyn NatsServices>, metrics: ScheduledTaskMetrics) -> Self {
-        Self { nats, metrics }
+    pub fn new(
+        nats: Arc<dyn NatsServices>,
+        metrics: ScheduledTaskMetrics,
+        root_namespace_allowlist: Vec<i64>,
+    ) -> Self {
+        Self {
+            nats,
+            metrics,
+            root_namespace_allowlist,
+        }
     }
 
     fn collect_latest_requests(
@@ -81,6 +91,15 @@ impl CodeIndexingTaskRoute {
                     );
                     continue;
                 };
+                let traversal_path = TraversalPath::new_unchecked(traversal_path);
+                if !allows_traversal_path(&self.root_namespace_allowlist, &traversal_path) {
+                    debug!(
+                        safe(TASK_ID) = task_id,
+                        safe(GL_PROJECT_ID) = project_id,
+                        "skipping code indexing task outside the root namespace allowlist"
+                    );
+                    continue;
+                }
 
                 let branch = ref_name
                     .strip_prefix("refs/heads/")
@@ -94,7 +113,7 @@ impl CodeIndexingTaskRoute {
                     project_id,
                     branch: Some(branch),
                     commit_sha: Some(commit_sha.to_string()),
-                    traversal_path: TraversalPath::new_unchecked(traversal_path),
+                    traversal_path,
                     dispatch_id: ctx.dispatch_id,
                     campaign_id: ctx.campaign_id.clone(),
                     repository_storage: extractor
@@ -199,9 +218,17 @@ mod tests {
     }
 
     fn create_siphon(nats: Arc<MockNatsServices>) -> Siphon {
+        create_siphon_with_allowlist(nats, Vec::new())
+    }
+
+    fn create_siphon_with_allowlist(
+        nats: Arc<MockNatsServices>,
+        root_namespace_allowlist: Vec<i64>,
+    ) -> Siphon {
         let route = Arc::new(CodeIndexingTaskRoute::new(
             Arc::clone(&nats) as Arc<dyn NatsServices>,
             test_metrics(),
+            root_namespace_allowlist,
         ));
         Siphon::new(
             nats,
@@ -236,6 +263,27 @@ mod tests {
         assert_eq!(request.branch.as_deref(), Some("main"));
         assert_eq!(request.commit_sha.as_deref(), Some("abc123"));
         assert_eq!(request.traversal_path, "/org/project-123");
+    }
+
+    #[tokio::test]
+    async fn dispatches_only_tasks_inside_the_root_namespace_allowlist() {
+        let nats = Arc::new(MockNatsServices::new());
+        let payload = build_replication_events(vec![
+            code_indexing_task_columns(1, 100, "refs/heads/main", "abc123", "1/9970/100/").build(),
+            code_indexing_task_columns(2, 200, "refs/heads/main", "def456", "1/6543/200/").build(),
+        ]);
+        nats.add_pending_message(TestEnvelopeFactory::with_bytes(payload));
+
+        create_siphon_with_allowlist(Arc::clone(&nats), vec![9970])
+            .drain_once()
+            .await
+            .unwrap();
+
+        let published = nats.get_published();
+        assert_eq!(published.len(), 1);
+        let request: CodeIndexingTaskRequest =
+            serde_json::from_slice(&published[0].1.payload).unwrap();
+        assert_eq!(request.project_id, 100);
     }
 
     #[tokio::test]

@@ -233,6 +233,14 @@ pub async fn run_dispatcher(
         );
     }
 
+    let allowlist = config.root_namespace_allowlist.clone();
+    if !allowlist.is_empty() {
+        info!(
+            expanded(ADDITIONAL_DETAILS) = ?allowlist,
+            "indexing only the allowlisted root namespaces"
+        );
+    }
+
     let datalake = clients.datalake.clone();
     let metrics = ScheduledTaskMetrics::new();
     let lock_service = services.lock_service.clone();
@@ -340,6 +348,7 @@ pub async fn run_dispatcher(
             deletion_datalake,
             Arc::clone(&deletion_graph),
             &ontology,
+            allowlist.clone(),
         ));
     let checkpoint_store = Arc::new(checkpoint::ClickHouseCheckpointStore::new(deletion_graph));
 
@@ -350,6 +359,7 @@ pub async fn run_dispatcher(
         metrics.clone(),
         campaign.clone(),
         config.schedule.tasks.code_backfill.publish_window,
+        allowlist.clone(),
     ));
 
     let analytics = analytics::IndexingAnalytics::from_config(&config.analytics)?;
@@ -365,6 +375,7 @@ pub async fn run_dispatcher(
             reporter,
             metrics.clone(),
             config.schedule.tasks.graph_stats.clone(),
+            allowlist.clone(),
         )
     });
 
@@ -385,6 +396,7 @@ pub async fn run_dispatcher(
             config.schedule.tasks.namespace.clone(),
             campaign.clone(),
             &ontology,
+            allowlist.clone(),
         )),
         Box::new(CodeBackfillSweep::new(
             backfill.clone(),
@@ -424,6 +436,7 @@ pub async fn run_dispatcher(
             catalog.clone(),
             config.schedule.tasks.namespace_freshness.clone(),
             config.schedule.tasks.namespace.sweep_interval_secs,
+            allowlist.clone(),
         )),
         Box::new({
             let checker = MigrationCompletionChecker::new(
@@ -437,6 +450,7 @@ pub async fn run_dispatcher(
                 campaign.clone(),
                 services.nats_connection.clone(),
                 catalog,
+                allowlist.clone(),
             );
             if enable_path_visibility_dict {
                 checker.with_dictionary_credentials(dictionary_credentials.clone())
@@ -464,12 +478,14 @@ pub async fn run_dispatcher(
         Arc::new(CodeIndexingTaskRoute::new(
             services.nats.clone(),
             metrics.clone(),
+            allowlist.clone(),
         )),
         Arc::new(EnabledNamespacesRoute::new(
             NamespaceIndexingDispatch::new(services.nats.clone()),
             backfill.clone(),
             clients.datalake.clone(),
             clients.graph.clone(),
+            allowlist,
         )),
     ];
 

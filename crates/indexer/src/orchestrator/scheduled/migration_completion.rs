@@ -16,6 +16,10 @@ use orbit_utils::traversal_path::{TopLevelSplit, TraversalPath};
 use crate::campaign::CampaignState;
 use crate::clickhouse::ArrowClickHouseClient;
 use crate::locking::LockService;
+use crate::orchestrator::dispatch::enabled_namespaces::{
+    ROOT_NAMESPACE_ALLOWLIST_PARAM, allowlist_condition, allows_root_namespace,
+    allows_traversal_path,
+};
 use crate::orchestrator::scheduled::{ScheduledTask, ScheduledTaskMetrics, TaskError};
 use crate::schema::metrics::CompletionMetrics;
 
@@ -25,13 +29,14 @@ const LOCK_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 static COUNT_CODE_ELIGIBLE_PROJECTS: LazyLock<String> = LazyLock::new(|| {
     let del = ontology::siphon_deleted_column();
     let top = orbit_utils::traversal_path::TOP_LEVEL_PREFIX_REGEX;
+    let allowed = allowlist_condition("root_namespace_id");
     format!(
         "SELECT count(DISTINCT p.id) AS ns_count \
          FROM project_namespace_traversal_paths AS p \
          WHERE p.deleted = false \
            AND extract(p.traversal_path, '{top}') IN (\
                SELECT traversal_path FROM siphon_knowledge_graph_enabled_namespaces \
-               WHERE {del} = false AND match(traversal_path, '{top}$'))"
+               WHERE {del} = false AND match(traversal_path, '{top}$') AND {allowed})"
     )
 });
 
@@ -62,6 +67,7 @@ pub struct MigrationCompletionChecker {
     campaign: Arc<CampaignState>,
     nats_client: async_nats::Client,
     catalog: OntologyCatalog,
+    root_namespace_allowlist: Vec<i64>,
     dictionary_credentials: Option<DictionaryCredentials>,
 }
 
@@ -81,6 +87,7 @@ impl MigrationCompletionChecker {
         campaign: Arc<CampaignState>,
         nats_client: async_nats::Client,
         catalog: OntologyCatalog,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             graph,
@@ -94,6 +101,7 @@ impl MigrationCompletionChecker {
             campaign,
             nats_client,
             catalog,
+            root_namespace_allowlist,
             dictionary_credentials: None,
         }
     }
@@ -284,6 +292,13 @@ impl MigrationCompletionChecker {
             .fetch_enabled_top_level_namespaces()
             .await
             .map_err(|e| format!("fetch enabled namespaces: {e}"))?;
+        if !self.root_namespace_allowlist.is_empty() && enabled_namespaces.ids.is_empty() {
+            warn!(
+                safe(MIGRATING_SCHEMA_VERSION) = version,
+                "no allowlisted root namespace is enabled, so the migration waits"
+            );
+            return Ok(false);
+        }
         let enabled_count = enabled_namespaces.ids.len() as u64;
 
         let code_table = format!("{prefix}{CODE_INDEXING_CHECKPOINT_TABLE}");
@@ -398,15 +413,37 @@ impl MigrationCompletionChecker {
     }
 
     async fn fetch_enabled_top_level_namespaces(&self) -> Result<TopLevelSplit, String> {
-        orbit_migrations::completion::fetch_enabled_top_level_namespaces(&self.datalake)
-            .await
-            .map_err(|e| format!("fetch enabled namespaces: {e}"))
+        let mut split =
+            orbit_migrations::completion::fetch_enabled_top_level_namespaces(&self.datalake)
+                .await
+                .map_err(|e| format!("fetch enabled namespaces: {e}"))?;
+        let allowlist = &self.root_namespace_allowlist;
+        split.ids.retain(|id| allows_root_namespace(allowlist, *id));
+        split
+            .paths
+            .retain(|path| allows_traversal_path(allowlist, path));
+        let not_enabled: Vec<i64> = allowlist
+            .iter()
+            .copied()
+            .filter(|id| !split.ids.contains(id))
+            .collect();
+        if !not_enabled.is_empty() {
+            warn!(
+                expanded(ADDITIONAL_DETAILS) = ?not_enabled,
+                "allowlisted root namespaces are not enabled, so the migration does not wait for them"
+            );
+        }
+        Ok(split)
     }
 
     async fn count_eligible_projects(&self) -> Result<u64, String> {
         let batches = self
             .datalake
             .query(&COUNT_CODE_ELIGIBLE_PROJECTS)
+            .param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist,
+            )
             .fetch_arrow()
             .await
             .map_err(|e| e.to_string())?;

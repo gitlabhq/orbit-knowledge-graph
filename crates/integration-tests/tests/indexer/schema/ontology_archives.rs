@@ -306,6 +306,7 @@ impl TestContext {
             gitlab: None,
             analytics: defaults.analytics,
             engine_next: None,
+            root_namespace_allowlist: Vec::new(),
         };
         Self { server, config }
     }

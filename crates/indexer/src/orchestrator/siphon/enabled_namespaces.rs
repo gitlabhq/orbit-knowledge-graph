@@ -10,7 +10,7 @@ use siphon_proto::replication_event::Operation;
 use crate::clickhouse::ArrowClickHouseClient;
 use crate::orchestrator::dispatch::{
     CodeBackfill, NamespaceDispatchRequest, NamespaceIndexingDispatch,
-    enabled_namespaces::resolved_paths_for_namespace_ids_sql,
+    enabled_namespaces::{allows_root_namespace, resolved_paths_for_namespace_ids_sql},
 };
 use crate::orchestrator::scheduled::TaskError;
 use crate::orchestrator::scheduled::enabled_namespaces_reconciliation::mirror_enabled_namespaces;
@@ -24,6 +24,7 @@ pub struct EnabledNamespacesRoute {
     code_backfill: Arc<CodeBackfill>,
     datalake: ArrowClickHouseClient,
     graph: ArrowClickHouseClient,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl EnabledNamespacesRoute {
@@ -32,12 +33,14 @@ impl EnabledNamespacesRoute {
         code_backfill: Arc<CodeBackfill>,
         datalake: ArrowClickHouseClient,
         graph: ArrowClickHouseClient,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             namespace_indexing,
             code_backfill,
             datalake,
             graph,
+            root_namespace_allowlist,
         }
     }
 }
@@ -59,6 +62,7 @@ impl Route for EnabledNamespacesRoute {
         let ids: Vec<i64> = changes
             .iter()
             .filter_map(|&(id, enabled, _)| enabled.then_some(id))
+            .filter(|id| allows_root_namespace(&self.root_namespace_allowlist, *id))
             .collect();
         let enabled = lookup_paths(&self.datalake, &ids).await?;
 

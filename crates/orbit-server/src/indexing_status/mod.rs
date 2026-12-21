@@ -38,11 +38,27 @@ pub struct ScopeStatus {
 
 pub struct IndexingStatusService {
     client: Arc<ArrowClickHouseClient>,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl IndexingStatusService {
     pub fn new(client: Arc<ArrowClickHouseClient>) -> Self {
-        Self { client }
+        Self {
+            client,
+            root_namespace_allowlist: Vec::new(),
+        }
+    }
+
+    pub fn with_root_namespace_allowlist(mut self, root_namespace_allowlist: Vec<i64>) -> Self {
+        self.root_namespace_allowlist = root_namespace_allowlist;
+        self
+    }
+
+    fn is_excluded(&self, scope: &TraversalPath) -> bool {
+        !self.root_namespace_allowlist.is_empty()
+            && !scope
+                .top_level_namespace_id()
+                .is_some_and(|root| self.root_namespace_allowlist.contains(&root))
     }
 
     pub async fn read_scope_statuses(
@@ -55,8 +71,25 @@ impl IndexingStatusService {
             return Vec::new();
         }
 
+        let plans: Vec<PipelineDescriptor> = schema
+            .ontology
+            .pipeline_descriptors()
+            .into_iter()
+            .filter(|plan| plan.scope == EtlScope::Namespaced)
+            .collect();
+        let indexed_scopes: Vec<TraversalPath> = scopes
+            .iter()
+            .filter(|scope| !self.is_excluded(scope))
+            .cloned()
+            .collect();
+        if indexed_scopes.is_empty() {
+            return scopes
+                .iter()
+                .map(|scope| build_excluded_scope_status(schema, &plans, scope))
+                .collect();
+        }
         let visible_roots = visible_root_namespaces(security_context);
-        let mut roots: Vec<i64> = scopes
+        let mut roots: Vec<i64> = indexed_scopes
             .iter()
             .filter_map(TraversalPath::top_level_namespace_id)
             .filter(|root| {
@@ -70,7 +103,12 @@ impl IndexingStatusService {
 
         let (checkpoints, coverage) = tokio::join!(
             checkpoints::read_plan_checkpoints(&self.client, schema, &roots),
-            projects::read_project_coverage(&self.client, schema, scopes, security_context),
+            projects::read_project_coverage(
+                &self.client,
+                schema,
+                &indexed_scopes,
+                security_context
+            ),
         );
         let checkpoints = checkpoints
             .inspect_err(|error| {
@@ -92,19 +130,40 @@ impl IndexingStatusService {
             .ok();
 
         let now = Utc::now();
-        let plans: Vec<PipelineDescriptor> = schema
-            .ontology
-            .pipeline_descriptors()
-            .into_iter()
-            .filter(|plan| plan.scope == EtlScope::Namespaced)
-            .collect();
 
         scopes
             .iter()
             .map(|scope| {
-                build_scope_status(schema, &plans, scope, &checkpoints, coverage.as_ref(), now)
+                if self.is_excluded(scope) {
+                    build_excluded_scope_status(schema, &plans, scope)
+                } else {
+                    build_scope_status(schema, &plans, scope, &checkpoints, coverage.as_ref(), now)
+                }
             })
             .collect()
+    }
+}
+
+fn build_excluded_scope_status(
+    schema: &SchemaSnapshot,
+    plans: &[PipelineDescriptor],
+    scope: &TraversalPath,
+) -> ScopeStatus {
+    let plan_phases: Vec<(&PipelineDescriptor, Phase)> =
+        plans.iter().map(|plan| (plan, Phase::Excluded)).collect();
+    ScopeStatus {
+        scope: scope.clone(),
+        phase: Phase::Excluded,
+        sdlc_phase: Phase::Excluded,
+        code_phase: Some(Phase::Excluded),
+        last_completed_at: None,
+        projects: ProjectCoverage::default(),
+        domains: domains::get_domain_statuses(
+            &schema.ontology,
+            &plan_phases,
+            &[],
+            Some(Phase::Excluded),
+        ),
     }
 }
 

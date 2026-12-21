@@ -78,6 +78,7 @@ async fn freshness_serving(served: u32) -> Freshness {
         catalog,
         config.namespace_freshness,
         config.namespace.sweep_interval_secs,
+        Vec::new(),
     );
     Freshness {
         exporter,

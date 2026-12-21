@@ -119,6 +119,7 @@ impl TryFrom<proto::Config> for AppConfig {
             object_storage: object_storage(present(config.object_storage))?,
             engine_next: config.engine_next.map(engine_next).transpose()?,
             observability: observability(present(config.gitlab_observability)),
+            root_namespace_allowlist: config.root_namespace_allowlist,
         })
     }
 }

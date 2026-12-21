@@ -1,0 +1,33 @@
+description: >
+  An enabled-namespace CDC insert for a root namespace outside the allowlist
+  dispatches neither SDLC nor code indexing requests
+
+root_namespace_allowlist: [700]
+
+seed:
+  namespace_traversal_paths:
+    - { id: 700, traversal_path: "7/700/" }
+    - { id: 800, traversal_path: "8/800/" }
+  project_namespace_traversal_paths:
+    - { id: 7000, traversal_path: "7/700/7000/" }
+    - { id: 8000, traversal_path: "8/800/8000/" }
+
+cdc:
+  - table: knowledge_graph_enabled_namespaces
+    operation: insert
+    rows:
+      - { root_namespace_id: 700 }
+      - { root_namespace_id: 800 }
+
+dispatch: enabled_namespaces
+
+expect:
+  dispatched:
+    - kind: namespace
+      count: 1
+      rows:
+        - { namespace: 700, traversal_path: "7/700/" }
+    - kind: code_task
+      count: 1
+      rows:
+        - { project_id: 7000, traversal_path: "7/700/7000/" }
