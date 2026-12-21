@@ -1,0 +1,39 @@
+name: "Python: unresolved member call ignores the scopes of module-level call targets"
+
+fixtures:
+  - path: other.py
+    content: |
+      def F():
+          pass
+
+      def helper():
+          pass
+
+  - path: third.py
+    content: |
+      def G():
+          pass
+
+      def helper():
+          pass
+
+  - path: main.py
+    content: |
+      import other
+      import third
+
+      other.F()
+      third.G()
+      other.F()
+
+      def use(v):
+          v.helper()
+
+tests:
+  - name: Bare member call does not borrow a scope from call targets
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'use'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
