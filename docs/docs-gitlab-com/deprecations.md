@@ -24,6 +24,7 @@ GitLab Orbit needs these versions or later:
 |-----------|-----------------|
 | GitLab CLI (`glab`) | 1.126.0 |
 | GitLab Orbit CLI (`orbit`) | 0.163.0 |
+| Git, for the local graph | 2.38.0 |
 | GitLab Orbit Helm chart | 7.0.0 |
 | GitLab Self-Managed | See [Version requirements](self-managed/version-requirements.md#gitlab). |
 
