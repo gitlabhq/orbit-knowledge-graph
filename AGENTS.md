@@ -34,13 +34,17 @@ git config core.hooksPath "$(git rev-parse --git-common-dir)/hooks"
 
 ## Testing placement
 
-- Prefer integration or scenario tests over inline `#[cfg(test)]` unit tests in
-  `src/` for black-box behavior, filesystem I/O, or cross-module flows. Put them
-  in a crate `tests/*.rs` target or a YAML scenario in
-  `crates/integration-tests` or `crates/integration-tests-codegraph`. Read
-  [the testing guide](docs/pages/engineering/testing/README.md) first.
-- Keep inline `#[cfg(test)]` unit tests in `src/` for pure logic that a higher
-  layer cannot reach.
+Read [the testing guide](docs/pages/engineering/testing/README.md) first, then
+pick the first kind of test that fits:
+
+1. A YAML scenario or fixture test in `crates/integration-tests` or
+   `crates/integration-tests-codegraph`. Prefer it over any other integration
+   test. If a case outside item 2 does not fit, extend the harness.
+2. A Rust integration test (`tests/*.rs`), only for a domain with a finite set
+   of possibilities, such as the CLI.
+3. An inline `#[cfg(test)]` unit test in `src/`, strictly for low-level
+   behavior, such as traversal path math.
+
 - Register any new crate test target (`tests/*.rs` or `tests/<name>/main.rs`) so
   CI runs it. Add no-Docker targets to `scripts/dev/run-unit-tests.sh`, and add
   `crates/integration-tests` or container/CLI targets to `.gitlab-ci.yml`.
