@@ -225,25 +225,38 @@ fn extract_commit_shas_from_list(body: &str) -> Vec<Reference> {
     )]
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?m)(?:^|<li>)[^\w<]*(?P<sha>[0-9a-f]{7,64})(?:\.{2,3}(?P<end>[0-9a-f]{7,64}))?\s*-\s",
+            r"(?m)(?:^|<li>)[^\w<]*(?P<sha>[0-9a-f]{7,64})(?:(?P<dots>\.{2,3})(?P<end>[0-9a-f]{7,64}))?\s*-\s",
         )
         .unwrap()
     });
 
+    let commit = |sha: &str| Reference {
+        kind: RefKind::Commit,
+        project_path: None,
+        iid: None,
+        commit_sha: Some(sha.to_owned()),
+    };
+
     ENTRY
         .captures_iter(body)
         .flat_map(|caps| {
-            ["sha", "end"]
+            let start = caps
+                .name("sha")
+                .filter(|_| !starts_at_exclusive_base(&caps));
+            let end = caps.name("end");
+            start
                 .into_iter()
-                .filter_map(move |name| caps.name(name))
-                .map(|m| Reference {
-                    kind: RefKind::Commit,
-                    project_path: None,
-                    iid: None,
-                    commit_sha: Some(m.as_str().to_owned()),
-                })
+                .chain(end)
+                .map(|m| commit(m.as_str()))
+                .collect::<Vec<_>>()
         })
         .collect()
+}
+
+fn starts_at_exclusive_base(entry: &regex::Captures) -> bool {
+    entry
+        .name("dots")
+        .is_some_and(|dots| dots.as_str() == "...")
 }
 
 fn extract_merge_ref(body: &str) -> Vec<Reference> {
@@ -590,19 +603,34 @@ mod tests {
     }
 
     #[test]
-    fn commit_action_extracts_both_endpoints_of_ranges() {
+    fn commit_action_three_dot_range_emits_only_the_end() {
         for (a, b) in [(SHA1_A, SHA1_B), (SHA256_A, SHA256_B)] {
             for tail in [
                 "24 commits from branch <code>master</code>",
                 "3 earlier commits",
             ] {
                 let body = format!("<ul><li>{a}...{b} - {tail}</li></ul>");
-                assert_eq!(commit_shas(&body), vec![a, b], "body: {body}");
+                assert_eq!(commit_shas(&body), vec![b], "body: {body}");
             }
+        }
+    }
+
+    #[test]
+    fn commit_action_two_dot_range_emits_both_endpoints() {
+        for (a, b) in [(SHA1_A, SHA1_B), (SHA256_A, SHA256_B)] {
             let body =
                 format!("<ul><li>{a}..{b} - 15 commits from branch <code>main</code></li></ul>");
             assert_eq!(commit_shas(&body), vec![a, b], "body: {body}");
         }
+    }
+
+    #[test]
+    fn commit_action_extracts_pre_october_2026_li_list_with_short_ids() {
+        let body = "added 2 commits\n\n<ul>\
+                    <li>1a2b3c4d - Fix the bug</li>\
+                    <li>5e6f7a8b...9c0d1e2f - 3 earlier commits</li>\
+                    </ul>\n\n[Compare with previous version](/-/compare/abc1234d...def5678e)";
+        assert_eq!(commit_shas(body), vec!["1a2b3c4d", "9c0d1e2f"]);
     }
 
     #[test]
@@ -613,7 +641,7 @@ mod tests {
              <li>{SHA256_A} - Handle &lt;li&gt; &amp; deadbeef - cafebabe in titles</li></ul>\n\n\
              [Compare with previous version](/-/compare/{SHA256_B}...{SHA1_A})"
         );
-        assert_eq!(commit_shas(&body), vec![SHA1_A, SHA1_B, SHA256_A]);
+        assert_eq!(commit_shas(&body), vec![SHA1_B, SHA256_A]);
     }
 
     #[test]
