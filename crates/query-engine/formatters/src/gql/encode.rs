@@ -4,7 +4,7 @@ use std::fmt::Write;
 use compiler::input::{
     Direction, RelationshipColumn, RelationshipColumnKind, group_by_output_names,
 };
-use compiler::{QueryType, ResultContext, neighbor_is_outgoing_column, relationship_type_column};
+use compiler::{QueryType, ResultContext, neighbor_is_outgoing_column, relationship_kind_column};
 use orbit_arrow::ColumnValue;
 use orbit_utils::strings::quote_escaped;
 use serde_json::{Map, Value};
@@ -84,7 +84,7 @@ fn relationship_cell(
         .iter()
         .find(|edge| edge.relationship == column.relationship)
         .and_then(|edge| {
-            row.get_column_string(&edge.type_column).or_else(|| {
+            row.get_column_string(&edge.kind_column).or_else(|| {
                 let [kind] = edge.rel_types.as_slice() else {
                     return None;
                 };
@@ -163,7 +163,7 @@ fn neighbor_path(row: &QueryResultRow, output: &PipelineOutput) -> Option<String
         .unwrap_or_else(null);
     let neighbor = dynamic_node(row.neighbor_node()?);
     let relationship = row
-        .get_column_string(relationship_type_column())
+        .get_column_string(relationship_kind_column())
         .unwrap_or_default();
     let outgoing = row
         .get(neighbor_is_outgoing_column())

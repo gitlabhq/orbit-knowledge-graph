@@ -25,11 +25,11 @@ pub struct EdgeMeta {
     pub rel_types: Vec<String>,
     pub from_alias: String,
     pub to_alias: String,
-    pub type_column: String,
+    pub kind_column: String,
     pub src_column: String,
-    pub src_type_column: String,
+    pub src_kind_column: String,
     pub dst_column: String,
-    pub dst_type_column: String,
+    pub dst_kind_column: String,
     pub relationship: usize,
 }
 
@@ -193,11 +193,11 @@ fn apply_with(
         for edge in &metadata.edges {
             let prefix = edge.column_prefix.clone();
             ctx.edges.push(EdgeMeta {
-                type_column: format!("{prefix}{EDGE_KIND_SUFFIX}"),
+                kind_column: format!("{prefix}{EDGE_KIND_SUFFIX}"),
                 src_column: format!("{prefix}{EDGE_SRC_SUFFIX}"),
-                src_type_column: format!("{prefix}{EDGE_SRC_KIND_SUFFIX}"),
+                src_kind_column: format!("{prefix}{EDGE_SRC_KIND_SUFFIX}"),
                 dst_column: format!("{prefix}{EDGE_DST_SUFFIX}"),
-                dst_type_column: format!("{prefix}{EDGE_DST_KIND_SUFFIX}"),
+                dst_kind_column: format!("{prefix}{EDGE_DST_KIND_SUFFIX}"),
                 column_prefix: prefix,
                 path_column: edge.path_column.clone(),
                 rel_types: edge.rel_types.clone(),

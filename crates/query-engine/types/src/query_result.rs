@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use arrow::array::{Array, Int64Array, ListArray, StringArray, StructArray};
 use arrow::record_batch::RecordBatch;
 use compiler::constants::{
-    edge_kinds_column, neighbor_id_column, neighbor_type_column, path_column,
+    edge_kinds_column, neighbor_kind_column, neighbor_node_column, path_column,
 };
 use compiler::internal_column_prefix;
 use compiler::{QueryType, RedactionNode, ResultContext};
@@ -183,8 +183,8 @@ impl<'a> DynamicNodeColumns<'a> {
         match ctx.query_type {
             Some(QueryType::PathFinding) => Ok(Self::Paths(vec![column(batch, path_column())?])),
             Some(QueryType::Neighbors) => Ok(Self::Neighbor {
-                ids: column(batch, neighbor_id_column())?,
-                types: column(batch, neighbor_type_column())?,
+                ids: column(batch, neighbor_node_column())?,
+                types: column(batch, neighbor_kind_column())?,
             }),
             Some(QueryType::Traversal) => Ok(Self::Paths(
                 ctx.edges()

@@ -16,8 +16,8 @@ pub use ast::ddl;
 pub use ast::{Expr, JoinType, Node, Op, OrderExpr, Query, SelectExpr, TableRef};
 pub use constants::{
     EDGE_DST_KIND_SUFFIX, EDGE_DST_SUFFIX, EDGE_KIND_SUFFIX, EDGE_SRC_KIND_SUFFIX, EDGE_SRC_SUFFIX,
-    edge_kinds_column, hydration_node_alias, internal_column_prefix, neighbor_id_column,
-    neighbor_is_outgoing_column, neighbor_type_column, path_column, relationship_type_column,
+    edge_kinds_column, hydration_node_alias, internal_column_prefix, neighbor_is_outgoing_column,
+    neighbor_kind_column, neighbor_node_column, path_column, relationship_kind_column,
 };
 pub use error::{QueryError, RejectionReason, Result};
 pub use input::{
