@@ -33,28 +33,31 @@ pub(super) struct Project<'a> {
 impl Project<'_> {
     pub(super) fn index_all(&self) -> Result<Vec<FamilyOutput>> {
         let repository = input::directory(&self.git.repo_path)?;
-        let families = input::split(&repository, None);
-        let owner = families.values().next().map(|(family, _)| *family);
+        let families = input::split(&repository, None, &[]);
+        let owner = families.values().next().map(|group| group.language);
         let names: Vec<String> = families.keys().map(|name| name.to_string()).collect();
-        self.begin_progress(
-            families
-                .values()
-                .map(|(family, paths)| (family.family(), Some(paths.len()))),
-        );
+        self.begin_progress(families.values().map(|group| {
+            (
+                group.language.family(),
+                Some(group.paths.len() - group.placeholders.len()),
+            )
+        }));
         std::fs::create_dir_all(&self.state_dir)?;
         let mut staged = Vec::new();
         let written = self.writer.in_transaction(|| {
             self.writer.clear(self.ontology)?;
             let mut exporter = Exporter::new(self.git, self.writer, self.ontology);
             let mut outputs = Vec::new();
-            for (family, paths) in families.into_values() {
+            for group in families.into_values() {
+                let (family, paths) = (group.language, group.paths);
+                let owned = paths.len() - group.placeholders.len();
                 if self.cancelled() {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = std::time::SystemTime::now();
                 let mut env = Env::for_lang(family)?;
                 env.limits.total_ms = self.budget_ms;
-                let context = self.context(&env, paths)?;
+                let context = self.context(&env, paths, owned)?;
                 let (context, displayed) = templates::index(context)?.then(Display)?.finish();
                 let snapshot = self.snapshot_path(family);
                 staged.push(stage(&env, &displayed.state, &snapshot, None, read_at)?);
@@ -64,6 +67,7 @@ impl Project<'_> {
                     &displayed.state,
                     &context.report,
                     self.stats,
+                    &|path| !group.placeholders.contains(path),
                 )?);
             }
             Ok(outputs)
@@ -95,7 +99,7 @@ impl Project<'_> {
             families: &families,
             saved_files: &saved_files,
             stats: self.stats,
-            context: &|env, paths| self.context(env, paths),
+            context: &|env, paths, files| self.context(env, paths, files),
         };
         let work = reader.work(changes.changed, changes.removed)?;
         let mut names: Vec<&'static str> = families
@@ -106,7 +110,12 @@ impl Project<'_> {
         names.sort_unstable();
         names.dedup();
         self.begin_progress(names.iter().map(|name| {
-            let files = work.get(name).map(|(_, paths, _)| paths.len());
+            let files = work.get(name).map(|work| {
+                work.paths
+                    .iter()
+                    .filter(|path| !work.placeholders.contains(*path))
+                    .count()
+            });
             (*name, files)
         }));
         let refresh = reader.read(work, self.budget_ms, &|| self.cancelled())?;
@@ -120,7 +129,9 @@ impl Project<'_> {
                 match read {
                     Some(family) => Some(family.output.clone()),
                     None => families.iter().find(|f| f.family() == *name).map(|family| {
-                        let files = saved_files.get(name).map_or(0, Vec::len);
+                        let labels = saved_files.get(name).map_or(&[][..], Vec::as_slice);
+                        let files =
+                            input::owned_files(*family, owner, labels.iter().map(String::as_str));
                         output::family_output(*family, files, &Report::default(), false)
                     }),
                 }
@@ -202,8 +213,7 @@ impl Project<'_> {
             })
     }
 
-    fn context<'e>(&self, env: &'e Env, paths: Vec<String>) -> Result<Context<'e>> {
-        let files = paths.len();
+    fn context<'e>(&self, env: &'e Env, paths: Vec<String>, files: usize) -> Result<Context<'e>> {
         let mut context = Context::new(env, input::paths(&self.git.repo_path, paths)?);
         let cancel = self.cancel.clone();
         context.run = context
@@ -388,7 +398,7 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
         .collect()
 }
 
-type ContextFor<'a> = dyn for<'e> Fn(&'e Env, Vec<String>) -> Result<Context<'e>> + 'a;
+type ContextFor<'a> = dyn for<'e> Fn(&'e Env, Vec<String>, usize) -> Result<Context<'e>> + 'a;
 
 pub(super) struct Reader<'a> {
     pub git: &'a GitInfo,
@@ -401,7 +411,23 @@ pub(super) struct Reader<'a> {
     pub context: &'a ContextFor<'a>,
 }
 
-type FamilyWork = (SupportLang, Vec<String>, Vec<String>);
+pub(super) struct FamilyWork {
+    language: SupportLang,
+    paths: Vec<String>,
+    removed: Vec<String>,
+    placeholders: FxHashSet<String>,
+}
+
+impl FamilyWork {
+    fn new(language: SupportLang) -> Self {
+        Self {
+            language,
+            paths: Vec::new(),
+            removed: Vec::new(),
+            placeholders: FxHashSet::default(),
+        }
+    }
+}
 
 impl Reader<'_> {
     pub(super) fn work(
@@ -411,17 +437,34 @@ impl Reader<'_> {
     ) -> Result<BTreeMap<&'static str, FamilyWork>> {
         let repository = input::paths(&self.git.repo_path, changed)?;
         let mut work: BTreeMap<&'static str, FamilyWork> = BTreeMap::new();
-        for (family, paths) in input::split(&repository, self.owner).into_values() {
-            work.entry(family.family())
-                .or_insert((family, Vec::new(), Vec::new()))
-                .1 = paths;
+        for (name, group) in input::split(&repository, self.owner, self.families) {
+            let entry = work
+                .entry(name)
+                .or_insert_with(|| FamilyWork::new(group.language));
+            entry.paths = group.paths;
+            entry.placeholders = group.placeholders;
         }
-        for (name, paths) in input::split_removed(removed, self.owner, self.families) {
-            if let Some(family) = SupportLang::from_family(name) {
-                work.entry(name)
-                    .or_insert((family, Vec::new(), Vec::new()))
-                    .2 = paths;
+        let gone: FxHashSet<&String> = removed.iter().collect();
+        let indexed: FxHashSet<&String> = self.saved_files.values().flatten().collect();
+        for entry in work.values_mut() {
+            if self.families.contains(&entry.language) || !input::links_to_any_file(entry.language)
+            {
+                continue;
             }
+            let present: FxHashSet<String> = entry.paths.iter().cloned().collect();
+            for path in &indexed {
+                if !present.contains(*path) && !gone.contains(*path) {
+                    entry.placeholders.insert((*path).clone());
+                    entry.paths.push((*path).clone());
+                }
+            }
+        }
+        for (name, group) in input::split_removed(removed, self.owner, self.families) {
+            let entry = work
+                .entry(name)
+                .or_insert_with(|| FamilyWork::new(group.language));
+            entry.removed = group.paths;
+            entry.placeholders.extend(group.placeholders);
         }
         Ok(work)
     }
@@ -436,10 +479,11 @@ impl Reader<'_> {
         let mut refreshed: Vec<Refreshed> = Vec::new();
         let mut labels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
         let mut labels_changed = false;
-        for (family, paths, removed) in work.into_values() {
+        for work in work.into_values() {
+            let family = work.language;
             let read = match cancelled() {
                 true => Err(tui::cancelled("Indexing cancelled.")),
-                false => self.read_family(family, paths, removed, budget_ms, read_at),
+                false => self.read_family(work, budget_ms, read_at),
             };
             match read {
                 Ok((family_refreshed, family_labels, changed)) => {
@@ -465,12 +509,16 @@ impl Reader<'_> {
 
     fn read_family(
         &self,
-        family: SupportLang,
-        paths: Vec<String>,
-        removed: Vec<String>,
+        work: FamilyWork,
         budget_ms: u64,
         read_at: std::time::SystemTime,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
+        let FamilyWork {
+            language: family,
+            paths,
+            removed,
+            placeholders,
+        } = work;
         let snapshot = snapshot_file(self.state_dir, family);
         let (mut env, state) = match self.families.contains(&family) {
             true => State::load(&snapshot, family)
@@ -484,9 +532,14 @@ impl Reader<'_> {
         env.limits.total_ms = budget_ms;
         let before = state.trees.len();
         let known: FxHashSet<&str> = state.trees.iter().map(|tree| tree.label.as_str()).collect();
+        let owned = paths
+            .iter()
+            .filter(|path| !placeholders.contains(*path))
+            .count();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));
         drop(known);
-        let resolved = templates::reindex((self.context)(&env, paths)?, state, removed.clone())?;
+        let resolved =
+            templates::reindex((self.context)(&env, paths, owned)?, state, removed.clone())?;
         let touched = resolved.value().touched.clone();
         let (context, displayed) = resolved.then(Display)?.finish();
         let state = displayed.state;
@@ -497,11 +550,16 @@ impl Reader<'_> {
             .map(|tree| tree.label.to_string())
             .chain(removed)
             .collect();
-        let replacement = output::replacement(self.git, self.ontology, &env, &state, &files)?;
+        let replacement =
+            output::replacement(self.git, self.ontology, &env, &state, &files, &placeholders)?;
         let mut staged = stage(&env, &state, &snapshot, Some(&touched), read_at)?;
         staged.replacement = Some(replacement);
-        staged.output =
-            output::family_output(family, state.trees.len(), &context.report, self.stats);
+        let owned = input::owned_files(
+            family,
+            self.owner,
+            state.trees.iter().map(|tree| tree.label.as_str()),
+        );
+        staged.output = output::family_output(family, owned, &context.report, self.stats);
         Ok((staged, labels, added || state.trees.len() != before))
     }
 
