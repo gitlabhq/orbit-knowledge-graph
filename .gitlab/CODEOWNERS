@@ -15,6 +15,7 @@
 /config/default.yaml
 /.gitlab/CODEOWNERS
 /.gitlab/ci/orbit-next.yml
+/scripts/release/docker-build.sh
 /scripts/ci/orbit-next/
 
 [Comment ban] @gitlab-org/orbit/team

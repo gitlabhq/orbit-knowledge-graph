@@ -39,6 +39,10 @@ That pipeline builds and signs `gkg:orbit-next-<commit>`, with billing
 enforcement on and `GKG_VERSION` set to the same `orbit-next-<commit>`, so each
 image has its own NATS streams and consumers.
 
+Orbit-next runs merge requests that have not merged, so its image builds only
+read the build caches that `main` and release builds share. They get no
+sccache bucket key and push no registry cache (`SHARED_CACHE_WRITE=false`).
+
 ## Setup
 
 1. Create the `orbit-next` label.

@@ -28,13 +28,14 @@ if [ -n "$ORBIT_BILLING_ENFORCED" ]; then
 fi
 CACHE_REF="${CI_REGISTRY_IMAGE}/cache/${IMAGE_NAME}:${PLATFORM##*/}"
 CACHE_TO=""
-if [ "${CI_COMMIT_REF_PROTECTED:-}" = "true" ]; then
+SHARED_CACHE_WRITE="${SHARED_CACHE_WRITE:-true}"
+if [ "${CI_COMMIT_REF_PROTECTED:-}" = "true" ] && [ "$SHARED_CACHE_WRITE" = "true" ]; then
   BUILD_ARGS="$BUILD_ARGS --build-arg SCCACHE_GCS_RW_MODE=READ_WRITE"
   CACHE_TO="--cache-to type=registry,mode=max,compression=zstd,oci-mediatypes=true,ref=${CACHE_REF}"
 fi
 
 SECRET_ARGS=""
-if [ -n "$SCCACHE_GCS_KEY" ] && [ -f "$SCCACHE_GCS_KEY" ]; then
+if [ "$SHARED_CACHE_WRITE" = "true" ] && [ -n "$SCCACHE_GCS_KEY" ] && [ -f "$SCCACHE_GCS_KEY" ]; then
   SECRET_ARGS="--secret id=sccache_gcs_key,src=$SCCACHE_GCS_KEY"
 fi
 

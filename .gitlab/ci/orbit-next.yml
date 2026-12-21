@@ -25,6 +25,7 @@ orbit-next-rebuild:
   extends: .docker-build
   variables:
     ORBIT_BILLING_ENFORCED: "true"
+    SHARED_CACHE_WRITE: "false"
   rules: !reference [.orbit-next-build-rules, rules]
   script:
     - export GKG_VERSION="orbit-next-${CI_COMMIT_SHORT_SHA}"
