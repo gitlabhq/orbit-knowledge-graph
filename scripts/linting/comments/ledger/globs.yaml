@@ -41,3 +41,6 @@
   preview: "/*! es-toolkit, MIT License, https://github.com/toss/es-toolkit/blob/ma…"
   hash: 939e6195fc4b0889
   lines: 1
+".vale/gitlab_*/**":
+- category: vendored
+  reason: "Copied verbatim from gitlab-org/gitlab doc/.vale so later syncs stay a plain copy; edit upstream, not here"

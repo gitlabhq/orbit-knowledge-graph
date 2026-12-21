@@ -56,7 +56,7 @@ Sizes from the C and C++ MRs. All paths relative to `crates/`.
 | `treesitter-visit/Cargo.toml` | +1 optional `tree-sitter-<lang>` workspace dep; +1 `builtin-parser` feature entry | +2 |
 | `treesitter-visit/src/languages.rs` | +1 `SupportLang` variant; +1 `get_ts_language` arm | +8 |
 | `code-graph/src/v2/config/lang.rs` | +1 `define_languages!` row | +7 |
-| `code-graph/src/v2/langs/generic/<lang>.rs` | `<Lang>Dsl` + `<Lang>Rules` | 240–500 |
+| `code-graph/src/v2/langs/generic/<lang>.rs` | `<Lang>Dsl` + `<Lang>Rules` | 240-500 |
 | `code-graph/src/v2/langs/generic/mod.rs` | +1 `pub mod` | +1 |
 | `code-graph/src/v2/registry.rs` | +2 `use`; +1 `register_v2_pipelines!` row | +3 |
 | `integration-tests-codegraph/fixtures/<lang>/*.yaml` | 3+ fixtures | ~150 |
@@ -141,7 +141,7 @@ Read
 [C MR !1133](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/merge_requests/1133)
 end-to-end before starting.
 
-### Step 1 — Wire the tree-sitter grammar
+### Step 1: Wire the tree-sitter grammar
 
 Add the grammar version to the root `Cargo.toml`:
 
@@ -200,7 +200,7 @@ Then explore the grammar's node kinds with the AST CLI:
 cargo run -p treesitter-visit --features cli --bin ast -- examples/hello.lang
 ```
 
-### Step 2 — Declare the language
+### Step 2: Declare the language
 
 Add one row to `define_languages!` in `crates/code-graph/src/v2/config/lang.rs`:
 
@@ -223,7 +223,7 @@ FQN separator conventions:
 The macro generates `file_extensions()`, `exclude_extensions()`,
 `fqn_separator()`, `names()`, `to_support_lang()`, and `parse_ast()`.
 
-### Step 3 — Implement `DslLanguage` and `HasRules`
+### Step 3: Implement `DslLanguage` and `HasRules`
 
 Create `crates/code-graph/src/v2/langs/generic/<lang>.rs`. Use
 [`go.rs`](../../../../crates/code-graph/src/v2/langs/generic/go.rs) (~310 lines)
@@ -294,7 +294,7 @@ Add to `crates/code-graph/src/v2/langs/generic/mod.rs`:
 pub mod lang;
 ```
 
-### Step 4 — Register the pipeline
+### Step 4: Register the pipeline
 
 `crates/code-graph/src/v2/registry.rs`:
 
@@ -310,7 +310,7 @@ register_v2_pipelines! {
 The macro generates `dispatch_language`, `lang_ctx_for`, and
 `dispatch_by_tag`.
 
-### Step 5 — Write fixtures
+### Step 5: Write fixtures
 
 `crates/integration-tests-codegraph/fixtures/<lang>/*.yaml`. Format
 documented in
@@ -374,7 +374,7 @@ Full assertion vocabulary (`row`, `row_count`, `empty`, `match`, `unique`,
 `no_nulls`, `column_values`, `count_equals`, `count_gte`, `where`, `not`):
 [fixtures README](../../../../crates/integration-tests-codegraph/README.md).
 
-### Step 6 — Run tests
+### Step 6: Run tests
 
 ```shell
 cargo nextest run -p integration-tests-codegraph -E 'test(<lang>)'  # just yours
@@ -385,13 +385,13 @@ mise lint:code:fix                                                   # auto-fix
 
 For debugging: `--no-fail-fast --retries 0`.
 
-### Step 7 — Open the MR
+### Step 7: Open the MR
 
 - Title: `feat(code-graph): add <Lang> language support`
 - Body: `Closes #NNN`
 - CI checks: see [Testing](../testing/merge-gates.md).
 
-### Step 8 — Update the user docs
+### Step 8: Update the user docs
 
 After the code MR merges, open a separate docs MR. Add the language to the
 [supported languages table](../../../docs-gitlab-com/schema.md#supported-languages)
