@@ -251,7 +251,7 @@ To profile `workspace index`, use:
 
 | Option | Behavior |
 |--------|----------|
-| `--profile <directory>` | Write NDJSON profiling files to the directory, then print `Profile written to <directory>` to `stderr`. |
+| `--profile <directory>` | Write NDJSON profiling files to the directory, then print `Profile written to <directory>` to `stderr`. Default: `ORBIT_PROFILE` if set, otherwise no profiling. |
 
 ### Search and read code
 
