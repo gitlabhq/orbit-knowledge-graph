@@ -1,4 +1,4 @@
-use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME};
+use orbit_utils::markdown::{self, AgentFile, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME};
 
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::tree::{NAMED_FLAG, Tree};
@@ -11,15 +11,21 @@ pub fn parse(source: &str, label: &str) -> Tree {
         .iter()
         .filter_map(|link| link.target(label))
         .collect();
-    let front_matter_nodes = document.front_matter.as_ref().map_or(0, |block| {
-        3 + block
+    let agent_file = AgentFile::classify(label);
+    let front_matter_values = document.front_matter.as_ref().map_or(0, |block| {
+        block
             .values
             .iter()
             .filter(|value| !value.is_empty())
             .count()
     });
+    let front_matter_nodes = document
+        .front_matter
+        .as_ref()
+        .map_or(0, |_| 3 + front_matter_values);
+    let agent_file_nodes = agent_file.map_or(0, |_| 2 + front_matter_values);
     let mut tree = Tree::new(
-        1 + front_matter_nodes + 4 * sections.len() + 2 * targets.len(),
+        1 + agent_file_nodes + front_matter_nodes + 4 * sections.len() + 2 * targets.len(),
         Sym::inline("document"),
         Sym::from_str(label),
         NAMED_FLAG,
@@ -27,7 +33,35 @@ pub fn parse(source: &str, label: &str) -> Tree {
     );
     tree.trim = true;
 
-    if let Some(block) = document.front_matter {
+    let append_front_matter_values = |tree: &mut Tree, parent, span| {
+        let Some(block) = &document.front_matter else {
+            return;
+        };
+        for (field, value) in FRONT_MATTER_FIELDS.iter().zip(&block.values) {
+            if !value.is_empty() {
+                let kind = tree.intern_str(&format!("__{}", field.column));
+                let val_sym = tree.intern_str(value);
+                tree.add(parent, kind, Sym::EMPTY, val_sym, NAMED_FLAG, span);
+            }
+        }
+    };
+
+    if let Some(agent_file) = agent_file {
+        let span = (0, source.len() as u32);
+        let kind = match agent_file {
+            AgentFile::Instructions => "agent_instructions",
+            AgentFile::Skill => "skill",
+        };
+        let kind = tree.intern_str(kind);
+        let root = tree.root;
+        let id = tree.add(root, kind, Sym::EMPTY, Sym::EMPTY, NAMED_FLAG, span);
+        let name = agent_file.name(label, document.front_matter.as_ref());
+        let name = tree.intern_str(name);
+        tree.add(id, Sym::inline("name"), Sym::EMPTY, name, NAMED_FLAG, span);
+        append_front_matter_values(&mut tree, id, span);
+    }
+
+    if let Some(block) = &document.front_matter {
         let span = (block.start as u32, block.end as u32);
         let root = tree.root;
         let id = tree.add(
@@ -48,13 +82,7 @@ pub fn parse(source: &str, label: &str) -> Tree {
             NAMED_FLAG,
             span,
         );
-        for (field, value) in FRONT_MATTER_FIELDS.iter().zip(&block.values) {
-            if !value.is_empty() {
-                let kind = tree.intern_str(&format!("__{}", field.column));
-                let val_sym = tree.intern_str(value);
-                tree.add(id, kind, Sym::EMPTY, val_sym, NAMED_FLAG, span);
-            }
-        }
+        append_front_matter_values(&mut tree, id, span);
     }
 
     let mut ids = Vec::with_capacity(sections.len());

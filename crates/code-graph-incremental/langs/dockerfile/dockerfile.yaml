@@ -140,7 +140,7 @@ phases:
   - name: fqn
     before: language
     rules:
-    - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "")} #language={text($M) | text(regex, "(?s)^.*/", "") | text(regex, "(?i)^(.*)\.(tt|erb|template|tmpl|tpl|j2|jinja|jinja2|in|diff|patch|md|txt|bak|orig|dockerignore|yml|yaml|json|toml|lock)$", "_.${2}") | text(regex, "(?i)^((docker|container)file(\..*)?|.*\.(docker|container)file)$", "dockerfile.dockerfile") | text(regex, "(?s)^.*\.", "")}}'
+    - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "")} #language={text($M) | text(regex, "(?s)^.*/", "") | text(regex, "(?is)^(.*)\.(tt|erb|template|tmpl|tpl|j2|jinja|jinja2|in|diff|patch|md|txt|bak|orig|dockerignore|yml|yaml|json|toml|lock)$", "_.${2}") | text(regex, "(?is)^((docker|container)file(\..*)?|.*\.(docker|container)file)$", "dockerfile.dockerfile") | text(regex, "(?s)^.*\.", "")}}'
     - '(__def !(__impl) !(__entrypoint) !(__command))': '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096)} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
     - '(__def (__entrypoint|__command))': '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__fqn_segment")) | text(join, ".")} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
     - (__def (__impl)): '$ROOT{#entity="Definition" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'

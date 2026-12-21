@@ -27,6 +27,8 @@ phases:
     rules:
     - '(section $N:(heading) $K:(section_key) $C*)': '(__def (__defname @$N) (__section) (__fqn_segment @$K) $C)'
     - '(front_matter $N:(name) $K:(segment) $C*)': '(__def (__defname @$N) (__front_matter) (__fqn_segment @$K) $C)'
+    - '(agent_instructions $N:(name) $C*)': '(__def (__defname @$N) (__agent_instructions) $C)'
+    - '(skill $N:(name) $C*)': '(__def (__defname @$N) (__skill) $C)'
   - name: tag-defs
     rules:
     - (__def (__section)): '$ROOT{#scoped #definition_span}'
@@ -43,3 +45,5 @@ phases:
     rules:
     - (__def (__section)): '$ROOT{#def_type="Section"}'
     - (__def (__front_matter)): '$ROOT{#def_type="FrontMatter"}'
+    - (__def (__agent_instructions)): '$ROOT{#def_type="AgentInstructions"}'
+    - (__def (__skill)): '$ROOT{#def_type="Skill"}'

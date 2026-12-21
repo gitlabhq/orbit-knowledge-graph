@@ -71,10 +71,34 @@ fn capture(pattern: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
+fn ignored_extensions(yaml: &str) -> Vec<String> {
+    let mut lines = yaml.lines();
+    let header = lines
+        .find(|line| line.trim_start().starts_with("ignored_extensions:"))
+        .expect("ignored_extensions not found");
+    let indent = header.len() - header.trim_start().len();
+    lines
+        .take_while(|line| {
+            let trimmed = line.trim_start();
+            let line_indent = line.len() - trimmed.len();
+            trimmed.is_empty()
+                || line_indent > indent
+                || (line_indent == indent && trimmed.starts_with("- "))
+        })
+        .filter_map(|line| line.trim_start().strip_prefix("- "))
+        .map(|item| item.trim().to_string())
+        .collect()
+}
+
 #[test]
 fn every_copy_of_the_ignored_extensions_agrees() {
-    let table = capture(r"ignored_extensions: \[([^\]]*)\]", DOCKERFILE_YAML);
+    let table = ignored_extensions(DOCKERFILE_YAML);
+    let file_language_regex = capture(r"\^\(\.\*\)\\\.\(([a-z0-9|]+)\)\$", DOCKERFILE_YAML);
     assert!(!table.is_empty());
+    assert_eq!(
+        table, file_language_regex,
+        "ignored_extensions vs display regex in dockerfile.yaml"
+    );
 
     for ext in &table {
         let name = format!("Dockerfile.{ext}");

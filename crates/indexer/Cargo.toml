@@ -20,6 +20,7 @@ clickhouse = { workspace = true }
 clickhouse-client = { workspace = true }
 code-graph = { workspace = true }
 code-graph-incremental = { workspace = true }
+tree-vm-next = { workspace = true }
 orbit-analytics = { workspace = true }
 orbit-log-fields = { workspace = true }
 orbit-observability = { workspace = true }

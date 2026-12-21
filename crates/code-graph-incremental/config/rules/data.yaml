@@ -74,6 +74,8 @@ data:
   - __section
   - __fqn_segment
   - __front_matter
+  - __agent_instructions
+  - __skill
   - __front_matter_name
   - __front_matter_description
   - __front_matter_license
