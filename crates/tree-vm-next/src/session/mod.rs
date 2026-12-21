@@ -151,7 +151,7 @@ fn spill_cache<K: Copy + Eq + std::hash::Hash + Send, V: ?Sized + Send + Sync, c
     Ok(())
 }
 
-type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, bool, Rel);
+type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, bool, Rel, Vec<u32>);
 
 fn preopen_tables(store: &mut SstStore) -> io::Result<()> {
     store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
@@ -323,7 +323,7 @@ impl Session {
                 && let Some(meta_bytes) = store.manifest_mut().meta.remove(META_SESSION_KEY)
             {
                 store.manifest_mut().meta.remove(META_FILES_KEY);
-                let (loaded_bits, mut items, phase_limit, unbacked_lookups, rel): StoredMeta =
+                let (loaded_bits, mut items, phase_limit, unbacked_lookups, rel, scope_groups): StoredMeta =
                     from_bytes(&meta_bytes)?;
                 let completed_phase = store.manifest().completed_phase as usize;
                 let mut session = Self::from_store(store, loaded_bits)?;
@@ -342,6 +342,7 @@ impl Session {
                 session.rel = rel;
                 session.completed_phase = completed_phase;
                 session.phase_limit = phase_limit;
+                session.scope_groups = scope_groups;
                 return Ok(session);
             }
         }
@@ -427,6 +428,7 @@ impl Session {
             self.phase_limit,
             self.unbacked_lookups,
             &self.rel,
+            &self.scope_groups,
         ));
         let file_list: Vec<(String, Fingerprint)> = self
             .items
@@ -724,7 +726,10 @@ impl Session {
             .collect();
         if let Some(tbl) = self.store.get_table(KV_TABLE) {
             tbl.for_each_prefix(b"D", |_, bytes| {
-                if let Ok(deps) = from_bytes::<Vec<(DepKey, u32)>>(bytes) {
+                if let Some(deps) = lz4_flex::decompress_size_prepended(bytes)
+                    .ok()
+                    .and_then(|raw| from_bytes::<Vec<(DepKey, u32)>>(&raw).ok())
+                {
                     unbacked.extend(
                         deps.into_iter()
                             .map(|(key, _)| key)

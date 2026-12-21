@@ -16,6 +16,7 @@ const FOOTER_LEN: usize = 12;
 const HASH_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const WRITER_BUF_BYTES: usize = 1 << 20;
 const BLOCK_BATCH: usize = 64;
+const MAX_BLOCK_BYTES: usize = 128 << 20;
 
 #[derive(Default)]
 pub struct FlatBlock {
@@ -69,6 +70,9 @@ impl FlatBlock {
             return Err(invalid("short block"));
         }
         let n = u32::from_le_bytes(raw[0..4].try_into().expect("n")) as usize;
+        if n > (raw.len() - 4) / 8 {
+            return Err(invalid("block entry count exceeds buffer"));
+        }
         let mut offs = Vec::with_capacity(n);
         let mut p = 4usize;
         for _ in 0..n {
@@ -78,12 +82,19 @@ impl FlatBlock {
             let kl = u32::from_le_bytes(raw[p..p + 4].try_into().expect("kl")) as usize;
             let vl = u32::from_le_bytes(raw[p + 4..p + 8].try_into().expect("vl")) as usize;
             let ks = p + 8;
-            let vs = ks + kl;
-            let ve = vs + vl;
+            let Some(vs) = ks.checked_add(kl) else {
+                return Err(invalid("block key offset overflow"));
+            };
+            let Some(ve) = vs.checked_add(vl) else {
+                return Err(invalid("block value offset overflow"));
+            };
             if ve > raw.len() {
                 return Err(invalid("truncated block entry"));
             }
-            offs.push((ks as u32, vs as u32));
+            let (Ok(ks_u32), Ok(vs_u32)) = (u32::try_from(ks), u32::try_from(vs)) else {
+                return Err(invalid("block offset exceeds u32"));
+            };
+            offs.push((ks_u32, vs_u32));
             p = ve;
         }
         if p != raw.len() {
@@ -373,7 +384,10 @@ impl SstReader {
         let mut footer = [0u8; FOOTER_LEN];
         read_exact_at(&file, &mut footer, file_bytes - FOOTER_LEN as u64)?;
         let len = u32::from_le_bytes(footer[0..4].try_into().expect("len")) as u64;
-        if footer[4..12] != MAGIC || len + FOOTER_LEN as u64 > file_bytes {
+        if footer[4..12] != MAGIC
+            || len > MAX_BLOCK_BYTES as u64
+            || len + FOOTER_LEN as u64 > file_bytes
+        {
             return Err(invalid("corrupt sst footer"));
         }
         let mut buf = vec![0u8; len as usize];
@@ -393,8 +407,23 @@ impl SstReader {
             return Ok(hit);
         }
         let (_, off, len) = self.trailer.blocks[block_no];
-        let mut raw = vec![0u8; len as usize];
+        let len_usize = len as usize;
+        if len_usize > MAX_BLOCK_BYTES
+            || off
+                .checked_add(len as u64)
+                .is_none_or(|end| end > self.file_bytes)
+        {
+            return Err(invalid("corrupt sst block bounds"));
+        }
+        let mut raw = vec![0u8; len_usize];
         read_exact_at(&self.file, &mut raw, off)?;
+        if raw.len() < 4 {
+            return Err(invalid("short compressed block"));
+        }
+        let uncompressed_len = u32::from_le_bytes(raw[0..4].try_into().expect("lz4 len")) as usize;
+        if uncompressed_len > MAX_BLOCK_BYTES {
+            return Err(invalid("decompressed block exceeds limit"));
+        }
         let decoded =
             lz4_flex::decompress_size_prepended(&raw).map_err(|e| invalid(e.to_string()))?;
         let block: Block = Arc::new(FlatBlock::decode(decoded)?);

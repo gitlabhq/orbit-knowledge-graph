@@ -190,8 +190,18 @@ fn scan_subtree(
     matcher.buckets
 }
 
-fn is_fresh(table: &LookupTable, session: &Session, phase: u16) -> bool {
-    let group = session.scope_group(table.scope as u32);
+#[inline]
+fn lookup_group(plan: &BoundPlan, session: &Session, scope: usize) -> u32 {
+    let sees_all = plan.program.scope_sees[scope].len() == plan.program.scope_sees.len();
+    if sees_all {
+        0
+    } else {
+        session.scope_group(scope as u32)
+    }
+}
+
+fn is_fresh(table: &LookupTable, plan: &BoundPlan, session: &Session, phase: u16) -> bool {
+    let group = lookup_group(plan, session, table.scope);
     table.built_phase.is_some_and(|built| {
         !(table.has_extra && built != phase)
             && (table.verified_at == session.rel.rev
@@ -235,7 +245,7 @@ impl<'a> Cx<'a> {
         for val in spec.target.iter().copied().filter(|&v| v != Val::Stop) {
             if cached && let Val::Str(set_sym) = val {
                 let table_id = query_signature(self.scope, spec.site, val, &query);
-                let group = self.session.scope_group(self.scope as u32);
+                let group = lookup_group(self.plan, self.session, self.scope);
                 let slot = self.session.rel.lookup_table(table_id, || LookupTable {
                     set_sym,
                     scope: self.scope,
@@ -342,7 +352,7 @@ pub fn sync_stale_lookups(plan: &BoundPlan, phase_idx: usize, session: &mut Sess
         .iter()
         .filter_map(|(&table_id, slot)| {
             let table = slot.read().expect("lookup_table");
-            (!is_fresh(&table, session, phase)).then(|| (table_id, slot.clone(), table.scope))
+            (!is_fresh(&table, plan, session, phase)).then(|| (table_id, slot.clone(), table.scope))
         })
         .collect();
     for (table_id, slot, scope) in stale_slots {
@@ -488,7 +498,7 @@ fn sync_table(
     let phase = cx.phase_idx;
     let existing = {
         let table = slot.read().expect("lookup_table");
-        if is_fresh(&table, cx.session, phase) {
+        if is_fresh(&table, cx.plan, cx.session, phase) {
             return 0;
         }
         table.in_flight.clone()
@@ -499,19 +509,13 @@ fn sync_table(
 
     let plan = {
         let mut table = slot.write().expect("lookup_table");
-        if is_fresh(&table, cx.session, phase) {
+        if is_fresh(&table, cx.plan, cx.session, phase) {
             return 0;
         }
         if let Some(batch) = table.in_flight.clone() {
             Err(batch)
         } else {
-            let sees_all =
-                cx.plan.program.scope_sees[table.scope].len() == cx.plan.program.scope_sees.len();
-            let group = if sees_all {
-                0
-            } else {
-                cx.session.scope_group(table.scope as u32)
-            };
+            let group = lookup_group(cx.plan, cx.session, table.scope);
             let set_ver = rel.version(DepKey::Set(table.set_sym, group));
             let mut live_trees = FxHashSet::default();
             let mut todo = Vec::new();
