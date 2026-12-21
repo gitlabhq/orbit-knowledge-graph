@@ -1,0 +1,172 @@
+node_type: DependencyFirewallReport
+domain: security
+description: Dependency Firewall report a CI job produced, with the package counts the firewall checked, blocked and warned about
+label: job_name
+destination_table: gl_dependency_firewall_report
+default_columns: [id, job_name, checked, blocked, warned]
+
+style:
+  size: 24
+  color: "#0E7490"
+
+redaction:
+  resource_type: ci_build
+  id_column: id
+  ability: read_build
+
+properties:
+  id:
+    type: int64
+    source: id
+    nullable: false
+    mutable: false
+    description: "Job ID the report belongs to (one report per job)."
+    traversal_path_lookup:
+      kind: id
+      source_table: gl_dependency_firewall_report
+      key_column: id
+
+  job_id:
+    type: int64
+    source: job_id
+    nullable: false
+    mutable: false
+    description: "ID of the job that produced the report."
+
+  project_id:
+    type: int64
+    source: project_id
+    nullable: false
+    mutable: false
+    description: "Owning project ID."
+
+  pipeline_id:
+    type: int64
+    source: pipeline_id
+    nullable: true
+    mutable: false
+    description: "Pipeline ID of the job."
+
+  job_name:
+    type: string
+    source: job_name
+    nullable: false
+    description: "Name of the job that produced the report."
+
+  ref:
+    type: string
+    source: ref
+    nullable: false
+    description: "Branch or tag the job ran on."
+
+  failed:
+    type: boolean
+    source: failed
+    nullable: false
+    description: "Whether the job failed."
+
+  schema_version:
+    type: int64
+    source: schema_version
+    nullable: false
+    description: "Report schema version."
+
+  glab_version:
+    type: string
+    source: glab_version
+    nullable: false
+    description: "glab version that wrote the report."
+
+  scope:
+    type: string
+    source: scope
+    nullable: false
+    description: "Ecosystem scope the firewall covered."
+
+  checked:
+    type: int64
+    source: checked
+    nullable: false
+    description: "Packages the firewall checked."
+
+  blocked:
+    type: int64
+    source: blocked
+    nullable: false
+    description: "Packages the firewall blocked."
+
+  warned:
+    type: int64
+    source: warned
+    nullable: false
+    description: "Packages the firewall warned about."
+
+  recorded_at:
+    type: timestamp
+    source: recorded_at
+    nullable: false
+    description: "When Rails stored the report."
+
+  traversal_path:
+    type: string
+    source: traversal_path
+    filterable: false
+    hidden: true
+    nullable: false
+    description: "Namespace path for authz."
+
+indexer:
+  reindex:
+    - table: dependency_firewall_job_reports
+      watermark: recorded_at
+pipelines:
+  - name: DependencyFirewallReport
+    extract:
+      type: clickhouse
+      tables: [dependency_firewall_job_reports]
+      order_by: [traversal_path, id]
+      query: dependency_firewall_report.sql.j2
+      version: recorded_at
+      watermark: recorded_at
+    transform:
+      type: datafusion
+      edges:
+        - from:
+            field: job_id
+            kind: Job
+          to:
+            field: id
+            kind: DependencyFirewallReport
+          label: HAS_DEPENDENCY_FIREWALL_REPORT
+        - from:
+            field: id
+            kind: DependencyFirewallReport
+          to:
+            field: project_id
+            kind: Project
+          label: IN_PROJECT
+storage:
+  primary_key: [traversal_path, id]
+  settings:
+    add_minmax_index_for_temporal_columns: "1"
+  columns:
+    - {name: id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
+    - {name: job_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
+    - {name: project_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
+    - {name: pipeline_id, type: "Nullable(Int64)", codec: ["Delta(8)", "LZ4"]}
+    - {name: job_name, type: "String", default: "''", codec: ["ZSTD(1)"]}
+    - {name: ref, type: "String", default: "''", codec: ["ZSTD(1)"]}
+    - {name: failed, type: "Bool", default: "false"}
+    - {name: schema_version, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
+    - {name: glab_version, type: "LowCardinality(String)", default: "''", codec: ["LZ4"]}
+    - {name: scope, type: "LowCardinality(String)", default: "''", codec: ["LZ4"]}
+    - {name: checked, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
+    - {name: blocked, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
+    - {name: warned, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
+    - {name: recorded_at, type: "DateTime64(6, 'UTC')", default: "now64(6)", codec: ["Delta(8)", "ZSTD(1)"]}
+    - {name: traversal_path, type: "String", default: "'0/'", codec: ["ZSTD(1)"]}
+  indexes:
+    - {name: idx_deleted, column: _deleted, type: "minmax", granularity: 1}
+    - {name: idx_id, column: id, type: "bloom_filter(0.0001)", granularity: 1}
+    - {name: idx_project_id, column: project_id, type: "bloom_filter(0.0001)", granularity: 1}
+    - {name: idx_pipeline_id, column: pipeline_id, type: "bloom_filter(0.0001)", granularity: 1}

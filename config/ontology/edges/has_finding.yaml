@@ -13,3 +13,9 @@ variants:
     fk_column: scan_id
     scope: same_namespace
     description: "Security scan has finding."
+
+  - from_node: { type: DependencyFirewallReport, id: id }
+    to_node: { type: DependencyFirewallFinding, id: id }
+    fk_column: report_id
+    scope: same_namespace
+    description: "Dependency Firewall report has finding."

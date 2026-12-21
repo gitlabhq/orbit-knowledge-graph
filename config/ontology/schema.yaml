@@ -366,6 +366,8 @@ domains:
       VulnerabilityScanner: nodes/security/scanner.yaml
       VulnerabilityIdentifier: nodes/security/identifier.yaml
       SecurityScan: nodes/security/security_scan.yaml
+      DependencyFirewallReport: nodes/security/dependency_firewall_report.yaml
+      DependencyFirewallFinding: nodes/security/dependency_firewall_finding.yaml
   plan:
     description: "Entities related to planning, tracking, and organizing work."
     nodes:
@@ -414,6 +416,7 @@ edges:
   HAS_JOB: edges/has_job.yaml
   TRIGGERED: edges/triggered.yaml
   HAS_FINDING: edges/has_finding.yaml
+  HAS_DEPENDENCY_FIREWALL_REPORT: edges/has_dependency_firewall_report.yaml
   DETECTED_BY: edges/detected_by.yaml
   HAS_IDENTIFIER: edges/has_identifier.yaml
   RESOLVED_BY: edges/resolved_by.yaml

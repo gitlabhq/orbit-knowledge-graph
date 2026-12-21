@@ -732,8 +732,13 @@ mod tests {
             assert!(!sql.contains("WHERE WHERE"), "{name}: double-WHERE: {sql}");
             assert!(!sql.contains("AND AND"), "{name}: double-AND: {sql}");
             assert!(sql.contains("_version"), "{name}: missing _version: {sql}");
+            let version_column = if plan.watermark_column == ontology::siphon_watermark_column() {
+                "_siphon_replicated_at"
+            } else {
+                plan.watermark_column.as_str()
+            };
             assert!(
-                sql.contains("_siphon_replicated_at"),
+                sql.contains(version_column),
                 "{name}: missing state version: {sql}"
             );
             assert!(sql.contains("_deleted"), "{name}: missing _deleted: {sql}");

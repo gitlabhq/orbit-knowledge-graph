@@ -1,0 +1,27 @@
+{% set page_filter -%}
+startsWith(traversal_path, {traversal_path:String}) {{filters}}
+{%- endset %}
+SELECT
+  traversal_path,
+  id,
+  toInt64(job_id) AS job_id,
+  toInt64(job_id) AS report_id,
+  toInt64(project_id) AS project_id,
+  toInt64(pipeline_id) AS pipeline_id,
+  toInt64(ordinal) AS ordinal,
+  toString(kind) AS kind,
+  toString(category) AS category,
+  toInt64(count) AS count,
+  package,
+  detail,
+  at,
+  recorded_at,
+  {{version_column}} AS _version,
+  false AS _deleted
+FROM (
+  SELECT *, toInt64(job_id) * 65536 + ordinal AS id
+  FROM dependency_firewall_job_reports FINAL
+)
+WHERE {{ page_filter }}
+ORDER BY traversal_path, id
+LIMIT {{batch_size}} WITH TIES

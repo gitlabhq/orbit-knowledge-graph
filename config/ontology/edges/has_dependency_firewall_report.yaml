@@ -1,0 +1,9 @@
+description: Job produced a Dependency Firewall report
+table: gl_sec_edge
+
+variants:
+  - from_node: { type: Job, id: id }
+    to_node: { type: DependencyFirewallReport, id: id }
+    fk_column: job_id
+    scope: same_namespace
+    description: "Job has Dependency Firewall report."

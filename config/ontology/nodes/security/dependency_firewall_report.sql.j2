@@ -1,0 +1,44 @@
+{% set page_filter -%}
+startsWith(traversal_path, {traversal_path:String}) {{filters}}
+{%- endset %}
+SELECT
+  traversal_path,
+  id,
+  id AS job_id,
+  project_id,
+  pipeline_id,
+  job_name,
+  ref,
+  failed,
+  schema_version,
+  glab_version,
+  scope,
+  checked,
+  blocked,
+  warned,
+  recorded_at,
+  {{version_column}} AS _version,
+  false AS _deleted
+FROM (
+  SELECT
+    traversal_path,
+    toInt64(job_id) AS id,
+    toInt64(any(project_id)) AS project_id,
+    toInt64(any(pipeline_id)) AS pipeline_id,
+    any(job_name) AS job_name,
+    any(ref) AS ref,
+    toBool(max(failed)) AS failed,
+    toInt64(max(schema_version)) AS schema_version,
+    toString(any(glab_version)) AS glab_version,
+    toString(any(scope)) AS scope,
+    toInt64(max(checked)) AS checked,
+    toInt64(max(blocked)) AS blocked,
+    toInt64(max(warned)) AS warned,
+    max(recorded_at) AS recorded_at
+  FROM dependency_firewall_job_reports FINAL
+  WHERE startsWith(traversal_path, {traversal_path:String})
+  GROUP BY traversal_path, job_id
+)
+WHERE {{ page_filter }}
+ORDER BY traversal_path, id
+LIMIT {{batch_size}} WITH TIES

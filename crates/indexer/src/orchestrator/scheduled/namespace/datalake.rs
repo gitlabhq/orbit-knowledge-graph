@@ -266,12 +266,16 @@ pub(super) fn render_change_query(
 
 fn render_change_branch(source_table: &ReindexSource) -> String {
     let path = path_expression(&source_table.traversal_path);
+    let watermark = source_table
+        .watermark
+        .as_deref()
+        .unwrap_or_else(|| ontology::siphon_watermark_column());
 
     CHANGE_BRANCH_SQL
         .replace("{{root_path}}", &root_path_expression(&path))
         .replace("{{target}}", &source_table.target)
         .replace("{{table}}", &source_table.table)
-        .replace("{{watermark_column}}", ontology::siphon_watermark_column())
+        .replace("{{watermark_column}}", watermark)
         .replace("{{path}}", &path)
         .replace("{{root_namespace_path_pattern}}", TOP_LEVEL_PREFIX_REGEX)
 }
@@ -351,6 +355,7 @@ mod tests {
             table: table.to_string(),
             target: "WorkItem".to_string(),
             traversal_path: PathResolution::Column("traversal_path".to_string()),
+            watermark: None,
         }
     }
 
@@ -585,10 +590,30 @@ INNER JOIN enabled ON changed.root_path = enabled.traversal_path"#,
                 dictionary: "project_traversal_paths_dict".to_string(),
                 key_column: "id".to_string(),
             },
+            watermark: None,
         }]);
         assert!(query.combined_sql.contains(
             "dictGetOrDefault('project_traversal_paths_dict', 'traversal_path', toUInt64(id), '0/')"
         ));
+    }
+
+    #[test]
+    fn change_query_uses_source_watermark_override() {
+        let query = NamespaceChangeQuery::new([ReindexSource {
+            watermark: Some("recorded_at".to_string()),
+            ..column_source("dependency_firewall_job_reports")
+        }]);
+        assert!(query.combined_sql.contains("recorded_at AS watermark"));
+        assert!(
+            query
+                .combined_sql
+                .contains("WHERE recorded_at > {lower:String}")
+        );
+        assert!(
+            !query
+                .combined_sql
+                .contains(ontology::siphon_watermark_column())
+        );
     }
 
     #[test]

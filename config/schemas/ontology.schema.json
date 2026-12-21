@@ -1694,6 +1694,10 @@
             }
           },
           "additionalProperties": false
+        },
+        "watermark": {
+          "type": "string",
+          "description": "Change-detection column for a table not written by Siphon. Defaults to the ETL watermark column."
         }
       },
       "required": [
@@ -1791,6 +1795,14 @@
           "type": "integer",
           "minimum": 2,
           "description": "Splits this pipeline's initial SDLC load into N parallel partitions. Omit for single-threaded load."
+        },
+        "version": {
+          "type": "string",
+          "description": "Row-version column for a table not written by Siphon. Defaults to the ETL version column."
+        },
+        "watermark": {
+          "type": "string",
+          "description": "Incremental-load watermark column for a table not written by Siphon. Defaults to the ETL watermark column."
         }
       },
       "required": [

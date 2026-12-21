@@ -62,6 +62,7 @@ pub struct ReindexSource {
     pub table: String,
     pub target: String,
     pub traversal_path: PathResolution,
+    pub watermark: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

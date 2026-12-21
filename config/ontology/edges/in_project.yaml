@@ -80,6 +80,20 @@ variants:
     scope: namespace_anchor
     description: "Security scan belongs to project."
 
+  - from_node: { type: DependencyFirewallReport, id: id }
+    to_node: { type: Project, id: id }
+    table: gl_sec_edge
+    fk_column: project_id
+    scope: namespace_anchor
+    description: "Dependency Firewall report belongs to project."
+
+  - from_node: { type: DependencyFirewallFinding, id: id }
+    to_node: { type: Project, id: id }
+    table: gl_sec_edge
+    fk_column: project_id
+    scope: namespace_anchor
+    description: "Dependency Firewall finding belongs to project."
+
   - from_node: { type: Branch, id: id }
     to_node: { type: Project, id: id }
     table: gl_code_edge

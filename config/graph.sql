@@ -169,6 +169,58 @@ CREATE TABLE IF NOT EXISTS gl_dependency (
 ORDER BY (traversal_path, id) PRIMARY KEY (traversal_path, id)
 SETTINGS index_granularity = 1024, allow_experimental_replacing_merge_with_cleanup = 1, enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_temporal_columns = 1;
 
+CREATE TABLE IF NOT EXISTS gl_dependency_firewall_finding (
+    id Int64 CODEC(T64, ZSTD(1)),
+    job_id Int64 CODEC(T64, ZSTD(1)),
+    report_id Int64 CODEC(T64, ZSTD(1)),
+    project_id Int64 CODEC(T64, ZSTD(1)),
+    pipeline_id Nullable(Int64) CODEC(Delta(8), LZ4),
+    ordinal Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    kind LowCardinality(String) DEFAULT '' CODEC(LZ4),
+    category LowCardinality(String) DEFAULT '' CODEC(LZ4),
+    count Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    package String DEFAULT '' CODEC(ZSTD(1)),
+    detail String DEFAULT '' CODEC(ZSTD(1)),
+    at DateTime64(6, 'UTC') CODEC(Delta(8), ZSTD(1)),
+    traversal_path String DEFAULT '0/' CODEC(ZSTD(1)),
+    _version DateTime64(6, 'UTC') DEFAULT now64(6) CODEC(Delta(8), ZSTD(1)),
+    _deleted Bool DEFAULT false,
+    INDEX idx_deleted _deleted TYPE minmax GRANULARITY 1,
+    INDEX idx_id id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_report_id report_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_project_id project_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_kind kind TYPE set(64) GRANULARITY 2,
+    INDEX idx_category category TYPE set(32) GRANULARITY 2
+) ENGINE = ReplacingMergeTree(_version, _deleted)
+ORDER BY (traversal_path, id) PRIMARY KEY (traversal_path, id)
+SETTINGS index_granularity = 1024, allow_experimental_replacing_merge_with_cleanup = 1, enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_temporal_columns = 1;
+
+CREATE TABLE IF NOT EXISTS gl_dependency_firewall_report (
+    id Int64 CODEC(T64, ZSTD(1)),
+    job_id Int64 CODEC(T64, ZSTD(1)),
+    project_id Int64 CODEC(T64, ZSTD(1)),
+    pipeline_id Nullable(Int64) CODEC(Delta(8), LZ4),
+    job_name String DEFAULT '' CODEC(ZSTD(1)),
+    ref String DEFAULT '' CODEC(ZSTD(1)),
+    failed Bool DEFAULT false,
+    schema_version Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    glab_version LowCardinality(String) DEFAULT '' CODEC(LZ4),
+    scope LowCardinality(String) DEFAULT '' CODEC(LZ4),
+    checked Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    blocked Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    warned Int64 DEFAULT 0 CODEC(T64, ZSTD(1)),
+    recorded_at DateTime64(6, 'UTC') DEFAULT now64(6) CODEC(Delta(8), ZSTD(1)),
+    traversal_path String DEFAULT '0/' CODEC(ZSTD(1)),
+    _version DateTime64(6, 'UTC') DEFAULT now64(6) CODEC(Delta(8), ZSTD(1)),
+    _deleted Bool DEFAULT false,
+    INDEX idx_deleted _deleted TYPE minmax GRANULARITY 1,
+    INDEX idx_id id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_project_id project_id TYPE bloom_filter(0.0001) GRANULARITY 1,
+    INDEX idx_pipeline_id pipeline_id TYPE bloom_filter(0.0001) GRANULARITY 1
+) ENGINE = ReplacingMergeTree(_version, _deleted)
+ORDER BY (traversal_path, id) PRIMARY KEY (traversal_path, id)
+SETTINGS index_granularity = 1024, allow_experimental_replacing_merge_with_cleanup = 1, enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_temporal_columns = 1;
+
 CREATE TABLE IF NOT EXISTS gl_deployment (
     id Int64 CODEC(T64, ZSTD(1)),
     iid Int64 CODEC(T64, ZSTD(1)),

@@ -82,6 +82,10 @@ struct ExtractYaml {
     lookups: Vec<ExtractLookupYaml>,
     #[serde(default)]
     partition_count: Option<u32>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    watermark: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,6 +114,8 @@ pub(crate) struct DetailedReindexYaml {
     table: String,
     #[serde(default)]
     traversal_path: Option<PathResolutionYaml>,
+    #[serde(default)]
+    watermark: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -743,8 +749,16 @@ fn build_pipeline<R: ReadOntologyFile>(b: BuildPipeline<'_, R>) -> Result<Pipeli
     let query =
         b.extract
             .resolve_query(b.reader, &b.name, b.yaml_path, b.extract.filter.clone())?;
-    let version = b.etl_settings.version.clone();
-    let watermark = b.etl_settings.watermark.clone();
+    let version = b
+        .extract
+        .version
+        .clone()
+        .unwrap_or_else(|| b.etl_settings.version.clone());
+    let watermark = b
+        .extract
+        .watermark
+        .clone()
+        .unwrap_or_else(|| b.etl_settings.watermark.clone());
     let deleted = b.etl_settings.deleted.clone();
     let extract = match b.extract.source_type {
         ExtractSourceYaml::ClickHouse => Extract::ClickHouse(ClickHouseExtract {
@@ -783,11 +797,13 @@ pub(crate) fn convert_reindex_on(
                 table,
                 target: entity_name.to_string(),
                 traversal_path: default_path_resolution(),
+                watermark: None,
             }),
             ReindexOnYaml::Detailed(detailed) => Ok(ReindexSource {
                 table: detailed.table,
                 target: entity_name.to_string(),
                 traversal_path: convert_path_resolution(entity_name, detailed.traversal_path)?,
+                watermark: detailed.watermark,
             }),
         })
         .collect()

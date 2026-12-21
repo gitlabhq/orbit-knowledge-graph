@@ -1,0 +1,162 @@
+node_type: DependencyFirewallFinding
+domain: security
+description: One finding in a Dependency Firewall report, such as a blocked package or a coverage gap
+label: kind
+destination_table: gl_dependency_firewall_finding
+default_columns: [id, kind, category, count, package]
+
+style:
+  size: 22
+  color: "#0891B2"
+
+redaction:
+  resource_type: ci_build
+  id_column: job_id
+  ability: read_build
+
+properties:
+  id:
+    type: int64
+    source: id
+    nullable: false
+    mutable: false
+    description: "Finding ID, derived from the job ID and the finding's position in the report."
+    traversal_path_lookup:
+      kind: id
+      source_table: gl_dependency_firewall_finding
+      key_column: id
+
+  job_id:
+    type: int64
+    source: job_id
+    nullable: false
+    mutable: false
+    description: "ID of the job that produced the report."
+
+  report_id:
+    type: int64
+    source: report_id
+    nullable: false
+    mutable: false
+    description: "ID of the parent report (same value as the job ID)."
+
+  project_id:
+    type: int64
+    source: project_id
+    nullable: false
+    mutable: false
+    description: "Owning project ID."
+
+  pipeline_id:
+    type: int64
+    source: pipeline_id
+    nullable: true
+    mutable: false
+    description: "Pipeline ID of the job."
+
+  ordinal:
+    type: int64
+    source: ordinal
+    nullable: false
+    mutable: false
+    description: "Position of the finding in its report."
+
+  kind:
+    type: string
+    source: kind
+    nullable: false
+    description: "Finding kind, for example a blocked package or a proxy that did not start."
+
+  category:
+    type: string
+    source: category
+    nullable: false
+    description: "Category the kind rolls up into."
+
+  count:
+    type: int64
+    source: count
+    nullable: false
+    description: "Occurrences of the finding."
+
+  package:
+    type: string
+    source: package
+    nullable: false
+    description: "Package the finding concerns, if any."
+
+  detail:
+    type: string
+    source: detail
+    nullable: false
+    description: "Free-text detail from the firewall."
+
+  at:
+    type: timestamp
+    source: at
+    nullable: false
+    description: "When the finding occurred."
+
+  traversal_path:
+    type: string
+    source: traversal_path
+    filterable: false
+    hidden: true
+    nullable: false
+    description: "Namespace path for authz."
+
+indexer:
+  reindex:
+    - table: dependency_firewall_job_reports
+      watermark: recorded_at
+pipelines:
+  - name: DependencyFirewallFinding
+    extract:
+      type: clickhouse
+      tables: [dependency_firewall_job_reports]
+      order_by: [traversal_path, id]
+      query: dependency_firewall_finding.sql.j2
+      version: recorded_at
+      watermark: recorded_at
+    transform:
+      type: datafusion
+      edges:
+        - from:
+            field: report_id
+            kind: DependencyFirewallReport
+          to:
+            field: id
+            kind: DependencyFirewallFinding
+          label: HAS_FINDING
+        - from:
+            field: id
+            kind: DependencyFirewallFinding
+          to:
+            field: project_id
+            kind: Project
+          label: IN_PROJECT
+storage:
+  primary_key: [traversal_path, id]
+  settings:
+    add_minmax_index_for_temporal_columns: "1"
+  columns:
+    - {name: id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
+    - {name: job_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
+    - {name: report_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
+    - {name: project_id, type: "Int64", codec: ["T64", "ZSTD(1)"]}
+    - {name: pipeline_id, type: "Nullable(Int64)", codec: ["Delta(8)", "LZ4"]}
+    - {name: ordinal, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
+    - {name: kind, type: "LowCardinality(String)", default: "''", codec: ["LZ4"]}
+    - {name: category, type: "LowCardinality(String)", default: "''", codec: ["LZ4"]}
+    - {name: count, type: "Int64", default: "0", codec: ["T64", "ZSTD(1)"]}
+    - {name: package, type: "String", default: "''", codec: ["ZSTD(1)"]}
+    - {name: detail, type: "String", default: "''", codec: ["ZSTD(1)"]}
+    - {name: at, type: "DateTime64(6, 'UTC')", codec: ["Delta(8)", "ZSTD(1)"]}
+    - {name: traversal_path, type: "String", default: "'0/'", codec: ["ZSTD(1)"]}
+  indexes:
+    - {name: idx_deleted, column: _deleted, type: "minmax", granularity: 1}
+    - {name: idx_id, column: id, type: "bloom_filter(0.0001)", granularity: 1}
+    - {name: idx_report_id, column: report_id, type: "bloom_filter(0.0001)", granularity: 1}
+    - {name: idx_project_id, column: project_id, type: "bloom_filter(0.0001)", granularity: 1}
+    - {name: idx_kind, column: kind, type: "set(64)", granularity: 2}
+    - {name: idx_category, column: category, type: "set(32)", granularity: 2}
