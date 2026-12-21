@@ -64,6 +64,8 @@ tls:
 clickhouse_setup:
   admin_username: default
 
+root_namespace_allowlist: []
+
 engine:
   concurrency_groups: {}
   topics: {}

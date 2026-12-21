@@ -233,6 +233,7 @@ async fn run_webserver(
         Arc::new(config.analytics.clone()),
     )
     .with_resolver_registry(Arc::new(resolver_registry))
+    .with_root_namespace_allowlist(config.root_namespace_allowlist.clone())
     .with_path_visibility(path_visibility)
     .with_shutdown(shutdown);
 

@@ -28,6 +28,13 @@ impl GraphStatusService {
         }
     }
 
+    pub fn with_root_namespace_allowlist(mut self, root_namespace_allowlist: Vec<i64>) -> Self {
+        self.indexing_status = self
+            .indexing_status
+            .with_root_namespace_allowlist(root_namespace_allowlist);
+        self
+    }
+
     pub async fn get_status(
         &self,
         schema: &SchemaSnapshot,

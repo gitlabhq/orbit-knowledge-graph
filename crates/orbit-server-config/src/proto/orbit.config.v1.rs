@@ -50,6 +50,8 @@ pub struct Config {
     pub engine_next: ::core::option::Option<EngineNext>,
     #[prost(message, optional, tag = "23")]
     pub gitlab_observability: ::core::option::Option<GitlabObservability>,
+    #[prost(int64, repeated, tag = "24")]
+    pub root_namespace_allowlist: ::prost::alloc::vec::Vec<i64>,
 }
 impl ::prost::Name for Config {
     const NAME: &'static str = "Config";

@@ -28,6 +28,7 @@ async fn graph_status() {
         empty_traversal_path_rejected,
         toon_renders_states_and_counts,
         last_completed_at_is_on_the_scope_summary,
+        excluded_outside_the_allowlist,
     );
 }
 
@@ -173,6 +174,44 @@ async fn toon_renders_states_and_counts(ctx: &TestContext) {
     assert!(text.contains("backfilling"), "TOON output: {text}");
     assert!(text.contains("code_review"), "TOON output: {text}");
     assert!(text.contains("count"), "TOON output: {text}");
+}
+
+async fn excluded_outside_the_allowlist(ctx: &TestContext) {
+    let service = GraphStatusService::new(Arc::new(ctx.create_client()))
+        .with_root_namespace_allowlist(vec![100]);
+    let response = service
+        .get_status(
+            &pinned_schema(),
+            &TraversalPath::new_unchecked("1/112/"),
+            ResponseFormat::Raw as i32,
+            &admin_context(),
+        )
+        .await
+        .expect("should succeed");
+    let Some(get_graph_status_response::Content::Structured(status)) = response.content else {
+        panic!("expected structured response");
+    };
+    assert_eq!(state_of(status.indexing.as_ref()), IndexingState::Excluded);
+    assert_eq!(
+        state_of(status.code_indexing.as_ref()),
+        IndexingState::Excluded
+    );
+
+    let text = match service
+        .get_status(
+            &pinned_schema(),
+            &TraversalPath::new_unchecked("1/112/"),
+            ResponseFormat::Llm as i32,
+            &admin_context(),
+        )
+        .await
+        .expect("should succeed")
+        .content
+    {
+        Some(get_graph_status_response::Content::FormattedText(text)) => text,
+        _ => panic!("expected formatted text response"),
+    };
+    assert!(text.contains("excluded"), "TOON output: {text}");
 }
 
 async fn last_completed_at_is_on_the_scope_summary(ctx: &TestContext) {

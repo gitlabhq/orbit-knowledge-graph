@@ -63,6 +63,8 @@ pub struct AppConfig {
     pub object_storage: ObjectStorageConfig,
     pub engine_next: Option<EngineNextConfiguration>,
     pub observability: ObservabilityConfig,
+    /// Root namespace IDs to index and report on. Empty means every enabled namespace.
+    pub root_namespace_allowlist: Vec<i64>,
 }
 
 impl AppConfig {
@@ -305,6 +307,22 @@ graph:
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn root_namespace_allowlist_is_empty_by_default() {
+        assert!(
+            AppConfig::embedded_defaults()
+                .root_namespace_allowlist
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn root_namespace_allowlist_loads_its_ids() {
+        let config = AppConfig::with_overlay("root_namespace_allowlist: [9970, 6543]\n").unwrap();
+
+        assert_eq!(config.root_namespace_allowlist, vec![9970, 6543]);
     }
 
     fn address(value: &str) -> SocketAddr {
