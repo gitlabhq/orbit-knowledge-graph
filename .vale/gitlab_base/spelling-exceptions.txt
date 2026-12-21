@@ -2,6 +2,7 @@ accessor
 accessors
 ACLs
 Adafruit
+agentic
 Agentic
 Airbnb
 Airtable
@@ -42,6 +43,7 @@ Asana
 Asciidoctor
 asdf
 Assembla
+Astra
 Astro
 async
 Atlassian
@@ -59,6 +61,7 @@ autoloaded
 autoloader
 autoloading
 automatable
+automations
 autoscale
 autoscaled
 autoscaler
@@ -105,6 +108,7 @@ Bootsnap
 bot
 bot's
 Bottlerocket
+Brevo
 browsable
 bugfix
 bugfixed
@@ -124,6 +128,7 @@ burstable
 CA
 cacheable
 Caddy
+cAdvisor
 callout
 callouts
 callstack
@@ -133,10 +138,12 @@ camelCased
 Camo
 canonicalization
 canonicalized
+Caproni
 captcha
 CAPTCHAs
 Capybara
 Casdoor
+Ccache
 CDNs
 CE
 CentOS
@@ -174,12 +181,15 @@ CMKs
 CNAs
 CNs
 Cobertura
+CocoaPods
 Codeberg
 Codeception
 Codecov
+codemods
 codenames
 Codepen
 CodeSandbox
+Codestral
 Codey
 Cognito
 Coinbase
@@ -198,7 +208,9 @@ Conda
 config
 Configs
 Consul
+containerd
 Contentful
+Corepack
 Corosync
 corpuses
 Cosign
@@ -294,10 +306,12 @@ DevOps
 Dhall
 dialogs
 Diffblue
+DinD
 disambiguates
 discoverability
 dismissable
 Disqus
+distroless
 Distroless
 Divio
 DLE
@@ -315,6 +329,7 @@ dogfoods
 DOMPurify
 dotenv
 dotfiles
+dotnet
 doublestar
 downvoted
 downvotes
@@ -331,6 +346,7 @@ EGit
 ElastiCache
 Elasticsearch
 Eleventy
+Embeddable
 enablement
 Encrypt
 enqueued
@@ -348,10 +364,12 @@ ETag
 ETags
 Etsy
 Excon
+ExCoveralls
 exfiltrate
 exfiltration
 ExifTool
 expirable
+Fabernovel
 Facebook
 failover
 failovers
@@ -364,6 +382,7 @@ fastlane
 Fastly
 Fastzip
 favicon
+favicons
 favorited
 Fediverse
 ffaker
@@ -398,6 +417,8 @@ fuzzer
 fuzzing
 Gantt
 Gbps
+GCC
+gcovr
 Gemfile
 Gemnasium
 Gemojione
@@ -417,7 +438,10 @@ gitlabsos
 Gitleaks
 Gitpod
 Gitter
+Gitway
+glab
 GLab
+GLM
 globals
 globbing
 globstar
@@ -425,18 +449,25 @@ globstars
 GLQL's
 Gmail
 Godep
+gofmt
 Golang
 Goldmark
+golint
 Gollum
 Google
+goose
 goroutine
 goroutines
 Gosec
+govet
 GPUs
+gqlgen
 Gradle
 Grafana
 Grafonnet
 gravatar
+Grayson
+Groq
 Grype
 GUIs
 Gzip
@@ -449,6 +480,7 @@ hardcoded
 hardcodes
 HashiCorp
 Haswell
+Heartbleed
 heatmap
 heatmaps
 Helm
@@ -466,6 +498,7 @@ hotfixed
 hotfixes
 hotfixing
 hotspots
+howto
 HTMLHint
 http
 https
@@ -475,9 +508,12 @@ iCalendar
 iCloud
 IDE's
 idempotence
+idempotency
 IDEs
 idmapper
 Iglu
+IID
+IIDs
 IIFEs
 Immer
 inclusivity
@@ -507,6 +543,7 @@ Javafuzz
 JavaScript
 Jenkins
 Jenkinsfile
+JFrog
 Jira
 Jitsu
 jq
@@ -534,12 +571,15 @@ keyless
 keyset
 keyspace
 keystore
+keystores
 keytab
 keytabs
 Kibana
 kibibyte
 kibibytes
+Kimi
 Kinesis
+Kiro
 Klar
 Knative
 KPIs
@@ -548,6 +588,7 @@ Kroki
 kubeconfig
 Kubecost
 kubectl
+Kubelet
 Kubernetes
 Kubesec
 Kucoin
@@ -563,6 +604,7 @@ ldapsearch
 Lefthook
 Leiningen
 Lemmy
+Libbehave
 libFuzzer
 Libgcrypt
 Libravatar
@@ -637,7 +679,9 @@ mitigations
 mitmproxy
 mixin
 mixins
+Mixtral
 MLflow
+MLOps
 Mmap
 mockup
 mockups
@@ -658,6 +702,7 @@ namespaced
 namespaces
 namespacing
 namespacings
+Nano
 Nanoc
 NAT
 navigations
@@ -672,15 +717,18 @@ nosniff
 noteable
 noteables
 npm
+npx
 NTFSSecurity
 NuGet
 nullability
 nullable
 Nurtch
+NVIDIA
 NVMe
 nyc
 OAuth
 OCP
+OCaml
 Octokit
 offboarded
 offboarding
@@ -691,6 +739,7 @@ Okta
 Ollama
 OLM
 OmniAuth
+Ona
 onboarding
 OpenID
 OpenShift
@@ -710,6 +759,7 @@ packfile
 packfiles
 Packwerk
 paginator
+Pandoc
 parallelization
 parallelizations
 parsable
@@ -721,6 +771,7 @@ passwordless
 Patroni
 PDFs
 performant
+pg_ash
 PgBouncer
 pgFormatter
 pgLoader
@@ -739,6 +790,8 @@ Pipfile
 Pipfiles
 Piwik
 plaintext
+pnpm
+Podfile
 podman
 Poedit
 polyfill
@@ -774,6 +827,7 @@ prepopulate
 prepopulated
 presentationals
 Prettifier
+Prioritizer
 Pritaly
 Priyanka
 profiler
@@ -781,17 +835,20 @@ Prometheus
 ProseMirror
 protobuf
 protobufs
+protovalidate
 proxied
 proxies
 proxyable
 proxying
 pseudocode
 pseudonymization
+pseudonymize
 pseudonymized
 pseudonymizer
 Pulumi
 Puma
 Pumble
+Pydantic
 Pylint
 PyPI
 pytest
@@ -799,6 +856,7 @@ Python
 Qualys
 queryable
 Quicktime
+Qwen
 Rackspace
 railties
 Raspbian
@@ -883,6 +941,7 @@ roadmaps
 rock
 rollout
 rollouts
+Roslynator
 routable
 RPCs
 RSpec
@@ -903,6 +962,7 @@ runbooks
 runit
 runtime
 runtimes
+safeopen
 Salesforce
 sandboxing
 sanitization
@@ -915,9 +975,11 @@ scatterplot
 scatterplots
 schedulable
 Schemastore
+scoverage
 scriptable
 scrollable
 SDKs
+seccomp
 segmentations
 SELinux
 Semgrep
@@ -935,6 +997,7 @@ SFCs
 sharded
 sharding
 SHAs
+Shellshock
 shfmt
 Shippo
 Shopify
@@ -951,6 +1014,7 @@ Slack
 Slackbot
 SLAs
 SLIs
+slog
 Slony
 SLOs
 smartcard
@@ -965,6 +1029,7 @@ Sobelow
 Solargraph
 Solarized
 Sourcegraph
+Sourcetree
 Spamcheck
 spammable
 sparkline
@@ -974,6 +1039,7 @@ spidering
 Splunk
 SpotBugs
 Squarespace
+squawk
 SREs
 SSDs
 SSGs
@@ -989,6 +1055,8 @@ strikethrough
 strikethroughs
 stunnel
 stylelint
+subagent
+subagents
 subchart
 subcharts
 subcommand
@@ -1035,6 +1103,8 @@ supercookie
 supercookies
 supergroup
 supergroups
+superproject
+superproject's
 superset
 supersets
 supertype
@@ -1044,6 +1114,7 @@ swappiness
 swimlane
 swimlanes
 syncable
+syntaxes
 Sysbench
 Sysbox
 syscall
@@ -1052,12 +1123,15 @@ syslog
 systemd
 tablespace
 tablespaces
+Tailscale
 Tamland
 tanuki
 taskscaler
 tcpdump
 teardown
+Telesign
 templated
+Tencent
 Thanos
 thoughtbot
 throughputs
@@ -1069,6 +1143,7 @@ timeboxing
 timecop
 timelog
 timelogs
+Timestamper
 Tiptap
 todos
 tokenizer
@@ -1093,6 +1168,7 @@ Trendline
 triaged
 triages
 triaging
+triggerer
 Trivy
 Trixie
 Truststore
@@ -1144,6 +1220,8 @@ unescaped
 unfollow
 unfollowed
 unfollows
+unforgeable
+Unforgeable
 Unicorn
 unindexed
 unlink
@@ -1210,6 +1288,8 @@ untarred
 untrack
 untracked
 untrusted
+untyped
+unvalidated
 unverified
 unverifies
 unverify
@@ -1223,7 +1303,9 @@ upvotes
 urgencies
 URIs
 URL
+userland
 UUIDs
+uv
 Vagrantfile
 validator
 validators
@@ -1238,6 +1320,7 @@ virtualizing
 Vite
 VMs
 VPCs
+VRAM
 VSCodium
 Vue
 Vuex
@@ -1252,6 +1335,7 @@ webserver
 Webservice
 websocket
 websockets
+Wget
 whitepaper
 whitepapers
 wireframe
@@ -1261,6 +1345,8 @@ wireframing
 Wireshark
 Wordpress
 Workato
+workplan
+workplans
 workstream
 worktree
 worktrees
@@ -1269,6 +1355,7 @@ Xcode
 Xenial
 Xeon
 Xerus
+XGBoost
 XPath
 Yandex
 YouTrack
@@ -1280,6 +1367,7 @@ Zeitwerk
 Zendesk
 ZenTao
 Zoekt
+Zscaler
 zsh
 Zstandard
 Zuora

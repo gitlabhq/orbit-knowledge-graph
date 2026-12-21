@@ -49,6 +49,7 @@ swap:
   'gitlab runner': "GitLab Runner"
   'gitlab shell': "GitLab Shell"
   'gitlab workhorse': "GitLab Workhorse"
+  # Excluding GitLab followed by a symbol and some letters or numbers so it doesn't match things like "gitlab.com"
   'gitlab(?![\.\-\#]\w+|/`)': "GitLab"
   'gitleaks': "Gitleaks"
   'gmail': "Gmail"

@@ -4,7 +4,7 @@ description: |
   Checks that US spelling is used instead of British spelling.
 extends: substitution
 message: "Use the US spelling '%s' instead of the British '%s'."
-link: https://docs.gitlab.com/development/documentation/styleguide/#language
+link: https://docs.gitlab.com/development/documentation/styleguide/language/
 vocab: false
 level: error
 action:
@@ -25,6 +25,7 @@ swap:
   authorisation: authorization
   authorising: authorizing
   behaviour: behavior
+  behaviours: behaviors
   busses: buses
   calibre: caliber
   categorise: categorize
@@ -37,6 +38,9 @@ swap:
   civilise: civilize
   colour: color
   cosy: cozy
+  customise: customize
+  customised: customized
+  customising: customizing
   cypher: cipher
   dependant: dependent
   defence: defense
@@ -47,6 +51,8 @@ swap:
   enrol: enroll
   enrolment: enrollment
   enthral: enthrall
+  # equalled: equaled // Under discussion
+  # equalling: equaling // Under discussion
   favourite: favorite
   fibre: fiber
   fillet: filet
@@ -59,6 +65,9 @@ swap:
   honour: honor
   initialled: initialed
   initialling: initialing
+  initialise: initialize
+  initialised: initialized
+  initialising: initializing
   instil: instill
   jewellery: jewelry
   labelling: labeling
@@ -85,6 +94,8 @@ swap:
   organise: organize
   orientated: oriented
   paralyse: paralyze
+  parameterise: parameterize
+  parameterised: parameterized
   plough: plow
   pretence: pretense
   programme: program
@@ -109,7 +120,12 @@ swap:
   splendour: splendor
   standardise: standardize
   standardised: standardized
+  standardisation: standardization
   sulphur: sulfur
+  synchronise: synchronize
+  synchronised: synchronized
+  synchronisation: synchronization
+  synchronising: synchronizing
   theatre: theater
   travelled: traveled
   traveller: traveler

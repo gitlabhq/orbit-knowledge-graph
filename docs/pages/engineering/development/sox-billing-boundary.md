@@ -1,4 +1,4 @@
-# SOX billing boundary — authoring rules
+# SOX billing boundary: authoring rules
 
 This document captures the SOX-billing authoring rules for the GitLab
 Orbit repository. It applies to humans writing code and
