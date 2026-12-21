@@ -41,7 +41,7 @@ cases:
       clickhouse:
         emitted:
           expect:
-            - (Filter _orbit_edge_0.branch = 'main', _orbit_edge_0.project_id = 42, ... (Scan Table(gl_code_edge) AS _orbit_edge_0))
+            - (Filter _orbit_edge_0.branch = 'main', _orbit_edge_0.project_id = 42, StartsWith(_orbit_edge_0.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 42)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 42) = '0/'), ... (Scan Table(gl_code_edge) AS _orbit_edge_0))
             - (Filter f.project_id = 42 (Deduplicate Final (Scan Table(gl_file) AS f)))
             - (Filter d.project_id = 42 (Deduplicate Final (Scan Table(gl_definition) AS d)))
           reject:
@@ -58,8 +58,8 @@ cases:
       clickhouse:
         emitted:
           expect:
-            - (Filter _orbit_edge_0.project_id = 42, ... (Scan Table(gl_code_edge) AS _orbit_edge_0))
-            - (Filter b.project_id = 42, ... (Scan Table(gl_branch) AS b))
+            - (Filter _orbit_edge_0.project_id = 42, StartsWith(_orbit_edge_0.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 42)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 42) = '0/'), ... (Scan Table(gl_code_edge) AS _orbit_edge_0))
+            - (Filter b.project_id = 42, StartsWith(b.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 42)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 42) = '0/'), ... (Scan Table(gl_branch) AS b))
             - (Scan Table(gl_project) AS p)
           reject:
             - (Filter p.project_id = 42, ... (_))
@@ -74,7 +74,7 @@ cases:
       clickhouse:
         emitted:
           expect:
-            - (Filter i.project_id = i.start_line, ... (_))
+            - (Filter i.project_id = i.start_line, i._deleted = false, ... (_))
           reject:
             - (Filter _orbit_edge_0.project_id = i.start_line, ... (_))
             - (Filter d.project_id = i.start_line, ... (_))
@@ -90,7 +90,7 @@ cases:
         emitted:
           expect:
             - (Scan Table(gl_edge) AS _orbit_edge_0)
-            - (Filter mr.project_id = 1, ... (_))
+            - (Filter mr.project_id = 1, StartsWith(mr.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 1)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 1) = '0/'), mr._deleted = false, ... (_))
           reject:
             - (Filter _orbit_edge_0.project_id = 1, ... (_))
             - (Filter wi.project_id = 1, ... (_))

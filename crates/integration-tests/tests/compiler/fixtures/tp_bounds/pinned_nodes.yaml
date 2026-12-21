@@ -33,7 +33,7 @@ cases:
     physical:
       clickhouse:
         emitted:
-          expect: ["(Filter StartsWith(j.traversal_path, scalar(gl_pipeline AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_pipeline AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), ... (Scan Table(gl_job) AS j))"]
+          expect: ["(Filter StartsWith(j.traversal_path, scalar(gl_pipeline AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_pipeline AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), j._deleted = false, ... (Scan Table(gl_job) AS j))"]
 
   - name: A node pinned through a foreign key keeps the anchor's path lookup on its own read
     query:
@@ -44,7 +44,7 @@ cases:
     physical:
       clickhouse:
         emitted:
-          expect: ["(Filter StartsWith(mr.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 100)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 100) = '0/'), mr.project_id = 100, ... (Bind mr (_)))"]
+          expect: ["(Filter StartsWith(mr.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 100)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 100) = '0/'), mr.project_id = 100, mr._deleted = false, ... (Bind mr (_)))"]
 
   - name: A scope-preserving relationship carries the pinned source's path to its target
     query:
@@ -55,7 +55,7 @@ cases:
     physical:
       clickhouse:
         emitted:
-          expect: ["(Filter StartsWith(diff.traversal_path, scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), ... (Scan Table(gl_merge_request_diff) AS diff))"]
+          expect: ["(Filter StartsWith(diff.traversal_path, scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), diff._deleted = false, ... (Scan Table(gl_merge_request_diff) AS diff))"]
 
   - name: A relationship that is not scope-preserving keeps the pinned source's path off its target
     query:
@@ -68,7 +68,7 @@ cases:
         emitted:
           expect:
             - (Filter StartsWith(_orbit_edge_0.traversal_path, scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), ... (Scan Table(gl_edge) AS _orbit_edge_0))
-            - (Filter l.title = 'bug', ... (_))
+            - (Filter l.title = 'bug', l._deleted = false, ... (_))
           reject:
             - (Filter StartsWith(l.traversal_path, scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), ... (_))
 

@@ -13,8 +13,8 @@ cases:
         planned:
           expect:
             - (PathFinding a->b depth=2 forward=1 backward=1 scoped=true tables=[gl_code_edge] relationships=[CALLS] ... (_) (_))
-            - (Filter a.id = 1, ... (NodeScan Definition AS a))
-            - (Filter b.id = 2, ... (NodeScan Definition AS b))
+            - (Filter a.id = 1, a._deleted = false, ... (NodeScan Definition AS a))
+            - (Filter b.id = 2, b._deleted = false, ... (NodeScan Definition AS b))
         emitted:
           ctes:
             defined: [_orbit_nf_a, _orbit_nf_b, _orbit_path_scope, _orbit_forward, _orbit_backward]

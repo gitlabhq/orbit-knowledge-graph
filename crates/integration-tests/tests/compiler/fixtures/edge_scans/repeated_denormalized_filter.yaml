@@ -14,4 +14,4 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (Filter _orbit_edge_0.source_tags HAS ANY ['definition_type:function'], _orbit_edge_0.source_tags HAS ANY ['definition_type:class'], ... (_))
+        - (Filter _orbit_edge_0.source_tags HAS ANY ['definition_type:function'], _orbit_edge_0.source_tags HAS ANY ['definition_type:class'], _orbit_edge_0._deleted = false, ... (_))

@@ -12,7 +12,7 @@ cases:
         final_ast:
           expect:
             - "(Filter StartsWith(v.traversal_path, '1/101/'), ... (_))"
-            - "(Filter StartsWith(p.traversal_path, '1/100/') OR StartsWith(p.traversal_path, '1/101/'), ... (_))"
+            - "(Filter StartsWith(p.traversal_path, '1/100/') OR StartsWith(p.traversal_path, '1/101/'), StartsWith(p.traversal_path, scalar(gl_project AS _orbit_scope WHERE (StartsWith(_orbit_scope.traversal_path, '1/100/') OR StartsWith(_orbit_scope.traversal_path, '1/101/')) AND (_orbit_scope.id = 1000))) OR (scalar(gl_project AS _orbit_scope WHERE (StartsWith(_orbit_scope.traversal_path, '1/100/') OR StartsWith(_orbit_scope.traversal_path, '1/101/')) AND (_orbit_scope.id = 1000)) = '0/'), ... (_))"
           reject: ["(Filter StartsWith(v.traversal_path, '1/100/') OR StartsWith(v.traversal_path, '1/101/'), ... (_))"]
 
   - name: An entity whose role floor no authorized path meets is rejected

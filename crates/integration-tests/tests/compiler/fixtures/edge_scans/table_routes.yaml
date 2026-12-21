@@ -89,5 +89,5 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Union ALL AS _orbit_edge_0 (Project ... (Filter ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_code_edge) AS _orbit_edge_0))))) (Project ... (Filter ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_edge) AS _orbit_edge_0))))))
+            - (Union ALL AS _orbit_edge_0 (Project ... (Filter _orbit_edge_0._deleted = false, ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_code_edge) AS _orbit_edge_0))))) (Project ... (Filter _orbit_edge_0._deleted = false, ... (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_edge) AS _orbit_edge_0))))))
           reject: ["(Deduplicate Final (_))"]

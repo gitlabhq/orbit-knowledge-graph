@@ -637,13 +637,6 @@ fn guard_columns(ontology: &ontology::Ontology) -> terms::Guards {
     for table in tables {
         columns.extend(
             ontology
-                .sort_key_for_table(table)
-                .into_iter()
-                .flatten()
-                .cloned(),
-        );
-        columns.extend(
-            ontology
                 .traversal_path_columns(table)
                 .into_iter()
                 .map(|(column, _)| column),

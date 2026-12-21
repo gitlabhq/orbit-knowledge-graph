@@ -11,6 +11,6 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (Deduplicate LimitBy ... (Filter _orbit_edge_0.relationship_kind = 'APPROVED', ... (Scan Table(gl_edge) AS _orbit_edge_0)))
+        - (Deduplicate LimitBy ... (Filter _orbit_edge_0.relationship_kind = 'APPROVED', _orbit_edge_0._deleted = false, ... (Scan Table(gl_edge) AS _orbit_edge_0)))
       reject:
         - (Deduplicate Final (Scan Table(gl_edge) AS _orbit_edge_0))

@@ -8,7 +8,7 @@ cases:
     physical:
       duckdb:
         emitted:
-          expect: ["(Filter Contains(Lower(f.path), Lower('ALI')), ... (_))"]
+          expect: ["(Filter Contains(Lower(f.path), Lower('ALI')), f._deleted = false, ... (_))"]
 
   - name: Local starts_with folds case on both sides
     query:
@@ -19,7 +19,7 @@ cases:
     physical:
       duckdb:
         emitted:
-          expect: ["(Filter StartsWith(Lower(f.path), Lower('ALI')), ... (_))"]
+          expect: ["(Filter StartsWith(Lower(f.path), Lower('ALI')), f._deleted = false, ... (_))"]
 
   - name: Local ends_with folds case on both sides
     query:
@@ -30,4 +30,4 @@ cases:
     physical:
       duckdb:
         emitted:
-          expect: ["(Filter EndsWith(Lower(f.path), Lower('ALI')), ... (_))"]
+          expect: ["(Filter EndsWith(Lower(f.path), Lower('ALI')), f._deleted = false, ... (_))"]

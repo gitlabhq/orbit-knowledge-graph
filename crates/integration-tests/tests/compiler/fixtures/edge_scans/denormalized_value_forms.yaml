@@ -12,7 +12,7 @@ logical:
 physical:
   clickhouse:
     planned:
-      expect: ["(Filter _orbit_edge_0.target_tags HAS ANY ['source:push'], _orbit_edge_0.target_tags HAS ANY ['tag:true'], ... (_))"]
+      expect: ["(Filter _orbit_edge_0.target_tags HAS ANY ['source:push'], _orbit_edge_0.target_tags HAS ANY ['tag:true'], _orbit_edge_0._deleted = false, ... (_))"]
     emitted:
-      expect: ["(Filter ArrayContains(_orbit_edge_0.target_tags, 'source:push'), ArrayContains(_orbit_edge_0.target_tags, 'tag:true'), ... (_))"]
+      expect: ["(Filter ArrayContains(_orbit_edge_0.target_tags, 'source:push'), ArrayContains(_orbit_edge_0.target_tags, 'tag:true'), _orbit_edge_0._deleted = false, ... (_))"]
       reject: ["(CTE _orbit_nf_p (_))", "(Filter ArrayContains(_orbit_edge_0.target_tags, 'tag:'), ... (_))"]

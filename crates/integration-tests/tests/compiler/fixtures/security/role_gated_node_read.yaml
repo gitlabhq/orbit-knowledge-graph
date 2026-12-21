@@ -13,8 +13,8 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (Filter _orbit_edge_0.source_tags HAS ANY ['state:detected'], ... (Scan Table(gl_sec_edge) AS _orbit_edge_0))
+        - (Filter _orbit_edge_0.source_tags HAS ANY ['state:detected'], _orbit_edge_0._deleted = false, ... (Scan Table(gl_sec_edge) AS _orbit_edge_0))
         - (Scan Table(gl_vulnerability) AS v)
       reject: ["(Filter v.state = 'detected', ... (_))"]
     final_ast:
-      expect: ["(Filter StartsWith(v.traversal_path, '1/'), ... (Scan Table(gl_vulnerability) AS v))"]
+      expect: ["(Filter StartsWith(v.traversal_path, '1/'), StartsWith(v.traversal_path, scalar(gl_project AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 1))) OR (scalar(gl_project AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 1)) = '0/'), ... (Scan Table(gl_vulnerability) AS v))"]

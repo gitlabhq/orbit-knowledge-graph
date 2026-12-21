@@ -29,7 +29,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter s.build_id IN ?.id, ... (_))
+            - (Filter s.build_id IN ?.id, s._deleted = false, ... (_))
           reject:
             - (Filter j.id IN ?.id, ... (Scan Table(gl_job) AS j))
 
@@ -44,7 +44,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter j.duration >= 1000, ... (_))
+            - (Filter j.duration >= 1000, j._deleted = false, ... (_))
             - (Project j.traversal_path AS traversal_path, j.id AS id (_))
 
   - name: A range up to the largest int reads Job like an unfiltered node
@@ -58,7 +58,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter j.duration <= 9223372036854775807, ... (_))
+            - (Filter j.duration <= 9223372036854775807, j._deleted = false, ... (_))
           reject:
             - (Project j.traversal_path AS traversal_path, j.id AS id (_))
 
@@ -73,7 +73,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter j.duration > 0, ... (_))
+            - (Filter j.duration > 0, j._deleted = false, ... (_))
           reject:
             - (Project j.traversal_path AS traversal_path, j.id AS id (_))
 

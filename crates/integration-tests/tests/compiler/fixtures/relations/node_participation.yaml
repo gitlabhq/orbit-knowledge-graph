@@ -11,9 +11,9 @@ cases:
       clickhouse:
         planned:
           bind:
-            - (CTE $mrs (Project mr.id AS id (Filter mr.merged_at >= '2024-01-01T00:00:00Z', ... (Deduplicate Final (_)))))
+            - (CTE $mrs (Project mr.id AS id (Filter mr.merged_at >= '2024-01-01T00:00:00Z', mr._deleted = false, ... (Deduplicate Final (_)))))
           expect:
-            - (Filter _orbit_edge_0.target_id IN $mrs.id, ... (_))
+            - (Filter _orbit_edge_0.target_id IN $mrs.id, _orbit_edge_0._deleted = false, ... (_))
 
   - name: Endpoint IDs and ranges remain visible on the edge relation
     query:
@@ -27,7 +27,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter mr.project_id IN [1000, 1001], mr.project_id >= 1000, mr.project_id <= 1001, ... (_))
+            - (Filter mr.project_id IN [1000, 1001], mr.project_id >= 1000, mr.project_id <= 1001, mr._deleted = false, ... (_))
             - (Scan Table(gl_merge_request) AS mr)
 
   - name: Nullable aggregate properties retain current node rows and arguments

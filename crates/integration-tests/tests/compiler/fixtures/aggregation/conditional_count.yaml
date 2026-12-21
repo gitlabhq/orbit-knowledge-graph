@@ -12,7 +12,7 @@ physical:
   clickhouse:
     planned:
       expect:
-        - (Project (Deduplicate LimitBy ... (Filter ... (Scan Table(gl_code_edge) AS _orbit_edge_0))))
+        - (Project (Deduplicate LimitBy ... (Filter _orbit_edge_0._deleted = false, ... (Scan Table(gl_code_edge) AS _orbit_edge_0))))
         - (Aggregate COUNT() FILTER [_orbit_edge_0.relationship_kind = 'CALLS', _orbit_edge_0.source_kind = 'Definition', _orbit_edge_0.target_kind = 'Definition', _orbit_edge_0._deleted = false, _orbit_edge_0.source_id = 1] AS n (_))
       reject:
         - (Deduplicate Final (Scan Table(gl_code_edge) AS _orbit_edge_0))

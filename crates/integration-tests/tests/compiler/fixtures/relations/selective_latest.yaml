@@ -70,7 +70,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Project j.traversal_path AS traversal_path, j.id AS id (Filter j.finished_at >= '2026-10-10', j.pipeline_id = 7, ... (Scan Table(gl_job) AS j)))
+            - (Project j.traversal_path AS traversal_path, j.id AS id (Filter j.finished_at >= '2026-10-10', j.pipeline_id = 7, j._deleted = false, ... (Scan Table(gl_job) AS j)))
             - (Deduplicate LimitBy j.traversal_path, j.id (Filter j.pipeline_id = 7, (j.traversal_path, j.id) IN ?.(traversal_path, id) (Scan Table(gl_job) AS j)))
           reject: ["(Deduplicate Final (Scan Table(gl_job) AS j))"]
 
@@ -84,7 +84,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Project j.traversal_path AS traversal_path, j.id AS id (Filter j.finished_at >= '2026-10-10', ... (Scan Table(gl_job) AS j)))
+            - (Project j.traversal_path AS traversal_path, j.id AS id (Filter j.finished_at >= '2026-10-10', j._deleted = false, ... (Scan Table(gl_job) AS j)))
             - (Deduplicate LimitBy j.traversal_path, j.id (Filter ..., (j.traversal_path, j.id) IN ?.(traversal_path, id) (Scan Table(gl_job) AS j)))
           reject: ["(Deduplicate Final (Scan Table(gl_job) AS j))"]
 
@@ -98,7 +98,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Project j.traversal_path AS traversal_path, j.id AS id (Filter j.finished_at >= '2026-10-10', ... (Scan Table(gl_job) AS j)))
+            - (Project j.traversal_path AS traversal_path, j.id AS id (Filter j.finished_at >= '2026-10-10', j._deleted = false, ... (Scan Table(gl_job) AS j)))
             - (Deduplicate LimitBy j.traversal_path, j.id (Filter ..., (j.traversal_path, j.id) IN ?.(traversal_path, id) (Scan Table(gl_job) AS j)))
           reject: ["(Deduplicate Final (Scan Table(gl_job) AS j))"]
 
@@ -112,7 +112,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Project n.traversal_path AS traversal_path, n.id AS id (Filter contains(n.note, 'abc'), n.noteable_id = 5, ... (Scan Table(gl_note) AS n)))
+            - (Project n.traversal_path AS traversal_path, n.id AS id (Filter contains(n.note, 'abc'), n.noteable_id = 5, n._deleted = false, ... (Scan Table(gl_note) AS n)))
             - (Deduplicate LimitBy n.traversal_path, n.id (Filter n.noteable_id = 5, (n.traversal_path, n.id) IN ?.(traversal_path, id) (Scan Table(gl_note) AS n)))
           reject: ["(Deduplicate Final (Scan Table(gl_note) AS n))"]
 
@@ -173,7 +173,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter mr.project_id = 1000, contains(mr.title, 'migration'), ... (Deduplicate Final (Scan Table(gl_merge_request) AS mr)))
+            - (Filter mr.project_id = 1000, contains(mr.title, 'migration'), mr._deleted = false, ... (Deduplicate Final (Scan Table(gl_merge_request) AS mr)))
           reject: ["(Filter (mr.traversal_path, mr.id) IN ?.(traversal_path, id) (_))"]
 
   - name: A text match beside a key range still finds then checks
@@ -186,7 +186,7 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Project u.id AS id (Filter u.id >= 1, u.id <= 10000, starts_with(u.username, 'ALI'), ... (Scan Table(gl_user) AS u)))
+            - (Project u.id AS id (Filter u.id >= 1, u.id <= 10000, starts_with(u.username, 'ALI'), u._deleted = false, ... (Scan Table(gl_user) AS u)))
             - (Deduplicate LimitBy u.id (Filter u.id >= 1, u.id <= 10000, u.id IN ?.id (Scan Table(gl_user) AS u)))
           reject: ["(Deduplicate Final (Scan Table(gl_user) AS u))"]
 

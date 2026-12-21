@@ -17,5 +17,5 @@ physical:
     emitted:
       expect:
         - (Join ON _orbit_edge_1.source_id = _orbit_edge_0.target_id (_) (_))
-        - (Filter _orbit_edge_1.target_id = 7, ... (Scan Table(gl_code_edge) AS _orbit_edge_1))
-        - (Filter _orbit_edge_0.target_id IN ?.id, ... (Scan Table(gl_code_edge) AS _orbit_edge_0))
+        - (Filter _orbit_edge_1.target_id = 7, StartsWith(_orbit_edge_1.traversal_path, scalar(gl_definition AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_definition AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), ... (Scan Table(gl_code_edge) AS _orbit_edge_1))
+        - (Filter _orbit_edge_0.target_id IN ?.id, StartsWith(_orbit_edge_0.traversal_path, scalar(gl_definition AS _orbit_scope WHERE _orbit_scope.id = 7)) OR (scalar(gl_definition AS _orbit_scope WHERE _orbit_scope.id = 7) = '0/'), ... (Scan Table(gl_code_edge) AS _orbit_edge_0))

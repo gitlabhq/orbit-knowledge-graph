@@ -10,12 +10,12 @@ cases:
         planned:
           expect:
             - (Filter a._deleted = false (Deduplicate LimitBy ... (Filter a.definition_type = 'function', a.name = 'compile' (Scan Table(gl_definition) AS a))))
-            - (Filter _orbit_edge_0.source_tags HAS ANY ['definition_type:function'], ... (_))
+            - (Filter _orbit_edge_0.source_tags HAS ANY ['definition_type:function'], _orbit_edge_0._deleted = false, ... (_))
         emitted:
           expect:
             - (Filter a.definition_type = 'function', a.name = 'compile', Lower(a.name) = Lower('compile') (Scan Table(gl_definition) AS a))
             - (Deduplicate LimitBy ... (_))
-            - (Filter ArrayContains(_orbit_edge_0.source_tags, 'definition_type:function'), ... (_))
+            - (Filter ArrayContains(_orbit_edge_0.source_tags, 'definition_type:function'), _orbit_edge_0._deleted = false, ... (_))
             - (Join ON a.id = _orbit_edge_0.source_id (_) (Bind a (_)))
           reject: ["(CTE _filter_a (_))"]
 
@@ -28,7 +28,7 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(CTE _ (Project mr.id AS id (Filter mr.state = 'opened', ... (Deduplicate Final (Scan Table(gl_merge_request) AS mr)))))"]
+          expect: ["(CTE _ (Project mr.id AS id (Filter mr.state = 'opened', mr._deleted = false, ... (Deduplicate Final (Scan Table(gl_merge_request) AS mr)))))"]
           reject: ["(Filter _orbit_edge_0.source_tags HAS ANY ['state:opened'], ... (_))"]
 
   - name: MENTIONS edges carry no work item tags, so the state filter stays on the node read
@@ -40,7 +40,7 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(CTE _ (Project a.id AS id (Filter a.state = 'opened', ... (Deduplicate Final (Scan Table(gl_work_item) AS a)))))"]
+          expect: ["(CTE _ (Project a.id AS id (Filter a.state = 'opened', a._deleted = false, ... (Deduplicate Final (Scan Table(gl_work_item) AS a)))))"]
           reject: ["(Filter _orbit_edge_0.source_tags HAS ANY ['state:opened'], ... (_))"]
 
   - name: HAS_NOTE edges carry no merge request tags, so the state filter stays on the node read
@@ -52,7 +52,7 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(CTE _ (Project a.id AS id (Filter a.state = 'opened', ... (Deduplicate Final (Scan Table(gl_merge_request) AS a)))))"]
+          expect: ["(CTE _ (Project a.id AS id (Filter a.state = 'opened', a._deleted = false, ... (Deduplicate Final (Scan Table(gl_merge_request) AS a)))))"]
           reject: ["(Filter _orbit_edge_0.source_tags HAS ANY ['state:opened'], ... (_))"]
 
   - name: A link-table edge carries no mutable endpoint tags, so a merge request state filter stays on the node read
@@ -76,7 +76,7 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Filter u.user_type = 'human', ... (_))"]
+          expect: ["(Filter u.user_type = 'human', u._deleted = false, ... (_))"]
           reject: ["(Filter _orbit_edge_0.source_tags HAS ANY ['user_type:human'], ... (_))"]
 
   - name: REQUESTED_CHANGES edges carry no merge request tags, so a state filter stays on the node read

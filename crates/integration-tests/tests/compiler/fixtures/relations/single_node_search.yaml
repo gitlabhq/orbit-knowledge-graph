@@ -9,7 +9,7 @@ cases:
       clickhouse:
         planned:
           bind:
-            - (CTE $candidates (Project u.id AS id (Filter u.username = 'admin', ... (Scan Table(gl_user) AS u))))
+            - (CTE $candidates (Project u.id AS id (Filter u.username = 'admin', u._deleted = false, ... (Scan Table(gl_user) AS u))))
           expect:
             - (Filter u.username = 'admin', u._deleted = false (Deduplicate LimitBy u.id (Filter u.id IN $candidates.id (Scan Table(gl_user) AS u))))
           reject: ["(Join ... (_) (_))", "(SemiJoin ... (_) (_))"]

@@ -60,7 +60,7 @@ cases:
         planned:
           expect:
             - (Scan Table(gl_note) AS n)
-            - (Filter NOT ((n.confidential = true) AND (n.internal = true)), ... (_))
+            - (Filter NOT ((n.confidential = true) AND (n.internal = true)), n._deleted = false, ... (_))
           reject:
             - "(Filter ..., NOT ((_orbit_edge_0.target_tags HAS ANY ['confidential:true']) AND (_orbit_edge_0.target_tags HAS ANY ['internal:true'])) (_))"
 

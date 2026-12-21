@@ -10,11 +10,11 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Bind u (Filter u.username = 'alice', ... (Deduplicate LimitBy u.id (_))))
+            - (Bind u (Filter u.username = 'alice', u._deleted = false, ... (Deduplicate LimitBy u.id (_))))
           occurrences:
             - { pattern: "(Deduplicate LimitBy u.id (_))", count: 2 }
           reject:
-            - (CTE ? (Filter u.username = 'alice', ... (Deduplicate LimitBy u.id (_))))
+            - (CTE ? (Filter u.username = 'alice', u._deleted = false, ... (Deduplicate LimitBy u.id (_))))
 
   - name: A non-unique selective lookup is materialized once and reused
     query:
@@ -27,8 +27,8 @@ cases:
       clickhouse:
         planned:
           bind:
-            - (CTE $users (Filter u.name = 'Alice', ... (Deduplicate LimitBy u.id (_))))
+            - (CTE $users (Filter u.name = 'Alice', u._deleted = false, ... (Deduplicate LimitBy u.id (_))))
           occurrences:
             - { pattern: "(Deduplicate LimitBy u.id (_))", count: 1 }
           reject:
-            - (Bind u (Filter u.name = 'Alice', ... (Deduplicate LimitBy u.id (_))))
+            - (Bind u (Filter u.name = 'Alice', u._deleted = false, ... (Deduplicate LimitBy u.id (_))))

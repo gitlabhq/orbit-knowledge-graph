@@ -23,9 +23,9 @@ cases:
       clickhouse:
         planned:
           bind:
-            - (CTE $users (Project u.id AS id (Filter u.username = 'alice', ... (Deduplicate LimitBy ... (_)))))
+            - (CTE $users (Project u.id AS id (Filter u.username = 'alice', u._deleted = false, ... (Deduplicate LimitBy ... (_)))))
           expect:
-            - (Filter mr.author_id IN $users.id, ... (_))
+            - (Filter mr.author_id IN $users.id, mr._deleted = false, ... (_))
             - (Scan Table(gl_merge_request) AS mr)
 
   - name: FK holder filters use the current holder row
@@ -70,6 +70,6 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Filter _orbit_edge_0.target_tags HAS ANY ['definition_type:function'], ... (_))
+            - (Filter _orbit_edge_0.target_tags HAS ANY ['definition_type:function'], _orbit_edge_0._deleted = false, ... (_))
           reject:
             - (CTE ? (Project b.id AS id (_)))

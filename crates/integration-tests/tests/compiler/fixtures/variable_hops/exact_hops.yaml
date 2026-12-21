@@ -34,5 +34,5 @@ cases:
     physical:
       clickhouse:
         planned:
-          expect: ["(Filter n.author_id = 1, ... (_))"]
+          expect: ["(Filter n.author_id = 1, n._deleted = false, ... (_))"]
           reject: ["(Union ... (...))", "(Project 1 AS _orbit_depth, ... (_))"]
