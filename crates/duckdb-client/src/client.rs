@@ -217,7 +217,7 @@ fn utc_time_zone_statement(conn: &duckdb::Connection) -> Result<&'static str> {
     if !has_setting {
         return Ok("");
     }
-    Ok("SET TimeZone = 'UTC';")
+    Ok("SET GLOBAL TimeZone = 'UTC';")
 }
 
 fn json_params_to_sql(params: &[serde_json::Value]) -> Vec<Box<dyn duckdb::ToSql>> {
@@ -519,5 +519,54 @@ CREATE TABLE IF NOT EXISTS gl_edge (
             ["2026-10-04 00:00:00+00"]
         );
         assert_eq!(crate::string_column(&batches, "zone"), ["UTC"]);
+    }
+
+    const NON_UTC_CHILD_ENV: &str = "DUCKDB_CLIENT_NON_UTC_CHILD";
+
+    #[test]
+    fn connection_clones_render_timestamps_in_utc_on_a_non_utc_host() {
+        if std::env::var_os(NON_UTC_CHILD_ENV).is_some() {
+            let host = duckdb::Connection::open_in_memory().unwrap();
+            let host_zone: String = host
+                .query_row("SELECT current_setting('TimeZone')", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(host_zone, "America/Los_Angeles");
+
+            let database = DuckDbClient::open(OpenMode::InMemory).unwrap();
+            let root = database
+                .query_arrow("SELECT current_setting('TimeZone') AS zone")
+                .unwrap();
+            assert_eq!(crate::string_column(&root, "zone"), ["UTC"]);
+
+            let clone = DuckDbClient::open(OpenMode::Connection(&database)).unwrap();
+            let batches = clone
+                .query_arrow(
+                    "SELECT CAST(CAST(TIMESTAMPTZ '2026-10-04 03:00:00+00' AS DATE) AS VARCHAR) AS day, \
+                     current_setting('TimeZone') AS zone",
+                )
+                .unwrap();
+            assert_eq!(crate::string_column(&batches, "zone"), ["UTC"]);
+            assert_eq!(crate::string_column(&batches, "day"), ["2026-10-04"]);
+            return;
+        }
+
+        let filter = format!(
+            "{}::connection_clones_render_timestamps_in_utc_on_a_non_utc_host",
+            module_path!()
+                .split_once("::")
+                .map_or(module_path!(), |(_, rest)| rest)
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &filter, "--nocapture"])
+            .env(NON_UTC_CHILD_ENV, "1")
+            .env("TZ", "America/Los_Angeles")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "child test {filter:?} failed or matched nothing: stdout={stdout:?} stderr={stderr:?}"
+        );
     }
 }
