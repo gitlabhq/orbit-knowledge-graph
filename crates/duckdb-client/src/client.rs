@@ -533,6 +533,11 @@ CREATE TABLE IF NOT EXISTS gl_edge (
             assert_eq!(host_zone, "America/Los_Angeles");
 
             let database = DuckDbClient::open(OpenMode::InMemory).unwrap();
+            let root = database
+                .query_arrow("SELECT current_setting('TimeZone') AS zone")
+                .unwrap();
+            assert_eq!(crate::string_column(&root, "zone"), ["UTC"]);
+
             let clone = DuckDbClient::open(OpenMode::Connection(&database)).unwrap();
             let batches = clone
                 .query_arrow(
