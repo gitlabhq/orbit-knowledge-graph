@@ -56,6 +56,8 @@ pub struct TestSuite {
     #[serde(default)]
     pub trace: bool,
     #[serde(default)]
+    pub dedupe_repeated_edges: bool,
+    #[serde(default)]
     pub limits: Option<String>,
     #[serde(default)]
     pub max_tree_depth: Option<usize>,

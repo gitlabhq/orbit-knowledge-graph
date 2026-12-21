@@ -1,0 +1,80 @@
+name: "Python: repeated cross-file chain calls collapse when dedupe is on"
+dedupe_repeated_edges: true
+
+fixtures:
+  - path: models.py
+    content: |
+      class UserService:
+          def create(self, name):
+              pass
+
+      class Decoy:
+          def create(self):
+              pass
+
+  - path: factories.py
+    content: |
+      from models import UserService
+
+      def get_user_service():
+          return UserService()
+
+  - path: handlers.py
+    content: |
+      import requests
+      from factories import get_user_service
+
+      def handle_request():
+          svc = get_user_service()
+          svc.create("alice")
+          svc.create("bob")
+
+      def external_call():
+          requests.get("https://example.com")
+          requests.get("https://example.org")
+
+  - path: helpers.py
+    content: |
+      def setup():
+          pass
+
+      def helper():
+          pass
+
+  - path: app.py
+    content: |
+      import helpers
+
+      helpers.setup()
+
+      def run(v):
+          helpers.helper()
+          v.helper()
+
+tests:
+  - name: Two calls on an inferred receiver store one edge
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'handle_request' AND callee.name = 'create'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "handlers.handle_request", callee: "models.UserService.create" } }
+
+  - name: A phase-3 call to a definition phase 2 already linked stores one edge
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: "helpers.helper" } }
+
+  - name: Two calls that fall back to the import in phase 3 still store one edge
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(sym:ImportedSymbol)
+      WHERE caller.name = 'external_call'
+      RETURN caller.fqn AS caller, sym.import_path AS path
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "handlers.external_call", path: "requests" } }
