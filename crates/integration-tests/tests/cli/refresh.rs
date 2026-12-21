@@ -57,6 +57,43 @@ fn new_markdown_family_links_to_files_that_were_already_indexed() {
     assert_matches_fresh_index(&repo, dd, "markdown family added");
 }
 
+#[test]
+fn refresh_matches_a_fresh_index_after_rename_and_removal() {
+    let data_dir = tempfile::TempDir::new().unwrap();
+    let workspace = tempfile::TempDir::new().unwrap();
+    let repo = workspace.path().join("repo");
+    init_repo_at(
+        &repo,
+        &[
+            ("README.md", README),
+            ("docs/guide.md", "# Guide\n"),
+            ("src/main.py", "def main(): pass\n"),
+            ("src/extra.py", "def extra(): pass\n"),
+            ("assets/logo.png", "png"),
+        ],
+    );
+    let dd = data_dir.path();
+    assert!(orbit_index(&repo, dd));
+
+    std::fs::rename(repo.join("src/main.py"), repo.join("src/app.py")).unwrap();
+    assert!(orbit_index(&repo, dd));
+    assert_matches_fresh_index(&repo, dd, "target renamed");
+    let links = links_from_readme(dd);
+    assert!(!links.contains(&"src/main.py".to_string()), "{links:?}");
+
+    std::fs::remove_file(repo.join("src/extra.py")).unwrap();
+    assert!(orbit_index(&repo, dd));
+    assert_matches_fresh_index(&repo, dd, "target removed");
+
+    std::fs::write(
+        repo.join("README.md"),
+        format!("{README}[extra](src/extra.py)\n\nmore\n"),
+    )
+    .unwrap();
+    assert!(orbit_index(&repo, dd));
+    assert_matches_fresh_index(&repo, dd, "link source edited after its target was removed");
+}
+
 fn markdown_file_count(repo: &Path, data_dir: &Path) -> u64 {
     let out = orbit_cmd()
         .args(["workspace", "index", "-s", repo.to_str().unwrap()])
