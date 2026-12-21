@@ -1,0 +1,22 @@
+name: "Python: unresolved member call resolves through the file's own package definitions"
+
+fixtures:
+  - path: pkg/__init__.py
+    content: |
+      def helper():
+          pass
+
+  - path: pkg/mod.py
+    content: |
+      def use(v):
+          v.helper()
+
+tests:
+  - name: Call resolves to the helper in the package scope
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'use'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: "pkg.helper" } }

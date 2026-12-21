@@ -1,0 +1,82 @@
+name: "Go: an unresolved call does not guess between called packages that share the name"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module example.com/m
+
+      go 1.22
+
+  - path: internal/storage/storage.go
+    content: |
+      package storage
+
+      type FileStorage struct{}
+
+      func NewFileStorage() *FileStorage {
+      	return &FileStorage{}
+      }
+
+      func (f *FileStorage) Get(key string) string {
+      	return key
+      }
+
+      type S3Storage struct{}
+
+      func (s *S3Storage) Get(key string) string {
+      	return key
+      }
+
+  - path: internal/queue/queue.go
+    content: |
+      package queue
+
+      func NewQueue() {}
+
+      func NewTable() {}
+
+  - path: internal/queue/fake_test.go
+    content: |
+      package queue
+
+      type fakeKV struct{}
+
+      func (f *fakeKV) Get(key string) string {
+      	return key
+      }
+
+  - path: internal/queue/queue_test.go
+    content: |
+      package queue_test
+
+      import (
+      	"example.com/m/internal/queue"
+      	"example.com/m/internal/storage"
+      	"github.com/nats-io/nats.go"
+      )
+
+      var _ = describe(func() {
+      	queue.NewQueue()
+      	first := storage.NewFileStorage()
+      	queue.NewTable()
+      	queue.NewQueue()
+      	var msg *nats.Msg
+      	msg.Headers().Get("ref")
+      	second := storage.NewFileStorage()
+      	queue.NewTable()
+      	_, _ = first, second
+      })
+
+      func describe(body func()) bool {
+      	body()
+      	return true
+      }
+
+tests:
+  - name: "a method of an external type links to no Get when two called packages define one"
+    query: |
+      MATCH (caller:File)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'Get'
+      RETURN callee.file_path AS file
+    assert:
+      - { empty: true }

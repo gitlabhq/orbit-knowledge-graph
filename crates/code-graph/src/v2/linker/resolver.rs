@@ -86,6 +86,7 @@ impl<'a> FileResolver<'a> {
             inferred_returns: FxHashMap::default(),
             include_index: None,
             include_reachable: None,
+            file_prefixes: std::cell::OnceCell::new(),
             reexport_index: None,
             import_directories: None,
             directory_member_cache: FxHashMap::default(),
@@ -327,6 +328,7 @@ struct ResolveCtx<'a> {
     inferred_returns: FxHashMap<NodeIndex, String>,
     include_index: Option<std::sync::Arc<super::graph::IncludeIndex>>,
     include_reachable: Option<rustc_hash::FxHashSet<String>>,
+    file_prefixes: std::cell::OnceCell<super::imports::FilePrefixes<'a>>,
     reexport_index: Option<std::sync::Arc<super::graph::ReexportIndex>>,
     import_directories: Option<std::sync::Arc<super::graph::ImportDirectoryIndex>>,
     directory_member_cache: FxHashMap<(NodeIndex, String), Vec<NodeIndex>>,
@@ -361,6 +363,7 @@ impl<'a> ResolveCtx<'a> {
             inferred_returns: FxHashMap::default(),
             include_index: None,
             include_reachable: None,
+            file_prefixes: std::cell::OnceCell::new(),
             reexport_index: None,
             import_directories: None,
             directory_member_cache: FxHashMap::default(),
@@ -376,7 +379,7 @@ impl<'a> ResolveCtx<'a> {
         }
     }
 
-    fn import_resolver(&mut self) -> ImportResolver<'_> {
+    fn import_resolver(&mut self) -> ImportResolver<'_, 'a> {
         let needs_include_index = self
             .rules
             .import_strategies
@@ -394,6 +397,7 @@ impl<'a> ResolveCtx<'a> {
             settings: self.settings,
             include_index: self.include_index.as_deref(),
             include_reachable: &mut self.include_reachable,
+            file_prefixes: &self.file_prefixes,
             reexport_index: self.reexport_index.as_deref(),
             import_directories: self.import_directories.as_deref(),
         }
