@@ -862,7 +862,7 @@ pages:preview:
     - if: $CI_PROJECT_ID == $CANONICAL_PROJECT_ID && $CI_PIPELINE_SOURCE == 'merge_request_event'
       changes: *engineering-site-changes
       interruptible: true
-    - if: $CI_PROJECT_ID == $CANONICAL_PROJECT_ID && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $CI_OPEN_MERGE_REQUESTS == null
+    - if: $CI_PROJECT_ID == $CANONICAL_PROJECT_ID && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $CI_COMMIT_BRANCH != $ORBIT_NEXT_BRANCH && $CI_OPEN_MERGE_REQUESTS == null
       changes:
         paths: *engineering-site-changes
         compare_to: refs/heads/main
