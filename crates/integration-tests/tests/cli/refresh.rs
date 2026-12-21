@@ -65,7 +65,7 @@ fn refresh_matches_a_fresh_index_after_rename_and_removal() {
     init_repo_at(
         &repo,
         &[
-            ("README.md", README),
+            ("README.md", &format!("{README}[extra](src/extra.py)\n")),
             ("docs/guide.md", "# Guide\n"),
             ("src/main.py", "def main(): pass\n"),
             ("src/extra.py", "def extra(): pass\n"),

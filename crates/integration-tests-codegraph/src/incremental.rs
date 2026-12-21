@@ -164,7 +164,11 @@ fn index_and_check(yaml: &str) {
                 failures.push(Failure {
                     test: step.name.clone(),
                     severity: Severity::Error,
-                    message: format!("{table} differs from a fresh index of the same files"),
+                    message: format!(
+                        "{table} differs from a fresh index of the same files\nincremental: {}\nfresh: {}",
+                        rows(&db, table),
+                        rows(&fresh_db, table)
+                    ),
                 });
             }
         }
