@@ -12,6 +12,7 @@ args=(cargo nextest run --workspace \
   --test vfs_paths --test safe_fs \
   --test budgets --test export --test link --test parse --test pipeline \
   --test resolve --test rewrite --test snapshot --test tree_storage \
+  --test core_vm --test layer_dag --test sst \
   --test macros --test compile_fail --test introduced_versions \
   --test engine --test protocol)
 
