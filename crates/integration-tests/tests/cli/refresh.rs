@@ -75,6 +75,10 @@ fn refresh_matches_a_fresh_index_after_rename_and_removal() {
     let dd = data_dir.path();
     assert!(orbit_index(&repo, dd));
 
+    std::fs::write(repo.join("src/main.py"), "def main(): return 1\n").unwrap();
+    assert!(orbit_index(&repo, dd));
+    assert_matches_fresh_index(&repo, dd, "target content changed");
+
     std::fs::rename(repo.join("src/main.py"), repo.join("src/app.py")).unwrap();
     assert!(orbit_index(&repo, dd));
     assert_matches_fresh_index(&repo, dd, "target renamed");
