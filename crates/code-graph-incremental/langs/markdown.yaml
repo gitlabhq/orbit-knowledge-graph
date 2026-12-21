@@ -14,6 +14,8 @@ stages:
         replace: '(__def (__defname @$N) (__agent_instructions) $$$C)'
       - match: '(skill $N:name $$$C)'
         replace: '(__def (__defname @$N) (__skill) $$$C)'
+      - match: '(memory $N:name $$$C)'
+        replace: '(__def (__defname @$N) (__memory) $$$C)'
 
   - name: tag-defs
     rules:
@@ -47,3 +49,5 @@ display:
         tag: { def_type: AgentInstructions }
       - match: '(__def (__skill))'
         tag: { def_type: Skill }
+      - match: '(__def (__memory))'
+        tag: { def_type: Memory }

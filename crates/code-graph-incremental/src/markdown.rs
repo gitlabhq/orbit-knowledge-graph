@@ -73,6 +73,7 @@ pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
         let kind = match agent_file {
             AgentFile::Instructions => "agent_instructions",
             AgentFile::Skill => "skill",
+            AgentFile::Memory => "memory",
         };
         let root = tree.root;
         let id = tree.append(root, node(lang.intern_kind(kind), 0, start, end));

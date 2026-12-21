@@ -229,6 +229,8 @@ pub enum Canonical {
     AgentInstructions,
     #[strum(serialize = "__skill", props(def_type = "true", display = "Skill"))]
     Skill,
+    #[strum(serialize = "__memory", props(def_type = "true", display = "Memory"))]
+    Memory,
     #[strum(serialize = "__import_tag")]
     ImportTag,
     #[strum(serialize = "__import_digest")]

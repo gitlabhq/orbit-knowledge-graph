@@ -457,6 +457,7 @@ pub fn escape_segment(name: &str) -> String {
 pub enum AgentFile {
     Instructions,
     Skill,
+    Memory,
 }
 
 impl AgentFile {
@@ -464,6 +465,7 @@ impl AgentFile {
         match split_file_name(path).1 {
             "AGENTS.md" | "CLAUDE.md" | "CLAUDE.local.md" => Some(Self::Instructions),
             "SKILL.md" => Some(Self::Skill),
+            "MEMORY.md" => Some(Self::Memory),
             _ => None,
         }
     }
@@ -472,13 +474,15 @@ impl AgentFile {
         match self {
             Self::Instructions => "AgentInstructions",
             Self::Skill => "Skill",
+            Self::Memory => "Memory",
         }
     }
 
     pub fn name<'a>(self, path: &'a str, front_matter: Option<&'a FrontMatter>) -> &'a str {
         let (directory, file_name) = split_file_name(path);
-        if self == Self::Instructions {
-            return file_name;
+        match self {
+            Self::Instructions | Self::Memory => return file_name,
+            Self::Skill => {}
         }
         let declared = front_matter.and_then(|block| {
             FRONT_MATTER_FIELDS
@@ -1098,8 +1102,10 @@ mod tests {
             "a/CLAUDE.md",
             "a/b/CLAUDE.local.md",
             "skills/x/SKILL.md",
+            "docs/MEMORY.md",
             "agents.md",
             "Skill.md",
+            "memory.md",
             "README.md",
         ]
         .map(AgentFile::classify);
@@ -1110,6 +1116,8 @@ mod tests {
                 Some(AgentFile::Instructions),
                 Some(AgentFile::Instructions),
                 Some(AgentFile::Skill),
+                Some(AgentFile::Memory),
+                None,
                 None,
                 None,
                 None,
@@ -1135,6 +1143,10 @@ mod tests {
         assert_eq!(
             AgentFile::Instructions.name("a/AGENTS.md", named.front_matter.as_ref()),
             "AGENTS.md"
+        );
+        assert_eq!(
+            AgentFile::Memory.name("docs/MEMORY.md", named.front_matter.as_ref()),
+            "MEMORY.md"
         );
     }
 }

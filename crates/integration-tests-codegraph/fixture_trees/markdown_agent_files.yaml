@@ -46,3 +46,16 @@
 - path: docs/agents.md
   content: |
     # Not instructions
+
+- path: docs/MEMORY.md
+  content: |
+    ---
+    description: Lessons for this repository.
+    ---
+    # Memory
+
+    - Run `mise lint:docs` before you push docs.
+
+- path: notes/memory.md
+  content: |
+    # Not memory
