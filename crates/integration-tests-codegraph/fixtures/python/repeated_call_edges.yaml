@@ -43,7 +43,7 @@ tests:
       - { row_count: 1 }
       - { row: { caller: "handlers.handle_request", callee: "models.UserService.create" } }
 
-  - name: Two calls that fall back to the import in phase 3 store one edge
+  - name: Two calls that fall back to the import in phase 3 still store one edge
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(sym:ImportedSymbol)
       WHERE caller.name = 'external_call'
