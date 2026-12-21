@@ -6,7 +6,7 @@ fixtures:
       class BasePolicy
       end
 
-  - path: lib/gitlab/allowable.rb
+  - path: app/models/gitlab/allowable.rb
     content: |
       module Gitlab
         module Allowable

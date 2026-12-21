@@ -1,12 +1,17 @@
+use std::collections::BTreeMap;
+
 use anyhow::Result;
-use arrow::array::{BooleanArray, Int64Array, StringArray};
+use arrow::array::{BooleanArray, Int64Array};
 use arrow::record_batch::RecordBatch;
-use code_graph_incremental::export::ExportPlan;
-use code_graph_incremental::pipeline::{FileStats, Report};
-use code_graph_incremental::treesitter::SupportLang;
-use code_graph_incremental::{Env, Envelope, Scalar, State};
+use code_graph_incremental::backend::tables::{Scope, Tables};
+use code_graph_incremental::frontend::SyncReport;
+use code_graph_incremental::language::Language;
+use code_graph_incremental::profile::ProfileWriter;
+use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
+
+use tree_vm_next::Session;
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -16,36 +21,12 @@ pub(crate) struct FamilyOutput {
     family: String,
     files: usize,
     pub(super) skipped_files: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    slowest_files: Vec<SlowFile>,
-}
-
-impl FamilyOutput {
-    pub(super) fn slowest_lines(&self) -> impl Iterator<Item = String> + '_ {
-        self.slowest_files.iter().map(|file| {
-            format!(
-                "{:<10} parse {:>6.0} ms  resolve {:>6.0} ms  {}",
-                file.language, file.parse_ms, file.resolve_ms, file.path
-            )
-        })
-    }
-}
-
-#[derive(Clone, serde::Serialize)]
-struct SlowFile {
-    path: String,
-    language: String,
-    parse_ms: f64,
-    resolve_ms: f64,
 }
 
 pub(super) struct Exporter<'a> {
     git: &'a GitInfo,
     writer: &'a GraphWriter,
-    ontology: &'a ontology::Ontology,
-    directories: FxHashSet<i64>,
-    files: FxHashSet<i64>,
-    containment: FxHashSet<(i64, i64)>,
+    tables: Tables,
 }
 
 impl<'a> Exporter<'a> {
@@ -53,132 +34,92 @@ impl<'a> Exporter<'a> {
         git: &'a GitInfo,
         writer: &'a GraphWriter,
         ontology: &'a ontology::Ontology,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
             git,
             writer,
-            ontology,
-            directories: FxHashSet::default(),
-            files: FxHashSet::default(),
-            containment: FxHashSet::default(),
-        }
+            tables: Tables::load(ontology, &Default::default())?,
+        })
     }
 
     pub(super) fn write(
         &mut self,
-        family: SupportLang,
-        env: &Env,
-        state: &State,
-        report: &Report,
-        stats: bool,
-        owns: &dyn Fn(&str) -> bool,
-    ) -> Result<FamilyOutput> {
-        let plan = ExportPlan::from_config(&env.export_config, self.ontology, &env.lang)?;
-        let tables = code_graph_incremental::export::export(
-            &state.trees,
-            &state.edges,
-            &env.lang,
-            &plan,
-            &envelope(self.git),
-            true,
-            owns,
-            &code_graph_incremental::Sentinel::disabled(),
-        )?;
-        self.insert(tables)?;
-        let owned = state.trees.iter().filter(|tree| owns(&tree.label)).count();
-        Ok(family_output(family, owned, report, stats))
-    }
-
-    fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {
-        for (table, batch) in tables {
-            let batch = self.unseen(&table, &batch)?;
-            self.writer.insert_batch(&table, &batch)?;
-        }
-        Ok(())
-    }
-
-    fn unseen(&mut self, table: &str, batch: &RecordBatch) -> Result<RecordBatch> {
-        let keep: Vec<bool> = match table {
-            "gl_directory" => {
-                let ids = int_column(batch, "id")?;
-                (0..batch.num_rows())
-                    .map(|row| self.directories.insert(ids.value(row)))
-                    .collect()
-            }
-            "gl_file" => {
-                let ids = int_column(batch, "id")?;
-                (0..batch.num_rows())
-                    .map(|row| self.files.insert(ids.value(row)))
-                    .collect()
-            }
-            "gl_edge" => {
-                let sources = int_column(batch, "source_id")?;
-                let targets = int_column(batch, "target_id")?;
-                let kinds = string_column(batch, "target_kind")?;
-                (0..batch.num_rows())
-                    .map(|row| {
-                        !matches!(kinds.value(row), "Directory" | "File")
-                            || self
-                                .containment
-                                .insert((sources.value(row), targets.value(row)))
-                    })
-                    .collect()
-            }
-            _ => return Ok(batch.clone()),
-        };
-        if keep.iter().all(|keep| *keep) {
-            return Ok(batch.clone());
-        }
-        Ok(arrow::compute::filter_record_batch(
-            batch,
-            &BooleanArray::from(keep),
-        )?)
+        state: &Session,
+        report: &SyncReport,
+        profile: Option<&ProfileWriter>,
+    ) -> Result<Vec<FamilyOutput>> {
+        let files = state.alive_names().count();
+        let env = envelope(self.git);
+        let (tables, writer) = (&self.tables, self.writer);
+        super::state::timed(profile, None, "export", files, || {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(8);
+            std::thread::scope(|scope| {
+                let producer = scope.spawn(move || {
+                    code_graph_incremental::backend::tables::export_each(
+                        state,
+                        tables,
+                        &env,
+                        &Scope::all(),
+                        |table, batch| {
+                            if batch.num_rows() > 0 {
+                                tx.send((table.to_owned(), batch))
+                                    .map_err(|_| anyhow::anyhow!("export receiver dropped"))?;
+                            }
+                            Ok::<_, anyhow::Error>(())
+                        },
+                    )
+                });
+                let mut write_err: Result<()> = Ok(());
+                for (table, batch) in rx {
+                    if write_err.is_ok() {
+                        write_err = writer.insert_batch(&table, &batch);
+                    }
+                }
+                let prod_res = producer
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("export producer panicked")));
+                write_err?;
+                prod_res
+            })
+        })?;
+        Ok(family_outputs(state, report))
     }
 }
 
-pub(super) fn family_output(
-    family: SupportLang,
-    files: usize,
-    report: &Report,
-    stats: bool,
-) -> FamilyOutput {
-    FamilyOutput {
-        family: family.family().to_string(),
-        files,
-        skipped_files: report.skipped.len(),
-        slowest_files: match stats {
-            true => slowest_files(report, 20),
-            false => Vec::new(),
-        },
+pub(super) fn family_outputs(state: &Session, report: &SyncReport) -> Vec<FamilyOutput> {
+    let mut counts: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
+    for name in state.alive_names() {
+        let group = Language::from_path(name).map_or("other", Language::group);
+        counts.entry(group).or_default().0 += 1;
     }
-}
-
-fn slowest_files(report: &Report, count: usize) -> Vec<SlowFile> {
-    let mut files: Vec<(&String, &FileStats)> = report.files.iter().collect();
-    files.sort_by_key(|(_, timing)| std::cmp::Reverse(timing.parse + timing.resolve));
-    files
+    for failure in report.failures.iter().filter(|f| f.cut) {
+        let group = Language::from_path(&failure.name).map_or("other", Language::group);
+        counts.entry(group).or_default().1 += 1;
+    }
+    counts
         .into_iter()
-        .take(count)
-        .map(|(path, timing)| SlowFile {
-            path: path.clone(),
-            language: <&str>::from(timing.language).to_owned(),
-            parse_ms: timing.parse.as_secs_f64() * 1000.0,
-            resolve_ms: timing.resolve.as_secs_f64() * 1000.0,
+        .map(|(family, (files, skipped_files))| FamilyOutput {
+            family: family.to_string(),
+            files,
+            skipped_files,
         })
         .collect()
 }
 
-fn has_file_column(batch: &RecordBatch) -> bool {
-    ["file_path", "path"]
-        .iter()
-        .any(|name| batch.schema().column_with_name(name).is_some())
-}
-
-fn file_column(batch: &RecordBatch) -> &'static str {
-    ["file_path", "path"]
+pub(super) fn family_outputs_from_names(names: &[String]) -> Vec<FamilyOutput> {
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for name in names {
+        let group = Language::from_path(name).map_or("other", Language::group);
+        *counts.entry(group).or_default() += 1;
+    }
+    counts
         .into_iter()
-        .find(|name| batch.schema().column_with_name(name).is_some())
-        .unwrap_or("path")
+        .map(|(family, files)| FamilyOutput {
+            family: family.to_string(),
+            files,
+            skipped_files: 0,
+        })
+        .collect()
 }
 
 fn int_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a Int64Array> {
@@ -186,14 +127,9 @@ fn int_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a Int64Array> 
         .ok_or_else(|| anyhow::anyhow!("export batch has no Int64 column {name}"))
 }
 
-fn string_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArray> {
-    ArrowUtils::get_column_by_name(batch, name)
-        .ok_or_else(|| anyhow::anyhow!("export batch has no Utf8 column {name}"))
-}
-
 pub(super) struct Replacement {
     edge_table: String,
-    files: Vec<String>,
+    pub(super) files: Vec<String>,
     rows: Vec<(String, RecordBatch)>,
     edges: Vec<RecordBatch>,
 }
@@ -201,13 +137,11 @@ pub(super) struct Replacement {
 pub(super) fn replacement(
     git: &GitInfo,
     ontology: &ontology::Ontology,
-    env: &Env,
-    state: &State,
+    tables: &Tables,
+    state: &Session,
     files: &FxHashSet<String>,
-    placeholders: &FxHashSet<String>,
 ) -> Result<Replacement> {
     let envelope = envelope(git);
-    let plan = ExportPlan::from_config(&env.export_config, ontology, &env.lang)?;
     let edge_table = ontology
         .local_edge_table_name()
         .ok_or_else(|| anyhow::anyhow!("local_db.edge_table.name must be configured"))?;
@@ -216,24 +150,19 @@ pub(super) fn replacement(
         .map(|node| node.destination_table.as_str());
     let mut rows = Vec::new();
     let mut edges = Vec::new();
-    let only: FxHashSet<u32> = state
-        .trees
-        .iter()
-        .enumerate()
-        .filter(|(_, tree)| files.contains(tree.label.as_str()))
-        .map(|(index, _)| index as u32)
+    let only: FxHashSet<String> = state
+        .alive_names()
+        .filter(|label| files.contains(*label))
+        .map(str::to_string)
         .collect();
-    for (table, batch) in code_graph_incremental::export::export_trees(
-        &state.trees,
-        &state.edges,
-        &env.lang,
-        &plan,
-        &envelope,
-        false,
-        &|_| true,
-        Some(&only),
-        &code_graph_incremental::Sentinel::disabled(),
-    )? {
+    let scope = Scope {
+        include_directories: false,
+        owns_file: &|_| true,
+        only: Some(&only),
+    };
+    for (table, batch) in
+        code_graph_incremental::backend::tables::export(state, tables, &envelope, &scope)?
+    {
         if table == edge_table {
             edges.push(batch);
             continue;
@@ -241,30 +170,11 @@ pub(super) fn replacement(
         if Some(table.as_str()) == directories {
             continue;
         }
-        if !has_file_column(&batch) {
-            continue;
-        }
-        let column = file_column(&batch);
-        let paths = string_column(&batch, column)?;
-        let keep: BooleanArray = (0..batch.num_rows())
-            .map(|row| Some(files.contains(paths.value(row))))
-            .collect();
-        rows.push((table, arrow::compute::filter_record_batch(&batch, &keep)?));
+        rows.push((table, batch));
     }
     let mut ids = FxHashSet::default();
-    for (_, batch) in &mut rows {
-        let column = file_column(batch);
-        let paths = string_column(batch, column)?;
-        let owned: BooleanArray = (0..batch.num_rows())
-            .map(|row| Some(!placeholders.contains(paths.value(row))))
-            .collect();
-        let row_ids = int_column(batch, "id")?;
-        for (row, owned) in owned.iter().enumerate() {
-            if owned == Some(true) {
-                ids.insert(row_ids.value(row));
-            }
-        }
-        *batch = arrow::compute::filter_record_batch(batch, &owned)?;
+    for (_, batch) in &rows {
+        ids.extend(int_column(batch, "id")?.values().iter().copied());
     }
     let edges = edges
         .into_iter()
@@ -281,11 +191,7 @@ pub(super) fn replacement(
         .collect::<Result<_>>()?;
     Ok(Replacement {
         edge_table: edge_table.to_string(),
-        files: files
-            .iter()
-            .filter(|path| !placeholders.contains(*path))
-            .cloned()
-            .collect(),
+        files: files.iter().cloned().collect(),
         rows,
         edges,
     })
@@ -304,9 +210,8 @@ pub(super) fn directory_rows(
     ontology: &ontology::Ontology,
     paths: &[&str],
 ) -> Result<Vec<(String, RecordBatch)>> {
-    Ok(code_graph_incremental::export::export_directories(
+    Ok(code_graph_incremental::backend::tables::export_directories(
         paths,
-        code_graph_incremental::export::ExportConfig::embedded(),
         ontology,
         &envelope(git),
     )?)
@@ -317,16 +222,8 @@ pub(super) fn apply_refresh(
     ontology: &ontology::Ontology,
     refresh: &super::state::Refresh,
 ) -> Result<()> {
-    let replacements: Vec<&Replacement> = refresh
-        .families
-        .iter()
-        .filter_map(|family| family.replacement.as_ref())
-        .collect();
-    for replacement in &replacements {
-        writer.delete_files(ontology, &replacement.files)?;
-    }
-    for replacement in &replacements {
-        insert(writer, replacement)?;
+    if let Some(replacement) = &refresh.replacement {
+        apply(writer, ontology, replacement)?;
     }
     if let Some(rows) = &refresh.directories {
         writer.delete_directories(ontology)?;
@@ -337,7 +234,12 @@ pub(super) fn apply_refresh(
     Ok(())
 }
 
-fn insert(writer: &GraphWriter, replacement: &Replacement) -> Result<()> {
+fn apply(
+    writer: &GraphWriter,
+    ontology: &ontology::Ontology,
+    replacement: &Replacement,
+) -> Result<()> {
+    writer.delete_files(ontology, &replacement.files)?;
     for (table, batch) in &replacement.rows {
         writer.insert_batch(table, batch)?;
     }

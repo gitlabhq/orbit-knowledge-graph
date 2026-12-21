@@ -10,6 +10,7 @@ fixtures:
         class Application
           def boot
             config.eager_load = true
+            Settings.new
           end
         end
       end
@@ -20,15 +21,24 @@ fixtures:
       end
 
 tests:
-  - name: boot calls each required file once
+  - name: application imports each required file once
     query: |
-      MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
-      WHERE caller.name = 'boot'
+      MATCH (f:File)-[:IMPORTS]->(sym:ImportedSymbol)
+      WHERE f.path = 'config/application.rb'
       RETURN sym.import_path AS path
     assert:
       - { row_count: 2 }
       - { row: { path: rails } }
       - { row: { path: ../lib/settings } }
+
+  - name: boot calls Settings once
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'boot'
+      RETURN target.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Settings } }
 
 steps:
   - name: edit the required file
@@ -40,15 +50,24 @@ steps:
           end
           # edited
     tests:
-      - name: boot still calls each required file once
+      - name: application still imports each required file once
         query: |
-          MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
-          WHERE caller.name = 'boot'
+          MATCH (f:File)-[:IMPORTS]->(sym:ImportedSymbol)
+          WHERE f.path = 'config/application.rb'
           RETURN sym.import_path AS path
         assert:
           - { row_count: 2 }
           - { row: { path: rails } }
           - { row: { path: ../lib/settings } }
+
+      - name: boot still calls Settings once
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'boot'
+          RETURN target.fqn AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: Settings } }
 
   - name: edit the required file again
     snapshot: true
@@ -59,12 +78,21 @@ steps:
           end
           # edited twice
     tests:
-      - name: boot calls each required file once after two edits
+      - name: application imports each required file once after two edits
         query: |
-          MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
-          WHERE caller.name = 'boot'
+          MATCH (f:File)-[:IMPORTS]->(sym:ImportedSymbol)
+          WHERE f.path = 'config/application.rb'
           RETURN sym.import_path AS path
         assert:
           - { row_count: 2 }
           - { row: { path: rails } }
           - { row: { path: ../lib/settings } }
+
+      - name: boot calls Settings once after two edits
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'boot'
+          RETURN target.fqn AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: Settings } }

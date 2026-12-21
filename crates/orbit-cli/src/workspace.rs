@@ -445,26 +445,67 @@ pub fn git_working_changes(repo_path: &Path) -> Result<GitChanges> {
     Ok(GitChanges::from_statuses(repo_path, &working))
 }
 
-pub fn git_index_files(repo_path: &Path) -> Result<Vec<String>> {
-    let listed = repository_at(repo_path)
-        .index_files()
-        .with_context(|| format!("failed to list files in {}", repo_path.display()))?;
-    let files = listed
-        .into_iter()
-        .filter(|file| !file.skip_worktree)
-        .filter_map(|file| match file.path.into_os_string().into_string() {
-            Ok(path) => Some(path),
-            Err(name) => {
-                orbit_log_fields::warn!(
-                    expanded(FILE_PATH) = ?name,
-                    safe(ERROR_TYPE) = "non_utf8_path",
-                    "skipping a file whose name is not UTF-8"
-                );
-                None
-            }
-        })
-        .collect();
-    Ok(files)
+pub fn git_tracked_ignored(repo_path: &Path) -> Result<Vec<String>> {
+    let listed = git_output(
+        repo_path,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+        ],
+    )?;
+    Ok(listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(str::to_string)
+        .collect())
+}
+
+fn git_output(repo_path: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo_path)
+        .output()
+        .with_context(|| format!("failed to run git in {}", repo_path.display()))?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            repo_path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
+pub fn git_index_blobs(repo_path: &Path) -> Result<std::collections::HashMap<String, [u8; 20]>> {
+    let listed = git_output(repo_path, &["ls-files", "-z", "--stage"])?;
+    let mut blobs = std::collections::HashMap::new();
+    for entry in listed.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let Ok(entry) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let Some(hex) = meta.split(' ').nth(1) else {
+            continue;
+        };
+        let mut oid = [0u8; 20];
+        if hex.len() == 40
+            && (0..20).all(|i| {
+                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+                    .map(|b| oid[i] = b)
+                    .is_ok()
+            })
+        {
+            blobs.insert(path.to_string(), oid);
+        }
+    }
+    Ok(blobs)
 }
 
 pub fn project_id_from_path(path: &str) -> i64 {

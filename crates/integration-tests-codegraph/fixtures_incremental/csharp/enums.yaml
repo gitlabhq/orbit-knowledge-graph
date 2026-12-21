@@ -73,7 +73,7 @@ tests:
     query: |
       MATCH (e:Definition)-[edge:DEFINES]->(m:Definition)
       WHERE e.fqn = 'Models.Status'
-        AND m.definition_type = 'EnumVariant'
+        AND m.definition_type = 'EnumMember'
       RETURN m.name AS name
       ORDER BY m.name
     assert:
@@ -87,7 +87,7 @@ tests:
     query: |
       MATCH (e:Definition)-[edge:DEFINES]->(m:Definition)
       WHERE e.fqn = 'Models.Priority'
-        AND m.definition_type = 'EnumVariant'
+        AND m.definition_type = 'EnumMember'
       RETURN m.name AS name
       ORDER BY m.name
     assert:
@@ -101,7 +101,7 @@ tests:
     query: |
       MATCH (e:Definition)-[edge:DEFINES]->(m:Definition)
       WHERE e.fqn = 'Models.Permissions'
-        AND m.definition_type = 'EnumVariant'
+        AND m.definition_type = 'EnumMember'
       RETURN m.name AS name
       ORDER BY m.name
     assert:
@@ -116,7 +116,7 @@ tests:
     query: |
       MATCH (e:Definition)-[edge:DEFINES]->(m:Definition)
       WHERE e.fqn = 'Models.Status'
-        AND m.definition_type = 'EnumVariant'
+        AND m.definition_type = 'EnumMember'
         AND m.name = 'Active'
       RETURN m.name AS name
     assert:

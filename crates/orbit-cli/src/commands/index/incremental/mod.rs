@@ -5,8 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use code_graph_incremental::pipeline::Observer;
-use code_graph_incremental::treesitter::SupportLang;
+use code_graph_incremental::profile::ProfileWriter;
 
 use ontology::Ontology;
 
@@ -34,6 +33,7 @@ pub(crate) struct Options {
     pub wait: Option<Duration>,
     pub skip_current: bool,
     pub ready_file: Option<PathBuf>,
+    pub profile: Option<PathBuf>,
 }
 
 #[derive(serde::Serialize)]
@@ -104,13 +104,6 @@ impl IndexOutput {
 
     pub(crate) fn database_path(&self) -> &str {
         &self.database_path
-    }
-
-    pub(crate) fn slowest_files(&self) -> Vec<String> {
-        self.detailed
-            .iter()
-            .flat_map(FamilyOutput::slowest_lines)
-            .collect()
     }
 }
 
@@ -210,15 +203,11 @@ pub(super) struct FamilyBars {
     files: usize,
 }
 
-impl Observer for FamilyBars {
-    fn finished(&mut self, phase: &str, _: Duration) {
-        let Some(phases) = self.bars.phases.get() else {
-            return;
-        };
-        match phase {
-            "resolve" => phases.resolve.advance(self.files),
-            phase if phase.starts_with("parse") => phases.parse.advance(self.files),
-            _ => {}
+impl FamilyBars {
+    pub(super) fn done(&self) {
+        if let Some(phases) = self.bars.phases.get() {
+            phases.parse.advance(self.files);
+            phases.resolve.advance(self.files);
         }
     }
 }
@@ -231,25 +220,7 @@ fn count_noun(count: usize, noun: &str) -> String {
     format!("{} {noun}{plural}", tui::format_with_thousands(count))
 }
 
-const INDEX_STACK_BYTES: usize = 64 * 1024 * 1024;
-
-fn on_large_stack<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("orbit-index".into())
-            .stack_size(INDEX_STACK_BYTES)
-            .spawn_scoped(scope, work)
-            .context("failed to start the index thread")?
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
-}
-
 pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>> {
-    on_large_stack(|| index_on_current_thread(path, options))
-}
-
-fn index_on_current_thread(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>> {
     let workspace = workspace::Workspace::open_default()?;
     let manifest_path = std::path::absolute(workspace.manifest_path())?;
     let repos = workspace.resolve_repos(&path)?;
@@ -293,6 +264,11 @@ fn index_on_current_thread(path: PathBuf, options: Options) -> Result<Vec<IndexO
         if let Some(ready) = &ready {
             ready.signal()?;
         }
+        let profile = options
+            .profile
+            .as_deref()
+            .map(ProfileWriter::create)
+            .transpose()?;
         let project = Project {
             git: &git,
             writer: &writer,
@@ -302,28 +278,13 @@ fn index_on_current_thread(path: PathBuf, options: Options) -> Result<Vec<IndexO
             budget_ms: options
                 .budget_seconds
                 .map_or(u64::MAX, |seconds| seconds.saturating_mul(1000)),
-            stats: options.stats,
             cancel: &options.cancel,
             progress: progress.as_ref(),
             working: workspace::git_working_changes(&git.repo_path)?,
+            profile: profile.as_ref(),
         };
         let cancelled = || options.cancel.load(Ordering::Relaxed);
-        let output = match snapshot {
-            true => project.index_changed().or_else(|error| match cancelled() {
-                true => Err(error),
-                false => {
-                    orbit_log_fields::warn!(
-                        safe(ERROR_TYPE) = "incremental_index",
-                        expanded(ERROR_MESSAGE) = %format_args!("{error:#}"),
-                        "incremental index failed; falling back to full index"
-                    );
-                    project.index_all()
-                }
-            }),
-            false => project.index_all(),
-        }
-        .and_then(|output| writer.complete(&git.commit_sha).map(|()| output));
-        let output = match output {
+        let output = match project.run(snapshot) {
             Ok(output) => output,
             Err(error) => {
                 let error = match cancelled() {
@@ -428,22 +389,17 @@ fn finished_within(mut child: Child, wait: Duration) -> bool {
 
 struct Incremental {
     git: workspace::GitInfo,
-    saved: manifest::IncrementalState,
     state_dir: PathBuf,
 }
 
 fn incremental(git: workspace::GitInfo) -> Result<Option<Incremental>> {
     let workspace = workspace::Workspace::open_default()?;
     let manifest_path = std::path::absolute(workspace.manifest_path())?;
-    let Some(saved) = manifest::load_incremental_state(&manifest_path, git.project_id)? else {
+    if manifest::load_incremental_state(&manifest_path, git.project_id)?.is_none() {
         return Ok(None);
-    };
+    }
     let state_dir = workspace.var_dir(git.project_id);
-    Ok(Some(Incremental {
-        git,
-        saved,
-        state_dir,
-    }))
+    Ok(Some(Incremental { git, state_dir }))
 }
 
 pub(crate) fn refresh(
@@ -471,20 +427,7 @@ pub(crate) fn refresh(
 }
 
 pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>) -> Result<()> {
-    on_large_stack(|| refresh_now_on_current_thread(repo, db, files))
-}
-
-fn refresh_now_on_current_thread(
-    repo: PathBuf,
-    db: Option<PathBuf>,
-    files: Vec<String>,
-) -> Result<()> {
-    let Some(Incremental {
-        git,
-        saved,
-        state_dir,
-    }) = incremental(workspace::git_info(&repo)?)?
-    else {
+    let Some(Incremental { git, state_dir }) = incremental(workspace::git_info(&repo)?)? else {
         return Ok(());
     };
     let Some(queued) = try_lock(&state_dir, QUEUED)? else {
@@ -493,66 +436,38 @@ fn refresh_now_on_current_thread(
     let refreshing = lock_file(&state_dir, REFRESHING)?;
     refreshing.lock()?;
     drop(queued);
-    let families: Vec<SupportLang> = saved
-        .families
-        .iter()
-        .filter_map(|name| SupportLang::from_family(name))
-        .collect();
     let working = workspace::git_working_changes(&git.repo_path)?;
-    let saved_files = state::saved_files(&state_dir, &families);
+    let saved_files = state::read_saved_files(&state_dir)?;
     let (changed, removed) =
-        state::refresh_changes(&git.repo_path, &state_dir, &saved_files, working, files);
+        state::refresh_changes(&git.repo_path, &state_dir, &saved_files, &working, files);
     if changed.is_empty() && removed.is_empty() {
         return Ok(());
     }
     let _state_lock = lock_index_state(&state_dir, &git.repo_path, crate::database::BRIEF_WAIT)?;
     let ontology = Ontology::load_embedded().context("failed to load embedded ontology")?;
-    let owner = saved.owner.as_deref().and_then(SupportLang::from_family);
-    let reader = state::Reader {
-        git: &git,
-        ontology: &ontology,
-        state_dir: &state_dir,
-        owner,
-        families: &families,
-        saved_files: &saved_files,
-        stats: false,
-        context: &|env, paths, _| {
-            Ok(code_graph_incremental::pipeline::Context::new(
-                env,
-                input::paths(&git.repo_path, paths)?,
-            ))
-        },
+    let indexing = state::Indexing {
+        cancel: Arc::new(|| false),
+        bars: None,
+        profile: None,
     };
-    let refresh = reader.read(reader.work(changed, removed)?, u64::MAX, &|| false)?;
+    let refresh = state::refresh_session(
+        &git, &ontology, &state_dir, &working, changed, removed, indexing, None,
+    )?;
     let written = workspace::resolve_db_path(db, &git)
         .and_then(|path| GraphWriter::open_waiting(&path, &git, crate::database::BRIEF_WAIT))
         .and_then(|writer| {
             writer.in_transaction(|| output::apply_refresh(&writer, &ontology, &refresh))
         });
-    match written {
-        Ok(()) => state::commit_snapshots(&refresh.families),
-        Err(error) => {
-            state::discard_snapshots(&refresh.families);
-            Err(error)
-        }
+    written?;
+    if let Some(snapshot) = refresh.snapshot {
+        state::commit(snapshot)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn on_large_stack_runs_work_on_the_index_thread() {
-        let name = on_large_stack(|| Ok(std::thread::current().name().map(str::to_owned))).unwrap();
-        assert_eq!(name.as_deref(), Some("orbit-index"));
-    }
-
-    #[test]
-    #[should_panic(expected = "boom")]
-    fn on_large_stack_propagates_panics() {
-        let _ = on_large_stack::<()>(|| panic!("boom"));
-    }
 
     #[test]
     fn a_marker_left_by_a_killed_refresh_does_not_block_the_next_one() {

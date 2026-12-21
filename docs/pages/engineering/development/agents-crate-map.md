@@ -28,7 +28,7 @@ Single binary: `gkg-server` (5 modes: Webserver, Indexer, DispatchIndexing, Heal
 | `query-data-model` | Derives shared graph and access-path contracts, backend catalogs, and authorization catalogs; the ClickHouse implementation owns storage definitions used by its DDL and migration consumers |
 | `code-graph` | Code parsing and linking pipeline under `src/v2/` (`pipeline`, `registry`, `config`, `types`, `linker`, `dsl`, `langs/{generic,custom}`); the old `src/legacy/` parser and linker have been removed. Shared `Range`/`Position`/`IntervalTree` live at `src/utils.rs`. |
 | `code-graph/treesitter-visit` | Tree-sitter language bindings wrapper (kept as a separate sub-crate for compile-time isolation) |
-| `code-graph-incremental` | Incremental code graph engine: YAML rewrite rules per language under `langs/`, typed `Pipeline<T>` (parse, rewrite, link, resolve, export), snapshots and reindex. Suites under `integration-tests-codegraph/fixtures_incremental/` |
+| `code-graph-incremental` | Incremental code graph client built on `tree-vm-next`: YAML rewrite rules per language under `langs/`, tree-sitter frontend, lexical SSA/code host builtins, Arrow table exporter, and profile writer. Suites under `integration-tests-codegraph/fixtures_incremental/` |
 | `tree-vm-next` | Parallel zero-`unsafe` incremental tree-rewriting VM with bounded LSM/SST persistence, flat SST blocks, dynamic caches, and event sinks |
 | `tree-vm-utils` | Compiler frontend, YAML/expression parser, IR lowering, and standard native builtins (`std`) for `tree-vm-next` |
 | `orbit-migrations` | Schema migrations |

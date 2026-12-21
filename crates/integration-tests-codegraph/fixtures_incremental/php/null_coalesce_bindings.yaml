@@ -159,7 +159,6 @@ tests:
       - { empty: true }
 
   - name: "a call on a parenthesized ?? resolves to its operands"
-    known_gap: "the resolver has no type for a member call whose object is an __ssa_branch"
     query: |
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
       WHERE caller.name = "parenthesized" AND callee.name = "get"

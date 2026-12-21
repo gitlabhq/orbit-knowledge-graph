@@ -1,15 +1,74 @@
 use serde::Deserialize;
 use serde::de;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawFixtureFile")]
 pub struct FixtureFile {
     pub path: String,
-    #[serde(default, deserialize_with = "joined_parts")]
-    pub content: String,
-    #[serde(default)]
+    pub content: Vec<u8>,
+    pub copies: Option<usize>,
     pub symlink: Option<String>,
+}
+
+impl FixtureFile {
+    pub fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let Some(copies) = self.copies else {
+            return vec![(self.path.clone(), self.content.clone())];
+        };
+        let text = String::from_utf8_lossy(&self.content);
+        (0..copies)
+            .map(|k| {
+                let fill = |s: &str| {
+                    s.replace("{copy+1}", &(k + 1).to_string())
+                        .replace("{copy}", &k.to_string())
+                };
+                (fill(&self.path), fill(&text).into_bytes())
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFixtureFile {
+    path: String,
+
+    #[serde(default, deserialize_with = "optional_joined_parts")]
+    content: Option<String>,
+    content_base64: Option<String>,
+    copies: Option<usize>,
+    symlink: Option<String>,
+}
+
+impl TryFrom<RawFixtureFile> for FixtureFile {
+    type Error = String;
+
+    fn try_from(raw: RawFixtureFile) -> Result<Self, String> {
+        let content = match (raw.content, raw.content_base64, &raw.symlink) {
+            (Some(text), None, None) => text.into_bytes(),
+            (None, Some(encoded), None) => {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|e| format!("{}: invalid content_base64: {e}", raw.path))?
+            }
+            (None, None, Some(_)) => Vec::new(),
+            _ => {
+                return Err(format!(
+                    "{}: set exactly one of content, content_base64, or symlink",
+                    raw.path
+                ));
+            }
+        };
+        Ok(Self {
+            path: raw.path,
+            content,
+            copies: raw.copies,
+            symlink: raw.symlink,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -24,6 +83,12 @@ enum Content {
 enum Part {
     Text(String),
     Repeat { repeat: usize, text: String },
+}
+
+fn optional_joined_parts<'de, D: de::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    joined_parts(deserializer).map(Some)
 }
 
 fn joined_parts<'de, D: de::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -45,6 +110,7 @@ fn joined_parts<'de, D: de::Deserializer<'de>>(deserializer: D) -> Result<String
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TestSuite {
     pub name: String,
     #[serde(default)]
@@ -62,15 +128,39 @@ pub struct TestSuite {
     #[serde(default)]
     pub max_tree_depth: Option<usize>,
     #[serde(default)]
+    pub budgets: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub rows: BTreeMap<String, Vec<RowsCheck>>,
+    #[serde(default)]
+    pub graph: GraphCheck,
+    #[serde(default)]
     pub skipped: Vec<SkippedFile>,
     #[serde(default)]
     pub limited: Vec<SkippedFile>,
+    #[serde(default)]
     pub tests: Vec<TestCase>,
     #[serde(default)]
     pub steps: Vec<IncrementalStep>,
+    #[serde(default)]
+    pub scaling: Option<Scaling>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scaling {
+    pub n: usize,
+    #[serde(default)]
+    pub phase: Option<String>,
+    pub counters: Vec<String>,
+    pub max_ratio: f64,
+    #[serde(default)]
+    pub expect: Expect,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IncrementalStep {
     pub name: String,
     #[serde(default)]
@@ -85,6 +175,75 @@ pub struct IncrementalStep {
     pub remove: Vec<String>,
     #[serde(default)]
     pub tests: Vec<TestCase>,
+    #[serde(default)]
+    pub rows: BTreeMap<String, Vec<RowsCheck>>,
+    #[serde(default)]
+    pub graph: GraphCheck,
+    #[serde(default)]
+    pub skipped: Vec<SkippedFile>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphCheck {
+    #[serde(default)]
+    pub counters: Vec<CounterCheck>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CounterCheck {
+    #[serde(default)]
+    pub tree: Option<String>,
+    pub phase: String,
+    pub sum: Vec<String>,
+    #[serde(default)]
+    pub calls: Option<Bound>,
+    #[serde(default)]
+    pub hits: Option<Bound>,
+    #[serde(default)]
+    pub misses: Option<Bound>,
+    #[serde(default)]
+    pub cycles: Option<Bound>,
+}
+
+impl GraphCheck {
+    pub fn is_empty(&self) -> bool {
+        self.counters.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Bound {
+    Exact(u64),
+    AtMost(String),
+}
+
+impl Bound {
+    pub fn holds(&self, n: u64) -> bool {
+        match self {
+            Bound::Exact(want) => *want == n,
+            Bound::AtMost(text) => text
+                .strip_prefix("<=")
+                .and_then(|m| m.trim().parse::<u64>().ok())
+                .is_some_and(|max| n <= max),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowsCheck {
+    pub columns: Vec<String>,
+    #[serde(default, rename = "where")]
+    pub filter: BTreeMap<String, String>,
+    #[serde(default)]
+    pub distinct: bool,
+    #[serde(default)]
+    pub equals: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    pub count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -101,6 +260,10 @@ pub struct TestCase {
     pub severity: Severity,
     #[serde(default)]
     pub skip: bool,
+    #[serde(default)]
+    pub expect: Expect,
+    #[serde(default)]
+    pub reason: Option<String>,
     #[serde(default)]
     pub known_gap: Option<String>,
     #[serde(default)]
@@ -131,6 +294,14 @@ impl TestCase {
 pub struct QueryBlock {
     pub query: String,
     pub assert: Vec<Assert>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Expect {
+    #[default]
+    Pass,
+    Fail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]

@@ -9,12 +9,6 @@
   preview: "/// libduckdb-sys 2.0 no longer adds an rpath for a downloaded libduckd…"
   hash: daff8a1f12f8ecb4
   lines: 5
-"crates/orbit-cli/src/commands/index/incremental/state.rs":
-- category: invariant
-  reason: "The rename must keep the read time that freshness compares against; a copy breaks it silently."
-  preview: "/// Puts each pending snapshot in place. The rename keeps the read time…"
-  hash: ff5508ad2f9fc5f4
-  lines: 1
 "crates/orbit-cli/src/commands/reset.rs":
 - category: invariant
   reason: "Lock order: shallow paths lock first, so index state and manifest lock before revisions."

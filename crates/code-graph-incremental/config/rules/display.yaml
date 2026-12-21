@@ -1,0 +1,16 @@
+module:
+  name: display
+  layer: core
+  applies: all
+phases:
+  placeholders:
+  - name: placeholder
+    rules:
+    - (__failed): '(__source_file #language={$ROOT | attr(tag: language)} #reason={$ROOT | attr(tag: reason)} @$ROOT)'
+  display:
+  - name: file
+    rules:
+    - '$M:(__source_file)': '$ROOT{#entity="File" #file_path=@$M}'
+  - name: language
+    rules:
+    - '$M:(__source_file)': '$ROOT{#language={$M | attr(tag: language) or $M | grammar or text($M) | text(regex, "(?s)^.*\.", "")}}'

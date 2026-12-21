@@ -1,0 +1,410 @@
+module:
+  name: rust
+  layer: languages
+  applies:
+    scope: rust
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  - statements
+  files:
+    extensions:
+    - rs
+    grammar: rust
+    aliases:
+    - rs
+    - rust
+data:
+  fqn_separator: '::'
+  mem_symbols:
+  - align_of
+  - align_of_val
+  - discriminant
+  - drop
+  - forget
+  - needs_drop
+  - replace
+  - size_of
+  - size_of_val
+  - swap
+  - take
+  - transmute
+  - transmute_copy
+  - zeroed
+  stdlib:
+  - std
+  - core
+  - alloc
+  - proc_macro
+  - test
+  parse_files:
+  - - Cargo.toml
+    - toml
+  diverging_macros:
+  - panic
+  - unreachable
+  - todo
+  - unimplemented
+define:
+  'override other_parts($ROOT)': 'type_parts($ROOT)'
+  'override modules($ROOT)':
+    '(__import (__source /^crate::/))': 'rust_crate_modules($ROOT)'
+    '(__import (__source_path /^(self|super)(\/|$)/))': 'rust_rel_modules($ROOT)'
+    _: 'shared.modules($ROOT)'
+  'override submodule($ROOT, $N)':
+    '(__import (__source /^crate::/))': 'rust_crate_submodule($ROOT, $N)'
+    _: 'shared.submodule($ROOT, $N)'
+  'override export_or_module($name, $module)':
+    _: 'if(intersect(text($name), "*"), $module or none) or rust_submod($name, $module) or exported($name, $module) or $module'
+  'override receiver_imports($ROOT)':
+    '(__call (__import $N:(__name)))': '$N'
+  'rust_exact_file($path)': 'if($path | text(match, "."), union(reach(files, (__source_file), by: $ROOT | stem, key: $path), reach(failures, (__source_file), by: $ROOT | stem, key: $path)) or union(reach(files, (__source_file /(^|\/)mod\.rs$/), by: $ROOT | text(regex, "/mod\.rs$", "") | text(regex, "^mod\.rs$", ""), key: $path), reach(failures, (__source_file /(^|\/)mod\.rs$/), by: $ROOT | text(regex, "/mod\.rs$", "") | text(regex, "^mod\.rs$", ""), key: $path)))'
+  'rust_submod($name, $module)': 'map(intersect($module, (__source_file)), $m => rust_exact_file(join_path($m | attr(tag: mod_self) or "", text($name))))'
+  'rust_source_root($ROOT)': 'rust_source_root_in(file_dir($ROOT))'
+  'rust_source_root_in($ROOT)':
+    '(_ (__source_root))': '$ROOT or none'
+    '(_ #crate)': 'none'
+    _: 'rust_source_root_in(parent($ROOT))'
+  'rust_crate_dir($ROOT)': 'intersect(file_dir($ROOT), (_ #crate)) or intersect(file_dir($ROOT), (_ #root_crate)) or reach(file_dir($ROOT), parent, $a => union(intersect($a, (_ #crate)), intersect($a, (_ #root_crate))))'
+  'rust_crate_root_path($ROOT)': 'if(rust_source_root($ROOT), tree_path(rust_source_root($ROOT)) or "", with(rust_crate_dir($ROOT), $d => join_path(tree_path($d) or "", "src")))'
+  'top_mod($ROOT)': 'source_root_rel($ROOT) | text(regex, "/.*$", "") | text(regex, "\.rs$", "")'
+  'rust_crate_root_file($ROOT)': 'with(file($ROOT), $f => if($f | text(match, "(^|/)src/bin/[^/]+\.rs$"), $f, if($f | text(match, "(^|/)(lib|main)\.rs$"), $f, with(rust_source_root($ROOT), $sr => with(tree_path($sr) or "", $srp => with(rust_exact_file(join_path($srp, "main")), $m => if(reach($m, (__import #import_type="ModDeclaration" $N:(__name)), by: $N, key: top_mod($ROOT)), $m, rust_exact_file(join_path($srp, "lib")) or $m)) or rust_exact_file(join_path($srp, "lib")))))))'
+  'rust_inline_mod($root_file, $rel)': 'if(reach($root_file, (__def #flavor="module" $N:(__defname)), by: $N, key: $rel), $root_file or none)'
+  'rust_crate_modules($ROOT)': 'if($ROOT | attr(tag: resolved_source) | text(match, "."), with($ROOT | attr(tag: resolved_source), $rel => if(file($ROOT) | text(match, "(^|/)src/bin/[^/]+\.rs$"), rust_inline_mod(file($ROOT), $rel) or none, with(rust_crate_root_path($ROOT), $rp => rust_exact_file(join_path($rp, $rel))) or rust_inline_mod(rust_crate_root_file($ROOT), $rel) or none)), rust_crate_root_file($ROOT) or none)'
+  'rust_crate_submodule($ROOT, $N)': 'if(file($ROOT) | text(match, "(^|/)src/bin/[^/]+\.rs$"), none, with(rust_crate_root_path($ROOT), $rp => rust_exact_file(join_path($rp, join_path($ROOT | attr(tag: resolved_source) or "", text($N))))))'
+  'rust_rel_modules($ROOT)': 'if($ROOT | attr(tag: resolved_source) | text(match, "."), with($ROOT | attr(tag: resolved_source), $rs => rust_exact_file($rs) or if(intersect($rs, rust_crate_root_path($ROOT)), rust_crate_root_file($ROOT) or none) or locate("roots", $rs)), rust_crate_root_file($ROOT) or none)'
+  'override ivar($ROOT)': 'ivar_in($ROOT, class(reach($ROOT, scope, 1) or $ROOT) | rust_self_parts)'
+  'rust_self_parts($ROOT)':
+    '(__def (__impl))': 'union($ROOT, impl_target($ROOT | child("__defname"), $ROOT) or other_parts($ROOT))'
+    _: '$ROOT'
+  'override value_of($ROOT)':
+    '(__binding #unwrapped)': '$ROOT or none'
+    _: 'shared.value_of($ROOT)'
+  'override producing($ROOT)':
+    '(__binding #unwrapped $R:(__rhs))': '$R | tail | unwrapped_type or none'
+    '(__call #unwrapped (__callee (__member /^(unwrap|unwrap_or_default|ok|expect|map_err|context|with_context|ok_or|ok_or_else)$/ (__object $O))))': '$O | unwrapped_type or none'
+    '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return or none'
+    '(__call #awaited)': 'awaited_output($ROOT | reach(calls.site, 1) | returned) or shared.producing($ROOT) or none'
+    _: 'shared.producing($ROOT)'
+  'unwrapped_type($ROOT)':
+    '(__ssa_branch $A:(__ssa_arm)*)': 'if($A, $A | tail | unwrapped_type or none)'
+    '(__call #passthrough (__callee (__member (__object $O))))': '$O | unwrapped_type or none'
+    '(__call #unwrapped)': '$ROOT | producing | unwrap_node or none'
+    (__call): '$ROOT | reach(calls.site, 1) | unwrapped_return or none'
+    '(__binding #unwrapped $R:(__rhs))': '$R | tail | unwrapped_type or none'
+    '(__binding (__ssa_typed $A:(__type_arg)))': '$A | type or none'
+    '(__binding $R:(__rhs))': '$R | tail | unwrapped_type or none'
+    '(__def $B:(__binding (__ssa_typed $A:(__type_arg))))': '$A | type or none'
+    (__ivar): '$ROOT | ivar | unwrapped_type or none'
+    (__member): '$ROOT | type | unwrapped_type or none'
+    '(__object $C:(__call|__ssa_branch|__ivar|__member))': '$C | unwrapped_type or none'
+    (__object): '$ROOT | read | unwrapped_type or none'
+    _: '$ROOT | read | unwrapped_type'
+  'unwrap_node($ROOT)':
+    '(__binding (__ssa_typed $A:(__type_arg)))': '$A | type or none'
+    _: '$ROOT'
+  'awaited_output($ROOT)':
+    (__def): 'members($ROOT, "Output", "type") | aliased_type'
+  'aliased_type($ROOT)':
+    '(__def (__type_alias) $T:(__ssa_typed))': '$T | type'
+  'impl_alias_source($ROOT)': 'reach(file($ROOT), (__import $ROOT:(__name (__alias))), by: $ROOT | child("__alias"), key: $ROOT | child("__defname")) | import_source'
+  'import_source($ROOT)':
+    '$I:(__import $ROOT:(__name))': '$I | child("__source")'
+  'impl_trait($ROOT)': 'def_above($ROOT) | trait_of_impl'
+  'def_above($ROOT)': 'is_def(parent($ROOT)) or def_above(parent($ROOT))'
+  'trait_of_impl($ROOT)':
+    '(__def (__impl) $T:(__supertype))': '$T'
+  'trait_clash($ROOT)':
+    _: 'if(difference(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl), none) or if(impl_trait($ROOT), fqn_twins($ROOT) or none)'
+  'fqn_twins($ROOT)': 'difference(reach(file($ROOT), (__def), by: member_fqn($ROOT), key: member_fqn($ROOT)), $ROOT)'
+  'member_fqn($ROOT)': '$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
+  'in_trait_impl($ROOT)':
+    _: 'if(impl_trait($ROOT), $ROOT or none)'
+phases:
+  canonicalize:
+  - name: normalize
+    rules:
+    - '(foreign_mod_item body: (declaration_list $ITEMS:(function_signature_item)*))': '(foreign_declarations $ITEMS->foreign_function)'
+    - '("_")': '(__binding "_")'
+    - '(macro_invocation macro: (identifier %diverging_macros) $V*)': '(__ssa_branch $V)'
+    - '(generic_function function: $F)': '$F'
+    - '(tuple_struct_pattern type: $T:(identifier /^(Some|Ok)$/) (ref_pattern (mut_pattern $C:(identifier))))': '(tuple_struct_pattern type: $T $C)'
+    - '(tuple_struct_pattern type: $T:(identifier /^(Some|Ok)$/) (ref_pattern $C:(identifier)))': '(tuple_struct_pattern type: $T $C)'
+    - '(tuple_struct_pattern type: $T:(identifier /^(Some|Ok)$/) (mut_pattern $C:(identifier)))': '(tuple_struct_pattern type: $T $C)'
+    - '(match_arm pattern: (match_pattern (tuple_struct_pattern type: (identifier /^(Some|Ok)$/) $C:(identifier))) value: $V)': '(__ssa_arm (block (__arm_binding @$C) $V))'
+    - '(match_arm pattern: $P:(match_pattern (tuple_struct_pattern)) value: $V)': '(__ssa_arm (block $P $V))'
+    - '(match_arm pattern: (match_pattern (struct_pattern type: $T:(scoped_type_identifier) $REST*)) value: $V)': '(__ssa_arm (block (match_struct_arm $T (struct_pattern $REST)) $V))'
+    - '(match_arm pattern: $P:(match_pattern (struct_pattern)) value: $V)': '(__ssa_arm (block $P $V))'
+    - '(match_arm pattern: $P:(match_pattern (tuple_pattern)) value: $V)': '(__ssa_arm (block $P $V))'
+    - '(match_arm value: $V)': '(__ssa_arm $V)'
+    - '(parameter pattern: $ROOT:(mut_pattern $N))': '(identifier @$N)'
+    - '(closure_expression $C*)': '(__lambda $C)'
+    - '(array_expression $E*)': '(__arr $E)'
+    - '(field_expression value: (self) field: $F)': '(__ivar @$F (__object "self"))'
+    - '(visibility_modifier $V*)': '(__visibility $V)'
+  - name: retag-refs
+    rules:
+    - '(field_initializer field: $N value: $V)': '(__field @$N (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs @$V $V)))'
+    - '(shorthand_field_initializer $N)': '(__field @$N $N (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs @$N)))'
+    - '(field_initializer_list $F:(__field)*)': '(__obj $F)'
+    - '(field_expression value: $O:(__ivar) field: $F)': '{member_node($F, $O)}'
+    - '(field_expression value: $O field: $F)': '{member_text($F, $O)}'
+  - name: retag-calls
+    rules:
+    - '(call_expression function: (parenthesized_expression $F:(__lambda)) arguments: $A)': '(__call (__callee $F) $A)'
+    - '(call_expression function: (parenthesized_expression $F:(__member|__ivar)) arguments: $A)': '(__call (__property) (__callee $F) $A)'
+    - '(call_expression function: $F:(__member /^(unwrap|unwrap_or_default|ok|expect)$/) arguments: $A)': '(__call #unwrapped (__callee $F) $A)'
+    - '(call_expression function: $F:(__member /^(map_err|context|with_context|ok_or|ok_or_else)$/) arguments: $A)': '(__call #passthrough (__callee $F) $A)'
+    - canonical_callee_calls
+    - '(binary_expression left: $L operator: $OP right: $R)': '(__call (__callee (__member @{$OP | attr(kind) | text(regex, "^\+$", "add") | text(regex, "^\-$", "sub") | text(regex, "^\*$", "mul") | text(regex, "^/$", "div") | text(regex, "^%$", "rem") | text(regex, "^\&$", "bitand") | text(regex, "^\|$", "bitor") | text(regex, "^\^$", "bitxor") | text(regex, "^<<$", "shl") | text(regex, "^>>$", "shr") | text(regex, "^==$", "eq") | text(regex, "^!=$", "ne") | text(regex, "^<$", "lt") | text(regex, "^<=$", "le") | text(regex, "^>$", "gt") | text(regex, "^>=$", "ge")} (__object @$L $L))) $R)'
+    - '(compound_assignment_expr left: $L operator: $OP right: $R)': '(__call (__callee (__member @{$OP | attr(kind) | text(regex, "^\+=$", "add_assign") | text(regex, "^\-=$", "sub_assign") | text(regex, "^\*=$", "mul_assign") | text(regex, "^/=$", "div_assign") | text(regex, "^%=$", "rem_assign") | text(regex, "^\&=$", "bitand_assign") | text(regex, "^\|=$", "bitor_assign") | text(regex, "^\^=$", "bitxor_assign") | text(regex, "^<<=$", "shl_assign") | text(regex, "^>>=$", "shr_assign")} (__object @$L $L))) $R)'
+    - '(unary_expression $OP $E)': '(__call (__callee (__member @{$OP | attr(kind) | text(regex, "^\-$", "neg") | text(regex, "^!$", "not") | text(regex, "^\*$", "deref")} (__object @$E $E))))'
+    - '(index_expression $E:(_ #named) $I:(_ #named))': '(__call (__callee (__member "index" (__object @$E $E))) $I)'
+    - '(try_expression $E:(__call))': '$E{#unwrapped}'
+    - '(try_expression $E:(__ssa_branch))': '$E{#unwrapped}'
+    - '(await_expression $E:(__call))': '$E{#awaited}'
+    - '(try_expression $E)': '(__call (__callee (__member "branch" (__object @$E $E))))'
+    - '(await_expression $E)': '(__call (__callee (__member "poll" (__object @$E $E))))'
+    - '(struct_expression name: $N body: $B)': '{call($N, $B)}'
+    - '(let_declaration pattern: $N value: (scoped_identifier path: $P name: $M:(identifier /^[a-z]/)))': '(__binding @$N (__declaration) (__rhs (__member @$M (__object @$P $P (__qualifier)))))'
+    - '(call_expression function: (scoped_identifier path: (self) name: $N) arguments: $A)': '{call($N, $A)}'
+    - '(call_expression function: (scoped_identifier path: (scoped_identifier path: (self) name: $T) name: $N) arguments: $A)': '(__call (__callee (__member @$N (__object @$T $T (__qualifier)))) $A)'
+    - '(call_expression function: (scoped_identifier /^(crate|super)::/ path: (scoped_identifier path: $P name: $T:(identifier /^[A-Z]/)) name: $N) arguments: $A)': '(__call (__import (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @$T)) (__callee (__member @$N (__object @$T $T (__qualifier)))) $A)'
+    - '(call_expression function: (scoped_identifier /^(crate|super|std|core|alloc)::/ path: $P name: $N) arguments: $A)': '(__call (__import (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @$N)) (__callee @$N $N) $A)'
+    - ? '(call_expression function: (scoped_identifier path: (bracketed_type (qualified_type type: $T alias: $Q)) name: $N) arguments: $A)'
+      : '(__call (__callee (__member @$N (__object @$T $T) (__dispatch @$Q $Q))) $A)'
+    - '(call_expression function: (scoped_identifier path: (generic_type type: $T) name: $N) arguments: $A)': '(__call (__callee (__member @$N (__object @$T $T (__qualifier)))) $A)'
+    - ? '(call_expression function: (scoped_identifier path: $P name: $N) arguments: $A:(arguments (reference_expression value: $R:(identifier))))'
+      : '(__call (__callee (__member @$N (__object @$P $P (__qualifier)) (__dispatch @$P (__object @$R)))) $A)'
+    - '(call_expression function: (scoped_identifier path: $P name: $N) arguments: $A)': '(__call (__callee (__member @$N (__object @$P $P (__qualifier)))) $A)'
+    - '(call_expression function: $F arguments: $A)': '{call($F, $A)}'
+    - '(token_tree $A* $P:("::") $N:(identifier) $T:(token_tree) $B*)': '(token_tree $A $P (macro_path $N) $T $B)'
+    - '(token_tree $A* $P:(".") $N:(identifier) $T:(token_tree) $B*)': '(token_tree $A $P (macro_path $N) $T $B)'
+    - '(token_tree $A* $N:(identifier) $T:(token_tree) $B*)': '(token_tree $A {call($N, $T)} $B)'
+  - name: type-params
+    rules:
+    - '(type_parameter name: $T bounds: (trait_bounds $B:(type_identifier)))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
+    - '(type_parameter name: $T bounds: (trait_bounds (_ $B:(type_identifier))))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
+  - name: imports
+    rules:
+    - '(mod_item name: $N !(declaration_list))': '(__import #import_type="ModDeclaration" (__source @$N) (__source_path @{$N | text(regex, "^", "self/")}) (__name @$N))'
+    - '(extern_crate_declaration name: $N alias: $A)': '(__import #import_type="AliasedExternCrate" (__source @$N) (__source_path @$N) (__name @$N (__alias @$A)))'
+    - '(extern_crate_declaration name: $N)': '(__import #import_type="ExternCrate" (__source @$N) (__source_path @$N) (__name @$N))'
+    - '(use_declaration (__visibility !(crate)) argument: (use_wildcard $P))': '(__import #import_type="ReExportGlob" (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name "*"))'
+    - '(use_declaration argument: (use_wildcard $P))': '(__import #import_type="GlobUse" (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name "*"))'
+    - '(use_declaration (__visibility !(crate)) argument: (use_as_clause path: $P alias: $A))': '(__import #import_type="ReExportAliased" (__source @$P $P) (__source_path @{$P | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$P | field_name} (__alias @$A)))'
+    - '(use_declaration argument: (use_as_clause path: $P alias: $A))': '(__import #import_type="AliasedUse" (__source @$P $P) (__source_path @{$P | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$P | field_name} (__alias @$A)))'
+    - '(use_declaration (__visibility !(crate)) argument: (scoped_use_list path: $P list: (use_list $E*)))': '(use_group (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) {intersect($E, (_ #named))}->pub_use_entry)'
+    - '(use_declaration argument: (scoped_use_list path: $P list: (use_list $E*)))': '(use_group (__source @$P $P) (__source_path @{$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) {intersect($E, (_ #named))}->use_entry)'
+    - '(use_declaration (__visibility !(crate)) argument: $A:(scoped_identifier))': '(__import #import_type="PubUse" (__source @$A $A) (__source_path @{$A | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$A | field_name}))'
+    - '(use_declaration argument: $A:(scoped_identifier))': '(__import #import_type="Use" (__source @$A $A) (__source_path @{$A | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$A | field_name}))'
+    - '(use_declaration argument: $A:(identifier))': '(__import #import_type="Use" (__source @$A) (__source_path "self") (__name @$A))'
+  - name: import-entries
+    rules:
+    - '(use_entry path: (self) alias: $A)': '(__import #import_type="UseGroup" (__source @{$ROOT | up_child("__source")}) (__source_path @{$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")}) (__name @{$ROOT | up_child("__source") | text(regex, "(?s)^.*::", "")} (__alias @$A)))'
+    - '(pub_use_entry path: (self) alias: $A)': '(__import #import_type="PubUseGroup" (__source @{$ROOT | up_child("__source")}) (__source_path @{$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")}) (__name @{$ROOT | up_child("__source") | text(regex, "(?s)^.*::", "")} (__alias @$A)))'
+    - '(use_entry "self")': '(__import #import_type="UseGroup" (__source @{$ROOT | up_child("__source")}) (__source_path @{$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")}) (__name @{$ROOT | up_child("__source") | text(regex, "(?s)^.*::", "")}))'
+    - '(pub_use_entry "self")': '(__import #import_type="PubUseGroup" (__source @{$ROOT | up_child("__source")}) (__source_path @{$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")}) (__name @{$ROOT | up_child("__source") | text(regex, "(?s)^.*::", "")}))'
+    - '(use_entry path: (scoped_identifier path: $Q name: $N) alias: $A)': '(__import #import_type="UseGroup" (__source @{$ROOT | up_child("__source") | union($ROOT | field_path) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path") | union($Q | text(regex, "::", "/")) | text(join, "/") | text(regex, "^/", "")}) (__name @$N (__alias @$A)))'
+    - '(pub_use_entry path: (scoped_identifier path: $Q name: $N) alias: $A)': '(__import #import_type="PubUseGroup" (__source @{$ROOT | up_child("__source") | union($ROOT | field_path) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path") | union($Q | text(regex, "::", "/")) | text(join, "/") | text(regex, "^/", "")}) (__name @$N (__alias @$A)))'
+    - '(use_entry path: $Q name: $N)': '(__import #import_type="UseGroup" (__source @{$ROOT | up_child("__source") | union(text($ROOT)) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path") | union($Q | text(regex, "::", "/")) | text(join, "/") | text(regex, "^/", "")}) (__name @$N))'
+    - '(pub_use_entry path: $Q name: $N)': '(__import #import_type="PubUseGroup" (__source @{$ROOT | up_child("__source") | union(text($ROOT)) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path") | union($Q | text(regex, "::", "/")) | text(join, "/") | text(regex, "^/", "")}) (__name @$N))'
+    - '(use_entry path: $N alias: $A)': '(__import #import_type="UseGroup" (__source @{$ROOT | up_child("__source") | union($ROOT | field_path) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path")}) (__name @$N (__alias @$A)))'
+    - '(pub_use_entry path: $N alias: $A)': '(__import #import_type="PubUseGroup" (__source @{$ROOT | up_child("__source") | union($ROOT | field_path) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path")}) (__name @$N (__alias @$A)))'
+    - (use_entry): '(__import #import_type="UseGroup" (__source @{$ROOT | up_child("__source") | union(text($ROOT)) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path")}) (__name @$ROOT))'
+    - (pub_use_entry): '(__import #import_type="PubUseGroup" (__source @{$ROOT | up_child("__source") | union(text($ROOT)) | text(join, "::")}) (__source_path @{$ROOT | up_child("__source_path")}) (__name @$ROOT))'
+    - '(use_group $I:(__import)*)': '$I'
+  - name: if-let
+    rules:
+    - '(let_condition pattern: $P value: (reference_expression value: $V))': '(let_condition pattern: $P value: $V)'
+    - '(if_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier /^(Some|Ok)$/) $C:(identifier)) value: $V:(__call|__member|__ivar)) consequence: (block $B*) alternative: $A?)': '(__ssa_branch (__ssa_arm (block (__binding #unwrapped @$C (__declaration) (__rhs $V)) $B)) (__ssa_arm $A)?)'
+    - '(if_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier /^(Some|Ok)$/) $C:(identifier)) value: $V) consequence: (block $B*) alternative: $A?)': '(__ssa_branch (__ssa_arm (block (__binding #unwrapped @$C (__declaration) (__rhs @$V $V)) $B)) (__ssa_arm $A)?)'
+    - '(if_expression condition: $COND:(let_condition) consequence: (block $B*) alternative: $A?)': '(__ssa_branch (__ssa_arm (block $COND $B)) (__ssa_arm $A)?)'
+    - '(while_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier /^(Some|Ok)$/) $C:(identifier)) value: $V:(__call|__member|__ivar)) body: (block $B*))': '(__ssa_loop (block (__binding #unwrapped @$C (__declaration) (__rhs $V)) $B))'
+    - '(while_expression condition: (let_condition pattern: (tuple_struct_pattern type: (identifier /^(Some|Ok)$/) $C:(identifier)) value: $V) body: (block $B*))': '(__ssa_loop (block (__binding #unwrapped @$C (__declaration) (__rhs @$V $V)) $B))'
+    - '(while_expression condition: $COND:(let_condition) body: (block $B*))': '(__ssa_loop (block $COND $B))'
+    - '(match_expression value: $X:(identifier) body: $B !(__match_value))': '(match_expression value: $X body: $B (__match_value @$X))'
+    - '(match_expression value: (reference_expression value: $X:(identifier)) body: $B !(__match_value))': '(match_expression value: $X body: $B (__match_value @$X))'
+    - '(match_expression value: $X body: $B !(__match_value))': '(match_expression value: (__binding @{$ROOT | attr(id) | text(regex, "^", "$$match:")} (__declaration) (__rhs $X)) body: $B (__match_value @{$ROOT | attr(id) | text(regex, "^", "$$match:")}))'
+    - '(let_declaration pattern: (tuple_struct_pattern type: (identifier /^(Some|Ok)$/) $C:(identifier)) value: $V:(__call|__member|__ivar) alternative: $E)': '(let_else_stmt (__ssa_branch (__ssa_arm $E)) (__binding #unwrapped @$C (__declaration) (__rhs $V)))'
+    - '(let_declaration pattern: (tuple_struct_pattern type: (identifier /^(Some|Ok)$/) $C:(identifier)) value: $V alternative: $E)': '(let_else_stmt (__ssa_branch (__ssa_arm $E)) (__binding #unwrapped @$C (__declaration) (__rhs @$V $V)))'
+    - '(let_declaration pattern: $P value: $V alternative: $E)': '(let_else_stmt (__ssa_branch (__ssa_arm $E)) (let_declaration pattern: $P value: $V))'
+  - name: patterns
+    rules:
+    - (__arm_binding): '(__binding #unwrapped @$ROOT (__declaration) (__rhs @{$ROOT | up_child("__match_value")}))'
+    - '(tuple_struct_pattern type: $T !(remaining_field_pattern) $P:(_ #named)*)': '(unpack_pattern (__object @{$ROOT | attr(id) | text(regex, "^", "$$binding:")}) (unpack_positions {intersect($P, (_ #named))}->unpack_position))'
+    - '(tuple_pattern !(remaining_field_pattern) $P:(_ #named)*)': '(unpack_pattern (__object @{$ROOT | attr(id) | text(regex, "^", "$$binding:")}) (unpack_positions {intersect($P, (_ #named))}->unpack_position))'
+    - '(field_pattern name: $N pattern: $P:(unpack_pattern))': '(unpack_field (__name @$N) $P)'
+    - '(field_pattern name: $N pattern: $P)': '(unpack_field @$P $P (__name @$N))'
+    - '(field_pattern name: $N)': '(unpack_field @$N (__name @$N))'
+    - '(struct_pattern $P:(unpack_field)*)': '(unpack_pattern (__object @{$ROOT | attr(id) | text(regex, "^", "$$binding:")}) $P)'
+  - name: wrapper-types
+    rules:
+    - '(dynamic_type trait: $T:(type_identifier))': '$T'
+    - '(abstract_type trait: $T:(type_identifier))': '$T'
+    - '(generic_type type: $W:(type_identifier /^(Box|Rc|Arc|Option)$/) type_arguments: (type_arguments (generic_type type: (type_identifier /^(Box|Rc|Arc)$/) type_arguments: (type_arguments $T:(_ #named)))))': '(generic_type type: $W type_arguments: (type_arguments $T))'
+    - '(parameter pattern: $N type: (generic_type type: (type_identifier /^(Box|Rc|Arc)$/) type_arguments: (type_arguments $T:(_ #named))))': '(parameter pattern: $N type: $T)'
+    - '(parameter pattern: $N type: (reference_type type: (generic_type type: (type_identifier /^(Box|Rc|Arc)$/) type_arguments: (type_arguments $T:(_ #named)))))': '(parameter pattern: $N type: (reference_type type: $T))'
+    - '(field_declaration $V:(__visibility)* name: $N type: (generic_type type: (type_identifier /^(Box|Rc|Arc)$/) type_arguments: (type_arguments $T:(_ #named))))': '(field_declaration $V name: $N type: $T)'
+    - '(let_declaration pattern: $N type: (generic_type type: (type_identifier /^(Box|Rc|Arc)$/) type_arguments: (type_arguments $T:(_ #named))) value: $V)': '(let_declaration pattern: $N type: $T value: $V)'
+    - '(let_declaration pattern: $N type: (reference_type type: (generic_type type: (type_identifier /^(Box|Rc|Arc)$/) type_arguments: (type_arguments $T:(_ #named)))) value: $V)': '(let_declaration pattern: $N type: $T value: $V)'
+    - '(let_declaration pattern: $N type: (generic_type type: (type_identifier "Result")) value: $V)': '(let_declaration pattern: $N value: $V)'
+    - '(let_declaration pattern: $N type: (reference_type type: $T:(_ #named)) value: $V)': '(let_declaration pattern: $N type: $T value: $V)'
+  - name: classify
+    rules:
+    - '(reference_expression value: $V:(__call|__member|__ivar))': '$V'
+    - '(parenthesized_expression $V:(__call))': '$V'
+    - '(match_struct_arm (scoped_type_identifier path: $PT name: $TN) $P:(unpack_pattern))': '(unpack (__binding @{$P | child("__object")} (__declaration) (__rhs (__member @$TN (__object @$PT $PT)))) $P)'
+    - '(let_declaration pattern: $P:(unpack_pattern) value: $V)': '(unpack (__binding @{$P | child("__object")} (__rhs @$V $V)) $P)'
+    - '(tuple_expression $V:(_ #named)*)': '(__obj {intersect($V, (_ #named))}->tuple_value)'
+    - '(let_declaration pattern: $N type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments (generic_type type: $T))) value: $V)': '(__binding @$N $N (__declaration) (__ssa_typed "Option" (__type_arg @$T $T)) (__rhs $V))'
+    - '(let_declaration pattern: $N type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments $T:(_ #named))) value: $V)': '(__binding @$N $N (__declaration) (__ssa_typed "Option" (__type_arg @$T $T)) (__rhs $V))'
+    - '(let_declaration pattern: $N type: $T:(type_identifier) value: $V)': '(__binding @$N $N (__declaration) (__ssa_typed @$T $T) (__rhs $V))'
+    - '(let_declaration pattern: $N type: (generic_type type: $T:(type_identifier)) value: $V)': '(__binding @$N $N (__declaration) (__ssa_typed @$T $T) (__rhs $V))'
+    - '(let_declaration pattern: $N value: $V:(__ssa_branch|block|__call|__member|__ivar|__obj))': '(__binding @$N $N (__declaration) (__rhs $V))'
+    - '(let_declaration pattern: $N value: (reference_expression value: $V:(identifier)))': '(__binding @$N $N (__declaration) (__rhs @$V $V))'
+    - '(let_declaration pattern: $N value: $V)': '(__binding @$N $N (__declaration) (__rhs @$V $V))'
+    - '(let_declaration pattern: $N)': '(__binding @$N $N (__declaration))'
+    - '(assignment_expression left: $N right: $R:(__obj))': '(__binding @$N $N (__rhs $R))'
+    - '(assignment_expression left: $N:(__ivar) right: $R)': '(__binding $N (__rhs @$R $R))'
+    - '(assignment_expression left: $N right: $R:(__call|__member|__ivar))': '(__binding @$N $N (__rhs $R))'
+    - '(assignment_expression left: $N:(__member) right: $R)': '(__binding $N (__rhs @$R $R))'
+    - '(assignment_expression left: $N right: (reference_expression value: $R:(identifier)))': '(__binding @$N $N (__rhs @$R $R))'
+    - '(assignment_expression left: $N right: $R)': '(__binding @$N $N (__rhs @$R $R))'
+    - '(const_item name: $N)': '(__def (__defname @$N) (__constant))'
+    - '(static_item name: $N)': '(__def (__defname @$N) (__static_constant))'
+    - '(macro_definition name: $N)': '(__def (__defname @$N) (__macro))'
+    - '(associated_type name: $N)': '(__def (__defname @$N) (__type_alias))'
+    - '(type_item name: $N type: $T)': '(__def (__defname @$N) (__type_alias) (__ssa_typed @$T $T))'
+    - '(type_item name: $N)': '(__def (__defname @$N) (__type_alias))'
+    - '(if_expression condition: $COND consequence: $C alternative: $A?)': '(__ssa_branch $COND (__ssa_arm $C) (__ssa_arm $A)?)'
+    - '(match_expression value: $V body: (match_block $ARMS:(__ssa_arm)*) (__match_value)?)': '(__ssa_branch $V $ARMS)'
+    - '(for_expression pattern: $N:(identifier) value: $V body: $B)': '(__scope (__ssa_loop $V (__binding @$N (__declaration)) $B))'
+    - '(for_expression pattern: (mut_pattern $N:(identifier)) value: $V body: $B)': '(__scope (__ssa_loop $V (__binding @$N (__declaration)) $B))'
+    - '(for_expression value: $V body: $B)': '(__ssa_loop $V $B)'
+    - '(while_expression condition: $C body: $B)': '(__ssa_loop $C $B)'
+    - '(loop_expression body: $B)': '(__ssa_loop $B)'
+    - '(parameter pattern: $N type: (reference_type type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments (generic_type type: $T)))))': '(__binding @$N $N (__ssa_typed "Option" (__type_arg @$T $T)))'
+    - '(parameter pattern: $N type: (reference_type type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments $T:(_ #named)))))': '(__binding @$N $N (__ssa_typed "Option" (__type_arg @$T $T)))'
+    - '(parameter pattern: $N type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments (generic_type type: $T))))': '(__binding @$N $N (__ssa_typed "Option" (__type_arg @$T $T)))'
+    - '(parameter pattern: $N type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments $T:(_ #named))))': '(__binding @$N $N (__ssa_typed "Option" (__type_arg @$T $T)))'
+    - '(parameter pattern: $N type: (reference_type type: (generic_type type: $T)))': '(__binding @$N $N (__ssa_typed @$T $T))'
+    - '(parameter pattern: $N type: (reference_type|generic_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
+    - '(parameter pattern: $N:(identifier) type: $T)': '(__binding @$N (__ssa_typed @$T $T))'
+    - '(parameter pattern: $N:(identifier))': '(__binding @$N)'
+    - '(closure_parameters $P:(identifier|__binding)*)': '(closure_parameters $P->__binding)'
+    - '(function_signature_item name: $N parameters: (parameters (self_parameter) $P:(__binding)*) return_type: $R?)': '(__def #flavor="self_method" (__defname @$N) (__method) (__declaration) (__ssa_return_type @$R $R)? $P)'
+    - '(function_signature_item name: $N parameters: (parameters $P:(__binding)*) return_type: $R?)': '(__def (__defname @$N) (__function) (__declaration) (__ssa_return_type @$R $R)? $P)'
+    - ? '(function_item name: $N type_parameters: (type_parameters $TP*)? parameters: (parameters (self_parameter) $P:(__binding)*) return_type: $R? body: $B $ANN:(__visibility)*)'
+      : '(__def #flavor="self_method" (__defname @$N) (__method) (__ssa_return_type @$R $R)? $ANN $TP $P $B)'
+    - ? '(function_item name: $N type_parameters: (type_parameters $TP*)? parameters: (parameters $P:(__binding)*) return_type: $R? body: $B $ANN:(__visibility)*)'
+      : '(__def (__defname @$N) (__function) (__ssa_return_type @$R $R)? $ANN $TP $P $B)'
+    - '(field_declaration name: $N type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments (generic_type type: $T))))': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__ssa_typed "Option" (__type_arg @$T $T))))'
+    - '(field_declaration name: $N type: (generic_type type: (type_identifier "Option") type_arguments: (type_arguments $T:(_ #named))))': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__ssa_typed "Option" (__type_arg @$T $T))))'
+    - '(field_declaration name: $N type: $T)': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__ssa_typed @$T $T)))'
+    - '(field_declaration name: $N)': '(__def (__defname @$N) (__field_def))'
+    - ? '(ordered_field_declaration_list $T:(primitive_type|type_identifier|generic_type|reference_type|scoped_type_identifier|tuple_type|array_type|pointer_type|dynamic_type|function_type|unit_type)*)'
+      : '(ordered_field_declaration_list $T->tuple_field)'
+    - '(struct_item name: $N !(field_declaration_list) !(ordered_field_declaration_list))': '(__def (__defname @$N) (__struct) (__binding (__rhs (__call (__callee @$N $N)))))'
+    - '(struct_item name: $N body: $B?)': '(__def (__defname @$N) (__struct) $B)'
+    - '(union_item name: $N body: $B)': '(__def #flavor="union" (__defname @$N) (__struct) $B)'
+    - '(mod_item name: $N body: $B)': '(__def #flavor="module" (__defname @$N) (__class) $B)'
+    - '(enum_variant name: $N body: $B)': '(__def (__defname @$N) (__enum_variant) $B)'
+    - '(enum_variant name: $N)': '(__def (__defname @$N) (__enum_variant))'
+    - '(enum_item name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
+    - '(trait_item name: $N bounds: (trait_bounds $SUPERS:(type_identifier|scoped_type_identifier)*) body: $B)': '(__def (__defname @$N) (__trait) {map($SUPERS, $x => (__supertype @$x))} $B)'
+    - '(trait_item name: $N body: $B)': '(__def (__defname @$N) (__trait) $B)'
+    - '(impl_item (type_parameters (type_parameter $TP)) trait: $T type: $TY body: $B)': 'if(text($TY) | text | intersect(text(text($TP))), (__def (__impl) (__supertype @$T $T) $B))'
+    - ? '(impl_item trait: $T:(type_identifier "Deref") type: $TY body: $B:(_ (__def (__defname "Target") (__type_alias) $TG:(__ssa_typed))))'
+      : '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T) (__supertype @$TG) $B)'
+    - ? '(impl_item trait: $T:(scoped_type_identifier name: (type_identifier "Deref")) type: $TY body: $B:(_ (__def (__defname "Target") (__type_alias) $TG:(__ssa_typed))))'
+      : '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) (__supertype @$TG) $B)'
+    - '(impl_item trait: $T type: (generic_type type: $TY) body: $B)': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) $B)'
+    - '(impl_item trait: $T type: $TY body: $B)': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) $B)'
+    - '(impl_item type: (generic_type type: $T) body: $B)': '(__def (__defname @$T $T) (__impl) (__alias "Self") $B)'
+    - '(impl_item type: $T body: $B)': '(__def (__defname @$T $T) (__impl) (__alias "Self") $B)'
+  - name: return-type-args
+    rules:
+    - '(__ssa_return_type $G:(generic_type type_arguments: (type_arguments $A:(_ #named) $REST*)))': '(__ssa_return_type @$ROOT $G (__type_arg @$A $A))'
+  - name: scoped-supertypes
+    rules:
+    - '(__object $T:(scoped_type_identifier))': '(__object (__member @{$T | field_name} $T (__object @{$T | field_path})))'
+    - '(__supertype /::/)': '(__supertype @{$ROOT | text(regex, "(?s)^.*::", "")} (__import (__source @{$ROOT | text(regex, "::[^:]*$", "")}) (__source_path @{$ROOT | text(regex, "::[^:]*$", "") | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")}) (__name @{$ROOT | text(regex, "(?s)^.*::", "")})))'
+  - name: tuple-fields
+    rules:
+    - '(unpack_position $O:(__object) $P*)': '(unpack_field (__name @{$ROOT | attr(sibling)}) (unpack_pattern $O $P))'
+    - '(unpack_position $N:(identifier))': '(unpack_field @$N (__name @{$ROOT | attr(sibling)}))'
+    - (unpack_position): '(unpack_field @$ROOT (__name @{$ROOT | attr(sibling)}))'
+    - (tuple_field): '(__def (__defname @{$ROOT | attr(sibling)}) (__field_def))'
+  - name: ssa-cleanup
+    rules:
+    - '(unpack_field $N:(__name) $P:(unpack_pattern))': '(unpack (__binding @{$P | child("__object")} (__rhs (__member @$N $N (__object @{$ROOT | up_child("__object")})))) $P)'
+    - '(unpack_field $N:(__name))': '(__binding @$ROOT (__declaration) (__rhs (__member @$N $N (__object @{$ROOT | up_child("__object")}))))'
+    - '(arguments $V:(_ #named)*)': '(__args {intersect($V, (_ #named))}->tuple_value)'
+  - name: positional-fields
+    rules:
+    - '(tuple_value $F:(__field) $REST:(__field)*)': '(__field @{$ROOT | attr(sibling)} (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs (__obj $F $REST))))'
+    - '(tuple_value $I:(__import) $C:(__callee) $REST*)': '(__field @{$ROOT | attr(sibling)} (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs (__call $I $C $REST))))'
+    - '(tuple_value $C:(__callee) $REST*)': '(__field @{$ROOT | attr(sibling)} (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs (__call $C $REST))))'
+    - '(tuple_value $P:(closure_parameters) $REST*)': '(__field @{$ROOT | attr(sibling)} (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs (__lambda $P $REST))))'
+    - (tuple_value): '(__field @{$ROOT | attr(sibling)} (__binding @{$ROOT | attr(id) | text(regex, "^", "$$value:")} (__rhs @$ROOT $ROOT)))'
+    - return_values
+    - '(__ssa_arm $V:(identifier))': '(__ssa_arm (__rhs @$V $V))'
+    - '(__ssa_arm (block !(__binding) $V:(identifier)))': '(__ssa_arm (__rhs @$V $V))'
+    - '(__ssa_arm (else_clause (block $V:(identifier))))': '(__ssa_arm (__rhs @$V $V))'
+    - '(__ssa_arm (else_clause $V:(block)))': '(__ssa_arm $V)'
+  - name: lexical-scopes
+    rules:
+    - '(block $V*)': '(__scope #hoisted $V)'
+  - name: tag-defs
+    rules:
+    - (__def (__function)): '$ROOT{#callable #value #scoped}'
+    - (__def (__method)): '$ROOT{#callable #scoped}'
+    - class_def_tags
+    - callable_struct_def_tags
+    - '(__def (__struct|__impl|__enum))': '$ROOT{#members_only}'
+    - (__def (__static_constant)): '$ROOT{#value}'
+  - name: tag-module-path
+    rules:
+    - '$M:(__source_file)': '$ROOT{#mod_self={text($M) | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "")}}'
+    - '(__import (__source_path /^(self|super)(\/|$)/))': '$ROOT{#source_rel={$ROOT | child("__source_path") | text(regex, "^self(/|$)", "./") | regex_loop("super(/|$)", "../")}}'
+  - name: resolve-paths
+    rules:
+    - (__import): '$ROOT{#resolved_source={$ROOT | child("__source_path") or ""}}'
+    - '(__import (__source /^[a-z_][a-z0-9_]*::/) !(__source /^(crate|std|core|alloc|proc_macro|test)::/))': '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: mod_self)) or "", $ROOT | child("__source_path") or "")}}'
+    - '(__import (__source_path /^(self|super)(\/|$)/))': '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: mod_self)) or "", $ROOT | attr(tag: source_rel))}}'
+  project:
+  - name: crate_roots
+    before: source_roots
+    rules:
+    - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $B* (__field "name" $N:(__str)))))))': '$ROOT{#crate={text($N) | text(regex, "\-", "_")}}'
+    - '(__root (__file "Cargo.toml" (__obj (__field "package" (__obj $B* (__field "name" $N:(__str)))))))': '$ROOT{#root_crate="true"}'
+    - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $B* (__field "name" $N:(__str)))))))': '$ROOT{(__alias @{$N | text(regex, "\-", "_")} (__str @{$ROOT | tree_path | text(regex, "$", "/src") | text(regex, "^/", "")}))}'
+    - '(__root (__file "Cargo.toml" (__obj (__field "package" (__obj $B* (__field "name" $N:(__str)))))))': '$ROOT{(__alias @{$N | text(regex, "\-", "_")} (__str "src"))}'
+    - '(__dir (__file "lib.rs"))': '$ROOT{(__source_root)}'
+    - '(__root (__file "lib.rs"))': '$ROOT{(__source_root)}'
+    - '(__dir (__file "main.rs"))': '$ROOT{(__source_root)}'
+    - '(__root (__file "main.rs"))': '$ROOT{(__source_root)}'
+  display:
+  - name: module
+    before: language
+    rules:
+    - '$M:(__source_file)': '$ROOT{#module_path={$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")}}'
+  - name: fqn
+    rules:
+    - '$M:(__source_file)': '$ROOT{#fqn={$M | file_dir | inherited_crate | union($M | attr(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
+    - def_fqn
+    - (__def (__impl)): 'if(impl_alias_source($ROOT), $ROOT{#fqn={$ROOT | impl_alias_source | text(regex, "^crate::", "")}})'
+  - name: trait_collisions
+    rules:
+    - (__def): 'if(trait_clash($ROOT), $ROOT{#fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")}})'
+  - def_types
+  - name: def_type_names
+    rules:
+    - '(__def (__impl|__trait) $ROOT:(__def (__function)))': '$ROOT{#def_type="AssociatedFunction"}'
+    - (__def (__class)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^module$", "Module") or "Class"}}'
+    - (__def (__struct)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^union$", "Union") or "Struct"}}'
+    - (__def (__enum_variant)): '$ROOT{#def_type="Variant"}'
+    - (__def (__macro)): '$ROOT{#def_type="Macro"}'
+  - display_imports

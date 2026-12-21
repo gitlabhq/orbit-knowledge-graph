@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use anyhow::Context;
 use arrow::array::{Array, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use compiler::{Frontend, compile_model};
@@ -10,8 +11,20 @@ use orbit_arrow::ArrowUtils;
 use tabled::{Table, builder::Builder};
 
 use super::assertions::{
-    Assert, AssertCheck, FieldValueArgs, FixtureFile, QueryBlock, Severity, TestCase, TestSuite,
+    Assert, AssertCheck, Expect, FieldValueArgs, FixtureFile, QueryBlock, Severity, TestCase,
+    TestSuite,
 };
+
+const LOCAL_DDL: &str = include_str!(concat!(env!("ORBIT_CONFIG_DIR"), "/graph_local.sql"));
+
+pub fn create_test_db() -> anyhow::Result<DuckDbClient> {
+    let client = DuckDbClient::open(std::path::Path::new(":memory:"))
+        .context("failed to open in-memory DuckDB")?;
+    client
+        .initialize_schema(LOCAL_DDL)
+        .context("failed to initialize local DDL")?;
+    Ok(client)
+}
 
 #[derive(Debug)]
 pub struct Failure {
@@ -87,7 +100,8 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
     }
 
     let blocks = test.all_queries();
-    let mut failures = Vec::new();
+    let mut query_failures = Vec::new();
+    let mut assertion_failures = Vec::new();
 
     for (i, block) in blocks.iter().enumerate() {
         let label = if blocks.len() == 1 {
@@ -95,13 +109,34 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
         } else {
             format!("{} [query {}]", test.name, i + 1)
         };
-        failures.extend(run_query_block(
-            &label,
-            test.severity,
-            block,
-            client,
-            ontology,
-        ));
+        match run_query(&label, test.severity, block, client, ontology) {
+            Err(failures) => query_failures.extend(failures),
+            Ok(batch) => {
+                let failures = check_assertions(&label, test.severity, &block.assert, &batch);
+                if !failures.is_empty() {
+                    print_result(&label, &block.query, &batch);
+                }
+                assertion_failures.extend(failures);
+            }
+        }
+    }
+
+    let mut failures = query_failures;
+    if test.expect == Expect::Fail {
+        let reason = test.reason.as_deref().unwrap_or_default();
+        if failures.is_empty() {
+            if assertion_failures.is_empty() {
+                failures.push(fail(
+                    &test.name,
+                    test.severity,
+                    "now passes, remove expect: fail".into(),
+                ));
+            } else {
+                eprintln!("  [XFAIL] {}: {reason}", test.name);
+            }
+        }
+    } else {
+        failures.extend(assertion_failures);
     }
 
     if !failures.is_empty() && !test.debug {
@@ -157,7 +192,6 @@ fn execute_cypher(
     let model = compiler::data_model::duckdb(ontology, compiler::data_model::DuckDbSettings)?;
     let compiled = compile_model(&clean_query, Frontend::Gql, &model, None)?;
     let sql = compiled.base.render();
-    eprintln!("  SQL: {sql}");
     let batches = client.query_arrow(&sql)?;
     let batch = if batches.is_empty() {
         let schema = Arc::new(arrow::datatypes::Schema::empty());
@@ -297,25 +331,6 @@ fn run_query(
             format!("Query execution error: {e}"),
         )]),
     }
-}
-
-fn run_query_block(
-    label: &str,
-    severity: Severity,
-    block: &QueryBlock,
-    client: &DuckDbClient,
-    ontology: &Arc<Ontology>,
-) -> Vec<Failure> {
-    let batch = match run_query(label, severity, block, client, ontology) {
-        Ok(batch) => batch,
-        Err(failures) => return failures,
-    };
-
-    let failures = check_assertions(label, severity, &block.assert, &batch);
-    if !failures.is_empty() {
-        print_result(label, &block.query, &batch);
-    }
-    failures
 }
 
 fn has_explicit_limit(query: &str) -> bool {
@@ -668,8 +683,28 @@ fn fail(test: &str, severity: Severity, message: String) -> Failure {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ScalingOnly {
+    scaling: Option<super::assertions::Scaling>,
+}
+
+pub fn scaling_n(yaml: &str) -> Option<usize> {
+    let head: ScalingOnly = orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite");
+    head.scaling.map(|s| s.n)
+}
+
+pub fn suite_at(yaml: &str, n: usize) -> TestSuite {
+    let sized = regex::Regex::new(r"\$n\b")
+        .unwrap()
+        .replace_all(yaml, n.to_string().as_str());
+    orbit_utils::yaml::from_str(&sized).expect("Failed to parse YAML suite")
+}
+
 pub fn load_suite(yaml: &str) -> TestSuite {
-    orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite")
+    match scaling_n(yaml) {
+        Some(n) => suite_at(yaml, n),
+        None => orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite"),
+    }
 }
 
 pub fn write_suite_files(suite: &TestSuite, root: &std::path::Path) -> Vec<(String, u64)> {
@@ -699,19 +734,26 @@ pub fn write_suite_files(suite: &TestSuite, root: &std::path::Path) -> Vec<(Stri
 pub fn write_fixtures(fixtures: &[FixtureFile], root: &std::path::Path) -> Vec<(String, u64)> {
     fixtures
         .iter()
-        .map(|fixture| {
-            let path = root.join(&fixture.path);
+        .flat_map(|fixture| {
+            let symlink = fixture.symlink.clone();
+            fixture
+                .files()
+                .into_iter()
+                .map(move |(relative, content)| (relative, content, symlink.clone()))
+        })
+        .map(|(relative, content, symlink)| {
+            let path = root.join(&relative);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .unwrap_or_else(|e| panic!("Failed to create dir {}: {e}", parent.display()));
             }
-            match &fixture.symlink {
+            match &symlink {
                 Some(target) => std::os::unix::fs::symlink(target, &path)
                     .unwrap_or_else(|e| panic!("Failed to link {}: {e}", path.display())),
-                None => std::fs::write(&path, &fixture.content)
+                None => std::fs::write(&path, &content)
                     .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display())),
             }
-            (fixture.path.clone(), fixture.content.len() as u64)
+            (relative, content.len() as u64)
         })
         .collect()
 }

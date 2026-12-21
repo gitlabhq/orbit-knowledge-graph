@@ -31,11 +31,10 @@ tests:
       - { row_count: 1 }
       - { row: { name: size_of } }
 
-  - name: Unlisted symbols retain fallback
+  - name: Unlisted symbols do not fall back to wildcard imports
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:ImportedSymbol)
       WHERE caller.name = 'unknown'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: "std::mem" } }
+      - { row_count: 0 }

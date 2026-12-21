@@ -11,32 +11,32 @@ use tokio_util::io::{StreamReader, SyncIoBridge};
 
 use super::repository::{ByteStream, CancelOnDrop, cache::RepositoryCacheError};
 
-mod output;
 #[cfg(test)]
 mod policy;
 mod run;
-pub(super) use code_graph_incremental::templates::Options;
 pub(super) use run::run;
-#[cfg(test)]
-mod tests;
 
 pub type Repository = Arc<Vfs<()>>;
 
-pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> code_graph_incremental::Limits {
-    let budget = |ms: u64| if ms == 0 { u64::MAX } else { ms };
-    code_graph_incremental::Limits {
-        max_files: config.max_files,
-        file_parse_ms: budget(config.per_file_parse_timeout_ms),
-        file_rewrite_ms: budget(config.per_file_walk_timeout_ms),
-        file_link_ms: budget(config.per_file_ssa_timeout_ms),
-        file_resolve_ms: budget(config.per_file_timeout_ms),
-        cross_file_resolve_ms: budget(config.cross_file_resolve_timeout_ms),
-        max_tree_depth: config.max_tree_depth,
-        max_cross_file_names: config.max_cross_file_names,
-        max_manifest_bytes: config.max_manifest_bytes,
-        max_file_edges: config.max_file_edges,
-        ..code_graph_incremental::Limits::UNLIMITED
-    }
+#[derive(Clone, Debug, Default)]
+pub(super) struct EngineLimits;
+
+pub(super) type PhaseStartedCallback = Arc<dyn Fn(&str, &str, usize) + Send + Sync>;
+
+#[expect(dead_code, reason = "fields wired by the follow-up indexer MR")]
+pub(super) struct Options {
+    pub limits: EngineLimits,
+    pub worker_threads: usize,
+    pub concurrent_families: usize,
+    pub small_family_files: usize,
+    pub batch_bytes: usize,
+    pub cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub family_finished: Arc<dyn Fn() + Send + Sync>,
+    pub phase_started: PhaseStartedCallback,
+}
+
+pub(super) fn limits(_config: &CodeIndexingPipelineConfig) -> EngineLimits {
+    EngineLimits
 }
 
 pub(super) async fn load(

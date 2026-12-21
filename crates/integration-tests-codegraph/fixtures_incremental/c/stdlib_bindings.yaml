@@ -38,11 +38,10 @@ tests:
     assert:
       - { empty: true }
 
-  - name: A standard spelling alone does not suppress another provider
+  - name: Unresolved calls do not fall back to external header includes
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:ImportedSymbol)
       WHERE caller.name = 'vendor_call'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: "<vendor.h>" } }
+      - { row_count: 0 }
