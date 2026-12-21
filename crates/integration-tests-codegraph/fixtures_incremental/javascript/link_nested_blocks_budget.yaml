@@ -1,0 +1,16 @@
+name: "JavaScript: linking deeply nested blocks stays within the link budget"
+
+budgets:
+  file_link_ms: 3000
+
+fixtures:
+  - path: deep.js
+    content:
+      - "function f(x) {\nlet y = 0;\n"
+      - repeat: 8000
+        text: "if (x) {\nlet v{i} = {i};\ny = y + 1;\n"
+      - repeat: 8000
+        text: "}\n"
+      - "return y;\n}\n"
+
+tests: []

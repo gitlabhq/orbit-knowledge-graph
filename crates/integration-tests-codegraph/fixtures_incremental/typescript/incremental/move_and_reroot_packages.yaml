@@ -1,0 +1,98 @@
+name: "TypeScript: moving package dirs, adding and removing manifests and tsconfigs"
+
+pipeline: js
+
+fixtures:
+  - path: packages/core/package.json
+    content: |
+      { "name": "@demo/core", "main": "src/index.ts" }
+
+  - path: packages/core/src/index.ts
+    content: |
+      export function boot() {}
+
+  - path: apps/web/src/main.ts
+    content: |
+      import { boot } from '@demo/core';
+      import { theme } from '@ui/theme';
+      export function start() { boot(); theme(); }
+
+  - path: libs/ui/theme.ts
+    content: |
+      export function theme() {}
+
+tests:
+  - name: "The package import resolves and the unconfigured alias does not"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'start'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "packages/core/src/index.ts" } }
+
+steps:
+  - name: move the package to a new directory
+    snapshot: true
+    remove: [packages/core/package.json, packages/core/src/index.ts]
+    add:
+      - path: modules/core-v2/package.json
+        content: |
+          { "name": "@demo/core", "main": "src/index.ts" }
+      - path: modules/core-v2/src/index.ts
+        content: |
+          export function boot() {}
+    tests:
+      - name: "The untouched importer follows the moved package"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'start'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 1 }
+          - { row: { file: "modules/core-v2/src/index.ts" } }
+
+  - name: add a tsconfig that declares the alias
+    snapshot: true
+    add:
+      - path: apps/web/tsconfig.json
+        content: |
+          { "compilerOptions": { "baseUrl": "../..", "paths": { "@ui/*": ["libs/ui/*"] } } }
+    tests:
+      - name: "The alias resolves without editing the importer"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'start'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 2 }
+          - { row: { file: "modules/core-v2/src/index.ts" } }
+          - { row: { file: "libs/ui/theme.ts" } }
+
+  - name: rename the package in its manifest
+    snapshot: true
+    modify:
+      - path: modules/core-v2/package.json
+        content: |
+          { "name": "@demo/core-v2", "main": "src/index.ts" }
+    tests:
+      - name: "The old package name no longer resolves"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'start'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 1 }
+          - { row: { file: "libs/ui/theme.ts" } }
+
+  - name: remove the tsconfig again
+    snapshot: true
+    remove: [apps/web/tsconfig.json]
+    tests:
+      - name: "Removing the config drops the aliased call"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'start'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 0 }

@@ -1,0 +1,125 @@
+name: "TypeScript: declaration merging and module augmentation"
+
+fixtures:
+  - path: src/store.ts
+    content: |
+      export class Store {
+        get(key: string): string { return key; }
+      }
+
+      export interface Store {
+        extra(): number;
+      }
+
+      export function build(): Store { return new Store(); }
+      export namespace build {
+        export function fast(): Store { return new Store(); }
+      }
+
+      export enum Color { Red }
+      export namespace Color {
+        export function parse(text: string): Color { return Color.Red; }
+      }
+
+  - path: src/augment.ts
+    content: |
+      import { Store } from "./store";
+
+      declare module "./store" {
+        interface Store {
+          flush(): void;
+        }
+      }
+
+      Store.prototype.flush = function () {};
+
+      declare global {
+        interface Window {
+          appVersion: string;
+        }
+      }
+
+  - path: src/util.ts
+    content: |
+      export namespace Util {
+        export function trim(text: string): string { return text; }
+        export function clean(text: string): string { return trim(text); }
+        export function early(text: string): string { return late(text); }
+        export function late(text: string): string { return text; }
+      }
+
+  - path: src/main.ts
+    content: |
+      import { Store, build, Color } from "./store";
+      import { Util } from "./util";
+
+      export function main(): void {
+        const s = new Store();
+        s.get("k");
+        build();
+        build.fast();
+        Color.parse("red");
+        Util.clean(" x ");
+      }
+
+tests:
+  - name: "the class, the merged namespace functions and the enum namespace function are definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'src/store.ts' AND d.name IN ['Store', 'get', 'build', 'fast', 'Color', 'parse']
+      RETURN d.name AS name
+    assert:
+      - { row: { name: Store } }
+      - { row: { name: get } }
+      - { row: { name: build } }
+      - { row: { name: fast } }
+      - { row: { name: parse } }
+
+  - name: "calls through merged declarations link to their implementations"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'main'
+      RETURN callee.name AS callee, callee.file_path AS file
+    assert:
+      - { row: { callee: get, file: src/store.ts } }
+      - { row: { callee: build, file: src/store.ts } }
+      - { row: { callee: fast, file: src/store.ts } }
+      - { row: { callee: parse, file: src/store.ts } }
+      - { row: { callee: clean, file: src/util.ts } }
+
+  - name: "a call inside a namespace links to its sibling"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'clean'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: "Util::trim" } }
+
+  - name: "a call inside a namespace links to a sibling declared after it"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'early'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: "Util::late" } }
+
+  - name: "namespaces are definitions that scope their members"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.definition_type = 'Namespace'
+      RETURN d.fqn AS fqn
+    assert:
+      - column_values:
+          field: fqn
+          values: [build, Color, Util]
+
+  - name: "an augmenting interface does not replace the class it merges into"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'main' AND callee.name = 'Store'
+      RETURN callee.file_path AS file, callee.definition_type AS type
+    assert:
+      - { row_count: 1 }
+      - { row: { file: src/store.ts, type: Class } }

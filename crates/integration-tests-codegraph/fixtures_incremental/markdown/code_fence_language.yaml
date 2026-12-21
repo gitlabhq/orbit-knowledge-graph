@@ -1,0 +1,23 @@
+name: "Markdown: a code fence indexes its language in place"
+
+fixtures:
+  - path: README.md
+    content: |
+      # Usage
+
+      ```python
+      def greet(name):
+          return name
+      ```
+
+rows:
+  gl_file:
+    - columns: ["path"]
+      equals:
+        - ["README.md"]
+  gl_definition:
+    - columns: ["name"]
+      where: { "name": "greet" }
+      distinct: true
+      equals:
+        - ["greet"]

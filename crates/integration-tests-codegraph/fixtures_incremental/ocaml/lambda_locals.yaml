@@ -1,0 +1,33 @@
+name: "OCaml: a let function inside fun is not a module export"
+
+fixtures:
+  - path: a.ml
+    content: |
+      let handler = fun x ->
+        let hidden y = y in
+        hidden x
+
+      let visible z = z
+
+  - path: b.ml
+    content: |
+      include A
+
+      let use_it a = hidden a + visible a
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'use_it' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'use_it' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

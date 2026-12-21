@@ -1,0 +1,36 @@
+name: "Scaling: a Python re-export chain of length n where the nearest source wins"
+
+scaling: { n: 30, counters: [calls, misses, cycles, requeued], max_ratio: 2.1 }
+
+fixtures:
+  - path: m{copy}.py
+    copies: $n
+    content: |
+      from m{copy+1} import *
+
+  - path: m$n.py
+    content: |
+      def target():
+          pass
+
+  - path: m5.py
+    content: |
+      from m6 import *
+      def target():
+          pass
+
+  - path: main.py
+    content: |
+      from m0 import target
+      def run():
+          target()
+
+tests:
+  - name: "the nearest definition along the chain wins"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: m5.py } }

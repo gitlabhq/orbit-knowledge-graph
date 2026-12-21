@@ -1,0 +1,43 @@
+name: "Python: packages rooted by a static pyproject package-dir"
+
+fixtures:
+  - path: pyproject.toml
+    content: |
+      [project]
+      name = "corp-tools"
+
+      [tool.setuptools.package-dir]
+      "" = "code"
+
+  - path: code/corp_tools/__init__.py
+    content: ""
+
+  - path: code/corp_tools/helpers.py
+    content: |
+      def helper():
+          pass
+
+  - path: code/corp_tools/cli.py
+    content: |
+      from corp_tools.helpers import helper
+
+      def main():
+          helper()
+
+  - path: tests/test_cli.py
+    content: |
+      from corp_tools.helpers import helper
+
+      def test_helper():
+          helper()
+
+tests:
+  - name: "Imports of the package resolve from inside and outside the package dir"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name IN ['main', 'test_helper']
+      RETURN caller.name AS caller, target.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: main, file: "code/corp_tools/helpers.py" } }
+      - { row: { caller: test_helper, file: "code/corp_tools/helpers.py" } }

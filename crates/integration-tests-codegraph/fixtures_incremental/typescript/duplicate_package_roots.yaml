@@ -1,0 +1,77 @@
+name: "TypeScript: duplicate index and utils files under different package roots"
+
+pipeline: js
+
+fixtures:
+  - path: packages/alpha/package.json
+    content: |
+      { "name": "alpha" }
+
+  - path: packages/alpha/src/index.ts
+    content: |
+      export function hello() {}
+
+  - path: packages/alpha/src/utils/index.ts
+    content: |
+      export function pad() {}
+
+  - path: packages/beta/package.json
+    content: |
+      { "name": "@scope/beta", "main": "src/index.ts" }
+
+  - path: packages/beta/src/index.ts
+    content: |
+      export function hello() {}
+
+  - path: packages/beta/src/utils/index.ts
+    content: |
+      export function pad() {}
+
+  - path: src/index.ts
+    content: |
+      export function hello() {}
+
+  - path: src/utils/index.ts
+    content: |
+      export function pad() {}
+
+  - path: packages/beta/src/consumer.ts
+    content: |
+      import { pad } from './utils';
+      import { hello } from 'alpha/src/index';
+      export function useBeta() { pad(); hello(); }
+
+  - path: packages/alpha/src/consumer.ts
+    content: |
+      import { pad } from './utils/index';
+      import { hello } from '@scope/beta';
+      export function useAlpha() { pad(); hello(); }
+
+  - path: app.ts
+    content: |
+      import { hello } from './src';
+      import { pad } from './src/utils';
+      export function root() { hello(); pad(); }
+
+tests:
+  - name: "Relative utils imports stay inside their own package"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name IN ['useBeta', 'useAlpha', 'root'] AND target.name = 'pad'
+      RETURN caller.name AS caller, target.file_path AS file
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: useBeta, file: "packages/beta/src/utils/index.ts" } }
+      - { row: { caller: useAlpha, file: "packages/alpha/src/utils/index.ts" } }
+      - { row: { caller: root, file: "src/utils/index.ts" } }
+
+  - name: "Package-name imports pick the named package, not the repo-root src"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name IN ['useBeta', 'useAlpha', 'root'] AND target.name = 'hello'
+      RETURN caller.name AS caller, target.file_path AS file
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: useBeta, file: "packages/alpha/src/index.ts" } }
+      - { row: { caller: useAlpha, file: "packages/beta/src/index.ts" } }
+      - { row: { caller: root, file: "src/index.ts" } }

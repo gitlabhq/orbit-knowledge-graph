@@ -1,0 +1,104 @@
+name: "Python: decorators, dataclasses and registries link statically and no further"
+
+fixtures:
+  - path: app/registry.py
+    content: |
+      import functools
+      from dataclasses import dataclass, field
+
+      HANDLERS = {}
+
+      def register(name):
+          def wrap(fn):
+              HANDLERS[name] = fn
+              return fn
+          return wrap
+
+      def logged(fn):
+          @functools.wraps(fn)
+          def inner(*args, **kwargs):
+              return fn(*args, **kwargs)
+          return inner
+
+      @register("greet")
+      def greet(who):
+          return who
+
+      @logged
+      def shout(who):
+          return who
+
+      class PluginMeta(type):
+          plugins = {}
+
+          def __new__(mcs, name, bases, ns):
+              cls = super().__new__(mcs, name, bases, ns)
+              mcs.plugins[name] = cls
+              return cls
+
+      class Plugin(metaclass=PluginMeta):
+          def run(self):
+              return 1
+
+      class Auto:
+          subclasses = []
+
+          def __init_subclass__(cls, **kwargs):
+              super().__init_subclass__(**kwargs)
+              Auto.subclasses.append(cls)
+
+      @dataclass
+      class Point:
+          x: int = 0
+          tags: list = field(default_factory=list)
+
+          def norm(self):
+              return self.x
+
+  - path: app/main.py
+    content: |
+      from app.registry import greet, shout, Plugin, Point, HANDLERS, PluginMeta
+
+      def direct():
+          greet("a")
+          shout("b")
+          Plugin().run()
+          Point(1).norm()
+
+      def dynamic(name, obj):
+          HANDLERS[name]("c")
+          PluginMeta.plugins[name]().run()
+          getattr(obj, name)()
+          globals()[name]()
+          eval(name)
+          exec("greet('d')")
+
+tests:
+  - name: "decorated functions, metaclass classes and dataclasses are definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'app/registry.py' AND d.name IN ['greet', 'shout', 'Plugin', 'PluginMeta', 'Point', 'norm', 'run', 'Auto']
+      RETURN d.name AS name
+    assert:
+      - { row_count: 8 }
+
+  - name: "direct calls link through decorators, metaclasses and dataclass constructors"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'direct'
+      RETURN callee.name AS callee
+    assert:
+      - { row: { callee: greet } }
+      - { row: { callee: shout } }
+      - { row: { callee: Plugin } }
+      - { row: { callee: run } }
+      - { row: { callee: Point } }
+      - { row: { callee: norm } }
+
+  - name: "registry lookups, getattr, globals, eval and exec make no edges to definitions"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'dynamic'
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 0 }

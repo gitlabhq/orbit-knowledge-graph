@@ -1,0 +1,39 @@
+name: "Scaling: a C# namespace of n files does not re-export itself"
+
+scaling:
+  n: 40
+  counters: [calls, misses, cycles, requeued]
+  max_ratio: 2.1
+  expect: fail
+  reason: "T79 lazy re-export: each file of a package offers all n package names, n^2 offer entries"
+
+fixtures:
+  - path: App/C{copy}.cs
+    copies: $n
+    content: |
+      namespace App;
+
+      public class C{copy}
+      {
+          public void Run() { new C{copy+1}().Run(); }
+      }
+
+  - path: App/C$n.cs
+    content: |
+      namespace App;
+
+      public class C$n
+      {
+          public void Run() {}
+      }
+
+tests:
+  - name: "each class calls the next class in the namespace"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'Run' AND callee.name = 'Run'
+      RETURN caller.file_path AS caller, callee.file_path AS callee
+      LIMIT 1000
+    assert:
+      - { row_count: $n }
+      - { row: { caller: App/C0.cs, callee: App/C1.cs } }
