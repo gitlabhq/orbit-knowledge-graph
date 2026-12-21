@@ -155,9 +155,10 @@ fn index_and_check(yaml: &str) {
         if step.matches_fresh_index {
             let fresh_env = Env::with_limits(lang_id, suite_limits(&suite)).expect("rules compile");
             let fresh_graph = index_directory(&fresh_env, repo.path());
-            let (_, _, fresh_db) = check(fresh_graph, &ontology, &[], &[], &[]);
-            if let Some(table) = GRAPH_TABLES
-                .iter()
+            let (_, _, fresh_db) =
+                check(fresh_graph, &ontology, &[], &suite.skipped, &suite.limited);
+            if let Some(table) = graph_tables(&ontology)
+                .into_iter()
                 .find(|table| rows(&db, table) != rows(&fresh_db, table))
             {
                 failures.push(Failure {
@@ -171,7 +172,14 @@ fn index_and_check(yaml: &str) {
     report(&suite, &failures);
 }
 
-const GRAPH_TABLES: [&str; 4] = ["gl_file", "gl_directory", "gl_definition", "gl_edge"];
+fn graph_tables(ontology: &Ontology) -> Vec<&str> {
+    let entities = ontology
+        .local_entity_names()
+        .into_iter()
+        .filter_map(|name| ontology.get_node(name))
+        .map(|node| node.destination_table.as_str());
+    entities.chain(ontology.local_edge_table_name()).collect()
+}
 
 fn index_directory<'a>(env: &'a Env, root: &std::path::Path) -> Pipeline<'a, Resolved> {
     let repository = Arc::new(
