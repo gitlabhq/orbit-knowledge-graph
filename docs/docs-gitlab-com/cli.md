@@ -193,6 +193,8 @@ The local graph is part of the GitLab Orbit CLI.
 The local graph covers the code on your machine, which GitLab Orbit does not have.
 Your agent can find definitions, callers, and imports in code that you committed but have not pushed.
 The local graph works offline and needs no GitLab account.
+The local graph needs Git 2.38 or later.
+With an earlier version, commands that read your repository stop with `orbit needs git 2.38 or newer`.
 For merge requests, pipelines, work items, and vulnerabilities, [query GitLab Orbit](#query-gitlab-orbit).
 
 | Attribute | Local graph | GitLab Orbit |
