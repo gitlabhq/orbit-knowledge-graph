@@ -1,6 +1,5 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -342,6 +341,28 @@ pub struct SstReader {
     trailer: Trailer,
 }
 
+#[cfg(unix)]
+fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, bytes, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut bytes: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !bytes.is_empty() {
+        match file.seek_read(bytes, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(read) => {
+                bytes = &mut bytes[read..];
+                offset += read as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 impl SstReader {
     pub fn open(path: &Path, id: u64, cache: Arc<BlockCache>) -> io::Result<Arc<Self>> {
         let file = File::open(path)?;
@@ -350,13 +371,13 @@ impl SstReader {
             return Err(invalid("sst shorter than footer"));
         }
         let mut footer = [0u8; FOOTER_LEN];
-        file.read_exact_at(&mut footer, file_bytes - FOOTER_LEN as u64)?;
+        read_exact_at(&file, &mut footer, file_bytes - FOOTER_LEN as u64)?;
         let len = u32::from_le_bytes(footer[0..4].try_into().expect("len")) as u64;
         if footer[4..12] != MAGIC || len + FOOTER_LEN as u64 > file_bytes {
             return Err(invalid("corrupt sst footer"));
         }
         let mut buf = vec![0u8; len as usize];
-        file.read_exact_at(&mut buf, file_bytes - FOOTER_LEN as u64 - len)?;
+        read_exact_at(&file, &mut buf, file_bytes - FOOTER_LEN as u64 - len)?;
         let trailer = from_bytes(&buf)?;
         Ok(Arc::new(Self {
             id,
@@ -373,7 +394,7 @@ impl SstReader {
         }
         let (_, off, len) = self.trailer.blocks[block_no];
         let mut raw = vec![0u8; len as usize];
-        self.file.read_exact_at(&mut raw, off)?;
+        read_exact_at(&self.file, &mut raw, off)?;
         let decoded =
             lz4_flex::decompress_size_prepended(&raw).map_err(|e| invalid(e.to_string()))?;
         let block: Block = Arc::new(FlatBlock::decode(decoded)?);
