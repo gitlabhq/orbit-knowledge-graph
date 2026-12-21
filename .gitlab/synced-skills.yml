@@ -3,3 +3,7 @@ skills:
     source_project: gitlab-org/ai/skills
     source_path: skills/authoring-skills
     source_ref: main
+  software-factory-mr:
+    source_project: gitlab-org/orbit/team/skills
+    source_path: skills/software-factory-mr
+    source_ref: main
