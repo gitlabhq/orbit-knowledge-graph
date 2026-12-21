@@ -38,16 +38,7 @@ pub fn run_suite(
         }
         if test.known_gap.is_some() {
             eprintln!("  [SKIP] \"{}\"", test.name);
-            if probe_skipped {
-                failures.extend(probe_test(test, client, ontology));
-            }
-            if gap_closed(test, client, ontology) {
-                failures.push(fail(
-                    &test.name,
-                    Severity::Error,
-                    "passes now: drop its `known_gap`".to_string(),
-                ));
-            }
+            failures.extend(check_known_gap(test, client, ontology, probe_skipped));
             continue;
         }
         failures.extend(run_test(test, client, ontology));
@@ -120,20 +111,37 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
     failures
 }
 
-fn gap_closed(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) -> bool {
-    test.all_queries().iter().all(|block| {
-        run_query(&test.name, test.severity, block, client, ontology).is_ok_and(|batch| {
-            check_assertions(&test.name, test.severity, &block.assert, &batch).is_empty()
-        })
-    })
-}
-
-fn probe_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) -> Vec<Failure> {
-    test.all_queries()
-        .iter()
-        .filter_map(|block| run_query(&test.name, test.severity, block, client, ontology).err())
-        .flatten()
-        .collect()
+fn check_known_gap(
+    test: &TestCase,
+    client: &DuckDbClient,
+    ontology: &Arc<Ontology>,
+    probe: bool,
+) -> Vec<Failure> {
+    let mut errors = Vec::new();
+    let mut passes = true;
+    for block in &test.all_queries() {
+        match run_query(&test.name, test.severity, block, client, ontology) {
+            Ok(batch) => {
+                passes &=
+                    check_assertions(&test.name, test.severity, &block.assert, &batch).is_empty();
+            }
+            Err(failures) => {
+                passes = false;
+                errors.extend(failures);
+            }
+        }
+        if !passes && !probe {
+            return Vec::new();
+        }
+    }
+    if passes {
+        return vec![fail(
+            &test.name,
+            Severity::Error,
+            "passes now: drop its `known_gap`".to_string(),
+        )];
+    }
+    errors
 }
 
 fn execute_cypher(
