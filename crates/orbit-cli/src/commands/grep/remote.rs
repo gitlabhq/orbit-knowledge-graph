@@ -85,7 +85,7 @@ pub(super) fn route(
     if let Some(kind) = kinds.iter().find(|kind| graph_kind(kind).is_some()) {
         return graph_route(query, repo, targets, local_paths, kind, options, budget);
     }
-    let searchable = searchable(query, kinds, options);
+    let searchable = searchable(query, kinds, &gitlab_text_options(kinds, options));
     let remote_only = searchable.is_some() && !kinds.is_empty() && every_kind_hosted(kinds);
     let explicit = !targets.is_empty();
     if targets.is_empty()
@@ -207,6 +207,13 @@ fn target_name(target: &Target) -> String {
     }
 }
 
+fn gitlab_text_options(kinds: &[String], options: &Options) -> Options {
+    Options {
+        fixed: options.fixed || searched_kinds(kinds).iter().any(|kind| *kind != BLOBS),
+        ..options.clone()
+    }
+}
+
 fn searchable(query: Option<&str>, kinds: &[String], options: &Options) -> Option<Vec<String>> {
     let filtered =
         !options.globs.is_empty() || !options.types.is_empty() || !options.types_not.is_empty();
@@ -250,6 +257,125 @@ fn every_kind_hosted(kinds: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn kinds(list: &[&str]) -> Vec<String> {
+        list.iter().map(|kind| kind.to_string()).collect()
+    }
+
+    fn routed(query: &str, kind_list: &[&str], options: &Options) -> Route {
+        let checkouts = Checkouts {
+            exists: &|_| false,
+            indexed: &Vec::new,
+        };
+        route(
+            Some(query),
+            None,
+            Vec::new(),
+            &kinds(kind_list),
+            options,
+            checkouts,
+            &Budget::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn dotted_terms_search_gitlab_kinds_literally() {
+        for (query, kind, searched) in [
+            ("jest.mock", "WorkItem", "WorkItem"),
+            ("v1.13", "MergeRequest", "MergeRequest"),
+            ("README.md", "MergeRequest", "MergeRequest"),
+        ] {
+            let route = routed(query, &[kind], &Options::default());
+            assert!(route.local.is_empty(), "{query}");
+            assert_eq!(route.remote.len(), 1, "{query}");
+            assert_eq!(route.remote[0].keywords, vec![query.to_string()]);
+            assert_eq!(route.remote[0].kinds, vec![searched]);
+        }
+    }
+
+    fn routed_to_project(query: &str, kind_list: &[&str]) -> Result<Route> {
+        let checkouts = Checkouts {
+            exists: &|_| false,
+            indexed: &Vec::new,
+        };
+        route(
+            Some(query),
+            None,
+            vec!["my-group/my-project".into()],
+            &kinds(kind_list),
+            &Options::default(),
+            checkouts,
+            &Budget::default(),
+        )
+    }
+
+    #[test]
+    fn regex_without_a_kind_is_not_sent_to_gitlab() {
+        let err = routed_to_project("jest.mock", &[]).unwrap_err();
+        assert!(err.to_string().contains("needs a plain search"), "{err}");
+    }
+
+    #[test]
+    fn code_kind_with_a_dot_is_not_sent_to_gitlab() {
+        let err = routed_to_project("foo.bar", &["Definition"]).unwrap_err();
+        assert!(err.to_string().contains("needs a plain search"), "{err}");
+    }
+
+    #[test]
+    fn regex_on_blob_kind_is_not_forced_literal() {
+        let route = routed("alpha.*marker", &["blob"], &Options::default());
+        assert!(route.remote.is_empty());
+        assert_eq!(route.local.len(), 1);
+
+        let err = routed_to_project("alpha.*marker", &["blob"]).unwrap_err();
+        assert!(err.to_string().contains("needs a plain search"), "{err}");
+    }
+
+    #[test]
+    fn fixed_flag_searches_blob_kind_as_text() {
+        let options = Options {
+            fixed: true,
+            ..Options::default()
+        };
+        let route = routed("alpha.*marker", &["blob"], &options);
+        assert_eq!(route.remote.len(), 1);
+        assert_eq!(route.remote[0].keywords, vec!["alpha.*marker"]);
+    }
+
+    #[test]
+    fn only_gitlab_kinds_force_literal_matching() {
+        let options = Options::default();
+        assert!(!gitlab_text_options(&[], &options).fixed);
+        assert!(!gitlab_text_options(&kinds(&["Definition"]), &options).fixed);
+        assert!(!gitlab_text_options(&kinds(&["blobs"]), &options).fixed);
+        assert!(!gitlab_text_options(&kinds(&["File"]), &options).fixed);
+        assert!(gitlab_text_options(&kinds(&["WorkItem"]), &options).fixed);
+    }
+
+    #[test]
+    fn file_filters_and_output_modes_still_block_gitlab_search() {
+        let globbed = Options {
+            globs: vec!["*.js".into()],
+            ..Options::default()
+        };
+        let counting = Options {
+            output: Output::Count,
+            ..Options::default()
+        };
+        let quiet = Options {
+            output: Output::Quiet,
+            ..Options::default()
+        };
+        let inverted = Options {
+            invert: true,
+            ..Options::default()
+        };
+        for options in [globbed, counting, quiet, inverted] {
+            let route = routed("jest", &["WorkItem"], &options);
+            assert!(route.remote.is_empty());
+        }
+    }
 
     fn none_checkouts<'a>(
         exists: &'a dyn Fn(&str) -> bool,

@@ -316,6 +316,14 @@ mod tests {
     }
 
     #[test]
+    fn a_dotted_term_after_a_kind_qualifier_stays_whole() {
+        assert_eq!(
+            sections("issue:jest.mock"),
+            vec![(strings(&["WorkItem"]), "jest.mock".into())]
+        );
+    }
+
+    #[test]
     fn a_provider_qualifier_names_one_entity_and_keeps_the_indexed_kinds() {
         assert_eq!(
             sections("gitlab:pipeline:deploy prod GitLab:mr:x"),
