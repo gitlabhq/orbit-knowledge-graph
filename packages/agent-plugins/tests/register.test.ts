@@ -69,6 +69,12 @@ test('the status line counts every Orbit call, not only queries', async ($, on) 
   expect(await ui.find({ type: 'Text', text: /quer/ })).toBeUndefined()
 })
 
+const TURNS_FOR_LOOKUPS = 2000
+
+async function settled(): Promise<void> {
+  for (let i = 0; i < TURNS_FOR_LOOKUPS; i++) await Promise.resolve()
+}
+
 function graphOf(total: number) {
   const graph = { itemCounts: { domains: [{ entities: [{ name: 'Job', count: String(total - 1) }, { name: 'Project', count: '1' }] }] } }
   return { exitCode: 0, stdout: JSON.stringify(graph), stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
@@ -87,7 +93,7 @@ test('the node total is the graph of the project the query asks about', async ($
     return { value: graphOf(1675400) }
   })
   await $.tool.call({ tool: 'Bash', command: 'glab orbit query "MATCH (mr:MergeRequest {project_id: 7}) RETURN mr"' })
-  for (let i = 0; i < 10; i++) await Promise.resolve()
+  await settled()
 
   expect(runs).toEqual([['glab', 'orbit', 'graph-status', '--project-id', '7', '--response-format', 'raw']])
   const ui = await statusLine($)
@@ -106,7 +112,7 @@ test('queries over several projects add their graphs, each looked up once', asyn
   await $.tool.call({ tool: 'Bash', command: "glab orbit query \"MATCH (p:Project {full_path: 'a/b'}) RETURN p\"" })
   await $.tool.call({ tool: 'Bash', command: 'glab orbit query "MATCH (mr:MergeRequest) WHERE mr.project_id IN [9] RETURN mr"' })
   await $.tool.call({ tool: 'Bash', command: "glab orbit query \"MATCH (p:Project {full_path: 'a/b'}) RETURN p.id\"" })
-  for (let i = 0; i < 10; i++) await Promise.resolve()
+  await settled()
 
   expect(runs.length).toBe(2)
   expect(await (await statusLine($)).find({ type: 'Text', text: '9 / 1,500' })).toBeDefined()
@@ -117,7 +123,7 @@ test('a query that names no project shows the nodes without a total', async ($, 
   on('tool.call', () => ({ result: { stdout: 'nodes:\n  User[3]{id}:\n    1\n' } }))
   on('process.run', () => ({ value: graphOf(1675400) }))
   await $.tool.call({ tool: 'Bash', command: QUERY })
-  for (let i = 0; i < 10; i++) await Promise.resolve()
+  await settled()
 
   const ui = await statusLine($)
   expect(await ui.find({ type: 'Text', text: '3' })).toBeDefined()
@@ -166,7 +172,7 @@ async function graphStatusRuns(
     return { value: RAN }
   })
   await $.tool.call({ tool: 'Bash', command })
-  for (let i = 0; i < 10; i++) await Promise.resolve()
+  await settled()
   return runs
 }
 
@@ -180,7 +186,7 @@ test('a query scoped to a group asks graph-status for the group by namespace id 
   })
   await $.tool.call({ tool: 'Bash', command: 'glab orbit query "MATCH (g:Group) WHERE g.id = 9 RETURN g"' })
   await $.tool.call({ tool: 'Bash', command: `glab orbit query "MATCH (g:Group {full_path: 'a/b'}) RETURN g"` })
-  for (let i = 0; i < 200; i++) await Promise.resolve()
+  await settled()
 
   expect(runs).toEqual([
     ['glab', 'orbit', 'graph-status', '--namespace-id', '9', '--response-format', 'raw'],
@@ -213,7 +219,7 @@ async function totalAfter($: Parameters<TestBody>[0], on: Parameters<TestBody>[1
     return { value: graphOf(e.argv.includes('--project-id') ? 5 : 100) }
   })
   for (const cypher of cyphers) await $.tool.call({ tool: 'Bash', command: `glab orbit query "${cypher}"` })
-  for (let i = 0; i < 200; i++) await Promise.resolve()
+  await settled()
   const ui = await statusLine($)
   return async (text: string) => (await ui.find({ type: 'Text', text })) !== undefined
 }
@@ -290,7 +296,7 @@ test('the status line starts over when the session ends, and counts only what fo
     return { value: graphOf(1000) }
   })
   await $.tool.call({ tool: 'Bash', command: 'glab orbit query "MATCH (mr:MergeRequest {project_id: 7}) RETURN mr"' })
-  for (let i = 0; i < 10; i++) await Promise.resolve()
+  await settled()
   const ui = await statusLine($)
   expect(await ui.find({ type: 'Text', text: '3 / 1,000' })).toBeDefined()
 
@@ -298,7 +304,7 @@ test('the status line starts over when the session ends, and counts only what fo
   expect(await ui.find({ type: 'Text', text: /call/ })).toBeUndefined()
 
   await $.tool.call({ tool: 'Bash', command: QUERY })
-  for (let i = 0; i < 10; i++) await Promise.resolve()
+  await settled()
   expect(await ui.find({ type: 'Text', text: '3' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^ call$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /\//})).toBeUndefined()
