@@ -304,7 +304,7 @@ tests:
         'MergeRequest::opened',
         'MergeRequest::drafts',
         'MergeRequest::from_source_branches'
-      ] AND d.definition_type = 'Method'
+      ] AND d.definition_type = 'StaticMethod'
       RETURN d.fqn AS fqn
     assert:
       - { row_count: 4 }
@@ -323,7 +323,7 @@ tests:
     query: |
       MATCH (d:Definition)
       WHERE d.fqn = 'Project::max_attachment_size'
-        AND d.definition_type = 'Property'
+        AND d.definition_type = 'Attribute'
       RETURN d.fqn AS fqn
     assert:
       - { row_count: 1 }
@@ -332,7 +332,7 @@ tests:
     query: |
       MATCH (d:Definition)
       WHERE d.fqn IN ['BaseService::project', 'BaseService::current_user', 'BaseService::params']
-        AND d.definition_type = 'Property'
+        AND d.definition_type = 'Attribute'
       RETURN d.fqn AS fqn
     assert:
       - { row_count: 3 }

@@ -4,38 +4,23 @@ version.workspace = true
 edition = "2024"
 license = "LicenseRef-EE"
 
-[package.metadata.cargo-shear]
-ignored = ["pest"] # used by pest_derive-generated code
-
 [lints]
 workspace = true
 
-[features]
-pretty-print = []
-
 [dependencies]
 arrow = { workspace = true }
-cpu-time = { workspace = true }
-either = { workspace = true }
-indexmap = { workspace = true, features = ["serde"] }
-indextree = { workspace = true }
-itertools = { workspace = true }
-lasso = { workspace = true, features = ["multi-threaded", "ahasher"] }
-pest = { workspace = true }
-pest_consume = { workspace = true }
-pest_derive = { workspace = true }
-regex = { workspace = true }
+globset = { workspace = true }
+memchr = { workspace = true }
+ontology = { workspace = true }
+orbit-arrow = { workspace = true }
+orbit-utils = { workspace = true, features = ["markdown"] }
 rayon = { workspace = true }
-rkyv = { workspace = true }
+regex = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
 smallvec = { workspace = true }
-stacker = { workspace = true }
-strum = { workspace = true }
 toml = { workspace = true }
-twox-hash = { workspace = true, features = ["xxhash3_64", "xxhash3_128"] }
-zstd = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-bash = { workspace = true }
 tree-sitter-c = { workspace = true }
@@ -44,10 +29,12 @@ tree-sitter-containerfile = { workspace = true }
 tree-sitter-cpp = { workspace = true }
 tree-sitter-elixir = { workspace = true }
 tree-sitter-go = { workspace = true }
+tree-sitter-haskell = { workspace = true }
 tree-sitter-hcl = { workspace = true }
 tree-sitter-java = { workspace = true }
 tree-sitter-kotlin = { workspace = true }
 tree-sitter-lua = { workspace = true }
+tree-sitter-ocaml = { workspace = true }
 tree-sitter-php = { workspace = true }
 tree-sitter-python = { workspace = true }
 tree-sitter-ruby = { workspace = true }
@@ -55,16 +42,10 @@ tree-sitter-rust = { workspace = true }
 tree-sitter-scala = { workspace = true }
 tree-sitter-swift = { workspace = true }
 tree-sitter-typescript = { workspace = true }
-tree-sitter-yaml = { workspace = true }
+tree-sitter-vue-next = { workspace = true }
 tree-sitter-zig = { workspace = true }
-tree-sitter-haskell = { workspace = true }
-tree-sitter-ocaml = { workspace = true }
-ontology = { workspace = true }
-orbit-utils = { workspace = true, features = ["markdown"] }
-orbit-arrow = { workspace = true }
+tree-vm-next = { workspace = true }
+tree-vm-utils = { workspace = true }
 
 [dev-dependencies]
-arrow = { workspace = true, features = ["ipc"] }
-termtree = { workspace = true }
-tempfile = { workspace = true }
-zstd = { workspace = true }
+integration-tests-codegraph = { workspace = true }

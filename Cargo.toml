@@ -96,7 +96,6 @@ libc = "0.2"
 memchr = "2.8.3"
 percent-encoding = "2.3.2"
 rust-lapper = "1.2.0"
-rkyv = { version = "0.8.18", features = ["alloc"] }
 rustc-hash = "2.1.1"
 rustix = { version = "1.1.4", features = ["termios"] }
 serde = { version = "1.0.228", features = ["derive"] }
@@ -144,7 +143,6 @@ tracing = "0.1.44"
 uuid = { version = "1.19.0", features = ["v4", "serde"] }
 bolero = "0.13.4"
 crossbeam-channel = "0.5"
-itertools = "0.14"
 zstd = "0.14.3"
 # Drop transitive crypto providers; hint aws-lc usage so orbit-server's `fips` feature
 # resolves it implicitly. Do not add `fips` here: it would leak into build scripts,
@@ -238,11 +236,8 @@ health-check = { path = "crates/health-check" }
 gitlab-client = { path = "crates/gitlab-client" }
 orbit-cli-graphql = { path = "crates/orbit-cli/graphql" }
 
-indextree = "4.9"
-lasso = "0.7"
 pest_meta = "2.9.1"
 smol_str = "0.3"
-termtree = "1.0"
 tree-sitter = "0.26.3"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
@@ -264,6 +259,7 @@ tree-sitter-rust = "0.24.0"
 tree-sitter-scala = "0.24.0"
 tree-sitter-swift = "0.7.2"
 tree-sitter-typescript = "0.23.2"
+tree-sitter-vue-next = "0.1.0"
 tree-sitter-yaml = "0.7.2"
 tree-sitter-zig = "1.1.2"
 twox-hash = { version = "2.1", default-features = false }
@@ -278,6 +274,7 @@ gitaly-protos = { path = "crates/gitaly-protos" }
 indexer = { path = "crates/indexer" }
 indexer-duckdb = { path = "crates/indexer/duckdb" }
 integration-testkit = { path = "crates/integration-testkit" }
+integration-tests-codegraph = { path = "crates/integration-tests-codegraph" }
 named-queries = { path = "crates/named-queries" }
 ontology = { path = "crates/ontology" }
 orbit-analytics = { path = "crates/orbit-analytics" }
@@ -298,6 +295,7 @@ query-engine = { path = "crates/query-engine" }
 settings = { path = "crates/query-engine/settings" }
 shared = { path = "crates/query-engine/shared" }
 tree-vm-next = { path = "crates/tree-vm-next" }
+tree-vm-utils = { path = "crates/tree-vm-utils" }
 treesitter-visit = { path = "crates/code-graph/treesitter-visit" }
 types = { path = "crates/query-engine/types" }
 
@@ -307,6 +305,11 @@ debug = "line-tables-only"
 # With debuginfo, a normal proc-macro2 dependency rehashes every host proc macro and rebuilds all deps for tests.
 [profile.dev.package."*"]
 debug = false
+
+[profile.gate]
+inherits = "dev"
+opt-level = 2
+incremental = true
 
 # Synthetic data generation spends most of its time in these deps; dev keeps them unoptimised for cold builds.
 [profile.synth]

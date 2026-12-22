@@ -1,0 +1,37 @@
+module:
+  name: normalize
+  layer: core
+  applies: all
+phases:
+  canonicalize:
+  - name: root
+    rules:
+    - '(_ #root $C*)': '(__source_file @$ROOT $C)'
+    - '(%returns $V*)': '(__ssa_return $V)'
+  normalize:
+  - name: def-tags
+    rules:
+    - (__def (__class)): '$ROOT{#value #declares_type #scoped}'
+    - (__def (__constant)): '$ROOT{#value}'
+    - (__def (__enum)): '$ROOT{#value #declares_type #scoped}'
+    - (__def (__enum_variant)): '$ROOT{#callable #value}'
+    - (__def (__field_def)): '$ROOT{#value}'
+    - (__def (__function)): '$ROOT{#callable}'
+    - (__def (__impl)): '$ROOT{#scoped}'
+    - (__def (__interface)): '$ROOT{#value #declares_type}'
+    - '(__def (__lambda|__method))': '$ROOT{#callable}'
+    - (__def (__property)): '$ROOT{#value}'
+    - '(__def (__struct|__trait))': '$ROOT{#value #declares_type #scoped}'
+    - (__def (__type_alias)): '$ROOT{#value #declares_type}'
+    - (__def (__variable)): '$ROOT{#value}'
+  - name: loops
+    rules:
+    - '(%loops $C*)': 'if(%whole_loops, (__ssa_loop $C))'
+    - '(%loops body: $B)': '(__ssa_loop $B)'
+  - name: mounts
+    rules:
+    - '(__mount $ROOT:(__source_file $C*))': '$C'
+  dissolve:
+  - name: dissolve
+    rules:
+    - '(!%kinds $C*)': '$C{#lifted}'

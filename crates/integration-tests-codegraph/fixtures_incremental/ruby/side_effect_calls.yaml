@@ -1,13 +1,13 @@
 name: "Ruby: calls inside ensure clauses and rescue modifier handlers"
 
 fixtures:
-  - path: lib/client.rb
+  - path: app/models/client.rb
     content: |
       class Client
         def get; end
       end
 
-  - path: lib/third.rb
+  - path: app/models/third.rb
     content: |
       class Third
         def get; end

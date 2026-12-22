@@ -1,0 +1,131 @@
+module:
+  name: elixir
+  layer: languages
+  applies:
+    scope: elixir
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  files:
+    extensions:
+    - ex
+    - exs
+    grammar: elixir
+data:
+  source_roots:
+  - lib
+  - test
+  stdlib:
+  - Kernel
+  - Bitwise
+  - Enum
+  - Access
+  - Agent
+  - Application
+  - Atom
+  - Base
+  - Calendar
+  - Code
+  - Date
+  - DateTime
+  - DynamicSupervisor
+  - Exception
+  - File
+  - Float
+  - Function
+  - GenServer
+  - IO
+  - Integer
+  - Keyword
+  - List
+  - Logger
+  - Macro
+  - Map
+  - MapSet
+  - Module
+  - NaiveDateTime
+  - Node
+  - OptionParser
+  - Path
+  - Port
+  - Process
+  - Protocol
+  - Range
+  - Record
+  - Regex
+  - Registry
+  - Stream
+  - String
+  - StringIO
+  - Supervisor
+  - System
+  - Task
+  - Time
+  - Tuple
+  - URI
+  - Version
+define:
+  'override other_parts($ROOT)': 'type_parts($ROOT)'
+  'override imported_name($name, $at)': 'reach(file($at), (__import $ROOT:(__name)), by: local_name($ROOT), key: $name) | target_of or exported($name, ssa_wildcards(parent($at)) | reach(imports, 1))'
+phases:
+  canonicalize:
+  - name: imports
+    rules:
+    - '(call target: (identifier "alias") (arguments (dot left: $L:(alias) right: (tuple $M:(alias)*))))': '(__import #import_type="Alias" (__source @$L) (__source_path @{$L | text(regex, "\.", "/")}) $M->__name)'
+    - '(call target: (identifier "alias") (arguments $A:(alias) (keywords (pair value: $T:(alias)))))': '(__import #import_type="Alias" (__source @{$A | text(regex, "(^|\.)[^.]+$", "")}) (__source_path @{$A | text(regex, "(^|\.)[^.]+$", "") | text(regex, "\.", "/")}) (__name @{$A | text(regex, "(?s)^.*\.", "")} (__alias @$T)))'
+    - '(call target: (identifier "alias") (arguments $A:(alias)))': '(__import #import_type="Alias" (__source @{$A | text(regex, "(^|\.)[^.]+$", "")}) (__source_path @{$A | text(regex, "\.", "/")}) (__name @{$A | text(regex, "(?s)^.*\.", "")}))'
+    - '(call target: (identifier "import") (arguments $A:(alias) $R*))': '(__import #callable #import_type="Import" (__source @$A) (__source_path @{$A | text(regex, "\.", "/")}) (__name @$A (__ssa_hint "*")))'
+    - '(call target: (identifier "require") (arguments $A:(alias) $R*))': '(__import #import_type="Require" (__source @{$A | text(regex, "(^|\.)[^.]+$", "")}) (__source_path @{$A | text(regex, "\.", "/")}) (__name @{$A | text(regex, "(?s)^.*\.", "")}))'
+    - '(call target: (identifier "use") (arguments $A:(alias) $R*))': '(__import #import_type="Use" (__source @{$A | text(regex, "(^|\.)[^.]+$", "")}) (__source_path @{$A | text(regex, "\.", "/")}) (__name @{$A | text(regex, "(?s)^.*\.", "")}))'
+  - name: defs
+    rules:
+    - '(anonymous_function $C*)': '(__lambda $C)'
+    - '(call target: (identifier "defmodule") (arguments $A:(alias)) (do_block $B*))': '(__def (__defname @$A) (__class) $B)'
+    - '(call target: (identifier "defprotocol") (arguments $A:(alias)) (do_block $B*))': '(__def (__defname @$A) (__trait) $B)'
+    - ? '(call target: (identifier "defimpl") (arguments $A:(alias) (keywords (pair key: (keyword) value: $T:(alias)))) (do_block $B*))'
+      : '(__def (__defname @$T) (__impl) (__supertype @$A) $B)'
+    - ? '(call target: (identifier /^(def|defp|defmacro|defmacrop)$/) (arguments (call target: $N:(identifier) $P:(arguments))) $B:(do_block))'
+      : '(__def (__defname @$N) (__function) $P $B)'
+    - ? '(call target: (identifier /^(def|defp|defmacro|defmacrop|defdelegate)$/) (arguments (call target: $N:(identifier) $P:(arguments)) $K:(keywords)))'
+      : '(__def (__defname @$N) (__function) $P $K)'
+    - ? '(call target: (identifier /^(def|defp|defmacro|defmacrop)$/) (arguments (binary_operator left: (call target: $N:(identifier) $P:(arguments)))) $B:(do_block))'
+      : '(__def (__defname @$N) (__function) $P $B)'
+    - ? '(call target: (identifier /^(defguard|defguardp)$/) (arguments (binary_operator left: (call target: $N:(identifier) $P:(arguments)) right: $R)))'
+      : '(__def (__defname @$N) (__function) $P $R)'
+    - '(call target: (identifier /^(def|defp|defmacro|defmacrop)$/) (arguments $N:(identifier)) $B:(do_block))': '(__def (__defname @$N) (__function) $B)'
+    - '(call target: (identifier /^(def|defp|defmacro|defmacrop)$/) (arguments $N:(identifier) $K:(keywords)))': '(__def (__defname @$N) (__function) $K)'
+    - '(call target: (identifier "if") $X*)': '(__ssa_branch (__ssa_arm $X))'
+    - '(call target: (identifier "unless") $X*)': '(__ssa_branch (__ssa_arm $X))'
+    - '(call target: (identifier "case") $X*)': '(__ssa_branch (__ssa_arm $X))'
+    - '(call target: (identifier "cond") $X*)': '(__ssa_branch (__ssa_arm $X))'
+    - '(call target: (identifier "with") $X*)': '(__ssa_branch (__ssa_arm $X))'
+    - '(call target: (identifier "for") $X*)': '(__ssa_loop $X)'
+  - name: retag-calls
+    rules:
+    - '(call target: (dot left: $M:(alias) right: $F:(identifier)) $A:(arguments))': '(ex_ref (__import #import_type="Module" (__source @$M) (__source_path @{$M | text(regex, "\.", "/")}) (__name @{$M | text(regex, "(?s)^.*\.", "")})) (__call (__callee (__member @$F (__object @{$M | text(regex, "(?s)^.*\.", "")} $M))) $A))'
+    - '(call target: (dot left: $M:(identifier) right: $F:(identifier)) $A:(arguments))': '(__call (__callee {member_text($F, $M)}) $A)'
+    - '(call target: $F:(identifier) $A:(arguments) $B*)': '(__call #implicit_self (__callee @$F $F) $A $B)'
+  - name: lexical-scopes
+    rules:
+    - '(do_block $B*)': '(__scope #hoisted $B)'
+  - name: tag-defs
+    rules:
+    - (__def (__class)): '$ROOT{#declares_type #value #exports={$ROOT | child("__defname") | text(regex, "(?s)^.*\.", "")}}'
+    - function_def_tags
+    - (__def (__class)): '$ROOT{#value #declares_type #scoped #hoisted}'
+  - tag_file_dir
+  - resolve_paths
+  - name: weak-imports
+    rules:
+    - (__import): '$ROOT{#weak}'
+  display:
+  - name: fqn
+    before: language
+    rules:
+    - def_fqn_except_impl
+  - def_types
+  - name: def_type_names
+    rules:
+    - (__def (__class)): '$ROOT{#def_type="Module"}'
+  - display_imports

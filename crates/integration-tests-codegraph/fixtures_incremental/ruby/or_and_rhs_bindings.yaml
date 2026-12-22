@@ -242,7 +242,6 @@ tests:
       - { row: { caller: with_call, target: Client::get } }
 
   - name: "A parent class method on the left of || keeps its edge"
-    known_gap: "an untagged call reads the local but resolve_name does not search parent classes, and an implicit_self call does not read the local"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'InheritedLeft::run' AND callee.name = 'current_client'

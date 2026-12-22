@@ -1,0 +1,170 @@
+module:
+  name: csharp
+  layer: languages
+  applies:
+    scope: csharp
+  imports:
+  - canonical
+  - display_fragments
+  - shapes
+  - statements
+  files:
+    extensions:
+    - cs
+    grammar: c_sharp
+data:
+  source_roots:
+  - src
+  stdlib:
+  - System
+  throws:
+  - throw_statement
+  - throw_expression
+  wrapped_types:
+  - generic_name
+  - nullable_type
+  typed_params:
+  - parameter
+  - catch_declaration
+  call_wrappers:
+  - await_expression
+  - postfix_unary_expression
+  - parenthesized_expression
+  loops:
+  - for_statement
+  - while_statement
+  - do_statement
+define:
+  'override named_value_of($ROOT)': 'implicit_field_value($ROOT)'
+  'arity($t)': '$t | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
+  'qualifier($t)': '$t | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
+  'override resolved_free($ROOT)':
+    '(_ #qualifier)': 'with(exported(text($ROOT), files($ROOT | attr(tag: qualifier) | union(text($ROOT)) | text(join, "/"))) | elsewhere(file($ROOT)), $r => same_arity($r, $ROOT) or $r) or shared.resolved_free($ROOT) or none'
+    _: 'shared.resolved_free($ROOT)'
+  'override resolved_name($ROOT)':
+    '(_ #qualifier)': 'exported(text($ROOT), files($ROOT | attr(tag: qualifier) | union(text($ROOT)) | text(join, "/"))) or shared.resolved_name($ROOT) or none'
+    _: 'shared.resolved_name($ROOT)'
+phases:
+  canonicalize:
+  - name: imports
+    rules:
+    - '(namespace_declaration name: $N body: (declaration_list $B*))': '(namespace_declaration (cs_pkg (__package @$N $N) (__module_export (__import #import_type="WildcardImport" (__source @$N) (__source_path @{$N | text(regex, "\.", "/") | text(regex, "$", "/*")}) (__name "*")))) $B)'
+    - '(file_scoped_namespace_declaration name: $N)': '(cs_pkg (__package @$N) (__module_export (__import #import_type="WildcardImport" (__source @$N) (__source_path @{$N | text(regex, "\.", "/") | text(regex, "$", "/*")}) (__name "*"))))'
+    - '(using_directive (static) $Q:(qualified_name))': '(__import #callable #import_type="StaticImport" (__source @$Q $Q) (__source_path @{$Q | text(regex, "\.", "/")}) (__name "*"))'
+    - '(using_directive (static) $Q:(identifier))': '{wildcard_import($Q)}'
+    - '(using_directive name: $A:(identifier) $Q:(qualified_name|alias_qualified_name))': '(__import (__source @$Q $Q) (__source_path @{$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")}) (__name @{$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "")} (__alias @$A)))'
+    - '(using_directive name: $A:(identifier) $Q:(generic_name|identifier))': '(__import (__source @$Q) (__source_path @{$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")}) (__name @{$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "")} (__alias @$A)))'
+    - '(using_directive $Q:(qualified_name))': '(__import #import_type="WildcardImport" (__source @$Q $Q) (__source_path @{$Q | text(regex, "\.", "/")}) (__name "*"))'
+    - '(using_directive $Q:(identifier))': '{wildcard_import($Q)}'
+  - name: normalize
+    rules:
+    - '(lambda_expression|anonymous_method_expression|accessor_declaration $C*)': '(__lambda $C)'
+    - '(%throws $V*)': '(__ssa_branch $V)'
+    - '(type_parameter_list $T:(type_parameter)*)': '(type_parameter_list @$ROOT $T->__binding)'
+    - '(generic_name $T:(identifier) $A:(type_argument_list))': '(identifier #arity={text($A) | arity} @$T)'
+    - '(%wrapped_types $T:(identifier #qualifier #arity))': '(identifier #qualifier={$T | attr(tag: qualifier)} #arity={$T | attr(tag: arity)} @$T)'
+    - '(%wrapped_types $T:(identifier #qualifier))': '(identifier #qualifier={$T | attr(tag: qualifier)} @$T)'
+    - '(%wrapped_types $T:(identifier #arity))': '(identifier #arity={$T | attr(tag: arity)} @$T)'
+    - '(%wrapped_types $T:(identifier))': '(identifier @$T)'
+    - '(qualified_name name: $T:(identifier #arity))': '(identifier #qualifier={text($ROOT) | qualifier} #arity={$T | attr(tag: arity)} @$T)'
+    - '(qualified_name name: $T:(identifier))': '(identifier #qualifier={text($ROOT) | qualifier} @$T)'
+    - '(attribute name: $N:(identifier))': '(__decorator @$N)'
+    - '(member_access_expression (this) name: $N:(identifier))': '(__ivar @$N)'
+    - '(base_list $T:(identifier)*)': '(base_list {map($T, $x => (__supertype @$x))})'
+    - '(%typed_params type: $T:(identifier) name: $N:(identifier))': '(__binding @$N (__ssa_typed @$T $T))'
+    - '(parameter name: $N:(identifier))': '(__binding @$N)'
+  - name: retag-expressions
+    rules:
+    - '(%call_wrappers $V:(__call))': '$V'
+    - '(member_access_expression expression: $O:(__ivar|__member|__call) name: $M:(identifier))': '{member_node($M, $O)}'
+    - '(member_access_expression (base) name: $M:(identifier))': '(__member @$M (__object (__ivar "base")))'
+    - '(conditional_access_expression condition: $O:(identifier) (member_binding_expression name: $M:(identifier)))': '{member_text($M, $O)}'
+    - '(conditional_access_expression condition: $O (member_binding_expression name: $M:(identifier)))': '{member_node($M, $O)}'
+    - '(member_access_expression expression: $O name: $M:(identifier))': '{member_text($M, $O)}'
+    - '(invocation_expression function: $F:(__ivar|__member) arguments: $A)': '(__call (__callee $F) $A)'
+    - '(invocation_expression function: $F:(identifier) arguments: $A)': '{call($F, $A)}'
+    - '(invocation_expression function: $F arguments: $A)': '{call($F, $A)}'
+    - '(object_creation_expression type: $T:(identifier) arguments: $A? $B:(initializer_expression)*)': '(__call (__callee @$T $T) $A $B)'
+  - name: split-multi-fields
+    repeat: true
+    rules:
+    - '(field_declaration $PRE* (variable_declaration type: $T $D1:(variable_declarator) $D2:(variable_declarator) $REST*))': '(cs_field_group (field_declaration $PRE (variable_declaration type: $T $D1)) (field_declaration $PRE (variable_declaration type: $T $D2 $REST)))'
+  - name: classify-fields
+    rules:
+    - '(field_declaration $PRE* (modifier "const") $MID* (variable_declaration type: $T:(identifier) (variable_declarator name: $N:(identifier) $V*)))': '(__def (__defname @$N) (__constant) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $V)'
+    - '(field_declaration $PRE* (modifier "const") $MID* (variable_declaration (variable_declarator name: $N:(identifier) $V*)))': '(__def (__defname @$N) (__constant) $V)'
+    - '(field_declaration $PRE* (variable_declaration type: $T:(identifier) (variable_declarator name: $N:(identifier) $V*)))': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $V)'
+    - '(field_declaration $PRE* (variable_declaration (variable_declarator name: $N:(identifier) $V*)))': '(__def (__defname @$N) (__field_def) $V)'
+  - name: classify
+    rules:
+    - '(variable_declaration type: (implicit_type) (variable_declarator name: $N:(identifier) $V:(__call|__ssa_branch)))': '(__binding @$N (__declaration) (__rhs $V))'
+    - '(variable_declaration type: (implicit_type) (variable_declarator name: $N:(identifier) $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
+    - '(variable_declaration type: $T:(identifier) (variable_declarator name: $N:(identifier) $V:(__call|__ssa_branch)))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T) (__rhs $V)))'
+    - '(variable_declaration type: $T:(identifier) (variable_declarator name: $N:(identifier) $V))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T) (__rhs @$V $V)))'
+    - '(variable_declaration type: $T:(identifier) (variable_declarator name: $N:(identifier)))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T)))'
+    - '(variable_declaration (variable_declarator name: $N:(identifier) $V:(__call)))': '(cs_local (__binding @$N (__declaration) (__rhs $V)))'
+    - '(variable_declaration (variable_declarator name: $N:(identifier) $V))': '(cs_local (__binding @$N (__declaration) (__rhs @$V $V)))'
+    - '(variable_declaration (variable_declarator name: $N:(identifier)))': '(cs_local (__binding @$N (__declaration)))'
+    - '(assignment_expression left: $M:(__member) right: $R:(__call))': '(__binding $M (__rhs $R))'
+    - '(assignment_expression left: $M:(__member) right: $R)': '(__binding $M (__rhs @$R $R))'
+    - c_like_assignments
+    - '(switch_statement value: $V body: $B)': '(__ssa_branch $V $B)'
+    - '(switch_expression $V $ARMS:(switch_expression_arm)*)': '(__ssa_branch $V $ARMS->__ssa_arm)'
+    - '(conditional_expression condition: $C consequence: $Q alternative: $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm $A))'
+    - '(try_statement body: $B $ALTS:(catch_clause|finally_clause)*)': '(__ssa_branch (__ssa_arm $B) $ALTS->__ssa_arm)'
+    - '(foreach_statement type: $T:(identifier) left: $N:(identifier) right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__ssa_typed @$T $T)) $B)'
+    - '(foreach_statement left: $N:(identifier) right: $V body: $B)': '(__ssa_loop $V (__binding @$N) $B)'
+    - '(property_declaration $PRE* type: $T:(identifier) name: $N:(identifier) $B*)': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $B)'
+    - '(property_declaration $PRE* name: $N:(identifier) $B*)': '(__def (__defname @$N) (__property) $B)'
+    - '(enum_member_declaration name: $N:(identifier))': '(__def (__defname @$N) (__enum_variant))'
+    - '(method_declaration $PRE* returns: $RT:(identifier) name: $N:(identifier) parameters: $P body: $B?)': '(__def (__defname @$N) (__method) (__ssa_return_type @$RT) $PRE $P (__call (__callee @$RT $RT)) $B)'
+    - '(method_declaration $PRE* name: $N:(identifier) parameters: $P body: $B?)': '(__def (__defname @$N) (__method) $PRE $P $B)'
+    - '(constructor_declaration $PRE* name: $N:(identifier) parameters: $P body: $B)': '(__def #flavor="constructor" (__defname @$N) (__method) $PRE $P $B)'
+    - '(destructor_declaration $PRE* name: $N:(identifier) parameters: $P body: $B)': '(__def (__defname @{$N | text(regex, "^", "~")}) (__method) $PRE $P $B)'
+    - '(operator_declaration $PRE* operator: $O parameters: $P body: $B)': '(__def #flavor="static" (__defname @{$O | text(regex, "^", "operator")}) (__method) $PRE $P $B)'
+    - '(conversion_operator_declaration $PRE* type: $T parameters: $P body: $B)': '(__def #flavor="static" (__defname @{$T | text(regex, "^", "operator ")}) (__method) $PRE $P $B)'
+    - '(local_function_statement $PRE* name: $N:(identifier) parameters: $P body: $B)': '(__def (__defname @$N) (__function) $PRE $P $B)'
+    - '(class_declaration $PRE* name: $N:(identifier) (base_list $S:(__supertype) $REST*) body: (declaration_list $B*))': '(__def (__defname @$N) (__class) $PRE $S $REST (__binding (__ivar "base") (__rhs (__call (__callee @$S)))) $B)'
+    - '(class_declaration $PRE* name: $N:(identifier) $ANN* body: (declaration_list $B*))': '(__def (__defname @$N) (__class) $PRE $ANN $B)'
+    - '(record_declaration $PRE* ("struct") name: $N:(identifier) $P:(parameter_list)? $ANN* body: (declaration_list $B*)?)': '(__def #flavor="record" (__defname @$N) (__struct) $PRE $ANN $P $B)'
+    - '(record_declaration $PRE* name: $N:(identifier) $P:(parameter_list)? $ANN* body: (declaration_list $B*)?)': '(__def #flavor="record" (__defname @$N) (__class) $PRE $ANN $P $B)'
+    - '(struct_declaration $PRE* name: $N:(identifier) $ANN* body: (declaration_list $B*))': '(__def (__defname @$N) (__struct) $PRE $ANN $B)'
+    - '(interface_declaration $PRE* name: $N:(identifier) $ANN* body: (declaration_list $B*))': '(__def (__defname @$N) (__interface) $PRE $ANN $B)'
+    - '(enum_declaration $PRE* name: $N:(identifier) $ANN* body: (enum_member_declaration_list $B*))': '(__def (__defname @$N) (__enum) $PRE $ANN $B)'
+  - ssa_cleanup
+  - name: tag-defs
+    rules:
+    - '(block $B*)': '(__scope #hoisted $B)'
+    - '(__callee|__ssa_typed $T:(identifier #arity))': '$ROOT{#arity={$T | attr(tag: arity)}}'
+    - '(__callee|__ssa_typed $T:(identifier #qualifier))': '$ROOT{#qualifier={$T | attr(tag: qualifier)}}'
+    - (__def (__function)): '$ROOT{#callable #scoped}'
+    - (__def (__method)): '$ROOT{#callable #value #scoped}'
+    - (__def (__property)): '$ROOT{#scoped}'
+    - (__def (__interface)): '$ROOT{#scoped}'
+    - class_def_tags
+    - '(__def (__property) (__binding (__rhs (__call (__callee "Func")))))': '$ROOT{#callable}'
+    - '(__def (__property) (__binding (__rhs (__call (__callee "Predicate")))))': '$ROOT{#callable}'
+    - '(__def (__property) (__binding (__rhs (__call (__callee "Action")))))': '$ROOT{#callable}'
+    - '(__def (__property) (__binding (__rhs (__call (__callee "EventHandler")))))': '$ROOT{#callable}'
+  - name: type-arity
+    rules:
+    - '(__def #declares_type $P:(type_parameter_list))': '$ROOT{#arity={text($P) | arity}}'
+  - tag_file_dir
+  - resolve_paths
+  display:
+  - name: fqn
+    before: language
+    rules:
+    - package_file_fqn
+    - def_fqn
+  - def_types
+  - name: def_type_names
+    rules:
+    - (__def (__method)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^constructor$", "Constructor") or "Method"}}'
+    - (__def (__class)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^record$", "Record") or "Class"}}'
+    - (__def (__struct)): '$ROOT{#def_type={$ROOT | attr(tag: flavor) | text(regex, "^record$", "Record") or "Struct"}}'
+    - (__def (__enum_variant)): '$ROOT{#def_type="EnumMember"}'
+  - name: imports
+    rules:
+    - import_entity
+    - aliased_import_type

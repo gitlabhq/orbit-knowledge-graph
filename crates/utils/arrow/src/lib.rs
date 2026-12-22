@@ -596,8 +596,16 @@ impl BatchBuilder {
                 self.names
             ))
         })?;
+        self.col_at(idx)
+    }
+
+    pub fn col_at(&mut self, idx: usize) -> BatchResult<ColRef<'_>> {
+        let name = self
+            .names
+            .get(idx)
+            .ok_or_else(|| batch_err(format!("column index {idx} out of range")))?;
         Ok(ColRef {
-            name: &self.names[idx],
+            name,
             col: &mut self.cols[idx],
         })
     }

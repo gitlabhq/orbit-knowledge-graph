@@ -17,11 +17,10 @@ tests:
     assert:
       - { empty: true }
 
-  - name: Missing inventory entry is not proof of absence
+  - name: Unresolved stdlib calls do not fall back to wildcard imports
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:ImportedSymbol)
       WHERE caller.name = 'unresolved'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: fmt } }
+      - { row_count: 0 }

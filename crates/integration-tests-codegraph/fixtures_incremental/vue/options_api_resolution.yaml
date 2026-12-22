@@ -104,7 +104,6 @@ fixtures:
 
 tests:
   - name: Vue child component default import targets primary export proxy
-    known_gap: "The old pipeline synthesized module and export-proxy Definitions; the incremental engine does not."
     query: |
       MATCH (i:ImportedSymbol)-[:IMPORTS]->(d:Definition)
       WHERE i.file_path = 'app/assets/javascripts/components/parent_panel.vue'
@@ -115,7 +114,6 @@ tests:
       - { row: { import_type: "DefaultImport", target: "ChildBadge" } }
 
   - name: Vue default import resolves to virtual component when SFC also exports classes
-    known_gap: "Vue SFC extraction is not implemented."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'app/assets/javascripts/components/component_host.ts'
@@ -126,7 +124,6 @@ tests:
       - { not: true, row: { callee: "Helper" } }
 
   - name: Vue GraphQL default import targets primary export proxy
-    known_gap: "The old pipeline synthesized module and export-proxy Definitions; the incremental engine does not."
     query: |
       MATCH (i:ImportedSymbol)-[:IMPORTS]->(d:Definition)
       WHERE i.file_path = 'app/assets/javascripts/components/parent_panel.vue'
@@ -137,7 +134,6 @@ tests:
       - { row: { import_type: "DefaultImport", target: "app/assets/javascripts/graphql/get_items.query.graphql::default" } }
 
   - name: Vue mounted hook resolves this-method call to local method
-    known_gap: "Vue SFC extraction is not implemented."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'app/assets/javascripts/components/parent_panel.vue'
@@ -149,7 +145,6 @@ tests:
       - { row: { caller: "mounted", callee: "load" } }
 
   - name: Vue local this-method chain resolves load to normalize
-    known_gap: "Vue SFC extraction is not implemented."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'app/assets/javascripts/components/parent_panel.vue'
@@ -161,7 +156,6 @@ tests:
       - { row: { caller: "load", callee: "normalize" } }
 
   - name: Vue this-alias preserves local method resolution
-    known_gap: "Vue SFC extraction is not implemented."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'app/assets/javascripts/components/parent_panel.vue'
@@ -173,7 +167,6 @@ tests:
       - { row: { caller: "relayNormalize", callee: "normalize" } }
 
   - name: Vue imported helper call resolves from method to helper definition
-    known_gap: "Vue SFC extraction is not implemented."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'app/assets/javascripts/components/parent_panel.vue'
@@ -184,7 +177,6 @@ tests:
       - { row: { caller: "normalize", callee: "logError" } }
 
   - name: Vue namespace import member call resolves to concrete definition
-    known_gap: "Vue SFC extraction is not implemented."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'app/assets/javascripts/components/parent_panel.vue'
@@ -195,7 +187,6 @@ tests:
       - { row: { caller: "emitTrack", callee: "trackEvent" } }
 
   - name: Vue unresolved external namespace calls target imported symbols
-    known_gap: "Vue SFC extraction is not implemented."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(sym:ImportedSymbol)
       WHERE caller.file_path = 'app/assets/javascripts/components/parent_panel.vue'

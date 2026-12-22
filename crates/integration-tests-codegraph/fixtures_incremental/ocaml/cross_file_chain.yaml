@@ -15,7 +15,6 @@ fixtures:
 
 tests:
   - name: "the function is defined in the first module"
-    known_gap: "OCaml has no extraction rules in langs/, so the engine emits no definitions for it."
     query: |
       MATCH (d:Definition)
       WHERE d.name = 'helper'
@@ -25,7 +24,6 @@ tests:
       - { row: { file: lib/a.ml } }
 
   - name: "a call through the included module links to the definition"
-    known_gap: "OCaml has no extraction rules in langs/, so the engine emits no definitions for it."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'run'
