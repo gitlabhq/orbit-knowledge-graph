@@ -1,0 +1,35 @@
+name: "Swift: a func inside a closure is not a module member"
+
+fixtures:
+  - path: A.swift
+    content: |
+      let handler = {
+          func hidden() {}
+          hidden()
+      }
+
+      func visible() {}
+
+  - path: B.swift
+    content: |
+      func useIt() {
+          hidden()
+          visible()
+      }
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

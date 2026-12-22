@@ -1,0 +1,105 @@
+name: "Go: replace directives, nested modules and a vendored copy"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module example.com/app
+
+      go 1.22
+
+      require (
+      	example.com/kit v1.0.0
+      	example.com/upstream v1.2.0
+      )
+
+      replace example.com/upstream => ./forks/upstream
+
+      replace example.com/kit v1.0.0 => ../kit-not-in-repo
+
+  - path: forks/upstream/go.mod
+    content: |
+      module example.com/upstream
+
+      go 1.22
+
+  - path: forks/upstream/codec/codec.go
+    content: |
+      package codec
+
+      func Encode() {}
+
+  - path: tools/go.mod
+    content: |
+      module example.com/app/tools
+
+      go 1.22
+
+  - path: tools/lint/lint.go
+    content: |
+      package lint
+
+      func Check() {}
+
+  - path: lint/lint.go
+    content: |
+      package lint
+
+      func Check() {}
+
+  - path: vendor/example.com/kit/kit.go
+    content: |
+      package kit
+
+      func Use() {}
+
+  - path: vendor/modules.txt
+    content: |
+      # example.com/kit v1.0.0
+      example.com/kit
+
+  - path: cmd/app/main.go
+    content: |
+      package main
+
+      import (
+      	"example.com/app/lint"
+      	toolslint "example.com/app/tools/lint"
+      	"example.com/kit"
+      	"example.com/upstream/codec"
+      )
+
+      func main() {
+      	lint.Check()
+      	toolslint.Check()
+      	codec.Encode()
+      	kit.Use()
+      }
+
+tests:
+  - name: "The nested module wins for its own prefix, the root module for the rest"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.file_path = 'cmd/app/main.go' AND target.name = 'Check'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { file: "lint/lint.go" } }
+      - { row: { file: "tools/lint/lint.go" } }
+
+  - name: "A local replace directive reaches the forked module in the repo"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.file_path = 'cmd/app/main.go' AND target.name = 'Encode'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "forks/upstream/codec/codec.go" } }
+
+  - name: "A dependency vendored under vendor/ resolves to the vendored copy"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.file_path = 'cmd/app/main.go' AND target.name = 'Use'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "vendor/example.com/kit/kit.go" } }

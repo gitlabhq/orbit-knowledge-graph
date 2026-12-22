@@ -1,0 +1,29 @@
+name: "Ruby autoload with a literal path binds the constant to that file"
+
+fixtures:
+  - path: lib/app.rb
+    content: |
+      module App
+        autoload :Parser, 'app/parsing/parser_impl'
+        def self.run
+          Parser.parse
+        end
+      end
+
+  - path: lib/app/parsing/parser_impl.rb
+    content: |
+      module App
+        class Parser
+          def self.parse; end
+        end
+      end
+
+tests:
+  - name: "the autoloaded constant resolves to the named file"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'run' AND d.name = 'parse'
+      RETURN d.name AS name, d.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { name: "parse", file: "lib/app/parsing/parser_impl.rb" } }

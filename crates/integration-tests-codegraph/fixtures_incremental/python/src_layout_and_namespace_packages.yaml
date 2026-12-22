@@ -1,0 +1,93 @@
+name: "Python: src layouts, namespace packages and duplicate package names"
+
+fixtures:
+  - path: services/billing/pyproject.toml
+    content: |
+      [project]
+      name = "billing"
+
+  - path: services/billing/src/billing/__init__.py
+    content: ""
+
+  - path: services/billing/src/billing/utils.py
+    content: |
+      def money():
+          pass
+
+  - path: services/billing/src/billing/api.py
+    content: |
+      from billing.utils import money
+      from . import utils
+
+      def charge():
+          money()
+          utils.money()
+
+  - path: services/search/src/search/__init__.py
+    content: ""
+
+  - path: services/search/src/search/utils.py
+    content: |
+      def money():
+          pass
+
+  - path: services/search/src/search/api.py
+    content: |
+      from .utils import money
+
+      def find():
+          money()
+
+  - path: libs/src/corp/plugins/loader.py
+    content: |
+      def load():
+          pass
+
+  - path: libs/src/corp/plugins/run.py
+    content: |
+      from corp.plugins.loader import load
+
+      def run():
+          load()
+
+  - path: utils.py
+    content: |
+      def money():
+          pass
+
+  - path: manage.py
+    content: |
+      from utils import money
+
+      def cli():
+          money()
+
+tests:
+  - name: "Absolute and relative imports inside each src package reach that package's utils"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name IN ['charge', 'find', 'cli'] AND target.name = 'money'
+      RETURN caller.name AS caller, target.file_path AS file
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: charge, file: "services/billing/src/billing/utils.py" } }
+      - { row: { caller: find, file: "services/search/src/search/utils.py" } }
+      - { row: { caller: cli, file: "utils.py" } }
+
+  - name: "Module-attribute call through a relative package import resolves"
+    query: |
+      MATCH (caller:Definition)-[r:CALLS]->(target:Definition)
+      WHERE caller.name = 'charge'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "services/billing/src/billing/utils.py" } }
+
+  - name: "Namespace package without __init__.py under a src dir resolves"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "libs/src/corp/plugins/loader.py" } }

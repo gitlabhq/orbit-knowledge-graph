@@ -1,0 +1,39 @@
+name: "PHP inline qualified names with no file give no edge"
+
+fixtures:
+  - path: src/App/Run.php
+    content: |
+      <?php
+      namespace App;
+      class Run {
+          public function go() {
+              new \Vendor\Missing\Thing();
+              \Vendor\Missing\Helper::make();
+              \App\Util::assist();
+          }
+      }
+
+  - path: src/App/Util.php
+    content: |
+      <?php
+      namespace App;
+      class Util {
+          public static function assist() {}
+      }
+
+tests:
+  - name: "unresolved inline names give no CALLS to imported symbols"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(s:ImportedSymbol)
+      RETURN c.name AS name, s.import_path AS target
+    assert:
+      - { row_count: 0 }
+
+  - name: "a resolved inline name still links"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'go'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 1 }
+      - { row: { name: "assist" } }

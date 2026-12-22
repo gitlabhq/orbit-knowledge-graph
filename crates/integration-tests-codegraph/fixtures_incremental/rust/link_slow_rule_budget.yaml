@@ -1,0 +1,17 @@
+name: "Rust: one slow rule evaluation stops at the link budget"
+
+budgets:
+  file_link_ms: 200
+
+skipped:
+  - { path: lib.rs }
+
+fixtures:
+  - path: lib.rs
+    content:
+      - "pub struct Node;\nimpl Node {\n    pub fn new() -> Node { Node }\n    pub fn next(&self) -> Node { Node }\n}\npub fn walk(c: bool) {\n    let mut n = Node::new();\n"
+      - repeat: 1000
+        text: "    if c {\n        n = n.next();\n    }\n"
+      - "}\n"
+
+tests: []

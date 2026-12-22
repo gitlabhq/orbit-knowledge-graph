@@ -1,0 +1,31 @@
+name: "Scaling: one Ruby file with n constant references"
+
+scaling: { n: 100, counters: [calls, misses, cycles, requeued], max_ratio: 2.1 }
+
+fixtures:
+  - path: config/application.rb
+    content: |
+      require "rails"
+
+  - path: app/models/foo{copy}.rb
+    copies: 3
+    content: |
+      class Foo{copy}
+        def self.bar; end
+      end
+
+  - path: app/services/main.rb
+    content:
+      - "class Main\n  def go\n"
+      - { repeat: $n, text: "    Foo{i}.bar\n" }
+      - "  end\nend\n"
+
+tests:
+  - name: "the defined constants resolve through autoload"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'go' AND callee.name = 'bar'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 3 }
+      - { row: { file: app/models/foo2.rb } }

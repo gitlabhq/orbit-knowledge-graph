@@ -1,0 +1,58 @@
+name: "C++ angle includes resolve under CMake include directories first"
+
+fixtures:
+  - path: CMakeLists.txt
+    content: |
+      project(demo)
+      target_include_directories(demo PUBLIC
+          vendor/doctest
+          $<BUILD_INTERFACE:${GENERATED_DIR}>)
+      include_directories(${PROJECT_SOURCE_DIR}/include)
+
+  - path: tests/CMakeLists.txt
+    content: |
+      target_include_directories(tests PRIVATE ../../outside ${CMAKE_CURRENT_SOURCE_DIR}/support)
+
+  - path: src/main.cpp
+    content: |
+      #include <lib/api.hpp>
+      #include <check.h>
+      #include <fixture.h>
+      void run() {
+          api_call();
+          check_call();
+          fixture_call();
+      }
+
+  - path: include/lib/api.hpp
+    content: |
+      inline int api_call() { return 1; }
+
+  - path: single_include/lib/api.hpp
+    content: |
+      inline int api_call() { return 2; }
+
+  - path: vendor/doctest/check.h
+    content: |
+      inline int check_call() { return 3; }
+
+  - path: other/check.h
+    content: |
+      inline int check_call() { return 4; }
+
+  - path: tests/support/fixture.h
+    content: |
+      inline int fixture_call() { return 5; }
+
+tests:
+  - name: "angle includes resolve under declared include directories before suffix matching"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(d:Definition)
+      WHERE c.name = 'run'
+      RETURN d.name AS name, d.file_path AS file
+      ORDER BY name
+    assert:
+      - { row_count: 3 }
+      - { row: { name: "api_call", file: "include/lib/api.hpp" } }
+      - { row: { name: "check_call", file: "vendor/doctest/check.h" } }
+      - { row: { name: "fixture_call", file: "tests/support/fixture.h" } }

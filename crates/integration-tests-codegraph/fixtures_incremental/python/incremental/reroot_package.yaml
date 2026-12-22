@@ -1,0 +1,80 @@
+name: "Python: re-rooting a package into src/ and toggling __init__.py"
+
+fixtures:
+  - path: shop/__init__.py
+    content: ""
+
+  - path: shop/cart.py
+    content: |
+      def total():
+          pass
+
+  - path: scripts/report.py
+    content: |
+      from shop.cart import total
+
+      def report():
+          total()
+
+tests:
+  - name: "The flat-layout package import resolves"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'report'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "shop/cart.py" } }
+
+steps:
+  - name: move the package under src/
+    snapshot: true
+    remove: [shop/__init__.py, shop/cart.py]
+    add:
+      - path: src/shop/__init__.py
+        content: ""
+      - path: src/shop/cart.py
+        content: |
+          def total():
+              pass
+    tests:
+      - name: "The untouched importer follows the package into src/"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'report'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 1 }
+          - { row: { file: "src/shop/cart.py" } }
+
+  - name: drop __init__.py so shop becomes a namespace package
+    snapshot: true
+    remove: [src/shop/__init__.py]
+    tests:
+      - name: "The namespace package under src/ still resolves"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'report'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 1 }
+          - { row: { file: "src/shop/cart.py" } }
+
+  - name: add a second shop package at the repo root
+    snapshot: true
+    add:
+      - path: shop/__init__.py
+        content: ""
+      - path: shop/cart.py
+        content: |
+          def total():
+              pass
+    tests:
+      - name: "Both same-named packages stay indexed under their own paths"
+        query: |
+          MATCH (d:Definition) WHERE d.name = 'total'
+          RETURN d.file_path AS file
+        assert:
+          - { row_count: 2 }
+          - { row: { file: "shop/cart.py" } }
+          - { row: { file: "src/shop/cart.py" } }
