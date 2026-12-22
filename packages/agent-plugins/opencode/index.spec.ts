@@ -164,11 +164,13 @@ test('a GitLab search that names why it found nothing is not a failure, a search
     'orbit: GitLab search skipped: no GitLab `origin` remote',
     nothing + '\norbit: GitLab search failed: timeout',
     'orbit: no such path nope under /repo',
+    'orbit: no such path nope under /src/my match app, and no GitLab project or group named nope',
+    nothing + '\norbit: no such path nope under /repo',
   ]
   for (const output of outputs) {
     await hooks.after({ ...call('glab orbit grep issue:zz'), status: 'completed', result: { output: { output, exit: 1 } } })
   }
-  expect(sent.map(({ failed }) => failed)).toEqual([undefined, undefined, true, true, true, true])
+  expect(sent.map(({ failed }) => failed)).toEqual([undefined, undefined, true, true, true, true, true, true])
 })
 
 test('a command whose last query fails is marked failed and keeps the counts of the others', async () => {

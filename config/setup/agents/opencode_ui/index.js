@@ -1169,7 +1169,7 @@ function exitedWithError(result) {
 var NO_MATCH_EXIT = 1;
 var EMPTY_OUTPUT = new Set(["", "(no output)"]);
 var NO_MATCH_REASON = /^orbit: no [^\n]* match(?:ed)?\b/m;
-var SEARCH_ERROR = /^(?:Error:|orbit: GitLab search (?:failed|skipped):)/m;
+var SEARCH_ERROR = /^(?:Error:|orbit: GitLab search (?:failed|skipped):|orbit: no such path )/m;
 function foundNothing(label, result) {
   const { exit, output } = shellOutput(result);
   if (label !== COMMAND_LABELS.grep?.done || exit !== NO_MATCH_EXIT)
