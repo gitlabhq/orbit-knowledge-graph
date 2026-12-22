@@ -345,6 +345,18 @@ test('a failed query between others counts nothing and keeps the pairing', () =>
   expect(usageOf(['MATCH (x:Nope) RETURN x'], failure)).toEqual({ nodes: 0, edges: 0, apiCalls: 0 })
 })
 
+test('a failed query whose error is not in the output does not shift the pairing', () => {
+  const twoHops = 'MATCH (u:User)-[:AUTHORED]->(mr:MergeRequest)-[:IN_PROJECT]->(p:Project) RETURN u.username AS name, count(u) AS n'
+  expect(usageOf(['MATCH (x:Nope) RETURN x', COUNT], byState)).toEqual({ nodes: 250, edges: 250, apiCalls: 3 })
+  expect(usageOf([twoHops, COUNT], byState).edges).toBe(250)
+  expect(usageOf([twoHops, LIST, COUNT], traversalOf(5) + byState)).toEqual({ nodes: 256, edges: 255, apiCalls: 4 })
+  expect(usageOf([LIST, COUNT], 'rate limited, retry later\n' + byState)).toEqual({ nodes: 250, edges: 250, apiCalls: 3 })
+})
+
+test('a loop over two queries pairs each round in order', () => {
+  expect(usageOf([LIST, COUNT], traversalOf(5) + byState + traversalOf(5) + byState)).toEqual({ nodes: 512, edges: 510, apiCalls: 8 })
+})
+
 test('a loop pairs every response with its one query', () => {
   expect(usageOf([COUNT], byState + byState)).toEqual({ nodes: 500, edges: 500, apiCalls: 6 })
 })

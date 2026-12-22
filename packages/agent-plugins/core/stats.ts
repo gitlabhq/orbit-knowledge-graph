@@ -149,14 +149,36 @@ export type Usage = { nodes: number; edges: number; apiCalls: number }
 
 const SCHEMA_CALL = /^\s*CALL\s+db\.schema\(/i
 
+const AGGREGATE = /\b(?:count|sum|avg|min|max|collect)\s*\(/i
+
+function canAnswer(query: string, counts: ResponseCounts): boolean {
+  if (counts.kind === 'aggregation') {
+    return AGGREGATE.test(query) && counts.counted.every(({ target }) => new RegExp(`\\(\\s*(?:DISTINCT\\s+)?${target}\\b`, 'i').test(query.split(/\bRETURN\b/i)[1] ?? ''))
+  }
+  if (AGGREGATE.test(query)) return false
+  const entities = Object.keys(counts.byEntity)
+  return entities.length === 0 || entities.some((entity) => new RegExp(`:\\s*${entity}\\b`).test(query))
+}
+
+function answeredFrom(queries: readonly string[], from: number, counts: ResponseCounts): number {
+  const inOrder = queries.map((_, step) => (from + step) % queries.length)
+  return inOrder.find((at) => canAnswer(queries[at] ?? '', counts)) ?? from % queries.length
+}
+
 export function usageOf(queries: readonly string[], text: string): Usage {
   const asked = queries.filter((query) => !SCHEMA_CALL.test(query))
   const usage: Usage = { nodes: 0, edges: 0, apiCalls: 0 }
   if (queries.length && !asked.length) return usage
-  for (const [i, response] of responsesIn(text).entries()) {
-    if (response.startsWith('Orbit API error')) continue
-    const query = asked[Math.min(i, asked.length - 1)]
+  let next = 0
+  for (const response of responsesIn(text)) {
+    if (response.startsWith('Orbit API error')) {
+      next++
+      continue
+    }
     const counts = parseResponse(response)
+    const at = asked.length ? answeredFrom(asked, next, counts) : 0
+    const query = asked[at]
+    next = at + 1
     usage.nodes += counts.nodes + counts.aggregated
     usage.edges += counts.edges + counts.aggregated * hopsOf(query ?? '')
     usage.apiCalls += apiCallsFor(counts, query)
