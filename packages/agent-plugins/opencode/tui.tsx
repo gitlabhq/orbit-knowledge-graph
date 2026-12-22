@@ -73,6 +73,7 @@ export default Plugin.define({
     update((draft) => {
       draft.lines = []
       draft.width = context.renderer.width
+      for (const usage of Object.values(draft.usage)) usage.apiCalls ??= 0
     })
 
     const expire = (key: string, ms: number) => {
@@ -100,7 +101,7 @@ export default Plugin.define({
           const usage = draft.usage[data.sessionID] ?? { calls: 0, apiCalls: 0, nodes: 0, edges: 0 }
           draft.usage[data.sessionID] = {
             calls: usage.calls + 1,
-            apiCalls: (usage.apiCalls ?? 0) + (data.apiCalls ?? 0),
+            apiCalls: usage.apiCalls + (data.apiCalls ?? 0),
             nodes: usage.nodes + (data.nodes ?? 0),
             edges: usage.edges + (data.edges ?? 0),
           }
