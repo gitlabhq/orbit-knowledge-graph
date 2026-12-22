@@ -501,6 +501,7 @@ enum Act {
     CaptureBinding(u32),
     HideBinding(u32),
     RestoreBinding(u32),
+    SetAnnotation(bool),
 }
 
 enum Step {
@@ -517,6 +518,7 @@ struct Builder<'t> {
     session: &'t Session,
     r: Roles,
     ssa_return_type: Sym,
+    in_annotation: bool,
     graph: BraunGraph,
     cur: BlockId,
     open_loops: usize,
@@ -548,6 +550,7 @@ impl<'t> Builder<'t> {
             session,
             r,
             ssa_return_type: session.intern("__ssa_return_type"),
+            in_annotation: false,
             graph,
             cur,
             open_loops: 0,
@@ -768,7 +771,39 @@ impl<'t> Builder<'t> {
                     self.write_def(lhs, self.cur, assigned);
                 }
             }
+            Act::SetAnnotation(flag) => self.in_annotation = flag,
         }
+    }
+
+    #[inline]
+    fn annotation_at(&self, node: NodeRef<'t>, cur: bool) -> bool {
+        !node.is(self.r.def) && (node.is(self.r.ssa_typed) || node.is(self.ssa_return_type) || cur)
+    }
+
+    fn record_subtree(
+        &mut self,
+        roots: impl Iterator<Item = NodeRef<'t>>,
+        skip: Option<&FxHashSet<u32>>,
+        outside: bool,
+    ) {
+        let saved = self.in_annotation;
+        let mut work: Vec<_> = roots.map(|n| (n, saved)).collect();
+        while let Some((n, ann)) = work.pop() {
+            let cur = self.annotation_at(n, ann);
+            self.in_annotation = cur;
+            self.record(n);
+            if outside {
+                self.read_outside.insert(n.id);
+            }
+            let at = work.len();
+            work.extend(
+                n.children()
+                    .filter(|ch| skip.is_none_or(|s| !s.contains(&ch.id)))
+                    .map(|ch| (ch, cur)),
+            );
+            work[at..].reverse();
+        }
+        self.in_annotation = saved;
     }
 
     fn record(&mut self, node: NodeRef<'t>) {
@@ -829,14 +864,20 @@ impl<'t> Builder<'t> {
 
     fn visit(&mut self, node: NodeRef<'t>, stack: &mut Vec<Step>) {
         let r = self.r;
+        let prev_ann = self.in_annotation;
+        self.in_annotation = self.annotation_at(node, prev_ann);
         self.record(node);
 
         if node.is(r.import) || node.is(r.import_type) {
             self.bind_import(node, !node.has_tag(r.weak));
+            self.in_annotation = prev_ann;
             return;
         }
 
         let mut exits: SmallVec<[Act; 2]> = SmallVec::new();
+        if self.in_annotation != prev_ann {
+            exits.push(Act::SetAnnotation(prev_ann));
+        }
         let mut children: Option<Vec<Vec<u32>>> = None;
         let mut custom_steps: Option<Vec<Step>> = None;
         let mut between: Option<Act> = None;
@@ -852,14 +893,13 @@ impl<'t> Builder<'t> {
                     self.bind_child_imports(st);
                 }
                 let scoped = node.has_tag(r.scoped);
-                for outer in node.children().filter(|o| {
-                    o.is(r.supertype) || o.has_tag(r.outer) || (!scoped && o.is(r.decorator))
-                }) {
-                    for n in outer.preorder(|_| true) {
-                        self.record(n);
-                        self.read_outside.insert(n.id);
-                    }
-                }
+                let outers: SmallVec<[NodeRef<'t>; 4]> = node
+                    .children()
+                    .filter(|o| {
+                        o.is(r.supertype) || o.has_tag(r.outer) || (!scoped && o.is(r.decorator))
+                    })
+                    .collect();
+                self.record_subtree(outers.into_iter().rev(), None, true);
                 self.declare_def(node);
             }
             let parent = self.cur;
@@ -949,14 +989,11 @@ impl<'t> Builder<'t> {
                 (_, Some(groups)) => groups.iter().flatten().copied().collect(),
                 _ => FxHashSet::default(),
             };
-            let mut skipped: Vec<_> = node
+            let skipped: SmallVec<[NodeRef<'t>; 4]> = node
                 .children()
                 .filter(|n| !planned.contains(&n.id))
                 .collect();
-            while let Some(n) = skipped.pop() {
-                self.record(n);
-                skipped.extend(n.children().filter(|ch| !planned.contains(&ch.id)));
-            }
+            self.record_subtree(skipped.into_iter(), Some(&planned), false);
         }
 
         stack.extend(exits.into_iter().rev().map(Step::Do));
@@ -1417,21 +1454,6 @@ impl<'t> Builder<'t> {
             .collect()
     }
 
-    fn in_annotation(&self, node: NodeRef<'t>) -> bool {
-        let r = self.r;
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if n.is(r.def) {
-                return false;
-            }
-            if n.is(r.ssa_typed) || n.is(self.ssa_return_type) {
-                return true;
-            }
-            cur = n.parent();
-        }
-        false
-    }
-
     fn read(&mut self, node: NodeRef<'t>) -> Read {
         let r = self.r;
         if node.has(r.qualifier) {
@@ -1450,7 +1472,7 @@ impl<'t> Builder<'t> {
         if node.is(r.member) || callee.is_some() {
             return Read::new();
         }
-        if self.in_annotation(node) {
+        if self.in_annotation {
             if !self.visible.contains_key(&node.sym()) {
                 self.unbound.insert(node.id);
             }

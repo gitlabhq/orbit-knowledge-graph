@@ -215,11 +215,37 @@ fn syms_from(vals: Option<&[Val]>) -> SmallVec<[Sym; 2]> {
 
 fn scope_owner(cx: &mut Cx<'_>, at: Loc, scope_kinds: &[Sym]) -> Loc {
     let tree = cx.tree(at.tree);
-    let anc = tree
-        .ancestors(at.node)
-        .find(|&a| scope_kinds.contains(&tree.kind(a)) || tree.nodes[a as usize].parent == NONE)
-        .unwrap_or(at.node);
-    Loc::new(at.tree, anc)
+    let frozen = tree.is_frozen();
+    for (hops, a) in tree.ancestors(at.node).enumerate() {
+        if scope_kinds.contains(&tree.kind(a)) || tree.nodes[a as usize].parent == NONE {
+            return Loc::new(at.tree, a);
+        }
+        if frozen && hops >= 15 {
+            break;
+        }
+    }
+    let key = hash(&(
+        at.tree,
+        cx.session.items[at.tree as usize].version,
+        scope_kinds,
+    ));
+    let owners = cx.cached::<Box<[u32]>>(
+        key,
+        |t| t.len() * 4 + 32,
+        |cx| {
+            let tree = cx.tree(at.tree);
+            let mut out = vec![0u32; tree.nodes.len()];
+            for (i, node) in tree.nodes.iter().enumerate() {
+                out[i] = if node.parent == NONE || scope_kinds.contains(&tree.kind(i as u32)) {
+                    i as u32
+                } else {
+                    out[node.parent as usize]
+                };
+            }
+            out.into_boxed_slice()
+        },
+    );
+    Loc::new(at.tree, owners[at.node as usize])
 }
 
 fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
