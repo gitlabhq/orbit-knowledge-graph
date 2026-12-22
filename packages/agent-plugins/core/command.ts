@@ -66,9 +66,48 @@ export function simpleCommands(command: string): string[][] {
   return groupCommands(lex(command).tokens).map(({ piped, words }) => (piped ? ['|', ...words] : words))
 }
 
+const ORBIT_ENV = /^(?:ORBIT|GLAB|GITLAB)_\w*=/
+const ENV_UNSET = /^(?:-u|--unset=)\w+$/
+const TIMEOUT_FLAG = /^(?:--foreground|--preserve-status|-v|--verbose|--(?:kill-after|signal)=\S+)$/
+const DURATION = /^\d+(?:\.\d+)?[smhd]?$/
+
+function afterEnv(words: readonly string[], from: number): number {
+  let i = from
+  while (i < words.length) {
+    const word = words[i] ?? ''
+    if (word === '-u' || word === '--unset') i += 2
+    else if (ENV_UNSET.test(word) || ORBIT_ENV.test(word)) i++
+    else break
+  }
+  return i
+}
+
+function afterTimeout(words: readonly string[], from: number): number | null {
+  let i = from
+  while (i < words.length) {
+    const word = words[i] ?? ''
+    if (word === '-k' || word === '-s') i += 2
+    else if (TIMEOUT_FLAG.test(word)) i++
+    else break
+  }
+  return DURATION.test(words[i] ?? '') ? i + 1 : null
+}
+
+function launcherAt(words: readonly string[]): number | null {
+  let i: number | null = 0
+  while (i !== null) {
+    const word: string = words[i] ?? ''
+    if (ORBIT_ENV.test(word)) i++
+    else if (word === 'env') i = afterEnv(words, i + 1)
+    else if (word === 'timeout' || word === 'gtimeout') i = afterTimeout(words, i + 1)
+    else break
+  }
+  return i
+}
+
 function orbitWords(words: readonly string[]): string[] | null {
-  let i = 0
-  while (/^(?:ORBIT|GLAB)_\w*=/.test(words[i] ?? '')) i++
+  let i = launcherAt(words)
+  if (i === null) return null
   if (words[i] === 'glab' && words[i + 1] === 'orbit') i += 2
   else if (words[i]?.split('/').pop() === 'orbit') i += 1
   else return null

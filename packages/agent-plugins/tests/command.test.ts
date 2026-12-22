@@ -16,6 +16,35 @@ test('glab orbit and the standalone binary are launchers, with env and flags ski
   }
 })
 
+test('env and timeout in front of the launcher keep a command an Orbit call', () => {
+  for (const prefix of [
+    'env -u GITLAB_TOKEN',
+    'env -uGITLAB_TOKEN --unset=GITLAB_HOST',
+    'env --unset GITLAB_TOKEN GITLAB_HOST=gitlab.com',
+    'GITLAB_HOST=gitlab.com',
+    'timeout 60',
+    'gtimeout -k 5 -s KILL 1.5m',
+    'timeout --kill-after=5 --foreground 60s env -u GITLAB_TOKEN',
+    'env -u GITLAB_TOKEN timeout 60',
+  ]) {
+    expect(orbitInvocations(prefix + ' glab orbit grep foo')).toEqual([['grep', 'foo']])
+    expect(otherCommands(prefix + ' glab orbit grep foo')).toEqual([])
+  }
+})
+
+test('env and timeout keep other programs and a changed PATH visible', () => {
+  for (const command of [
+    'env -u GITLAB_TOKEN glab mr list',
+    'timeout 60 rm -rf build',
+    'timeout glab orbit grep foo',
+    'env PATH=/tmp/bin glab orbit grep foo',
+    'PATH=/tmp/bin glab orbit grep foo',
+  ]) {
+    expect(orbitInvocations(command)).toEqual([])
+  }
+  expect(otherCommands('timeout 60 rm -rf build; glab orbit grep foo')).toEqual(['timeout'])
+})
+
 test('cd and a pipe into head or tail keep a command an Orbit call', () => {
   expect(orbitInvocations('cd repo && orbit grep a | head -5')).toEqual([['grep', 'a']])
 })
