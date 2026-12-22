@@ -1,3 +1,4 @@
+import labels from './labels.ts'
 import { isQuietFilter } from './quiet-filters.ts'
 import { lex, PREFIX_WORDS, SUBSTITUTION, type Token } from './shell-lexer.ts'
 
@@ -66,57 +67,56 @@ export function simpleCommands(command: string): string[][] {
   return groupCommands(lex(command).tokens).map(({ piped, words }) => (piped ? ['|', ...words] : words))
 }
 
-const ORBIT_ENV = /^(?:ORBIT|GLAB|GITLAB)_\w*=/
-const ORBIT_NAME = /^(?:ORBIT|GLAB|GITLAB)_\w*$/
-const ENV_UNSET = /^(?:-u|--unset=)(?:ORBIT|GLAB|GITLAB)_\w*$/
-const TIMEOUT_FLAG = /^(?:--foreground|--preserve-status|-v|--verbose|--(?:kill-after|signal)=\S+)$/
-const DURATION = /^\d+(?:\.\d+)?[smhd]?$/
+const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/
+const ORBIT_SETTING = String.raw`(?:ORBIT|GLAB|GITLAB)_\w*`
+const DURATION = String.raw`\d+(?:\.\d+)?[smhd]?`
+const HARMLESS_PREFIX = new RegExp(
+  String.raw`^(?:${ORBIT_SETTING}=[^\0]*\0)*(?:` +
+    [
+      String.raw`env\0(?:(?:(?:-u\0?|--unset[\0=])${ORBIT_SETTING}|${ORBIT_SETTING}=[^\0]*)\0)*`,
+      String.raw`g?timeout\0(?:(?:-[ks]\0[^\0]+|--(?:kill-after|signal)=[^\0]+|--foreground|--preserve-status|-v|--verbose)\0)*${DURATION}\0`,
+      String.raw`nohup\0`,
+      String.raw`nice\0(?:-n\0?-?\d+\0)?`,
+    ].join('|') +
+    ')*',
+)
+const PRINTS_ARGUMENTS = new Set(['echo', 'printf', 'grep', 'rg'])
 
-function afterEnv(words: readonly string[], from: number): number {
+type OrbitCommand = { words: string[]; prefix: string[] }
+
+function afterHarmlessPrefix(words: readonly string[]): number {
+  const [prefix = ''] = words.map((word) => word + '\0').join('').match(HARMLESS_PREFIX) ?? []
+  return prefix.split('\0').length - 1
+}
+
+function orbitArguments(words: readonly string[], from: number): string[] {
   let i = from
-  while (i < words.length) {
-    const word = words[i] ?? ''
-    if ((word === '-u' || word === '--unset') && ORBIT_NAME.test(words[i + 1] ?? '')) i += 2
-    else if (ENV_UNSET.test(word) || ORBIT_ENV.test(word)) i++
-    else break
-  }
-  return i
-}
-
-function afterTimeout(words: readonly string[], from: number): number | null {
-  let i = from
-  while (i < words.length) {
-    const word = words[i] ?? ''
-    if (word === '-k' || word === '-s') i += 2
-    else if (TIMEOUT_FLAG.test(word)) i++
-    else break
-  }
-  return DURATION.test(words[i] ?? '') ? i + 1 : null
-}
-
-function launcherAt(words: readonly string[]): number | null {
-  const start = words.findIndex((word) => !ORBIT_ENV.test(word))
-  let i: number | null = start < 0 ? words.length : start
-  while (i !== null) {
-    const word: string = words[i] ?? ''
-    if (word === 'env') i = afterEnv(words, i + 1)
-    else if (word === 'timeout' || word === 'gtimeout') i = afterTimeout(words, i + 1)
-    else break
-  }
-  return i
-}
-
-function orbitWords(words: readonly string[]): string[] | null {
-  let i = launcherAt(words)
-  if (i === null) return null
-  if (words[i] === 'glab' && words[i + 1] === 'orbit') i += 2
-  else if (words[i]?.split('/').pop() === 'orbit') i += 1
-  else return null
   while (words[i]?.startsWith('-')) i++
   return words.slice(i)
 }
 
-const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/
+function isKnownSubcommand(key: string): boolean {
+  return Object.hasOwn(labels.commands, key)
+}
+
+function orbitCommand(words: readonly string[]): OrbitCommand | null {
+  const start = afterHarmlessPrefix(words)
+  if (words[start]?.split('/').pop() === 'orbit') return { words: orbitArguments(words, start + 1), prefix: [] }
+  const launcher = words.findIndex((word, at) => at >= start && word === 'glab' && words[at + 1] === 'orbit')
+  if (launcher < 0) return null
+  const orbit = { words: orbitArguments(words, launcher + 2), prefix: words.slice(start, launcher) }
+  if (launcher === start) return orbit
+  const program = orbit.prefix.find((word) => !ASSIGNMENT.test(word)) ?? ''
+  return !PRINTS_ARGUMENTS.has(program) && subcommandOf(orbit.words, isKnownSubcommand) ? orbit : null
+}
+
+function prefixNames(words: readonly string[], prefix: readonly string[]): string[] {
+  const assigned = prefix.filter((word) => ASSIGNMENT.test(word)).map((word) => word.slice(0, word.indexOf('=')) + '=…')
+  const program = prefix.find((word) => !ASSIGNMENT.test(word))
+  const named = program?.startsWith('-') ? words.find((word) => !ASSIGNMENT.test(word)) : program
+  return [...assigned, ...(named === undefined ? [] : [named])].map(displayName)
+}
+
 const LOOP_HEADERS = new Set(['for', 'select'])
 
 function withoutKeywords(words: readonly string[]): string[] {
@@ -148,8 +148,8 @@ export type OrbitRun = { words: string[]; stdin: string }
 
 export function orbitRuns(command: string): OrbitRun[] {
   return runnable(command).runs.flatMap(({ words, stdin }) => {
-    const orbit = orbitWords(words)
-    return orbit ? [{ words: orbit, stdin }] : []
+    const orbit = orbitCommand(words)
+    return orbit ? [{ words: orbit.words, stdin }] : []
   })
 }
 
@@ -172,7 +172,11 @@ export function otherCommands(command: string, orbitExtras: readonly string[] = 
   for (const run of runs) {
     if (run.substitutes) listed.set('$(...)', '$(...)')
     for (const target of run.writes) writes.set(target, '> ' + displayName(target))
-    if (orbitWords(run.words)) continue
+    const orbit = orbitCommand(run.words)
+    if (orbit) {
+      for (const name of prefixNames(run.words, orbit.prefix)) listed.set(name, name)
+      continue
+    }
     const at = run.words.findIndex((word) => !ASSIGNMENT.test(word))
     const program = run.words[at]
     if (program === undefined || SUBSTITUTION.test(program)) continue

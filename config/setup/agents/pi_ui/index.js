@@ -2,6 +2,44 @@
 import { readFileSync } from "fs";
 import { Container, Text } from "@earendil-works/pi-tui";
 
+var labels_default = {
+  commands: {
+    query: { done: "Explored Orbit", running: "Exploring Orbit" },
+    schema: { done: "Read Orbit schema", running: "Reading Orbit schema" },
+    ontology: { done: "Read Orbit schema", running: "Reading Orbit schema" },
+    status: { done: "Checked Orbit", running: "Checking Orbit" },
+    "graph-status": { done: "Checked indexing", running: "Checking indexing" },
+    grep: { done: "Searched code", running: "Searching code" },
+    context: { done: "Read code", running: "Reading code" },
+    "workspace index": { done: "Indexed repo", running: "Indexing repo" },
+    "workspace sql": { done: "Queried local graph", running: "Querying local graph" },
+    "workspace schema": { done: "Read local schema", running: "Reading local schema" },
+    "workspace list": { done: "Listed repos", running: "Listing repos" },
+    "workspace reset": { done: "Reset local graph", running: "Resetting local graph" },
+    index: { done: "Indexed repo", running: "Indexing repo" },
+    sql: { done: "Queried local graph", running: "Querying local graph" },
+    list: { done: "Listed repos", running: "Listing repos" },
+    skills: { done: "Read Orbit guide", running: "Reading Orbit guide" },
+    skill: { done: "Read Orbit guide", running: "Reading Orbit guide" },
+    setup: { done: "Set up Orbit", running: "Setting up Orbit" },
+    uninstall: { done: "Removed Orbit setup", running: "Removing Orbit setup" },
+    "config get": { done: "Read Orbit settings", running: "Reading Orbit settings" },
+    "config list": { done: "Read Orbit settings", running: "Reading Orbit settings" },
+    "config set": { done: "Changed Orbit settings", running: "Changing Orbit settings" },
+    "playbook list": { done: "Listed Orbit playbooks", running: "Listing Orbit playbooks" },
+    "playbook show": { done: "Read Orbit playbook", running: "Reading Orbit playbook" },
+    "playbook check": { done: "Checked Orbit playbooks", running: "Checking Orbit playbooks" },
+    "playbook run": { done: "Ran Orbit playbook", running: "Running Orbit playbook" },
+    version: { done: "Checked version", running: "Checking version" }
+  },
+  tools: {
+    query_graph: { done: "Explored Orbit", running: "Exploring Orbit" },
+    get_graph_schema: { done: "Read Orbit schema", running: "Reading Orbit schema" },
+    get_response_format: { done: "Read response format", running: "Reading response format" },
+    list_commands: { done: "Listed Orbit tools", running: "Listing Orbit tools" }
+  }
+};
+
 function grepPatternOption(arg) {
   if (arg === "--regexp")
     return "separate";
@@ -484,66 +522,48 @@ function groupCommands(tokens) {
     commands.push(current);
   return commands;
 }
-var ORBIT_ENV = /^(?:ORBIT|GLAB|GITLAB)_\w*=/;
-var ORBIT_NAME = /^(?:ORBIT|GLAB|GITLAB)_\w*$/;
-var ENV_UNSET = /^(?:-u|--unset=)(?:ORBIT|GLAB|GITLAB)_\w*$/;
-var TIMEOUT_FLAG = /^(?:--foreground|--preserve-status|-v|--verbose|--(?:kill-after|signal)=\S+)$/;
-var DURATION = /^\d+(?:\.\d+)?[smhd]?$/;
-function afterEnv(words, from) {
+var ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+var ORBIT_SETTING = String.raw`(?:ORBIT|GLAB|GITLAB)_\w*`;
+var DURATION = String.raw`\d+(?:\.\d+)?[smhd]?`;
+var HARMLESS_PREFIX = new RegExp(String.raw`^(?:${ORBIT_SETTING}=[^\0]*\0)*(?:` + [
+  String.raw`env\0(?:(?:(?:-u\0?|--unset[\0=])${ORBIT_SETTING}|${ORBIT_SETTING}=[^\0]*)\0)*`,
+  String.raw`g?timeout\0(?:(?:-[ks]\0[^\0]+|--(?:kill-after|signal)=[^\0]+|--foreground|--preserve-status|-v|--verbose)\0)*${DURATION}\0`,
+  String.raw`nohup\0`,
+  String.raw`nice\0(?:-n\0?-?\d+\0)?`
+].join("|") + ")*");
+var PRINTS_ARGUMENTS = new Set(["echo", "printf", "grep", "rg"]);
+function afterHarmlessPrefix(words) {
+  const [prefix = ""] = words.map((word) => word + "\x00").join("").match(HARMLESS_PREFIX) ?? [];
+  return prefix.split("\x00").length - 1;
+}
+function orbitArguments(words, from) {
   let i = from;
-  while (i < words.length) {
-    const word = words[i] ?? "";
-    if ((word === "-u" || word === "--unset") && ORBIT_NAME.test(words[i + 1] ?? ""))
-      i += 2;
-    else if (ENV_UNSET.test(word) || ORBIT_ENV.test(word))
-      i++;
-    else
-      break;
-  }
-  return i;
-}
-function afterTimeout(words, from) {
-  let i = from;
-  while (i < words.length) {
-    const word = words[i] ?? "";
-    if (word === "-k" || word === "-s")
-      i += 2;
-    else if (TIMEOUT_FLAG.test(word))
-      i++;
-    else
-      break;
-  }
-  return DURATION.test(words[i] ?? "") ? i + 1 : null;
-}
-function launcherAt(words) {
-  const start = words.findIndex((word) => !ORBIT_ENV.test(word));
-  let i = start < 0 ? words.length : start;
-  while (i !== null) {
-    const word = words[i] ?? "";
-    if (word === "env")
-      i = afterEnv(words, i + 1);
-    else if (word === "timeout" || word === "gtimeout")
-      i = afterTimeout(words, i + 1);
-    else
-      break;
-  }
-  return i;
-}
-function orbitWords(words) {
-  let i = launcherAt(words);
-  if (i === null)
-    return null;
-  if (words[i] === "glab" && words[i + 1] === "orbit")
-    i += 2;
-  else if (words[i]?.split("/").pop() === "orbit")
-    i += 1;
-  else
-    return null;
   while (words[i]?.startsWith("-"))
     i++;
   return words.slice(i);
 }
-var ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+function isKnownSubcommand(key) {
+  return Object.hasOwn(labels_default.commands, key);
+}
+function orbitCommand(words) {
+  const start = afterHarmlessPrefix(words);
+  if (words[start]?.split("/").pop() === "orbit")
+    return { words: orbitArguments(words, start + 1), prefix: [] };
+  const launcher = words.findIndex((word, at) => at >= start && word === "glab" && words[at + 1] === "orbit");
+  if (launcher < 0)
+    return null;
+  const orbit = { words: orbitArguments(words, launcher + 2), prefix: words.slice(start, launcher) };
+  if (launcher === start)
+    return orbit;
+  const program = orbit.prefix.find((word) => !ASSIGNMENT.test(word)) ?? "";
+  return !PRINTS_ARGUMENTS.has(program) && subcommandOf(orbit.words, isKnownSubcommand) ? orbit : null;
+}
+function prefixNames(words, prefix) {
+  const assigned = prefix.filter((word) => ASSIGNMENT.test(word)).map((word) => word.slice(0, word.indexOf("=")) + "=\u2026");
+  const program = prefix.find((word) => !ASSIGNMENT.test(word));
+  const named = program?.startsWith("-") ? words.find((word) => !ASSIGNMENT.test(word)) : program;
+  return [...assigned, ...named === undefined ? [] : [named]].map(displayName);
+}
 var LOOP_HEADERS = new Set(["for", "select"]);
 function withoutKeywords(words) {
   let i = 0;
@@ -572,8 +592,8 @@ function runnable(command) {
 }
 function orbitRuns(command) {
   return runnable(command).runs.flatMap(({ words, stdin }) => {
-    const orbit = orbitWords(words);
-    return orbit ? [{ words: orbit, stdin }] : [];
+    const orbit = orbitCommand(words);
+    return orbit ? [{ words: orbit.words, stdin }] : [];
   });
 }
 var SHELL_WORDS = new Set(["cd", "pushd", "popd", "true", ":", "fi", "done", "esac", "}"]);
@@ -593,8 +613,12 @@ function otherCommands(command, orbitExtras = []) {
       listed.set("$(...)", "$(...)");
     for (const target of run.writes)
       writes.set(target, "> " + displayName(target));
-    if (orbitWords(run.words))
+    const orbit = orbitCommand(run.words);
+    if (orbit) {
+      for (const name of prefixNames(run.words, orbit.prefix))
+        listed.set(name, name);
       continue;
+    }
     const at = run.words.findIndex((word) => !ASSIGNMENT.test(word));
     const program = run.words[at];
     if (program === undefined || SUBSTITUTION.test(program))
@@ -851,44 +875,6 @@ function splitTopLevel(text) {
   }
   return parts.map((p) => p.trim()).filter(Boolean);
 }
-
-var labels_default = {
-  commands: {
-    query: { done: "Explored Orbit", running: "Exploring Orbit" },
-    schema: { done: "Read Orbit schema", running: "Reading Orbit schema" },
-    ontology: { done: "Read Orbit schema", running: "Reading Orbit schema" },
-    status: { done: "Checked Orbit", running: "Checking Orbit" },
-    "graph-status": { done: "Checked indexing", running: "Checking indexing" },
-    grep: { done: "Searched code", running: "Searching code" },
-    context: { done: "Read code", running: "Reading code" },
-    "workspace index": { done: "Indexed repo", running: "Indexing repo" },
-    "workspace sql": { done: "Queried local graph", running: "Querying local graph" },
-    "workspace schema": { done: "Read local schema", running: "Reading local schema" },
-    "workspace list": { done: "Listed repos", running: "Listing repos" },
-    "workspace reset": { done: "Reset local graph", running: "Resetting local graph" },
-    index: { done: "Indexed repo", running: "Indexing repo" },
-    sql: { done: "Queried local graph", running: "Querying local graph" },
-    list: { done: "Listed repos", running: "Listing repos" },
-    skills: { done: "Read Orbit guide", running: "Reading Orbit guide" },
-    skill: { done: "Read Orbit guide", running: "Reading Orbit guide" },
-    setup: { done: "Set up Orbit", running: "Setting up Orbit" },
-    uninstall: { done: "Removed Orbit setup", running: "Removing Orbit setup" },
-    "config get": { done: "Read Orbit settings", running: "Reading Orbit settings" },
-    "config list": { done: "Read Orbit settings", running: "Reading Orbit settings" },
-    "config set": { done: "Changed Orbit settings", running: "Changing Orbit settings" },
-    "playbook list": { done: "Listed Orbit playbooks", running: "Listing Orbit playbooks" },
-    "playbook show": { done: "Read Orbit playbook", running: "Reading Orbit playbook" },
-    "playbook check": { done: "Checked Orbit playbooks", running: "Checking Orbit playbooks" },
-    "playbook run": { done: "Ran Orbit playbook", running: "Running Orbit playbook" },
-    version: { done: "Checked version", running: "Checking version" }
-  },
-  tools: {
-    query_graph: { done: "Explored Orbit", running: "Exploring Orbit" },
-    get_graph_schema: { done: "Read Orbit schema", running: "Reading Orbit schema" },
-    get_response_format: { done: "Read response format", running: "Reading response format" },
-    list_commands: { done: "Listed Orbit tools", running: "Listing Orbit tools" }
-  }
-};
 
 var MARK = "\u25CE";
 var COMMAND_LABELS = labels_default.commands;

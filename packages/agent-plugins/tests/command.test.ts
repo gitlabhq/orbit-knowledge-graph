@@ -16,7 +16,7 @@ test('glab orbit and the standalone binary are launchers, with env and flags ski
   }
 })
 
-test('env and timeout in front of the launcher keep a command an Orbit call', () => {
+test('a harmless wrapper in front of the launcher adds nothing to the row', () => {
   for (const prefix of [
     'env -u GITLAB_TOKEN',
     'env -uGITLAB_TOKEN --unset=GITLAB_HOST',
@@ -26,25 +26,46 @@ test('env and timeout in front of the launcher keep a command an Orbit call', ()
     'gtimeout -k 5 -s KILL 1.5m',
     'timeout --kill-after=5 --foreground 60s env -u GITLAB_TOKEN',
     'env -u GITLAB_TOKEN timeout 60',
+    'nohup',
+    'nice -n 10',
   ]) {
-    expect(orbitInvocations(prefix + ' glab orbit grep foo')).toEqual([['grep', 'foo']])
-    expect(otherCommands(prefix + ' glab orbit grep foo')).toEqual([])
+    for (const launcher of ['glab orbit', 'orbit']) {
+      expect(orbitInvocations(`${prefix} ${launcher} grep foo`)).toEqual([['grep', 'foo']])
+      expect(otherCommands(`${prefix} ${launcher} grep foo`)).toEqual([])
+    }
   }
 })
 
-test('env and timeout keep other programs and a changed PATH visible', () => {
+test('anything else in front of the launcher keeps the Orbit call and is named', () => {
+  for (const [prefix, names] of [
+    ['xargs -n 1', ['xargs']],
+    ['sudo -E', ['sudo']],
+    ['mise exec --', ['mise']],
+    ['timeout 60 xargs', ['xargs']],
+    ['PATH=/tmp/bin', ['PATH=…']],
+    ['env PATH=/tmp/bin', ['PATH=…']],
+    ['env PATH=/tmp/bin bash run.sh', ['PATH=…', 'bash']],
+    ['env -u PATH', ['env']],
+    ['env -uPATH', ['env']],
+    ['env --unset=PATH', ['env']],
+    ['env -i', ['env']],
+    ['timeout', ['timeout']],
+    ['timeout 60 GITLAB_TOKEN=x', ['GITLAB_TOKEN=…']],
+  ] as const) {
+    expect(orbitInvocations(prefix + ' glab orbit grep foo')).toEqual([['grep', 'foo']])
+    expect(otherCommands(prefix + ' glab orbit grep foo')).toEqual([...names])
+  }
+})
+
+test('orbit as an argument of another program is not an Orbit call', () => {
   for (const command of [
+    'echo glab orbit grep foo',
+    'timeout 5 rg glab orbit query',
+    'brew install glab orbit',
+    'rm -rf ../orbit schema',
+    'cd orbit',
     'env -u GITLAB_TOKEN glab mr list',
     'timeout 60 rm -rf build',
-    'timeout glab orbit grep foo',
-    'env PATH=/tmp/bin glab orbit grep foo',
-    'PATH=/tmp/bin glab orbit grep foo',
-    'env -u PATH glab orbit grep foo',
-    'env -uPATH glab orbit grep foo',
-    'env --unset PATH glab orbit grep foo',
-    'env --unset=PATH glab orbit grep foo',
-    'timeout 60 GITLAB_TOKEN=x glab orbit grep foo',
-    'env -u GITLAB_TOKEN timeout 60 GITLAB_HOST=x glab orbit grep foo',
   ]) {
     expect(orbitInvocations(command)).toEqual([])
   }
