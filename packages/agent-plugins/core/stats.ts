@@ -136,13 +136,20 @@ function jsonResponses(text: string): string[] {
   return out
 }
 
-const RESPONSE_START = /^(?=query_type:|Orbit API error)/m
+const RESPONSE_START = /^(?=query_type:|Orbit API error|domains\[)/m
+const SCHEMA_TEXT = /^domains\[/m
+
+function isSchemaJson(text: string): boolean {
+  const parsed = tryJson(text)
+  const body = (parsed?.['result'] ?? parsed) as Record<string, unknown> | null
+  return body !== null && 'domains' in body
+}
 
 function responsesIn(text: string): string[] {
   const json = jsonResponses(text)
-  if (json.length) return json
+  if (json.length) return json.filter((response) => !isSchemaJson(response))
   const parts = text.split(RESPONSE_START).filter((part) => /^(?:query_type:|Orbit API error)/.test(part))
-  return parts.length ? parts : [text]
+  return parts.length || SCHEMA_TEXT.test(text) ? parts : [text]
 }
 
 export type Usage = { nodes: number; edges: number; apiCalls: number }
