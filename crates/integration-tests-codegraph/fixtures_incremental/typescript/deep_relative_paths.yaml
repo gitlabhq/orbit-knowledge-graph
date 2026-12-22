@@ -1,0 +1,41 @@
+name: "TypeScript: root files and deeply nested files import each other"
+
+pipeline: js
+
+fixtures:
+  - path: index.ts
+    content: |
+      import { leaf } from './a/b/c/d/e/f/g/h/leaf';
+      export function top() { leaf(); }
+
+  - path: config.ts
+    content: |
+      export function settings() {}
+
+  - path: a/b/c/d/e/f/g/h/leaf.ts
+    content: |
+      import { settings } from '../../../../../../../../config';
+      import { sibling } from '../../../../../../../../a/b/c/sibling';
+      export function leaf() { settings(); sibling(); }
+
+  - path: a/b/c/sibling.ts
+    content: |
+      import { top } from '../../../';
+      export function sibling() { top(); }
+
+  - path: a/b/c/d/e/f/g/h/config.ts
+    content: |
+      export function settings() {}
+
+tests:
+  - name: "Long parent chains land on the root file, not a same-named deep file"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name IN ['top', 'leaf', 'sibling']
+      RETURN caller.name AS caller, target.file_path AS file
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: top, file: "a/b/c/d/e/f/g/h/leaf.ts" } }
+      - { row: { caller: leaf, file: "config.ts" } }
+      - { row: { caller: leaf, file: "a/b/c/sibling.ts" } }
+      - { row: { caller: sibling, file: "index.ts" } }

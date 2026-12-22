@@ -1,0 +1,44 @@
+name: "C: a header pairs with a same-named source in another directory"
+
+fixtures:
+  - path: include/util.h
+    content: |
+      int scale(int x);
+
+  - path: src/util.c
+    content: |
+      #include "../include/util.h"
+      int scale(int x) { return x * 2; }
+
+  - path: src/main.c
+    content: |
+      #include "../include/util.h"
+      int run(void) { return scale(3); }
+
+  - path: src/capture.c
+    content: |
+      #include "../include/util.h"
+      int CAPTURE(int x) { return x; }
+
+  - path: src/other.c
+    content: |
+      #include "../include/util.h"
+      int other(void) { return CAPTURE(1); }
+
+tests:
+  - name: "a call through include/util.h links to src/util.c"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.name AS callee, callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: scale, file: src/util.c } }
+
+  - name: "a name the header does not declare does not pair with another includer"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'other'
+      RETURN callee.name AS callee, callee.file_path AS file
+    assert:
+      - { row_count: 0 }

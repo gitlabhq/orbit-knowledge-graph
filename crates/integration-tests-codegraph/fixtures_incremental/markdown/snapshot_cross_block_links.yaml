@@ -1,0 +1,157 @@
+name: "Markdown: link targets removed or added in another snapshot block update the source block"
+
+fixtures:
+  - { path: t0.md, content: "# T\n" }
+  - { path: t1.md, content: "# T\n" }
+  - { path: t2.md, content: "# T\n" }
+  - { path: t3.md, content: "# T\n" }
+  - { path: t4.md, content: "# T\n" }
+  - { path: t5.md, content: "# T\n" }
+  - { path: t6.md, content: "# T\n" }
+  - { path: t7.md, content: "# T\n" }
+  - { path: t8.md, content: "# T\n" }
+  - { path: t9.md, content: "# T\n" }
+  - { path: t10.md, content: "# T\n" }
+  - { path: t11.md, content: "# T\n" }
+  - { path: t12.md, content: "# T\n" }
+  - { path: t13.md, content: "# T\n" }
+  - { path: t14.md, content: "# T\n" }
+  - { path: t15.md, content: "# T\n" }
+  - { path: t16.md, content: "# T\n" }
+  - { path: t17.md, content: "# T\n" }
+  - { path: t18.md, content: "# T\n" }
+  - { path: t19.md, content: "# T\n" }
+  - { path: t20.md, content: "# T\n" }
+  - { path: t21.md, content: "# T\n" }
+  - { path: t22.md, content: "# T\n" }
+  - { path: t23.md, content: "# T\n" }
+  - { path: t24.md, content: "# T\n" }
+  - { path: t25.md, content: "# T\n" }
+  - { path: t26.md, content: "# T\n" }
+  - { path: t27.md, content: "# T\n" }
+  - { path: t28.md, content: "# T\n" }
+  - { path: t29.md, content: "# T\n" }
+  - { path: t30.md, content: "# T\n" }
+  - { path: t31.md, content: "# T\n" }
+  - { path: t32.md, content: "# T\n" }
+  - { path: t33.md, content: "# T\n" }
+  - { path: t34.md, content: "# T\n" }
+  - { path: t35.md, content: "# T\n" }
+  - { path: t36.md, content: "# T\n" }
+  - { path: t37.md, content: "# T\n" }
+  - { path: t38.md, content: "# T\n" }
+  - { path: t39.md, content: "# T\n" }
+  - { path: t40.md, content: "# T\n" }
+  - { path: t41.md, content: "# T\n" }
+  - { path: t42.md, content: "# T\n" }
+  - { path: t43.md, content: "# T\n" }
+  - { path: t44.md, content: "# T\n" }
+  - { path: t45.md, content: "# T\n" }
+  - { path: t46.md, content: "# T\n" }
+  - { path: t47.md, content: "# T\n" }
+  - { path: t48.md, content: "# T\n" }
+  - { path: t49.md, content: "# T\n" }
+  - { path: t50.md, content: "# T\n" }
+  - { path: t51.md, content: "# T\n" }
+  - { path: t52.md, content: "# T\n" }
+  - { path: t53.md, content: "# T\n" }
+  - { path: t54.md, content: "# T\n" }
+  - { path: t55.md, content: "# T\n" }
+  - { path: t56.md, content: "# T\n" }
+  - { path: t57.md, content: "# T\n" }
+  - { path: t58.md, content: "# T\n" }
+  - { path: t59.md, content: "# T\n" }
+  - { path: t60.md, content: "# T\n" }
+  - { path: t61.md, content: "# T\n" }
+  - { path: t62.md, content: "# T\n" }
+  - { path: t63.md, content: "# T\n" }
+  - { path: t64.md, content: "# T\n" }
+  - { path: t65.md, content: "# T\n" }
+  - { path: t66.md, content: "# T\n" }
+  - { path: t67.md, content: "# T\n" }
+  - { path: t68.md, content: "# T\n" }
+  - { path: t69.md, content: "# T\n" }
+  - { path: t70.md, content: "# T\n" }
+  - { path: t71.md, content: "# T\n" }
+  - { path: t72.md, content: "# T\n" }
+  - { path: t73.md, content: "# T\n" }
+  - { path: t74.md, content: "# T\n" }
+  - { path: t75.md, content: "# T\n" }
+  - { path: t76.md, content: "# T\n" }
+  - { path: t77.md, content: "# T\n" }
+  - { path: t78.md, content: "# T\n" }
+  - { path: t79.md, content: "# T\n" }
+  - { path: t80.md, content: "# T\n" }
+  - { path: t81.md, content: "# T\n" }
+  - { path: t82.md, content: "# T\n" }
+  - { path: t83.md, content: "# T\n" }
+  - { path: t84.md, content: "# T\n" }
+  - { path: t85.md, content: "# T\n" }
+  - { path: t86.md, content: "# T\n" }
+  - { path: t87.md, content: "# T\n" }
+  - { path: t88.md, content: "# T\n" }
+  - { path: t89.md, content: "# T\n" }
+  - { path: t90.md, content: "# T\n" }
+  - { path: t91.md, content: "# T\n" }
+  - { path: t92.md, content: "# T\n" }
+  - { path: t93.md, content: "# T\n" }
+  - { path: t94.md, content: "# T\n" }
+  - { path: t95.md, content: "# T\n" }
+  - { path: t96.md, content: "# T\n" }
+  - { path: t97.md, content: "# T\n" }
+  - { path: t98.md, content: "# T\n" }
+  - { path: t99.md, content: "# T\n" }
+
+  - path: gone0.md
+    content: |
+      # Gone
+
+  - path: index.md
+    content: |
+      [gone](gone0.md) [new](new0.md) [t](t0.md)
+
+tests: []
+
+steps:
+  - name: remove a target in another block
+    snapshot: true
+    remove: [gone0.md]
+    tests:
+      - name: "the removed target's link is gone"
+        query: |
+          MATCH (a:File)-[:IMPORTS]->(b:File)
+          WHERE a.path = 'index.md'
+          RETURN b.path AS target
+        assert:
+          - { row_count: 1 }
+          - { row: { target: t0.md } }
+
+  - name: add a target in another block
+    snapshot: true
+    add:
+      - path: new0.md
+        content: |
+          # New
+    tests:
+      - name: "the added target gets the link"
+        query: |
+          MATCH (a:File)-[:IMPORTS]->(b:File)
+          WHERE a.path = 'index.md'
+          RETURN b.path AS target
+        assert:
+          - { row_count: 2 }
+          - { row: { target: new0.md } }
+          - { row: { target: t0.md } }
+
+  - name: reload the snapshot unchanged
+    snapshot: true
+    tests:
+      - name: "the links survive the round trip"
+        query: |
+          MATCH (a:File)-[:IMPORTS]->(b:File)
+          WHERE a.path = 'index.md'
+          RETURN b.path AS target
+        assert:
+          - { row_count: 2 }
+          - { row: { target: new0.md } }
+          - { row: { target: t0.md } }

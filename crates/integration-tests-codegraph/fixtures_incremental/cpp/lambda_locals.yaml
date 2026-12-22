@@ -1,0 +1,39 @@
+name: "C++: a local struct inside a lambda is not a namespace member"
+
+fixtures:
+  - path: a.h
+    content: |
+      auto handler = []() {
+          struct Hidden {
+              static void hidden() {}
+          };
+          Hidden::hidden();
+      };
+
+      void visible() {}
+
+  - path: b.cpp
+    content: |
+      #include "a.h"
+
+      void useIt() {
+          Hidden::hidden();
+          visible();
+      }
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

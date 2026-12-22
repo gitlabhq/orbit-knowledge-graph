@@ -1,0 +1,79 @@
+name: "Ruby: Rails constants resolve by declared name and lexical nesting"
+
+fixtures:
+  - path: config/application.rb
+    content: |
+      module App
+        class Application
+        end
+      end
+
+  - path: app/models/global_id_type.rb
+    content: |
+      class GlobalIDType
+        def self.build
+        end
+      end
+
+  - path: app/services/a/c.rb
+    content: |
+      module A
+        class C
+          def self.go
+          end
+        end
+      end
+
+  - path: app/services/c.rb
+    content: |
+      class C
+        def self.go
+        end
+      end
+
+  - path: app/services/a/b.rb
+    content: |
+      module A
+        class B
+          def run
+            GlobalIDType.build
+            C.go
+          end
+        end
+      end
+
+  - path: app/services/top.rb
+    content: |
+      class Top
+        def run
+          C.go
+        end
+      end
+
+tests:
+  - name: "an acronym constant resolves to the file that declares it"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'A::B::run' AND callee.name = 'build'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: app/models/global_id_type.rb } }
+
+  - name: "a constant inside module A resolves to A::C before the top-level C"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'A::B::run' AND callee.name = 'go'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: app/services/a/c.rb } }
+
+  - name: "a top-level reference resolves to the top-level C"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'Top::run' AND callee.name = 'go'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: app/services/c.rb } }

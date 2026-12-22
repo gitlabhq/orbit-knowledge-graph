@@ -1,0 +1,37 @@
+name: "A switch default inside an exported function is not a default export"
+pipeline: js
+
+fixtures:
+  - path: pick.ts
+    content: |
+      export function pick(x: number): number {
+        switch (x) {
+          default:
+            return 1;
+        }
+      }
+
+  - path: main.ts
+    content: |
+      import thing from './pick';
+
+      function run(): void {
+        thing();
+      }
+
+tests:
+  - name: The default import does not resolve to the function holding the switch
+    query: |
+      MATCH (i:ImportedSymbol)-[:IMPORTS]->(d:Definition)
+      WHERE i.file_path = 'main.ts'
+      RETURN d.fqn AS fqn
+    assert:
+      - { empty: true }
+
+  - name: The call through the default import does not reach pick
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE callee.name = 'pick'
+      RETURN caller.fqn AS caller
+    assert:
+      - { empty: true }

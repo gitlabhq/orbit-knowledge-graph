@@ -1,0 +1,40 @@
+name: "PHP: methods of an anonymous class are not functions"
+
+fixtures:
+  - path: a.php
+    content: |
+      <?php
+      namespace App;
+
+      $obj = new class {
+          public function hidden() {}
+      };
+
+      function visible() {}
+
+  - path: b.php
+    content: |
+      <?php
+      namespace App;
+
+      function useIt() {
+          hidden();
+          visible();
+      }
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }
