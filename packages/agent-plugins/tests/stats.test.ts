@@ -364,6 +364,21 @@ test('schema output never counts as edges, in either format', () => {
   expect(usageOf([LIST, 'CALL db.schema()'], 'query_type: traversal\nnodes:\n  Project[1]{id}:\n    2\n' + text)).toEqual({ nodes: 1, edges: 0, apiCalls: 1 })
 })
 
+test('other JSON printed next to a query does not lose its counts', () => {
+  const raw = JSON.stringify({ result: { query_type: 'traversal', nodes: [{ type: 'Project' }], edges: [{}] } })
+  for (const other of ['{"result":"ok"}', '{"result":7}', '{"result":true}', '{"result":[]}', '{"result":null}', '{}', '{not json}', '{"edges":[1,2]}']) {
+    expect(usageOf([LIST], other + '\n' + raw)).toEqual({ nodes: 1, edges: 1, apiCalls: 1 })
+    expect(usageOf([LIST], other + '\n' + traversalOf(5))).toEqual({ nodes: 6, edges: 5, apiCalls: 1 })
+    expect(usageOf([LIST], traversalOf(5) + other)).toEqual({ nodes: 6, edges: 5, apiCalls: 1 })
+    expect(usageOf([LIST], other)).toEqual({ nodes: 0, edges: 0, apiCalls: 0 })
+  }
+})
+
+test('raw and text responses in one output count together, in order', () => {
+  const raw = JSON.stringify({ result: { query_type: 'traversal', nodes: [{ type: 'Project' }], edges: [{}] } })
+  expect(usageOf([LIST, COUNT, LIST], raw + '\n' + byState + raw)).toEqual({ nodes: 252, edges: 252, apiCalls: 5 })
+})
+
 test('a loop over two queries pairs each round in order', () => {
   expect(usageOf([LIST, COUNT], traversalOf(5) + byState + traversalOf(5) + byState)).toEqual({ nodes: 512, edges: 510, apiCalls: 8 })
 })

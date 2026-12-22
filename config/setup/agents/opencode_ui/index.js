@@ -1068,7 +1068,7 @@ function jsonEnd(text, open) {
   }
   return -1;
 }
-function jsonResponses(text) {
+function jsonObjects(text) {
   const out = [];
   const open = /^\{/gm;
   for (let m = open.exec(text);m; m = open.exec(text)) {
@@ -1077,26 +1077,30 @@ function jsonResponses(text) {
       const end = jsonEnd(text, at);
       if (end < 0)
         return out;
-      out.push(text.slice(at, end));
+      out.push({ at, text: text.slice(at, end) });
       at = end;
     }
     open.lastIndex = at;
   }
   return out;
 }
-var RESPONSE_START = /^(?=query_type:|Orbit API error|domains\[)/m;
-var SCHEMA_TEXT = /^domains\[/m;
-function isSchemaJson(text) {
+function isResponseJson({ text }) {
   const parsed = tryJson(text);
   const body = parsed?.["result"] ?? parsed;
-  return body !== null && "domains" in body;
+  return typeof body === "object" && body !== null && (("query_type" in body) || ("nodes" in body));
+}
+var TEXT_START = /^(?:query_type:|Orbit API error|domains\[)/gm;
+var SCHEMA_TEXT = /^domains\[/;
+function textParts(text) {
+  const starts = [...text.matchAll(TEXT_START)].map((m) => m.index);
+  return starts.map((at, i) => ({ at, text: text.slice(at, starts[i + 1]) }));
 }
 function responsesIn(text) {
-  const json = jsonResponses(text);
-  if (json.length)
-    return json.filter((response) => !isSchemaJson(response));
-  const parts = text.split(RESPONSE_START).filter((part) => /^(?:query_type:|Orbit API error)/.test(part));
-  return parts.length || SCHEMA_TEXT.test(text) ? parts : [text];
+  const json = jsonObjects(text);
+  const parts = textParts(text);
+  if (json.length === 0 && parts.length === 0)
+    return [text];
+  return [...json.filter(isResponseJson), ...parts.filter((part) => !SCHEMA_TEXT.test(part.text))].sort((a, b) => a.at - b.at).map((part) => part.text);
 }
 var SCHEMA_CALL = /^\s*CALL\s+db\.schema\(/i;
 var AGGREGATE = /\b(?:count|sum|avg|min|max|collect)\s*\(/i;
