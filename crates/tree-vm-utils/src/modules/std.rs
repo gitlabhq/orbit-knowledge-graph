@@ -164,21 +164,24 @@ fn pick(cx: &mut Cx<'_>, args: &Args<'_>, want_max: bool) -> Vals {
             break;
         }
         let key = apply_arg(cx, args.pos.get(1), val.one()).first().copied();
-        let better = best.is_none_or(|(bk, _)| {
-            let ord = match (key, bk) {
-                (Some(Val::Int(a)), Some(Val::Int(b))) => a.cmp(&b),
-                (Some(Val::Str(a)), Some(b)) => {
-                    let ra = cx.resolve(a);
-                    ra.as_str().cmp(&cx.text(b))
-                }
-                (Some(a), Some(Val::Str(b))) => {
-                    let rb = cx.resolve(b);
-                    cx.text(a).as_str().cmp(rb.as_str())
-                }
-                (Some(a), Some(b)) => cx.text(a).into_owned().as_str().cmp(&cx.text(b)),
-                (a, b) => b.is_some().cmp(&a.is_some()),
-            };
-            if want_max { ord.is_gt() } else { ord.is_lt() }
+        let better = best.is_none_or(|(bk, _)| match (key, bk) {
+            (Some(a), Some(b)) => {
+                let ord = match (a, b) {
+                    (Val::Int(a), Val::Int(b)) => a.cmp(&b),
+                    (Val::Str(a), b) => {
+                        let ra = cx.resolve(a);
+                        ra.as_str().cmp(&cx.text(b))
+                    }
+                    (a, Val::Str(b)) => {
+                        let rb = cx.resolve(b);
+                        cx.text(a).as_str().cmp(rb.as_str())
+                    }
+                    (a, b) => cx.text(a).into_owned().as_str().cmp(&cx.text(b)),
+                };
+                if want_max { ord.is_gt() } else { ord.is_lt() }
+            }
+            (Some(_), None) => true,
+            (None, _) => false,
         });
         if better {
             best = Some((key, val));

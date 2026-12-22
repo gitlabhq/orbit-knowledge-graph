@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use pest::Parser;
@@ -5,7 +7,7 @@ use pest::iterators::Pair;
 use rustc_hash::{FxHashMap, FxHashSet};
 use twox_hash::XxHash3_128;
 
-use tree_vm_next::base::symbols::Sym;
+use tree_vm_next::base::symbols::{LABELLED, NAMED, Sym};
 use tree_vm_next::base::val::{Val, Vals, kind_bit};
 use tree_vm_next::program::{Phase, Program, Quant};
 
@@ -892,11 +894,17 @@ pub fn load_plan(
     let mut bits: Vec<Sym> = ctx
         .tags
         .iter()
-        .filter(|(_, is_bool)| **is_bool)
-        .map(|(&sym, _)| sym)
+        .filter_map(|(&sym, &is_bool)| (is_bool && sym != NAMED && sym != LABELLED).then_some(sym))
         .collect();
     bits.sort_by_key(|&sym| ctx.resolve_owned(sym));
-    bits.truncate(29);
+    if bits.len() > 29 {
+        let names: Vec<String> = bits.iter().map(|&sym| ctx.resolve_owned(sym)).collect();
+        return Err(format!(
+            "too many boolean tags ({} > 29): {}",
+            bits.len(),
+            names.join(", ")
+        ));
+    }
 
     let sets: FxHashMap<String, Sym> = pipeline_yaml
         .get("tree_sets")
@@ -1062,30 +1070,72 @@ fn collect_rules(
     Ok(())
 }
 
-fn arrange_passes(mut list: Vec<(RawPass, Option<String>, Option<String>)>) -> Vec<RawPass> {
-    for idx in 0..list.len() {
-        let name = list[idx].0.name.clone();
-        let before = list[idx].1.clone();
-        let after = list[idx].2.clone();
-        let Some(pos) = list.iter().position(|entry| entry.0.name == name) else {
-            continue;
-        };
-        for (target, is_after) in [(before, false), (after, true)] {
-            let Some(target_name) = target else { continue };
-            let dest = if is_after {
-                list.iter()
-                    .rposition(|entry| entry.0.name == target_name)
-                    .filter(|&j| j > pos)
-            } else {
-                list.iter()
-                    .position(|entry| entry.0.name == target_name)
-                    .filter(|&j| j < pos)
+fn arrange_passes(list: Vec<(RawPass, Option<String>, Option<String>)>) -> Vec<RawPass> {
+    let n = list.len();
+    let mut adj = vec![Vec::new(); n];
+    let mut indeg = vec![0usize; n];
+    let mut constrained = vec![false; n];
+    let mut add_edge = |from: usize, to: usize| {
+        if from != to && !adj[from].contains(&to) {
+            adj[from].push(to);
+            indeg[to] += 1;
+        }
+    };
+
+    for (idx, (_, before, after)) in list.iter().enumerate() {
+        for (target, is_after) in [(before.as_deref(), false), (after.as_deref(), true)] {
+            let Some(target_name) = target.filter(|name| !name.is_empty()) else {
+                continue;
             };
-            if let Some(target_pos) = dest {
-                let pass = list.remove(pos);
-                list.insert(target_pos, pass);
+            for (other, entry) in list.iter().enumerate() {
+                if other != idx && entry.0.name == target_name {
+                    if is_after {
+                        add_edge(other, idx);
+                    } else {
+                        add_edge(idx, other);
+                    }
+                    constrained[idx] = true;
+                }
             }
         }
     }
-    list.into_iter().map(|entry| entry.0).collect()
+
+    let mut prev = None;
+    for (idx, &is_constrained) in constrained.iter().enumerate() {
+        if !is_constrained {
+            if let Some(prev_idx) = prev {
+                add_edge(prev_idx, idx);
+            }
+            prev = Some(idx);
+        }
+    }
+
+    let mut ready: BinaryHeap<Reverse<usize>> = indeg
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &deg)| (deg == 0).then_some(Reverse(idx)))
+        .collect();
+    let mut order = Vec::with_capacity(n);
+    let mut placed = vec![false; n];
+    while let Some(Reverse(idx)) = ready.pop() {
+        placed[idx] = true;
+        order.push(idx);
+        for &next in &adj[idx] {
+            indeg[next] -= 1;
+            if indeg[next] == 0 {
+                ready.push(Reverse(next));
+            }
+        }
+    }
+    for (idx, &is_placed) in placed.iter().enumerate() {
+        if !is_placed {
+            order.push(idx);
+        }
+    }
+
+    let mut slots: Vec<Option<RawPass>> = list.into_iter().map(|entry| Some(entry.0)).collect();
+    order
+        .into_iter()
+        .map(|idx| slots[idx].take().expect("pass"))
+        .collect()
 }
