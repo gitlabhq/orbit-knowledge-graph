@@ -1140,6 +1140,7 @@ fuzz-smoke:
         - crates/clickhouse-client/**/*
         - crates/code-graph/**/*
         - crates/code-graph-incremental/**/*
+        - crates/tree-vm-next/**/*
         - crates/code-graph/treesitter-visit/**/*
         - crates/fuzz/**/*
         - crates/gitaly-protos/**/*
