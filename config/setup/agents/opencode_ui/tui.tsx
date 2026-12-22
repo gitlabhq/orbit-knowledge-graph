@@ -12,15 +12,22 @@ import { type Activity, OrbitUi } from './rpc.ts'
 //   failed:   ◎ Explored Orbit  Merge requests → Project · failed   (red mark)
 //
 // Usage bar, in the prompt footer (prompt.footer.status), once the session calls Orbit:
-//   3 queries · 3.2k nodes · 20 edges  ◎ GitLab Orbit
+//   3 calls · ~34 API calls replaced · 3.2k nodes · 20 edges  ◎ GitLab Orbit
+// A narrow window drops the API calls first, then the edges. Failed calls do not count.
 const MARK = '◎'
+const BRAND = '  ' + MARK + ' GitLab Orbit'
 const ORBIT_BLUE = '#949dcb'
 const ORBIT_LIGHT = '#b5dedc'
 const LINGER_MS = 2500
 const STALE_MS = 60_000
 const SESSION_STOPPED = ['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted']
 
-type Usage = { calls: number; nodes: number; edges: number }
+const SIDEBAR_FROM = 120
+const SIDEBAR_WIDTH = 42
+const FOOTER_REST = 40
+
+type Usage = { calls: number; apiCalls: number; nodes: number; edges: number }
+type Count = { value: string; unit: string }
 
 function sessionOf(event: unknown): string | undefined {
   const record = (value: unknown) => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {})
@@ -35,12 +42,28 @@ function compact(n: number): string {
   return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M'
 }
 
+function countsFor(usage: Usage, width: number): Count[] {
+  const count = (n: number, one: string, many: string, prefix = ''): Count => ({ value: prefix + compact(n), unit: n === 1 ? one : many })
+  const calls = count(usage.calls, ' call', ' calls')
+  const nodes = count(usage.nodes, ' node', ' nodes')
+  const edges = count(usage.edges, ' edge', ' edges')
+  const full = [calls, count(usage.apiCalls, ' API call replaced', ' API calls replaced', '~'), nodes, edges]
+  const room = width - (width > SIDEBAR_FROM ? SIDEBAR_WIDTH : 0) - FOOTER_REST
+  const fits = (counts: Count[]) => counts.map(({ value, unit }) => value + unit).join(' · ').length + BRAND.length <= room
+  return [full, [calls, nodes, edges]].find(fits) ?? [calls, nodes]
+}
+
 export default Plugin.define({
   id: 'orbit-ui.tui',
   setup(context) {
     const [state, update] = context.storage.memory('activity', {
-      initial: { lines: [] as Activity[], usage: {} as Record<string, Usage>, lastSessionID: '' },
+      initial: { lines: [] as Activity[], usage: {} as Record<string, Usage>, lastSessionID: '', width: context.renderer.width },
     })
+    const resize = (width: number) =>
+      update((draft) => {
+        draft.width = width
+      })
+    context.renderer.on('resize', resize)
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     // Calls whose end arrived. Events are not awaited, so a fast call's end can arrive first.
     const ended = new Set<string>()
@@ -49,6 +72,7 @@ export default Plugin.define({
     // previous instance would never clear. Start without them; the usage counts stay.
     update((draft) => {
       draft.lines = []
+      draft.width = context.renderer.width
     })
 
     const expire = (key: string, ms: number) => {
@@ -71,10 +95,11 @@ export default Plugin.define({
       update((draft) => {
         draft.lines = [...draft.lines.filter((line) => line.key !== data.key), data]
         draft.lastSessionID = data.sessionID
-        if (data.state === 'end') {
-          const usage = draft.usage[data.sessionID] ?? { calls: 0, nodes: 0, edges: 0 }
+        if (data.state === 'end' && !data.failed) {
+          const usage = draft.usage[data.sessionID] ?? { calls: 0, apiCalls: 0, nodes: 0, edges: 0 }
           draft.usage[data.sessionID] = {
             calls: usage.calls + 1,
+            apiCalls: usage.apiCalls + (data.apiCalls ?? 0),
             nodes: usage.nodes + (data.nodes ?? 0),
             edges: usage.edges + (data.edges ?? 0),
           }
@@ -114,18 +139,14 @@ export default Plugin.define({
 
     const UsageBar = (props: { usage: Usage }) => {
       const muted = context.theme.text.muted
-      const count = (n: number, one: string, many: string) => [
-        <text fg={ORBIT_BLUE}>{compact(n)}</text>,
-        <text fg={muted}>{' ' + (n === 1 ? one : many)}</text>,
-      ]
       return (
-        <box flexDirection="row">
-          {count(props.usage.calls, 'query', 'queries')}
-          <text fg={muted}>{' · '}</text>
-          {count(props.usage.nodes, 'node', 'nodes')}
-          <text fg={muted}>{' · '}</text>
-          {count(props.usage.edges, 'edge', 'edges')}
-          <text fg={ORBIT_BLUE}>{'  ' + MARK + ' GitLab Orbit'}</text>
+        <box flexDirection="row" flexShrink={0}>
+          {countsFor(props.usage, state.width).map(({ value, unit }, i) => [
+            i > 0 ? <text fg={muted} wrapMode="none" flexShrink={0}>{' · '}</text> : null,
+            <text fg={ORBIT_BLUE} wrapMode="none" flexShrink={0}>{value}</text>,
+            <text fg={muted} wrapMode="none" flexShrink={0}>{unit}</text>,
+          ])}
+          <text fg={ORBIT_BLUE} wrapMode="none" flexShrink={0}>{BRAND}</text>
         </box>
       )
     }
@@ -144,7 +165,7 @@ export default Plugin.define({
     const removeUsage = context.ui.slot({
       append: 'prompt.footer.status',
       render: (props) => (
-        <box flexDirection="row">
+        <box flexDirection="row" flexShrink={0}>
           {(usageFor(props.sessionID)?.calls ?? 0) > 0 ? <UsageBar usage={usageFor(props.sessionID)!} /> : null}
         </box>
       ),
@@ -152,6 +173,7 @@ export default Plugin.define({
 
     return () => {
       stop()
+      context.renderer.off('resize', resize)
       stopSessions.forEach((unsubscribe) => unsubscribe())
       removeLines?.()
       removeUsage?.()

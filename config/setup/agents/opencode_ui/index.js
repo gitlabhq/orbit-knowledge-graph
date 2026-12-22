@@ -1,4 +1,5 @@
 /*! es-toolkit, MIT License, https://github.com/toss/es-toolkit/blob/main/LICENSE */
+import { readFileSync } from "fs";
 import { Plugin } from "@opencode/plugin";
 
 function grepPatternOption(arg) {
@@ -1129,8 +1130,26 @@ function resultText(result) {
   }
   return typeof result.output === "string" ? result.output : "";
 }
-function isTruncated(result) {
-  return typeof result.output === "object" && result.output !== null && result.output.truncated === true;
+function shellOutput(result) {
+  return typeof result.output === "object" && result.output !== null ? result.output : {};
+}
+function exitedWithError(result) {
+  const { exit } = shellOutput(result);
+  return typeof exit === "number" && exit !== 0;
+}
+var SAVED_OUTPUT = /full output saved to ([^\]]+)\]\s*$/;
+function responseText(result) {
+  const shown = resultText(result);
+  if (shellOutput(result).truncated !== true)
+    return shown;
+  const path = shown.match(SAVED_OUTPUT)?.[1];
+  if (!path)
+    return null;
+  try {
+    return readFileSync(path.trim(), "utf8");
+  } catch {
+    return null;
+  }
 }
 function activityOf(event, state) {
   const call = describeOrbitCall(event.tool, event.input);
@@ -1147,15 +1166,13 @@ function activityOf(event, state) {
   };
   if (!("status" in event))
     return activity;
-  if (event.status === "error")
+  if (event.status === "error" || exitedWithError(event.result))
     return { ...activity, failed: true };
-  if (isTruncated(event.result))
-    return activity;
   const queries = queriesOfInput(event.input);
   if (call.label !== QUERY_LABEL && queries.length === 0)
-    return { ...activity, nodes: 0, edges: 0 };
-  const { nodes, edges } = usageOf(queries, resultText(event.result));
-  return { ...activity, nodes, edges };
+    return activity;
+  const text = responseText(event.result);
+  return text === null ? activity : { ...activity, ...usageOf(queries, text) };
 }
 var opencode_default = Plugin.define({
   id: "orbit-ui",

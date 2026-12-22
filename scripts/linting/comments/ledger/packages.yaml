@@ -59,8 +59,8 @@
 - category: upstream
   reason: "OpenCode compiles TUI JSX from source, so this file must import nothing but rpc.ts."
   preview: "// The TUI part of the OpenCode 2 plugin. It ships as source, not bundl…"
-  hash: 89985bde4f32bc74
-  lines: 10
+  hash: de012f7f31941e12
+  lines: 11
 - category: upstream
   reason: "Events are not awaited, so a fast call's end can arrive before its start."
   preview: "// Calls whose end arrived. Events are not awaited, so a fast call's en…"

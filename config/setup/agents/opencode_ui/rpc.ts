@@ -11,6 +11,7 @@ export type Activity = {
   failed?: boolean
   nodes?: number
   edges?: number
+  apiCalls?: number
 }
 
 export const OrbitUi = Rpc.define<{ activity: Activity }>({
@@ -31,6 +32,7 @@ export const OrbitUi = Rpc.define<{ activity: Activity }>({
           failed: { type: 'boolean' },
           nodes: { type: 'integer', minimum: 0 },
           edges: { type: 'integer', minimum: 0 },
+          apiCalls: { type: 'integer', minimum: 0 },
         },
         required: ['key', 'state', 'active', 'done', 'detail', 'sessionID'],
         additionalProperties: false,

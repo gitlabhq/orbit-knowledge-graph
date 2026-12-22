@@ -68,6 +68,11 @@ declare module '@opencode/plugin/tui' {
   type Color = string | object
 
   export type TuiContext = {
+    renderer: {
+      readonly width: number
+      on(event: 'resize', listener: (width: number, height: number) => void): unknown
+      off(event: 'resize', listener: (width: number, height: number) => void): unknown
+    }
     theme: { text: { base: Color; muted: Color; feedback: { warning: { base: Color }; error?: { base: Color } } } }
     storage: {
       memory<State extends object>(
@@ -98,8 +103,8 @@ declare module '@opentui/solid/jsx-runtime' {
       children: unknown
     }
     interface IntrinsicElements {
-      box: { flexDirection?: 'row' | 'column'; paddingLeft?: number; marginBottom?: number; children?: unknown }
-      text: { fg?: string | object; children?: unknown }
+      box: { flexDirection?: 'row' | 'column'; paddingLeft?: number; marginBottom?: number; flexShrink?: number; children?: unknown }
+      text: { fg?: string | object; wrapMode?: 'none' | 'char' | 'word'; flexShrink?: number; children?: unknown }
     }
   }
 }

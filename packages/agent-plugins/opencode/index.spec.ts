@@ -1,4 +1,7 @@
 import { expect, mock, test } from 'bun:test'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import type { PluginContext, ToolExecuteAfter, ToolExecuteBefore } from '@opencode/plugin'
 
@@ -84,8 +87,6 @@ test('an orbit call sends a start and an end with the same key and session', asy
       done: 'Searched code',
       detail: 'auth|login',
       sessionID: 'ses-1',
-      nodes: 0,
-      edges: 0,
     },
   ])
 })
@@ -121,6 +122,26 @@ test('a truncated result is left uncounted instead of counted as zero', async ()
   const result = { output: { output: '{"nodes":[', truncated: true }, content: [{ type: 'text', text: '{"nodes":[' }] }
   await hooks.after({ ...query, status: 'completed', result })
   expect(sent[0]?.nodes).toBeUndefined()
+  expect(sent[0]?.edges).toBeUndefined()
+})
+
+test('a truncated result is counted from the full output OpenCode saved', async () => {
+  const { sent, hooks } = await load()
+  const path = join(mkdtempSync(join(tmpdir(), 'orbit opencode-')), 'sh_1.out')
+  writeFileSync(path, TRAVERSAL)
+  const text = `1,IN_PROJECT,Project,3\n\n\n[showing lines 5-9 of 9; full output saved to ${path}]`
+  const query = call('glab orbit query "MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project) RETURN mr"')
+  const result = { output: { output: text, truncated: true, exit: 0 }, content: [{ type: 'text', text }] }
+  await hooks.after({ ...query, status: 'completed', result })
+  expect(sent[0]).toMatchObject({ nodes: 21, edges: 20, apiCalls: 1 })
+})
+
+test('a command that exits with an error is failed and counts nothing, even when OpenCode completes the call', async () => {
+  const { sent, hooks } = await load()
+  const text = "Orbit API error (HTTP 400): unknown entity 'Nope'\n\nedges[110]: a,b"
+  const result = { output: { output: text, truncated: false, exit: 1 }, content: [{ type: 'text', text }] }
+  await hooks.after({ ...call('glab orbit query "MATCH (x:Nope) RETURN x"'), status: 'completed', result })
+  expect(sent[0]?.failed).toBe(true)
   expect(sent[0]?.edges).toBeUndefined()
 })
 
