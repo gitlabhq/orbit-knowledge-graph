@@ -117,6 +117,7 @@ phases:
   - project
   - failures
   budget:
+    tree: file_resolve_ms
     scope: cross_file_resolve_ms
 - name: display
   walks:

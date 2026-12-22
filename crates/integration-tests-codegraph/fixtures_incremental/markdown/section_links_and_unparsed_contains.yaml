@@ -1,0 +1,55 @@
+name: "Markdown: section-level links and unparsed file folder CONTAINS"
+
+fixtures:
+  - path: docs/guide.md
+    content: |
+      # Guide
+
+      ## Setup
+      See [API](api.md#endpoints) and [Config](../config/app.json) and [Missing](api.md#missing-anchor).
+
+  - path: docs/api.md
+    content: |
+      # API
+
+      ## Endpoints
+      Details here.
+
+  - path: config/app.json
+    content: |
+      {"ok": true}
+
+  - path: src/main.py
+    content: |
+      def main():
+          pass
+
+tests:
+  - name: "section emits IMPORTS edges to linked section and linked files"
+    query: |
+      MATCH (s:Definition)-[:IMPORTS]->(t:Definition)
+      WHERE s.name = 'Setup'
+      RETURN t.name AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: "Endpoints" } }
+
+  - name: "section emits IMPORTS edges to linked files including anchor fallback"
+    query: |
+      MATCH (s:Definition)-[:IMPORTS]->(f:File)
+      WHERE s.name = 'Setup'
+      RETURN f.path AS path
+      ORDER BY path
+    assert:
+      - { row_count: 2 }
+      - { row: { path: "config/app.json" } }
+      - { row: { path: "docs/api.md" } }
+
+  - name: "unparsed file keeps its parent Directory CONTAINS edge alongside code roots"
+    query: |
+      MATCH (d:Directory)-[:CONTAINS]->(f:File)
+      WHERE f.path = 'config/app.json'
+      RETURN d.path AS dir
+    assert:
+      - { row_count: 1 }
+      - { row: { dir: "config" } }

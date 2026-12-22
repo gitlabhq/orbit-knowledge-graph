@@ -517,12 +517,20 @@ impl<'a> Cx<'a> {
                     let mut kids = Vec::new();
                     self.build_elem(anchor, elem, bp, &mut kids);
                     if item.quant == Quant::Opt
-                        && matches!(elem, PatElem::Node(_, inner) if inner.iter().any(|i| !is_flat(i)))
                         && !kids.is_empty()
-                        && {
+                        && matches!(elem, PatElem::Node(_, inner) if {
+                            let has_non_flat = inner.iter().any(|i| !is_flat(i));
+                            let has_text_hole = inner
+                                .iter()
+                                .any(|i| matches!(&i.elem, PatElem::Text(PatText::Hole(_))));
                             let tree = self.tree(anchor.tree);
-                            kids.iter().all(|&k| !tree.has_kids(k))
-                        }
+                            (has_non_flat && kids.iter().all(|&k| !tree.has_kids(k)))
+                                || (!has_non_flat
+                                    && has_text_hole
+                                    && kids
+                                        .iter()
+                                        .all(|&k| !tree.has_kids(k) && tree.sym(k) == Sym::EMPTY))
+                        })
                     {
                         continue;
                     }

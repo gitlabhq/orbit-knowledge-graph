@@ -72,7 +72,7 @@ define:
   'reexported($ROOT, $N)':
     '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules or none'
     '$I:(%import_kinds $ROOT:(__name "*"))': 'export_or_module($N, $I | modules) or export_or_module($ROOT, $I | modules) or none'
-    '$I:(%import_kinds $ROOT:(__name))': 'export_or_module($ROOT, $I | modules)'
+    '$I:(%import_kinds $ROOT:(__name))': 'exported($ROOT, $I | modules) or export_or_module($ROOT, $I | submodule($ROOT)) or export_or_module($ROOT, $I | modules)'
   'producing($ROOT)':
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return or none'
     '(__call (__callee $M:(__member)))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or none'
@@ -95,7 +95,7 @@ define:
     '(__def (__ssa_return_type $A:(__type_arg)))': '$A | type'
   'site_imports($ROOT)': 'reach($ROOT, imports.site, 1)'
   'returned($ROOT)':
-    _: 'with($ROOT | returns, $r => if($r | is_class, $r or none) or visible($r, $r))'
+    _: 'with($ROOT | returns, $r => if($r | is_class, $r or none) or resolved($r))'
 phases:
   stars:
   - name: source
@@ -105,7 +105,7 @@ phases:
   - name: import
     rules:
     - '$I:(%import_kinds $ROOT:(__name (__package)))': 'with($I | modules | elsewhere(file($ROOT)), $m => edge(imports, $ROOT, $m))'
-      '$I:(%import_kinds $ROOT:(__name))': 'with(file($ROOT), $f => with(written($ROOT), $w => with($I | modules, $ms => edge(imports, $ROOT, export_or_module($w, $ms) | elsewhere($f) or if(union(intersect($ms, opaque), intersect($w, "*")), none, export_or_module($w, $I | submodule($ROOT)) | elsewhere($f)))) or if(intersect($w, "*"), none, edge(imports, $ROOT, export_or_module($w, $I | submodule($ROOT)) | elsewhere($f)))))'
+      '$I:(%import_kinds $ROOT:(__name))': 'with(file($ROOT), $f => with(written($ROOT), $w => with($I | modules, $ms => edge(imports, $ROOT, if(intersect(text($w), "*"), export_or_module($w, $ms) | elsewhere($f), exported($w, $ms) | elsewhere($f) or if(intersect($ms, opaque), none, export_or_module($w, $I | submodule($ROOT)) | elsewhere($f)) or export_or_module($w, $ms) | elsewhere($f)))) or if(intersect($w, "*"), none, edge(imports, $ROOT, export_or_module($w, $I | submodule($ROOT)) | elsewhere($f)))))'
   supertypes:
   - name: supertype
     rules:
@@ -115,8 +115,8 @@ phases:
     rules:
     - '(__destructure $S:(__rhs) $ROOT:(__binding))': 'edge(calls, reach($ROOT, scope, 1), aligned($S | source_class | components, $ROOT), site: $ROOT) or none'
       '(__binding (__rhs !(%kinds)))': 'with($ROOT | reach(imports.site, 1), $im => edge(calls, reach($ROOT, scope, 1), $im | reach(imports, 1) | initialized | elsewhere(file($ROOT)), site: $ROOT))'
-      '(__link $A:(__anchor))': 'with(linked_section($ROOT, $A), $ls => edge(links, file($ROOT), $ls))'
-      (__link): 'with(linked_file($ROOT), $lf => edge(links, file($ROOT), $lf))'
+      '(__link $A:(__anchor))': 'with(linked_section($ROOT, $A) or linked_file($ROOT), $ls => edge(links, union(file($ROOT), reach($ROOT, scope, 1)), $ls))'
+      (__link): 'with(linked_file($ROOT), $lf => edge(links, union(file($ROOT), reach($ROOT, scope, 1)), $lf))'
       '(__callee $ROOT:(__member))': 'none'
       '(__member (__object $ROOT:(__member)))': 'none'
       '(__member /./ $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))': 'with($ROOT | reach(type_flow.site, 1), $tf => edge(calls, reach($ROOT, scope, 1), $tf | producing | member(text($ROOT), site_role($ROOT)) | elsewhere(file($ROOT)), resolution: reference))'

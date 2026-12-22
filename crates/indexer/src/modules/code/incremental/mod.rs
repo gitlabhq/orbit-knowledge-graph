@@ -74,6 +74,7 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> EngineLimits {
         ("file_parse_ms", config.per_file_parse_timeout_ms),
         ("file_rewrite_ms", config.per_file_walk_timeout_ms),
         ("file_link_ms", config.per_file_ssa_timeout_ms),
+        ("file_resolve_ms", config.per_file_timeout_ms),
         (
             "cross_file_resolve_ms",
             config.cross_file_resolve_timeout_ms,

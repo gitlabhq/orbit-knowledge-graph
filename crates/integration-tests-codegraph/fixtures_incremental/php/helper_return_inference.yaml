@@ -1,0 +1,54 @@
+name: "PHP: untyped helper return inference and FQN returns"
+
+fixtures:
+  - path: src/Sub/Builder.php
+    content: |
+      <?php
+      namespace App\Sub;
+      class Builder {
+          public function select($cols) { return $this; }
+      }
+
+  - path: src/Repo.php
+    content: |
+      <?php
+      namespace App;
+      use App\Sub\Builder;
+      class Repo {
+          protected function getBuilder() {
+              if (false) {
+                  return null;
+              }
+              return new Builder();
+          }
+          protected function getFqnBuilder() {
+              return new \App\Sub\Builder();
+          }
+          public function query() {
+              $builder = $this->getBuilder();
+              $builder->select('*');
+          }
+          public function queryFqn() {
+              $fqn = $this->getFqnBuilder();
+              $fqn->select('id');
+          }
+      }
+
+tests:
+  - name: "untyped helper method with early return null resolves chained call"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'query' AND callee.name = 'select'
+      RETURN callee.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: 'App\Sub\Builder\select' } }
+
+  - name: "untyped helper returning FQN class resolves chained call"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'queryFqn' AND callee.name = 'select'
+      RETURN callee.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: 'App\Sub\Builder\select' } }

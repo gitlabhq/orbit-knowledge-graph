@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 arrow = { workspace = true }
+cpu-time = { workspace = true }
 globset = { workspace = true }
 memchr = { workspace = true }
 ontology = { workspace = true }
@@ -43,6 +44,7 @@ tree-sitter-scala = { workspace = true }
 tree-sitter-swift = { workspace = true }
 tree-sitter-typescript = { workspace = true }
 tree-sitter-vue-next = { workspace = true }
+tree-sitter-yaml = { workspace = true }
 tree-sitter-zig = { workspace = true }
 tree-vm-next = { workspace = true }
 tree-vm-utils = { workspace = true }

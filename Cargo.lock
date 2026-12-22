@@ -1489,6 +1489,7 @@ name = "code-graph-incremental"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "cpu-time",
  "globset",
  "integration-tests-codegraph",
  "memchr",
@@ -1524,6 +1525,7 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "tree-sitter-vue-next",
+ "tree-sitter-yaml",
  "tree-sitter-zig",
  "tree-vm-next",
  "tree-vm-utils",

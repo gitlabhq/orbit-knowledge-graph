@@ -137,6 +137,7 @@ static GRAMMARS: LazyLock<Vec<(&'static str, Grammar)>> = LazyLock::new(|| {
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
         }),
         ts("vue", || tree_sitter_vue_next::LANGUAGE.into()),
+        ts("yaml", || tree_sitter_yaml::LANGUAGE.into()),
         ts("zig", || tree_sitter_zig::LANGUAGE.into()),
         ("markdown", Grammar::Native(markdown::parse)),
         ("graphql", Grammar::Native(graphql::parse)),

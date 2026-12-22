@@ -673,24 +673,32 @@ impl Exporter<'_> {
             .collect();
         let mut builders = tables
             .iter()
-            .map(|t| BatchBuilder::new(&t.specs, 0))
+            .map(|t| BatchBuilder::new(&t.specs, 0).map(Some))
             .collect::<Result<Vec<_>, _>>()
             .map_err(Error::from)?;
         let mut counts = vec![0usize; tables.len()];
-        let mut flush =
-            |at: usize, builders: &mut [BatchBuilder], counts: &mut [usize]| -> Result<(), E> {
-                counts[at] += 1;
-                let lim = if counts[at] >= EXPORT_CHUNK_ROWS {
-                    0
-                } else {
-                    self.tables.batch_bytes
-                };
-                if let Some(batch) = builders[at].take_if_over(lim).map_err(Error::from)? {
-                    counts[at] = 0;
-                    emit(&tables[at].name, batch)?;
-                }
-                Ok(())
+        let flush = |at: usize,
+                     builders: &mut [Option<BatchBuilder>],
+                     counts: &mut [usize],
+                     emit: &mut dyn FnMut(&str, RecordBatch) -> Result<(), E>|
+         -> Result<(), E> {
+            counts[at] += 1;
+            let lim = if counts[at] >= EXPORT_CHUNK_ROWS {
+                0
+            } else {
+                self.tables.batch_bytes
             };
+            if let Some(batch) = builders[at]
+                .as_mut()
+                .expect("builder")
+                .take_if_over(lim)
+                .map_err(Error::from)?
+            {
+                counts[at] = 0;
+                emit(&tables[at].name, batch)?;
+            }
+            Ok(())
+        };
         let keep_tree = scope.only.is_some();
         let mut ids = Ids::default();
         let mut seen_nodes = FxHashSet::default();
@@ -723,7 +731,7 @@ impl Exporter<'_> {
             );
             if written {
                 self.row(
-                    &mut builders[at],
+                    builders[at].as_mut().expect("builder"),
                     table,
                     &table_envs[at],
                     shape,
@@ -731,10 +739,17 @@ impl Exporter<'_> {
                     Some(id),
                     &[],
                 )?;
-                flush(at, &mut builders, &mut counts)?;
+                flush(at, &mut builders, &mut counts, &mut emit)?;
             }
             Ok(())
         })?;
+        for (at, table) in tables.iter().enumerate() {
+            if !table.entity.is_empty()
+                && let Some(builder) = builders[at].take()
+            {
+                emit(&table.name, builder.finish().map_err(Error::from)?)?;
+            }
+        }
         let mut seen = FxHashSet::default();
         let mut intern: FxHashMap<String, i64> = FxHashMap::default();
         self.lines(session, false, |line| -> Result<(), E> {
@@ -778,7 +793,7 @@ impl Exporter<'_> {
             }
             if written {
                 self.row(
-                    &mut builders[at],
+                    builders[at].as_mut().expect("builder"),
                     &tables[at],
                     &table_envs[at],
                     shape,
@@ -786,12 +801,14 @@ impl Exporter<'_> {
                     None,
                     &endpoints,
                 )?;
-                flush(at, &mut builders, &mut counts)?;
+                flush(at, &mut builders, &mut counts, &mut emit)?;
             }
             Ok(())
         })?;
         for (table, builder) in tables.iter().zip(builders) {
-            emit(&table.name, builder.finish().map_err(Error::from)?)?;
+            if let Some(builder) = builder {
+                emit(&table.name, builder.finish().map_err(Error::from)?)?;
+            }
         }
         Ok(())
     }

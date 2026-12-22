@@ -226,8 +226,12 @@ fn run_one_with(
     phase_deadline: Option<Instant>,
     prof: Option<&mut ProfAcc>,
 ) -> ItemResult {
-    let started = (session.cfg.budget_ms > 0 || phase_deadline.is_some() || prof.is_some())
-        .then(Instant::now);
+    let phase = &plan.program.phases[phase_idx];
+    let started = (session.cfg.budget_ms > 0
+        || !phase.tree_budget.is_empty()
+        || phase_deadline.is_some()
+        || prof.is_some())
+    .then(Instant::now);
     let is_initial = initial.is_some();
     let (host_scope, mut initial_tree) = match initial {
         Some((scope, tree)) => (scope, Some(tree)),
@@ -239,7 +243,6 @@ fn run_one_with(
         session.register_long_strings(&tree.long_strings);
         tree.long_strings.clear();
     }
-    let phase = &plan.program.phases[phase_idx];
     let mut cx = Cx::new(
         plan,
         session,
@@ -302,13 +305,16 @@ fn run_one_with(
         .then(|| cx.t.take_local())
         .flatten()
         .map(|mut t| {
-            let allow_remap =
-                is_initial || (!cut && cx.s.mutated && !session.rel.edge_trees.contains(&item_id));
-            let cold = t.freeze(item_id, allow_remap);
+            let cold = t.freeze(item_id, is_initial);
             Box::new((t, cold))
         });
     let (wrote, out, tagged) = if cut {
-        (Vec::new(), Vec::new(), Vec::new())
+        let kept = if cx.s.cut_reason == "abort" {
+            Vec::new()
+        } else {
+            std::mem::take(&mut cx.s.wrote)
+        };
+        (kept, Vec::new(), Vec::new())
     } else {
         (
             std::mem::take(&mut cx.s.wrote),

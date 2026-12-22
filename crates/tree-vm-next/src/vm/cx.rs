@@ -421,7 +421,7 @@ pub struct Cx<'a> {
     pub scope: usize,
     pub track_deps: bool,
     pub cache_memos: bool,
-    pub(crate) deadline: Option<Instant>,
+    pub(crate) deadline: Option<Duration>,
     pub(crate) phase_deadline: Option<Instant>,
     pub(crate) prof: Option<&'a mut ProfAcc>,
     pub(crate) s: Scratch,
@@ -451,8 +451,8 @@ impl<'a> Cx<'a> {
                     .flatten()
             })
             .unwrap_or(session.cfg.budget_ms);
-        let deadline =
-            (phase_budget > 0).then(|| Instant::now() + Duration::from_millis(phase_budget));
+        let deadline = (phase_budget > 0)
+            .then(|| ThreadTime::now().as_duration() + Duration::from_millis(phase_budget));
         let cur = match initial {
             Some(tree) => CurTree::Local(cur_item, Box::new(tree)),
             None if cur_item != u32::MAX => CurTree::Shared(cur_item, session.tree(cur_item)),
@@ -541,7 +541,7 @@ impl<'a> Cx<'a> {
             "phase_timeout"
         } else if self
             .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .is_some_and(|deadline| ThreadTime::now().as_duration() >= deadline)
         {
             "timeout"
         } else if self.session.cfg.max_edges > 0 && self.s.wrote.len() > self.session.cfg.max_edges

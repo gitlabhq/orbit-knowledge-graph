@@ -69,7 +69,7 @@ define:
   'strictly_above($ROOT)': 'difference(lineage($ROOT), $ROOT)'
   'inferred_return($ROOT)':
     '(__def $T:(__ssa_return_type))': '$T or none'
-    (__def): 'return_name(group(own_returns($ROOT), $x => "k", min_by($y => attr($y, start_byte))), $ROOT)'
+    (__def): 'return_name(group(find(own_returns($ROOT), $r => if(return_name($r, $ROOT), $r)), $x => "k", min_by($y => attr($y, start_byte))), $ROOT)'
   'own_returns($ROOT)': 'reach($ROOT, child, (__def|__lambda)) | intersect((__ssa_return))'
   'return_name($ROOT, $def)':
     '(_ $K*)': 'find($K | stands_under($ROOT) | return_value, $k => return_ref($k, $def))'
@@ -330,6 +330,7 @@ define:
     '(__def (__type_alias) $T:(__ssa_typed))': 'member_all(unaliased($ROOT), $name, $role) or none'
     (__def (__enum_variant)): 'members(nodes($ROOT), $name, $role) or members(nodes(class(parent($ROOT))), $name, $role) or none'
     '(__def $B:(__binding))': 'if(stored_typed($ROOT, $B), members(nodes($ROOT), $name, $role) or lookup($name, $role, $B | type_node | type) or none)'
+    '(__def #constructor)': 'members(nodes(class(parent($ROOT))), $name, $role) or none'
     '(__def (__method|__lambda))': 'none'
     (__def): 'members(nodes($ROOT), $name, $role) or none'
     (__name): 'none'
@@ -359,6 +360,7 @@ define:
     '$P:(_ $ROOT)': '$P | site'
   'returns($ROOT)':
     '(__def $K:(__class|__struct|__impl|__interface|__trait|__enum))': '$ROOT or none'
+    '(__def #constructor)': 'class(parent($ROOT)) or none'
     '(__def $T:(__ssa_return_type))': '$T | type or returns_tail($ROOT) or none'
     _: 'returns_tail($ROOT)'
   'returns_tail($ROOT)':

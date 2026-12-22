@@ -50,9 +50,10 @@ pub fn parse(
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(ts_lang).ok()?;
     let ts_tree = if let Some(ms) = timeout_ms {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let deadline =
+            cpu_time::ThreadTime::now().as_duration() + std::time::Duration::from_millis(ms);
         let mut progress = |_: &tree_sitter::ParseState| {
-            if std::time::Instant::now() >= deadline {
+            if cpu_time::ThreadTime::now().as_duration() >= deadline {
                 std::ops::ControlFlow::Break(())
             } else {
                 std::ops::ControlFlow::Continue(())

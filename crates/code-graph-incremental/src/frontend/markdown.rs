@@ -9,7 +9,7 @@ pub fn parse(source: &str, label: &str) -> Tree {
     let targets: Vec<_> = document
         .links
         .iter()
-        .filter_map(|link| link.target(label))
+        .filter_map(|link| link.target(label).map(|target| (link.section, target)))
         .collect();
     let agent_file = AgentFile::classify(label);
     let front_matter_values = document.front_matter.as_ref().map_or(0, |block| {
@@ -154,10 +154,11 @@ pub fn parse(source: &str, label: &str) -> Tree {
         );
     }
     let end = source.len() as u32;
-    for target in targets {
+    for (section, target) in targets {
+        let parent = section.map_or(tree.root, |index| ids[index]);
         let path_sym = tree.intern_str(&target.path);
         let link = tree.add(
-            tree.root,
+            parent,
             Sym::inline("__link"),
             Sym::EMPTY,
             path_sym,

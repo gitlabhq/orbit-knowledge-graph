@@ -1,0 +1,71 @@
+name: "Java: implicit_self inherited helper and chained constructor calls"
+
+fixtures:
+  - path: src/com/ex/Base.java
+    content: |
+      package com.ex;
+      public class Base {
+          protected Client client;
+          protected Client client() {
+              return this.client;
+          }
+      }
+
+  - path: src/com/ex/Client.java
+    content: |
+      package com.ex;
+      public class Client {
+          public void ping() {}
+      }
+
+  - path: src/com/ex/Outer.java
+    content: |
+      package com.ex;
+      public class Outer {
+          public static class Builder {
+              public Builder(int x) {}
+              public void build() {}
+              public static void selfBuild() {
+                  new Builder(1).build();
+              }
+          }
+      }
+
+  - path: src/com/ex/Child.java
+    content: |
+      package com.ex;
+      public class Child extends Base {
+          public void run() {
+              client();
+              Outer.Builder b = new Outer.Builder(2);
+              b.build();
+          }
+      }
+
+tests:
+  - name: "unqualified inherited client() resolves to method despite same-named field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'com.ex.Child.run' AND callee.name = 'client'
+      RETURN callee.fqn AS fqn, callee.definition_type AS kind
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "com.ex.Base.client", kind: "Method" } }
+
+  - name: "new Builder(1).build() inside Builder resolves build()"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'com.ex.Outer.Builder.selfBuild' AND callee.name = 'build'
+      RETURN callee.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "com.ex.Outer.Builder.build" } }
+
+  - name: "scoped-type local Outer.Builder links to Builder and build()"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'com.ex.Child.run' AND callee.name = 'build'
+      RETURN callee.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "com.ex.Outer.Builder.build" } }
