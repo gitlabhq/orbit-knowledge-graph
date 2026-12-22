@@ -1,7 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 
-import { cypherSegments, hopsOf, queryOf, variablesOf } from '../core/cypher.ts'
-import { apiCallsFor, compact, countedTotal, graphStatus, grouped, identityLookups, parseResponse, scopeIdentity, type ScopeTotal } from '../core/stats.ts'
+import { cypherSegments, hopsOf, queriesOf, queriesOfInput, variablesOf } from '../core/cypher.ts'
+import { apiCallsFor, compact, countedTotal, graphStatus, grouped, identityLookups, parseResponse, scopeIdentity, usageOf, type ScopeTotal } from '../core/stats.ts'
+
+const queryOf = (command: string) => queriesOf(command)[0] ?? ''
 
 test('the llm format counts nodes by entity and edges', () => {
   const text = [
@@ -310,4 +312,45 @@ test('a full path is looked up as a group, then as a project', () => {
   expect(identityLookups(['--full-path', 'a/b']).map(({ kind, argv }) => [kind, argv[2]])).toEqual([['group', 'groups/a%2Fb'], ['project', 'projects/a%2Fb']])
   expect(identityLookups(['--namespace-id', '9']).map(({ argv }) => argv[2])).toEqual(['groups/9'])
   expect(identityLookups([])).toEqual([])
+})
+
+const traversalOf = (n: number) => `query_type: traversal\nnodes:\n  MergeRequest[${n}]{id}:\n    1\n  Project[1]{id}:\n    2\nedges[${n}]{from}:\n  MergeRequest\npagination:\n  has_more: false\n`
+const byState = 'query_type: aggregation\ncolumns[1]{name,function,target}:\n  n,count,mr\ngroup_columns[1]{name,kind,node,property,entity}:\n  state,property,mr,state,MergeRequest\nrows[1]{state,n}:\n  merged,250\npagination:\n  has_more: false\n'
+const COUNT = 'MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project) RETURN mr.state AS state, count(mr) AS n'
+const LIST = 'MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project) RETURN mr, p'
+
+test('every query of a command is read, in order', () => {
+  expect(queriesOf(`echo Q1; glab orbit query "${LIST}"; echo Q2; orbit query "${COUNT}" | head`)).toEqual([LIST, COUNT])
+})
+
+test('the query of an MCP call is read from its parameters', () => {
+  expect(queriesOfInput({ command_name: 'query_graph', parameters: { query: LIST } })).toEqual([LIST])
+  expect(queriesOfInput({ query: LIST })).toEqual([LIST])
+  expect(queriesOfInput({ command_name: 'list_commands' })).toEqual([])
+  expect(queriesOfInput(undefined)).toEqual([])
+})
+
+test('every response in the output of one command counts, each with its own query', () => {
+  expect(usageOf([LIST, COUNT], `Q1\n${traversalOf(5)}Q2\n${byState}`)).toEqual({ nodes: 256, edges: 255, apiCalls: 4 })
+})
+
+test('raw JSON responses in one output count too, with or without a newline between them', () => {
+  const raw = JSON.stringify({ result: { query_type: 'traversal', nodes: [{ type: 'Project', name: 'a } b' }], edges: [{}] } })
+  expect(usageOf([LIST, LIST, LIST], `Q1\n${raw}${raw}Q2\n${raw}\n`)).toEqual({ nodes: 3, edges: 3, apiCalls: 3 })
+})
+
+test('a failed query between others counts nothing and keeps the pairing', () => {
+  const failure = "Orbit API error (HTTP 400): unknown entity 'Nope'\n\nedges[110]: a,b\n"
+  expect(usageOf(['MATCH (x:Nope) RETURN x', COUNT], failure + byState)).toEqual({ nodes: 250, edges: 250, apiCalls: 3 })
+  expect(usageOf(['MATCH (x:Nope) RETURN x'], failure)).toEqual({ nodes: 0, edges: 0, apiCalls: 0 })
+})
+
+test('a loop pairs every response with its one query', () => {
+  expect(usageOf([COUNT], byState + byState)).toEqual({ nodes: 500, edges: 500, apiCalls: 6 })
+})
+
+test('a schema call next to a query counts only the query', () => {
+  const schema = 'domains[1]:\n  - name: plan\nedges[110]: a\n'
+  expect(usageOf(["CALL db.schema('Label')", LIST], schema + traversalOf(5))).toEqual({ nodes: 6, edges: 5, apiCalls: 1 })
+  expect(usageOf(["CALL db.schema('Label')"], schema)).toEqual({ nodes: 0, edges: 0, apiCalls: 0 })
 })

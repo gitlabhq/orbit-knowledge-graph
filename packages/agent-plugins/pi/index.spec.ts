@@ -97,6 +97,17 @@ test('each finished Orbit query updates the usage line and a new session clears 
   expect(statuses.at(-1)).toBeUndefined()
 })
 
+test('a command with two queries shows both when expanded and counts both', () => {
+  const { handlers, statuses, ctx, rendererFor } = load()
+  const args = bash(`${QUERY}; orbit query 'MATCH (l:Label) RETURN l'`)
+  const expanded = textOf(rendererFor('bash')!.renderCall!(args, theme, context({ args, expanded: true })))
+  expect(expanded).toContain('MATCH (p:Project)')
+  expect(expanded).toContain('MATCH (l:Label)')
+  const response = (n: number) => `query_type: traversal\nnodes:\n  Project[${n}]{id}:\n    1\nedges[0]:\n`
+  handlers['tool_result']!({ toolName: 'bash', input: args, content: [{ type: 'text', text: response(2) + response(3) }] } as never, ctx)
+  expect(statuses.at(-1)).toContain('5 nodes')
+})
+
 test('a result that cannot be read never throws into Pi', () => {
   const { handlers, ctx } = load()
   expect(() => handlers['tool_result']!({ toolName: 'bash', input: bash(QUERY), content: undefined } as never, ctx)).not.toThrow()

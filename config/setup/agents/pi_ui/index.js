@@ -615,13 +615,18 @@ function queryText(args, stdin) {
   }
   return "";
 }
-function queryOf(command) {
-  for (const { words, stdin } of orbitRuns(command)) {
+function queriesOf(command) {
+  return orbitRuns(command).flatMap(({ words, stdin }) => {
     const query = words[0] === "query" ? queryText(words.slice(1), stdin) : "";
-    if (query)
-      return query;
-  }
-  return "";
+    return query ? [query] : [];
+  });
+}
+function queriesOfInput(input) {
+  const { command, query, parameters } = input ?? {};
+  if (typeof command === "string")
+    return queriesOf(command);
+  const sent = parameters?.query ?? query;
+  return typeof sent === "string" && sent ? [sent] : [];
 }
 function hopsOf(query) {
   const patterns = query.split(/\bMATCH\b/i).slice(1).map((clause) => clause.split(/\b(?:WHERE|RETURN|ORDER\s+BY|SKIP|OFFSET|LIMIT|CALL)\b/i)[0] ?? "");
@@ -1045,6 +1050,66 @@ function apiCallsFor(counts, query = "") {
   const listed = counts.counted.filter(({ target }) => !hasGraphqlCount(query, target));
   return pages(Math.max(0, ...listed.map((count) => count.total)));
 }
+function jsonEnd(text, open) {
+  let depth = 0;
+  let quoted = false;
+  for (let i = open;i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\")
+        i++;
+      else if (c === '"')
+        quoted = false;
+    } else if (c === '"')
+      quoted = true;
+    else if (c === "{")
+      depth++;
+    else if (c === "}" && --depth === 0)
+      return i + 1;
+  }
+  return -1;
+}
+function jsonResponses(text) {
+  const out = [];
+  const open = /^\{/gm;
+  for (let m = open.exec(text);m; m = open.exec(text)) {
+    let at = m.index;
+    while (text[at] === "{") {
+      const end = jsonEnd(text, at);
+      if (end < 0)
+        return out;
+      out.push(text.slice(at, end));
+      at = end;
+    }
+    open.lastIndex = at;
+  }
+  return out;
+}
+var RESPONSE_START = /^(?=query_type:|Orbit API error)/m;
+function responsesIn(text) {
+  const json = jsonResponses(text);
+  if (json.length)
+    return json;
+  const parts = text.split(RESPONSE_START).filter((part) => /^(?:query_type:|Orbit API error)/.test(part));
+  return parts.length ? parts : [text];
+}
+var SCHEMA_CALL = /^\s*CALL\s+db\.schema\(/i;
+function usageOf(queries, text) {
+  const asked = queries.filter((query) => !SCHEMA_CALL.test(query));
+  const usage = { nodes: 0, edges: 0, apiCalls: 0 };
+  if (queries.length && !asked.length)
+    return usage;
+  for (const [i, response] of responsesIn(text).entries()) {
+    if (response.startsWith("Orbit API error"))
+      continue;
+    const query = asked[Math.min(i, asked.length - 1)];
+    const counts = parseResponse(response);
+    usage.nodes += counts.nodes + counts.aggregated;
+    usage.edges += counts.edges + counts.aggregated * hopsOf(query ?? "");
+    usage.apiCalls += apiCallsFor(counts, query);
+  }
+  return usage;
+}
 function tryJson(text) {
   try {
     const value = JSON.parse(text);
@@ -1185,10 +1250,6 @@ var TOKEN_COLOR = {
   comment: "dim"
 };
 var stats = { calls: 0, nodes: 0, edges: 0, apiCalls: 0 };
-function commandOf(input) {
-  const command = input?.command;
-  return typeof command === "string" ? command : "";
-}
 function rowText(theme, call, context) {
   const finished = !context.isPartial;
   const tone = context.isError ? "error" : "accent";
@@ -1216,9 +1277,9 @@ function orbitRenderers(toolName, theirs) {
       const call = describeOrbitCall(toolName, args);
       if (!call)
         return theirs?.renderCall?.(args, theme, context) ?? new Text(theme.fg("toolTitle", toolName), 0, 0);
-      const query = queryOf(commandOf(args));
-      const body = context.expanded && query ? rowText(theme, call, context) + `
-` + queryLines(theme, query) : rowText(theme, call, context);
+      const queries = context.expanded ? queriesOfInput(args) : [];
+      const body = [rowText(theme, call, context), ...queries.map((query) => queryLines(theme, query))].join(`
+`);
       const text = context.lastComponent ?? new Text("", 0, 0);
       text.setText(body);
       return text;
@@ -1248,13 +1309,13 @@ function record(event) {
   if (!call || event.isError)
     return false;
   stats.calls += 1;
-  if (call.label !== QUERY_LABEL)
+  const queries = queriesOfInput(event.input);
+  if (call.label !== QUERY_LABEL && queries.length === 0)
     return true;
-  const command = commandOf(event.input);
-  const parsed = parseResponse(responseText(event));
-  stats.nodes += parsed.nodes + parsed.aggregated;
-  stats.apiCalls += apiCallsFor(parsed, queryOf(command));
-  stats.edges += parsed.edges + parsed.aggregated * hopsOf(queryOf(command));
+  const usage = usageOf(queries, responseText(event));
+  stats.nodes += usage.nodes;
+  stats.apiCalls += usage.apiCalls;
+  stats.edges += usage.edges;
   return true;
 }
 function usageStatus(theme) {

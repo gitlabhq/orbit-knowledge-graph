@@ -1,8 +1,8 @@
 import type { Elements, Register, RenderElement } from 'claude-code'
 
 import { QUERY_LABEL, describeOrbitCall, othersText, type OrbitCall } from '../core/calls.ts'
-import { cypherSegments, hopsOf, queryOf, scopesOf } from '../core/cypher.ts'
-import { apiCallsFor, compact, countedTotal, graphStatus, grouped, identityLookups, parseResponse, scopeIdentity, type ScopeIdentity } from '../core/stats.ts'
+import { cypherSegments, queriesOfInput, scopesOf } from '../core/cypher.ts'
+import { compact, countedTotal, graphStatus, grouped, identityLookups, scopeIdentity, usageOf, type ScopeIdentity } from '../core/stats.ts'
 import { codeLines, layout, type Token } from './highlight.ts'
 import type { MarkProps } from './orbit-mark.ts'
 import { isPendingCall, leadsIntoOrbit, mergeRuns, usesOrbit } from './rows.ts'
@@ -78,6 +78,16 @@ function codeBlock(ui: Ui, code: string): RenderElement {
   return ui.Box({ flexDirection: 'column', children: codeLines(code).map((line) => tokenLine(ui, line)) })
 }
 
+function withoutQueries(input: unknown, queries: readonly string[]): object {
+  const { command, parameters } = input as { command?: unknown; parameters?: object }
+  if (typeof command !== 'string') return { ...(input as object), ...(parameters ? { parameters: { ...parameters, query: '…' } } : { query: '…' }) }
+  const short = queries.reduce(
+    (text, query) => text.replace(query, () => '…').replace(query.replace(/(["\\$`])/g, '\\$1'), () => '…'),
+    command,
+  )
+  return { ...(input as object), command: short }
+}
+
 function resetConversation(): void {
   Object.assign(stats, { calls: 0, nodes: 0, edges: 0, apiCalls: 0 })
   projectTotals.clear()
@@ -97,8 +107,7 @@ export const register: Register = (on) => {
     if (usesOrbit(e.tool, e)) $.ui.invalidate('ui.render')
     const call = describeOrbitCall(e.tool, e)
     if (!call) return next(e)
-    const raw = (e as { command?: unknown }).command
-    const command = typeof raw === 'string' ? raw : ''
+    const queries = queriesOfInput(e)
     let answer: unknown
     try {
       answer = await next(e)
@@ -107,12 +116,12 @@ export const register: Register = (on) => {
       try {
         const text = await responseText((path) => $.fs.read(path), answer)
         if (text !== null) stats.calls += 1
-        if (call.label === QUERY_LABEL && text !== null) {
-          const parsed = parseResponse(text)
-          stats.nodes += parsed.nodes + parsed.aggregated
-          stats.apiCalls += apiCallsFor(parsed, queryOf(command))
-          stats.edges += parsed.edges + parsed.aggregated * hopsOf(queryOf(command))
-          const lookUps: { key: string; flags: readonly string[] }[] = scopesOf(queryOf(command))
+        if ((call.label === QUERY_LABEL || queries.length > 0) && text !== null) {
+          const usage = usageOf(queries, text)
+          stats.nodes += usage.nodes
+          stats.apiCalls += usage.apiCalls
+          stats.edges += usage.edges
+          const lookUps: { key: string; flags: readonly string[] }[] = scopesOf(queries.join('\n'))
             .filter((scope) => !projectTotals.has(scope.key))
             .slice(0, MAX_PROJECT_TOTALS)
           if (!entitiesAsked && lookUps.length === 0) lookUps.push({ key: '', flags: [] })
@@ -152,15 +161,13 @@ export const register: Register = (on) => {
     const ui = $.ui.resolve(e)
     const { Box, Text } = ui
     const Client = clientOf(ui)
-    const command = (e.props.input as { command?: unknown } | undefined)?.command
-    const query = typeof command === 'string' ? queryOf(command) : ''
     if (e.props.isExpanded) {
-      if (!query || typeof command !== 'string') return next(e)
-      const short = command.replace(query, '…').replace(query.replace(/(["\\$`])/g, '\\$1'), '…')
-      const theirs = await next({ ...e, props: { ...e.props, input: { ...(e.props.input as object), command: short } } })
+      const queries = queriesOfInput(e.props.input)
+      if (queries.length === 0) return next(e)
+      const theirs = await next({ ...e, props: { ...e.props, input: withoutQueries(e.props.input, queries) } })
       return Box({
         flexDirection: 'column',
-        children: [finishedRow({ Box, Text }, call, e.props), highlighted({ Box, Text }, query), theirs],
+        children: [finishedRow({ Box, Text }, call, e.props), ...queries.map((query) => highlighted({ Box, Text }, query)), theirs],
       })
     }
     if (e.props.isRunning && Client) {
