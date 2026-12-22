@@ -17,6 +17,8 @@ mod output;
 mod policy;
 mod run;
 pub(super) use run::run;
+#[cfg(test)]
+mod tests;
 
 pub type Repository = Arc<Vfs<()>>;
 
@@ -30,6 +32,15 @@ pub(super) struct EngineLimits {
 }
 
 impl EngineLimits {
+    #[cfg(test)]
+    pub const UNLIMITED: Self = Self {
+        max_inputs: 0,
+        max_tree_depth: 0,
+        max_set_input_bytes: 0,
+        max_tree_edges: 0,
+        budgets: BTreeMap::new(),
+    };
+
     pub fn budget(mut self, name: impl Into<String>, ms: u64) -> Self {
         self.budgets.insert(name.into(), ms);
         self
