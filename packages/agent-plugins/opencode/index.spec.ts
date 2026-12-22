@@ -159,6 +159,7 @@ test('a GitLab search that names why it found nothing is not a failure, a search
   const nothing = 'orbit: no work items match "zz" in gitlab-org'
   const outputs = [
     nothing,
+    'orbit: no Label matched title, description in gitlab.com/group/project',
     'orbit: GitLab search failed: timeout',
     'orbit: GitLab search skipped: no GitLab `origin` remote',
     nothing + '\norbit: GitLab search failed: timeout',
@@ -167,7 +168,7 @@ test('a GitLab search that names why it found nothing is not a failure, a search
   for (const output of outputs) {
     await hooks.after({ ...call('glab orbit grep issue:zz'), status: 'completed', result: { output: { output, exit: 1 } } })
   }
-  expect(sent.map(({ failed }) => failed)).toEqual([undefined, true, true, true, true])
+  expect(sent.map(({ failed }) => failed)).toEqual([undefined, undefined, true, true, true, true])
 })
 
 test('a command whose last query fails is marked failed and keeps the counts of the others', async () => {

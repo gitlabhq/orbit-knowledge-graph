@@ -1168,7 +1168,7 @@ function exitedWithError(result) {
 }
 var NO_MATCH_EXIT = 1;
 var EMPTY_OUTPUT = new Set(["", "(no output)"]);
-var NO_MATCH_REASON = /^orbit: no [^\n]* match\b/m;
+var NO_MATCH_REASON = /^orbit: no [^\n]* match(?:ed)?\b/m;
 var SEARCH_ERROR = /^(?:Error:|orbit: GitLab search (?:failed|skipped):)/m;
 function foundNothing(label, result) {
   const { exit, output } = shellOutput(result);

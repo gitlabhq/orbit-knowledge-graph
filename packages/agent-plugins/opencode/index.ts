@@ -29,7 +29,7 @@ function exitedWithError(result: ToolResult): boolean {
 
 const NO_MATCH_EXIT = 1
 const EMPTY_OUTPUT = new Set(['', '(no output)'])
-const NO_MATCH_REASON = /^orbit: no [^\n]* match\b/m
+const NO_MATCH_REASON = /^orbit: no [^\n]* match(?:ed)?\b/m
 const SEARCH_ERROR = /^(?:Error:|orbit: GitLab search (?:failed|skipped):)/m
 
 function foundNothing(label: string, result: ToolResult): boolean {
