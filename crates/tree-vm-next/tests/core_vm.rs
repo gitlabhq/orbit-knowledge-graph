@@ -16,7 +16,7 @@ use tree_vm_next::sink::{Event, Signals};
 use tree_vm_next::sst::MemoryBudget;
 use tree_vm_next::tree::{NAMED_FLAG, Node, Tree};
 use tree_vm_next::vm::run::{run_phases, run_pipeline};
-use tree_vm_next::vm::{Args, Cx, LookupSpec, Native};
+use tree_vm_next::vm::{Args, Cx, LookupKey, LookupSpec, Native};
 
 fn collect_output_text(session: &Session) -> String {
     let mut bytes = Vec::new();
@@ -89,7 +89,7 @@ fn test_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         target,
         pat,
         by: None,
-        key: Some(&keys),
+        key: LookupKey::Eager(&keys),
         stop: None,
         stop_kinds: &[],
     });
@@ -1592,4 +1592,231 @@ fn signals_profiling_vs_channel_telemetry() {
     let mem = prof_session.memory_snapshot();
     assert_eq!(mem.caches.len(), 6);
     assert_eq!(mem.trees, 1);
+}
+
+#[test]
+fn write_kv_escapes_and_lazy_lookup_skips_empty_table_until_populated() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static KEY_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn lazy_key_native(cx: &mut Cx<'_>, _args: &Args<'_>) -> Vals {
+        KEY_CALLS.fetch_add(1, Ordering::SeqCst);
+        Val::Str(cx.intern("hit")).one()
+    }
+
+    fn lazy_lookup_native(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+        let target = args.arg(0);
+        let Some(pat) = args.arg(1).first().copied() else {
+            return Vals::new();
+        };
+        let Some(key_fn) = args.arg(2).first().copied() else {
+            return Vals::new();
+        };
+        let found = cx.lookup(&LookupSpec {
+            site: 77,
+            target,
+            pat,
+            by: None,
+            key: LookupKey::Lazy(key_fn),
+            stop: None,
+            stop_kinds: &[],
+        });
+        Val::Int(found.len() as i64).one()
+    }
+
+    fn emit_kv_native(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+        let keys = [
+            cx.intern("shape"),
+            cx.intern("empty"),
+            cx.intern("stop"),
+            cx.intern("zero"),
+            cx.intern("esc"),
+            cx.intern("hits"),
+        ];
+        cx.with_transient_strings(|cx| {
+            let esc = cx.str_val("a\\b\tc\nd").unwrap();
+            let vals = [
+                Val::Str(cx.intern("rec")).one(),
+                Val::Str(Sym::EMPTY).one(),
+                Val::Stop.one(),
+                Val::Int(0).one(),
+                esc.one(),
+                args.arg(0).iter().copied().collect(),
+            ];
+            cx.write_kv(&keys, &vals);
+        });
+        Val::Stop.one()
+    }
+
+    struct LazyMod;
+    impl Module for LazyMod {
+        fn name(&self) -> &'static str {
+            "lazy_mod"
+        }
+
+        fn functions(&self) -> Vec<(&'static str, Native)> {
+            vec![
+                ("lazy_key", lazy_key_native),
+                ("lazy_lookup", lazy_lookup_native),
+                ("emit_kv", emit_kv_native),
+            ]
+        }
+    }
+
+    let set_files = Sym::from_str("files");
+    let set_cfg = Sym::from_str("cfg");
+    let k_root = Sym::from_str("file");
+    let k_item = Sym::from_str("item");
+    let root_sym = Sym::from_str("$ROOT");
+
+    let pat_file = Pat {
+        elem: PatElem::Node(vec![PatHead::Kind(k_root)], vec![]),
+        expected_kinds: Some(vec![k_root].into_boxed_slice()),
+        up_depth: 0,
+        locals: 1,
+        caps: 1,
+        root_slot: 0,
+    };
+    let pat_item = Pat {
+        elem: PatElem::Node(vec![PatHead::Kind(k_item)], vec![]),
+        expected_kinds: Some(vec![k_item].into_boxed_slice()),
+        up_depth: 0,
+        locals: 1,
+        caps: 0,
+        root_slot: 0,
+    };
+
+    let program = Program {
+        code: vec![
+            Op::Native {
+                id: 0,
+                pos: 0,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+            Op::Const(1),
+            Op::BindPat { pat: 1, caps: 0 },
+            Op::Closure { func: 0, caps: 0 },
+            Op::Native {
+                id: 1,
+                pos: 3,
+                named: 0,
+                names: 0,
+            },
+            Op::Native {
+                id: 2,
+                pos: 1,
+                named: 0,
+                names: 0,
+            },
+            Op::Ret,
+        ],
+        funcs: vec![
+            FuncMeta {
+                name: Sym::from_str("key_fn"),
+                entry: 0,
+                arity: 0,
+                locals: 0,
+                const_lit: None,
+                memo: false,
+            },
+            FuncMeta {
+                name: Sym::from_str("run"),
+                entry: 2,
+                arity: 1,
+                locals: 1,
+                const_lit: None,
+                memo: false,
+            },
+        ],
+        consts: vec![Vals::new(), Val::Str(set_cfg).one()],
+        pats: vec![pat_file, pat_item],
+        phases: vec![Phase {
+            name: "emit".into(),
+            walks: vec![set_files],
+            exclusive: false,
+            local: false,
+            max_stage: 0,
+            ..Default::default()
+        }],
+        passes: vec![vec![vec![Pass {
+            name: "emit_all".into(),
+            repeat: false,
+            mounted: false,
+            bottom_up: false,
+            stage: 0,
+            groups: vec![vec![PassCase { pat: 0, body: 1 }]],
+            by_kind: FxHashMap::from_iter([(k_root, vec![(0, 0)])]),
+            any_kind: Vec::new(),
+            kind_mask: kind_bit(k_root),
+        }]]],
+        scope_sees: vec![vec![0]],
+        scope_names: vec!["all".into()],
+        native_names: vec![
+            Sym::from_str("lazy_key"),
+            Sym::from_str("lazy_lookup"),
+            Sym::from_str("emit_kv"),
+        ],
+        root: root_sym,
+        ..Default::default()
+    };
+    let plan = bind(program, &[&LazyMod]);
+
+    KEY_CALLS.store(0, Ordering::SeqCst);
+    let mut session = Session::new(plan.program.bits.clone(), &plan.program.long_strings);
+    session.put_tree(
+        None,
+        "a.txt",
+        make_item_tree("a.txt", &[]),
+        set_files,
+        0,
+        Fingerprint::of(b"a"),
+    );
+    let cfg_id = session.put_tree(
+        None,
+        "cfg.json",
+        make_item_tree("cfg.json", &[]),
+        set_cfg,
+        0,
+        Fingerprint::of(b"cfg0"),
+    );
+
+    run_pipeline(&plan, &mut session, &Signals::noop());
+    assert_eq!(KEY_CALLS.load(Ordering::SeqCst), 0);
+    let mut out = Vec::new();
+    session
+        .for_each_output(|_, _, bytes| {
+            out.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "shape=rec\tzero=0\tesc=a\\\\b\\tc\\nd\thits=0\n"
+    );
+
+    session.put_tree(
+        Some(cfg_id),
+        "cfg.json",
+        make_item_tree("cfg.json", &["hit"]),
+        set_cfg,
+        0,
+        Fingerprint::of(b"cfg1"),
+    );
+
+    run_pipeline(&plan, &mut session, &Signals::noop());
+    assert!(KEY_CALLS.load(Ordering::SeqCst) > 0);
+    let mut out2 = Vec::new();
+    session
+        .for_each_output(|_, _, bytes| {
+            out2.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out2).unwrap(),
+        "shape=rec\tzero=0\tesc=a\\\\b\\tc\\nd\thits=1\n"
+    );
 }

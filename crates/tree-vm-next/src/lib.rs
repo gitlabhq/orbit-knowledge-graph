@@ -17,4 +17,4 @@ pub use session::{Config, Fingerprint, Session, TreeMeta};
 pub use sink::{CacheSnapshot, Event, MemorySnapshot, Receiver, Signals};
 pub use sst::{MemoryBudget, SstOp, SstStore};
 pub use tree::{ColdData, NAMED_FLAG, NONE, Node, SYNTH, TagMap, Tree};
-pub use vm::{Args, BoundPlan, Cx, LookupSpec, Native};
+pub use vm::{Args, BoundPlan, Cx, LookupKey, LookupSpec, Native};

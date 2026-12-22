@@ -51,7 +51,7 @@ impl<'a> Compiler<'a> {
             natives: FxHashMap::default(),
             compiled_defs: FxHashMap::default(),
         };
-        c.prog.program_hash[0] ^= 4;
+        c.prog.program_hash[0] ^= 5;
         c.intern_const(Vals::new());
         c
     }
@@ -115,6 +115,12 @@ impl<'a> Compiler<'a> {
         let fid = self.alloc_func(Sym::EMPTY, params.len() as u8, false);
         let (mut slots, mut ops) = (params.to_vec(), Vec::new());
         self.emit_expr(scope, expr, &mut slots, &mut ops);
+        let calls_emit = ops.iter().any(|op| {
+            matches!(op, Op::Native { id, .. } if self.prog.native_names[*id as usize] == Sym::inline("emit"))
+        });
+        if calls_emit {
+            self.prog.funcs[fid as usize].memo = false;
+        }
         ops.push(Op::Ret);
         self.finish_func(fid, slots.len() as u16, ops);
         fid
@@ -171,6 +177,12 @@ impl<'a> Compiler<'a> {
                     .for_each(|p| ops[p] = Op::JumpIfNonEmpty(done));
                 ops.push(Op::Live);
             }
+        }
+        let calls_emit = ops.iter().any(|op| {
+            matches!(op, Op::Native { id, .. } if self.prog.native_names[*id as usize] == Sym::inline("emit"))
+        });
+        if calls_emit {
+            self.prog.funcs[fid as usize].memo = false;
         }
         ops.push(Op::Ret);
         self.finish_func(fid, slots.len() as u16, ops);

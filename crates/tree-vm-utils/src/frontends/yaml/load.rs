@@ -319,7 +319,9 @@ impl ParserCtx {
                 };
             }
             "emit" => {
-                if let Some(e) = args.pop() {
+                if named.is_empty()
+                    && let Some(e) = args.pop()
+                {
                     args.push(Expr::Lambda(Vec::new(), Arc::new(e)));
                 }
             }
@@ -414,6 +416,12 @@ impl ParserCtx {
             if let Some(e) = named.iter_mut().find(|(k, _)| *k == Sym::inline("by")) {
                 let inner = std::mem::replace(&mut e.1, Expr::Lit(Vals::new()));
                 e.1 = Expr::Lambda(by_params, Arc::new(inner));
+            }
+            if let Some(e) = named.iter_mut().find(|(k, _)| *k == Sym::inline("key"))
+                && !is_cheap_key(&e.1)
+            {
+                let inner = std::mem::replace(&mut e.1, Expr::Lit(Vals::new()));
+                e.1 = Expr::Lambda(Vec::new(), Arc::new(inner));
             }
             named.push((
                 Sym::inline("site"),
@@ -1138,4 +1146,18 @@ fn arrange_passes(list: Vec<(RawPass, Option<String>, Option<String>)>) -> Vec<R
         .into_iter()
         .map(|idx| slots[idx].take().expect("pass"))
         .collect()
+}
+
+fn is_cheap_key(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Var(_) => true,
+        Expr::Call(c) if c.named.is_empty() => {
+            ((c.f == Sym::inline("text") && c.args.len() == 1)
+                || (c.f == Sym::inline("child") && c.args.len() == 2))
+                && c.args
+                    .iter()
+                    .all(|a| matches!(a, Expr::Lit(_) | Expr::Var(_)))
+        }
+        _ => false,
+    }
 }

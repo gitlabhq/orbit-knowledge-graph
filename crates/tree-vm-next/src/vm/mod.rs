@@ -5,7 +5,7 @@ pub mod pattern;
 pub mod run;
 
 pub use cx::{Args, BoundPlan, Cx, EvalStats, Native, OutcomeCounts, TextVal};
-pub use lookup::LookupSpec;
+pub use lookup::{LookupKey, LookupSpec};
 
 use rustc_hash::FxHashMap;
 

@@ -17,12 +17,19 @@ use crate::vm::cx::{BoundPlan, Cx, DepFrame};
 
 const BATCH_CHUNK: usize = 16;
 
+#[derive(Clone, Copy)]
+pub enum LookupKey<'a> {
+    None,
+    Eager(&'a [Sym]),
+    Lazy(Val),
+}
+
 pub struct LookupSpec<'a> {
     pub site: u64,
     pub target: &'a [Val],
     pub pat: Val,
     pub by: Option<Val>,
-    pub key: Option<&'a [Sym]>,
+    pub key: LookupKey<'a>,
     pub stop: Option<Val>,
     pub stop_kinds: &'a [Sym],
 }
@@ -233,6 +240,29 @@ impl<'a> Cx<'a> {
         })
     }
 
+    fn resolve_key<'b>(
+        &mut self,
+        key: LookupKey<'b>,
+        cache: &'b mut Option<SmallVec<[Sym; 2]>>,
+    ) -> Option<&'b [Sym]> {
+        match key {
+            LookupKey::None => None,
+            LookupKey::Eager(keys) => Some(keys),
+            LookupKey::Lazy(code) => {
+                if cache.is_none() {
+                    let vals = self.call_code(code, &[]);
+                    let syms = vals
+                        .into_iter()
+                        .filter(|&v| v != Val::Stop)
+                        .map(|v| self.symbol(v))
+                        .collect();
+                    *cache = Some(syms);
+                }
+                cache.as_deref()
+            }
+        }
+    }
+
     pub fn lookup(&mut self, spec: &LookupSpec<'_>) -> Vals {
         let Some(query) = self.extract_query(spec) else {
             return Vals::new();
@@ -240,7 +270,8 @@ impl<'a> Cx<'a> {
         let mut out = Vals::new();
         let cached = self.track_deps;
         let stat_slot = self.plan.func_count() as u32;
-        let keyed = spec.key.is_some();
+        let keyed = !matches!(spec.key, LookupKey::None);
+        let mut lazy_keys: Option<SmallVec<[Sym; 2]>> = None;
 
         for val in spec.target.iter().copied().filter(|&v| v != Val::Stop) {
             if cached && let Val::Str(set_sym) = val {
@@ -260,17 +291,25 @@ impl<'a> Cx<'a> {
                     in_flight: None,
                 });
                 let rebuilt = sync_table(self, &slot, None);
-                match spec.key {
-                    None => self.read_key(DepKey::Set(set_sym, group)),
-                    Some(keys) => keys
-                        .iter()
-                        .for_each(|&k| self.read_key(DepKey::LookupKey(table_id, k))),
+                let empty = slot.read().expect("lookup_table").buckets.is_empty();
+                if keyed && empty {
+                    self.read_key(DepKey::LookupKey(table_id, Sym::EMPTY));
+                } else {
+                    let want = self.resolve_key(spec.key, &mut lazy_keys);
+                    match want {
+                        None => self.read_key(DepKey::Set(set_sym, group)),
+                        Some(keys) => keys
+                            .iter()
+                            .for_each(|&k| self.read_key(DepKey::LookupKey(table_id, k))),
+                    }
+                    if !empty {
+                        collect_buckets(
+                            &mut out,
+                            want,
+                            &slot.read().expect("lookup_table").buckets,
+                        );
+                    }
                 }
-                collect_buckets(
-                    &mut out,
-                    spec.key,
-                    &slot.read().expect("lookup_table").buckets,
-                );
                 self.record(
                     stat_slot,
                     if rebuilt == 0 {
@@ -286,7 +325,10 @@ impl<'a> Cx<'a> {
             let Some(root_loc) = val.loc().filter(|_| cached) else {
                 for loc in self.roots(&[val]) {
                     let buckets = scan_subtree(self, &query, loc, keyed);
-                    collect_buckets(&mut out, spec.key, &buckets);
+                    if !buckets.is_empty() {
+                        let want = self.resolve_key(spec.key, &mut lazy_keys);
+                        collect_buckets(&mut out, want, &buckets);
+                    }
                 }
                 continue;
             };
@@ -336,7 +378,10 @@ impl<'a> Cx<'a> {
             for &(dep_key, _) in &slice.deps {
                 self.read_key(dep_key);
             }
-            collect_buckets(&mut out, spec.key, &slice.buckets);
+            if !slice.buckets.is_empty() {
+                let want = self.resolve_key(spec.key, &mut lazy_keys);
+                collect_buckets(&mut out, want, &slice.buckets);
+            }
         }
         dedup(out)
     }
@@ -356,9 +401,13 @@ pub fn sync_stale_lookups(plan: &BoundPlan, phase_idx: usize, session: &mut Sess
         })
         .collect();
     for (table_id, slot, scope) in stale_slots {
+        let was_empty = slot.read().expect("lookup_table").buckets.is_empty();
         let mut cx = Cx::new(plan, session, u32::MAX, phase, scope, true, None, None);
         let mut touched = FxHashSet::default();
         sync_table(&mut cx, &slot, Some(&mut touched));
+        if was_empty && !touched.is_empty() {
+            touched.insert(Sym::EMPTY);
+        }
         for key_sym in touched {
             session.rel.bump(DepKey::LookupKey(table_id, key_sym));
         }

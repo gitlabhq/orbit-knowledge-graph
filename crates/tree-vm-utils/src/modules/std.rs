@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::io::Write;
 use std::sync::Arc;
 
 use regex::{Regex, RegexBuilder};
@@ -11,7 +12,7 @@ use tree_vm_next::base::val::{Loc, Val, Vals, dedup, live};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::{NAMED_FLAG, NONE};
-use tree_vm_next::vm::{Args, Cx, LookupSpec, Native};
+use tree_vm_next::vm::{Args, Cx, LookupKey, LookupSpec, Native};
 
 pub struct Std;
 
@@ -104,7 +105,9 @@ fn edge(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
 }
 
 fn emit(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    if let Some(&first) = args.arg(0).first() {
+    if !args.named_keys.is_empty() {
+        cx.write_kv(args.named_keys, args.named_vals);
+    } else if let Some(&first) = args.arg(0).first() {
         cx.with_transient_strings(|cx| {
             if matches!(first, Val::Code(_)) {
                 live(cx.call_code(first, &[]))
@@ -260,16 +263,23 @@ fn reach(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         let by = args
             .named(Sym::inline("by"))
             .and_then(|v| v.first().copied());
-        let wanted: Option<SmallVec<[Sym; 2]>> = args
-            .named(Sym::inline("key"))
-            .map(|vs| vs.iter().map(|&v| cx.symbol(v)).collect());
+        let key_arg = args.named(Sym::inline("key"));
+        let mut wanted: SmallVec<[Sym; 2]> = SmallVec::new();
+        let key = match key_arg {
+            None => LookupKey::None,
+            Some([c @ Val::Code(_)]) => LookupKey::Lazy(*c),
+            Some(vs) => {
+                wanted.extend(vs.iter().map(|&v| cx.symbol(v)));
+                LookupKey::Eager(&wanted)
+            }
+        };
         let stop_kinds = syms_from(args.named(Sym::inline("stop_kinds")));
         return cx.lookup(&LookupSpec {
             site,
             target: from,
             pat,
             by,
-            key: wanted.as_deref(),
+            key,
             stop,
             stop_kinds: &stop_kinds,
         });
@@ -538,11 +548,11 @@ fn attr(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
             S_SBYTE => Some(Val::Int(cx.span(loc).0 as i64)),
             S_EBYTE => Some(Val::Int(cx.span(loc).1 as i64)),
             S_ID => Some(Val::Int(loc.node as i64)),
-            S_REF => cx.str_val(&format!("{}:{}", loc.tree, loc.node)),
+            S_REF => pair_val(cx, loc.tree, loc.node),
             S_TREE => Some(Val::Str(cx.session.items[loc.tree as usize].name_sym)),
             S_SPAN => {
                 let (s, e) = cx.span(loc);
-                cx.str_val(&format!("{s}:{e}"))
+                pair_val(cx, s, e)
             }
             S_SIB => {
                 let tree = cx.tree(loc.tree);
@@ -561,4 +571,13 @@ fn attr(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         out.extend(got);
     }
     dedup(out)
+}
+
+fn pair_val(cx: &mut Cx<'_>, a: u32, b: u32) -> Option<Val> {
+    let mut buf = [0u8; 24];
+    let mut cur = std::io::Cursor::new(&mut buf[..]);
+    let _ = write!(cur, "{a}:{b}");
+    let len = cur.position() as usize;
+    let text = std::str::from_utf8(&buf[..len]).ok()?;
+    cx.str_val(text)
 }

@@ -969,6 +969,54 @@ impl<'a> Cx<'a> {
         }
     }
 
+    pub fn write_kv(&mut self, keys: &[Sym], vals: &[Vals]) {
+        let mut first = true;
+        for (&key, values) in keys.iter().zip(vals) {
+            for &val in values.iter().filter(|&&v| v != Val::Stop) {
+                self.read_val(val);
+                let raw = self.t.raw_text(self.session, val);
+                let empty = match raw {
+                    RawText::Sym(sym) => sym.is_empty(),
+                    RawText::Str(s) => s.is_empty(),
+                    RawText::Tmp(id) => self.s.tmp_bytes(id).is_empty(),
+                    RawText::Int(_) => false,
+                    RawText::Empty => true,
+                };
+                if empty {
+                    continue;
+                }
+                if !first {
+                    self.s.out.push(b'\t');
+                }
+                first = false;
+                self.s
+                    .out
+                    .extend_from_slice(self.session.resolve(key).as_bytes());
+                self.s.out.push(b'=');
+                match raw {
+                    RawText::Sym(sym) => {
+                        write_escaped_bytes(&mut self.s.out, self.session.resolve(sym).as_bytes());
+                    }
+                    RawText::Str(s) => write_escaped_bytes(&mut self.s.out, s.as_bytes()),
+                    RawText::Tmp(id) => {
+                        let (o, l) = self.s.tmp_spans[id as usize];
+                        write_escaped_bytes(
+                            &mut self.s.out,
+                            &self.s.tmp_buf[o as usize..(o + l) as usize],
+                        );
+                    }
+                    RawText::Int(n) => {
+                        let _ = write!(&mut self.s.out, "{n}");
+                    }
+                    RawText::Empty => {}
+                }
+            }
+        }
+        if !first {
+            self.s.out.push(b'\n');
+        }
+    }
+
     pub fn str_of(&mut self, val: Val) -> Option<Val> {
         self.read_val(val);
         match self.t.raw_text(self.session, val) {
@@ -1023,4 +1071,20 @@ impl<'a> Cx<'a> {
         }
         self.s.staged = staged;
     }
+}
+
+fn write_escaped_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: &[u8] = match b {
+            b'\\' => b"\\\\",
+            b'\t' => b"\\t",
+            b'\n' => b"\\n",
+            _ => continue,
+        };
+        out.extend_from_slice(&bytes[start..i]);
+        out.extend_from_slice(esc);
+        start = i + 1;
+    }
+    out.extend_from_slice(&bytes[start..]);
 }
