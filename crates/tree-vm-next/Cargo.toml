@@ -1,0 +1,26 @@
+[package]
+name = "tree-vm-next"
+version.workspace = true
+edition = "2024"
+license = "LicenseRef-EE"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+cpu-time = { workspace = true }
+crossbeam-channel = { workspace = true }
+lz4_flex = { workspace = true }
+parking_lot = { workspace = true }
+postcard = { workspace = true }
+quick_cache = { workspace = true }
+rayon = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
+smallvec = { workspace = true, features = ["serde", "union"] }
+tempfile = { workspace = true }
+twox-hash = { workspace = true, features = ["xxhash3_128", "xxhash64"] }
+xorf = { workspace = true }
