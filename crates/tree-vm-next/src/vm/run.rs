@@ -670,6 +670,18 @@ fn run_phase(
 
     let phase_memos = session.memo.count();
     session.memo.clear();
+    let lookups = session.rel.lookup_tables.get_mut().expect("lookup_tables");
+    let before = lookups.len();
+    lookups.retain(|_, slot| {
+        slot.read()
+            .expect("lookup_table")
+            .last_used_phase
+            .load(Ordering::Relaxed)
+            >= phase_idx as u16
+    });
+    if lookups.len() < before {
+        session.unbacked_lookups = true;
+    }
 
     signals.send(Event::PhaseEnd {
         phase: phase.name.clone(),

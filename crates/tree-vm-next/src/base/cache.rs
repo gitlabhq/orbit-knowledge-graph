@@ -290,14 +290,17 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
                 .for_each(|s| *s.get_mut() = FxHashMap::default());
             *self.dirty_bytes.get_mut() = 0;
         }
-        if *self.clean_hint.get_mut() != 0 {
-            if *self.clean_hint.get_mut() > 1024 * 1024 {
-                self.clean = Self::make_clean(self.budget);
-            } else {
-                self.clean.clear();
-            }
+        if self.clean.weight() > 1024 * 1024 || *self.clean_hint.get_mut() > 1024 * 1024 {
+            self.clean = Self::make_clean(self.budget);
+        } else if self.clean.weight() > 0 || *self.clean_hint.get_mut() != 0 {
+            self.clean.clear();
         }
+        *self.clean_hint.get_mut() = 0;
         self.reset_gate(self.gate.len());
+    }
+
+    pub fn clear_clean(&self) {
+        self.clean.clear();
     }
 
     pub fn drain_dirty(&mut self, all_dirty: bool) -> Vec<(K, Arc<V>)> {

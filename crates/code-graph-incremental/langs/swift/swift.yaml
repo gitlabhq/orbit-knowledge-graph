@@ -44,6 +44,7 @@ data:
 define:
   'override named_value_of($ROOT)': 'if($ROOT | ssa_holds, shared.named_value_of($ROOT)) or $ROOT | ivar | meaning($ROOT) or shared.named_value_of($ROOT)'
   'override other_parts($ROOT)': 'type_parts($ROOT)'
+  'override same_scope_key($f)': '$f | text(regex, "[^/]*$", ".")'
 phases:
   canonicalize:
   - name: imports
@@ -52,7 +53,6 @@ phases:
   - name: normalize
     rules:
     - '(lambda_literal|computed_getter|computed_setter $C*)': '(__lambda $C)'
-    - '(__source_file #root)': '$ROOT{(__module_export (__import (__source "./*") (__source_path "./*") (__name "*")))}'
     - '(control_transfer_statement (return) $V*)': '(__ssa_return $V)'
     - '(tuple_expression value: $V !(","))': '$V'
     - '(user_type (type_identifier) (type_identifier) $T:(type_identifier))': '(type_identifier @$T)'

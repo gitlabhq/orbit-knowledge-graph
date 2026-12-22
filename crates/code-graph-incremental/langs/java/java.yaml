@@ -38,6 +38,7 @@ data:
   - '%shared.loops'
 define:
   'override named_value_of($ROOT)': 'if(intersect(ssa_lookup($ROOT), "__ssa_free"), $ROOT | ivar | meaning($ROOT) or implicit_field_value($ROOT), implicit_field_value($ROOT))'
+  'override same_scope_key($f)': 'shared.same_scope_key($f) or $f | text(regex, "[^/]*$", ".")'
 phases:
   canonicalize:
   - name: imports
@@ -52,9 +53,8 @@ phases:
     - '(static_initializer $C*)': '(__scope $C)'
     - ? '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:(identifier) value: (cast_expression type: $T:(type_identifier) value: $V)))'
       : '(local_variable_declaration type: $T declarator: (variable_declarator name: $N value: $V))'
-    - '(__source_file #root !(java_pkg) $C*)': '(__source_file @$ROOT (__module_export (__import #import_type="WildcardImport" (__source ".") (__source_path "./*") (__name "*"))) $C)'
-    - '(package_declaration $S:(scoped_identifier))': '(java_pkg (__package @$S $S) (__module_export (__import #import_type="WildcardImport" (__source @$S) (__source_path @{$S | text(regex, "\.", "/") | text(regex, "$", "/*")}) (__name "*"))))'
-    - '(package_declaration $S:(identifier))': '(java_pkg (__package @$S) (__module_export (__import #import_type="WildcardImport" (__source @$S) (__source_path @{$S | text(regex, "\.", "/") | text(regex, "$", "/*")}) (__name "*"))))'
+    - '(package_declaration $S:(scoped_identifier))': '(java_pkg (__package @$S $S))'
+    - '(package_declaration $S:(identifier))': '(java_pkg (__package @$S))'
     - '(generic_type $T:(__member))': '$T'
     - '(array_type element: $T:(__member))': '$T'
     - '(generic_type $T:(type_identifier))': '(type_identifier @$T)'

@@ -164,7 +164,7 @@ phases:
     - '(lambda_literal|anonymous_function|object_literal $C*)': '(__lambda $C)'
     - '(anonymous_initializer $C*)': '(__scope $C)'
     - '(callable_reference $N:(simple_identifier))': '(__call (__callee @$N))'
-    - '(package_header $I:(identifier))': '(kt_pkg (__package @$I $I) {package_export($I)})'
+    - '(package_header $I:(identifier))': '(kt_pkg (__package @$I $I))'
     - '(jump_expression (throw) $V*)': '(__ssa_branch $V)'
     - (null_literal): (__ssa_branch)
     - '(jump_expression (return) $V*)': '(__ssa_return $V)'

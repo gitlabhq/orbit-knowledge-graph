@@ -1529,6 +1529,7 @@ dependencies = [
  "tree-sitter-zig",
  "tree-vm-next",
  "tree-vm-utils",
+ "twox-hash",
 ]
 
 [[package]]

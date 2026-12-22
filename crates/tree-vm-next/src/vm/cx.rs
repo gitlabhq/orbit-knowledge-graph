@@ -880,7 +880,7 @@ impl<'a> Cx<'a> {
         kind: u16,
         at: Loc,
         slot: usize,
-    ) -> SmallVec<[(Loc, SmallVec<[Val; 4]>); 4]> {
+    ) -> SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> {
         self.read_key(DepKey::edge(self.phase_idx, at, kind, slot as u32));
         self.session
             .rel
@@ -892,7 +892,12 @@ impl<'a> Cx<'a> {
             self.s.cut_reason = "edges";
             return;
         }
-        let resolved: SmallVec<[Val; 4]> =
+        let end = attrs
+            .iter()
+            .rposition(|v| *v != Val::Stop)
+            .map_or(0, |i| i + 1);
+        let attrs = &attrs[..end];
+        let resolved: SmallVec<[Val; 1]> =
             if self.s.in_emit && attrs.iter().any(|val| matches!(val, Val::Tmp(_))) {
                 attrs.iter().map(|&val| self.resolve_tmp(val)).collect()
             } else {

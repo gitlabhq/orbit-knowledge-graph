@@ -60,8 +60,8 @@ phases:
     rules:
     - '(anonymous_function|arrow_function|anonymous_class $C*)': '(__lambda $C)'
     - '(global_declaration $N:(variable_name)*)': '(global_names {map($N, $x => (global_name @$x))})'
-    - '(namespace_definition name: $N:(namespace_name) body: (compound_statement $B*))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @{$N | text(regex, "\\", "/") | text(regex, "$", "/*")}) (__name "*")))) $B)'
-    - '(namespace_definition name: $N:(namespace_name))': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @{$N | text(regex, "\\", "/") | text(regex, "$", "/*")}) (__name "*"))))'
+    - '(namespace_definition name: $N:(namespace_name) body: (compound_statement $B*))': '(namespace_definition (php_pkg (__package @$N)) $B)'
+    - '(namespace_definition name: $N:(namespace_name))': '(php_pkg (__package @$N $N))'
     - '(qualified_name $N:(name))': 'if(text($ROOT) | text(match, "^\\"), (name @{$ROOT | text(regex, "^\\", "")}))'
     - '(qualified_name $N:(name))': '(name @$N)'
     - '(named_type $N:(name))': '(named_type @$N)'

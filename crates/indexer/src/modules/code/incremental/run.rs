@@ -322,6 +322,7 @@ fn run_inner(
         });
     }
 
+    session.release_for_export();
     let export_env = Envelope::new([
         ("project_id", Scalar::Int(envelope.project_id)),
         ("branch", Scalar::Str(&envelope.branch)),

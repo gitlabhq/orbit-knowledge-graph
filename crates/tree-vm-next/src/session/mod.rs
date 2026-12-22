@@ -453,7 +453,18 @@ impl Session {
         for op in self.store.flush_all()? {
             signals.send(Event::SstOp(op));
         }
+        self.store.manifest_mut().meta.clear();
         Ok(())
+    }
+
+    pub fn release_for_export(&mut self) {
+        self.clear_batch_caches();
+        self.trees.clear();
+        self.cold.clear();
+        self.strings.clear();
+        self.rel = Rel::default();
+        self.name_map = FxHashMap::default();
+        self.store.release_for_export();
     }
 
     pub fn read_file_list(dir: &Path, program_hash: u64) -> io::Result<Vec<(String, Fingerprint)>> {

@@ -17,11 +17,11 @@ define:
   'override single_role($ROOT)':
     (__def (__impl)): '$ROOT or none'
     _: 'shared.single_role($ROOT)'
+  'override same_scope_key($f)': '$f | text(regex, "[^/]*$", ".")'
 phases:
   canonicalize:
   - name: normalize
     rules:
-    - '(__source_file #root)': '$ROOT{(__module_export (__import (__source ".") (__source_path "./*") (__name "*")))}'
     - '(string_lit $T:(template_literal))': '(hcl_label @$T)'
   - name: retag-expressions
     rules:

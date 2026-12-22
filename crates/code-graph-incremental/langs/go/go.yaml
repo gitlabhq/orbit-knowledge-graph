@@ -82,12 +82,13 @@ define:
     _: 'intersect(same_parts($ROOT), (__def (__impl)))'
   'override same_parts($ROOT)': 'difference(union(reach(file($ROOT), (__def $N:(__defname)), key: $ROOT | child("__defname")), reach(files, (__def $N:(__defname)), by: $ROOT | package_name, key: $ROOT | package_name)), $ROOT)'
   'package_name($ROOT)': '$ROOT | child("__defname") | union($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or ".") | text(join, "@")'
+  'override same_scope_key($f)': 'if($f | child("__package"), $f | text(regex, "[^/]*$", "."))'
 phases:
   canonicalize:
   - name: normalize
     rules:
     - '(func_literal $C*)': '(__lambda $C)'
-    - '(package_clause $P:(package_identifier))': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
+    - '(package_clause $P:(package_identifier))': '(go_pkg (__package @$P))'
     - '(expression_list $F:(_ #named) $S:(_ #named) $REST:(_ #named)*)': '(expression_list $F (go_later_values $S $REST))'
     - '(generic_type type: $T:(type_identifier))': '(type_identifier @$T)'
     - '(pointer_type $T:(type_identifier))': '(type_identifier @$T)'

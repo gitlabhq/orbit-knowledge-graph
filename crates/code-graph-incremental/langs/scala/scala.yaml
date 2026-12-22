@@ -58,7 +58,7 @@ phases:
     rules:
     - '(lambda_expression $C*)': '(__lambda $C)'
     - '(extension_definition $C*)': '(__scope #hoisted $C)'
-    - '(package_clause name: $N:(package_identifier))': '(sc_pkg (__package @$N $N) (__module_export (__import #import_type="Import" (__source @$N) (__source_path @{$N | text(regex, "\.", "/") | text(regex, "$", "/*")}) (__name "*"))))'
+    - '(package_clause name: $N:(package_identifier))': '(sc_pkg (__package @$N $N))'
     - '(generic_type type: $T:(type_identifier))': '(type_identifier @$T)'
     - '(field_expression value: (this) field: $F:(identifier))': '(__ivar @$F)'
     - '(extends_clause type: $T:(type_identifier) $W:(type_identifier)*)': '(extends_clause (__supertype @$T) {map($W, $x => (__supertype @$x))})'

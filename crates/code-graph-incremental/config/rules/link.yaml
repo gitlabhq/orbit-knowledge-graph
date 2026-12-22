@@ -9,7 +9,7 @@ phases:
     - '(__def $N:(__defname /./) (__impl))': 'edge(imports, $N, $N | reference, resolution: reference)'
   - name: def
     rules:
-    - '(__def (__defname /./) $S:(__supertype)*)': 'union(edge(defines, difference(reach($ROOT, scope, 1) or $ROOT, file($ROOT)), $ROOT), edge(extends, $ROOT, $ROOT | supertypes | is_def))'
+    - '(__def (__defname /./) $S:(__supertype)*)': 'union(edge(defines, difference(reach($ROOT, scope, 1) or $ROOT, file($ROOT)), $ROOT), edge(extends, $ROOT, $ROOT | supertypes | is_def | in_files(file($ROOT))))'
   link:
   - name: all
     rules:

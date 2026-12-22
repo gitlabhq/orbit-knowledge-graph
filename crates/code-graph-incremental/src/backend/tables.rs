@@ -540,14 +540,29 @@ struct Exporter<'a> {
     envelope: &'a Envelope<'a>,
 }
 
-struct NodeRow {
-    id: i64,
-    table: usize,
-    written: bool,
-    tree: String,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RefKey {
+    Loc(u32, u32),
+    Hash(u128),
 }
 
-type Ids = FxHashMap<String, NodeRow>;
+fn parse_ref(s: &str) -> RefKey {
+    if let Some((a, b)) = s.split_once(':')
+        && let (Ok(t), Ok(n)) = (a.parse::<u32>(), b.parse::<u32>())
+    {
+        return RefKey::Loc(t, n);
+    }
+    RefKey::Hash(twox_hash::XxHash3_128::oneshot(s.as_bytes()))
+}
+
+struct NodeRow {
+    id: i64,
+    table: u16,
+    written: bool,
+    tree: Option<Box<str>>,
+}
+
+type Ids = FxHashMap<RefKey, NodeRow>;
 
 struct Line<'a> {
     shape: usize,
@@ -717,16 +732,12 @@ impl Exporter<'_> {
             let written = scope.writes(&table.entity, line.tree)
                 && (!table.dedup_node || seen_nodes.insert(id));
             ids.insert(
-                line.at.to_string(),
+                parse_ref(line.at),
                 NodeRow {
                     id,
-                    table: at,
+                    table: at as u16,
                     written,
-                    tree: if keep_tree {
-                        line.tree.to_string()
-                    } else {
-                        String::new()
-                    },
+                    tree: keep_tree.then(|| Box::<str>::from(line.tree)),
                 },
             );
             if written {
@@ -750,45 +761,51 @@ impl Exporter<'_> {
                 emit(&table.name, builder.finish().map_err(Error::from)?)?;
             }
         }
-        let mut seen = FxHashSet::default();
-        let mut intern: FxHashMap<String, i64> = FxHashMap::default();
+        let mut seen: FxHashSet<u128> = FxHashSet::default();
+        let mut hash_buf: Vec<u8> = Vec::with_capacity(128);
         self.lines(session, false, |line| -> Result<(), E> {
             let shape = &shapes[line.shape];
             let at = shape.table;
             let mut endpoints: SmallVec<[i64; 2]> = SmallVec::with_capacity(shape.int_cols.len());
             let mut written = shape.follows_int.is_none() && scope.only.is_none();
             for (pos, &(field_idx, expected_table)) in shape.int_cols.iter().enumerate() {
-                let Some(node) = line.values[field_idx].as_deref().and_then(|v| ids.get(v)) else {
+                let Some(node) = line.values[field_idx]
+                    .as_deref()
+                    .and_then(|v| ids.get(&parse_ref(v)))
+                else {
                     return Ok(());
                 };
-                if expected_table.is_some_and(|want| node.table != want) {
+                if expected_table.is_some_and(|want| usize::from(node.table) != want) {
                     return Ok(());
                 }
                 if shape.follows_int == Some(pos) {
                     written = node.written;
                 } else if shape.follows_int.is_none()
-                    && scope.only.is_some_and(|only| only.contains(&node.tree))
+                    && scope
+                        .only
+                        .is_some_and(|only| node.tree.as_deref().is_some_and(|t| only.contains(t)))
                 {
                     written = true;
                 }
                 endpoints.push(node.id);
             }
-            let content: SmallVec<[i64; 6]> = shape
-                .dedup_cols
-                .iter()
-                .map(|&(field_idx, int_pos)| match int_pos {
-                    Some(k) => endpoints[k],
+            hash_buf.clear();
+            hash_buf.extend_from_slice(&(at as u64).to_le_bytes());
+            for &(field_idx, int_pos) in &shape.dedup_cols {
+                match int_pos {
+                    Some(k) => {
+                        hash_buf.push(1);
+                        hash_buf.extend_from_slice(&endpoints[k].to_le_bytes());
+                    }
                     None => {
                         let v = line.values[field_idx].as_deref().unwrap_or_default();
-                        intern.get(v).copied().unwrap_or_else(|| {
-                            let k = -(intern.len() as i64) - 1;
-                            intern.insert(v.to_string(), k);
-                            k
-                        })
+                        hash_buf.push(2);
+                        hash_buf.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                        hash_buf.extend_from_slice(v.as_bytes());
                     }
-                })
-                .collect();
-            if !seen.insert((at, content)) {
+                }
+            }
+            if !seen.insert(twox_hash::XxHash3_128::oneshot(&hash_buf)) {
                 return Ok(());
             }
             if written {

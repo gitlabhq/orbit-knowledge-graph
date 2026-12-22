@@ -567,4 +567,10 @@ impl SstStore {
         }
         Ok(ops)
     }
+
+    pub fn release_for_export(&mut self) {
+        self.tables.retain(|name, _| name == "kv");
+        self.manifest.meta.clear();
+        self.cache.clear_clean();
+    }
 }

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use rayon::prelude::*;
@@ -283,6 +283,7 @@ impl<'a> Cx<'a> {
                     query: query.clone(),
                     verified_at: 0,
                     built_phase: None,
+                    last_used_phase: AtomicU16::new(self.phase_idx),
                     set_ver: 0,
                     keyed,
                     has_extra: false,
@@ -291,7 +292,13 @@ impl<'a> Cx<'a> {
                     in_flight: None,
                 });
                 let rebuilt = sync_table(self, &slot, None);
-                let empty = slot.read().expect("lookup_table").buckets.is_empty();
+                let empty = {
+                    let table = slot.read().expect("lookup_table");
+                    table
+                        .last_used_phase
+                        .store(self.phase_idx, Ordering::Relaxed);
+                    table.buckets.is_empty()
+                };
                 if keyed && empty {
                     self.read_key(DepKey::LookupKey(table_id, Sym::EMPTY));
                 } else {

@@ -48,6 +48,7 @@ tree-sitter-yaml = { workspace = true }
 tree-sitter-zig = { workspace = true }
 tree-vm-next = { workspace = true }
 tree-vm-utils = { workspace = true }
+twox-hash = { workspace = true, features = ["xxhash3_128"] }
 
 [dev-dependencies]
 integration-tests-codegraph = { workspace = true }

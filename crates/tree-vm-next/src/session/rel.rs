@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU16, AtomicUsize};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use rayon::prelude::*;
@@ -42,7 +42,7 @@ pub struct Edge {
     pub kind: u16,
     pub from: Loc,
     pub to: Loc,
-    pub attrs: SmallVec<[Val; 4]>,
+    pub attrs: SmallVec<[Val; 1]>,
 }
 
 impl Edge {
@@ -138,6 +138,7 @@ pub(crate) struct LookupTable {
     pub query: LookupQuery,
     pub verified_at: u32,
     pub built_phase: Option<u16>,
+    pub last_used_phase: AtomicU16,
     pub set_ver: u32,
     pub keyed: bool,
     pub has_extra: bool,
@@ -460,7 +461,7 @@ impl Rel {
         at: Loc,
         slot: usize,
         max_phase: u16,
-    ) -> SmallVec<[(Loc, SmallVec<[Val; 4]>); 4]> {
+    ) -> SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> {
         let phases = self
             .edge_vers
             .get(&EdgeSlotKey {
@@ -476,11 +477,11 @@ impl Rel {
         };
         let dedup = slot > 0 || phases > 1;
         let start = edge_prefix(kind, slot as u8, at, 0);
-        let mut out: SmallVec<[(Loc, SmallVec<[Val; 4]>); 4]> = SmallVec::new();
-        let mut seen: FxHashSet<(Loc, SmallVec<[Val; 4]>)> = FxHashSet::default();
+        let mut out: SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> = SmallVec::new();
+        let mut seen: FxHashSet<(Loc, SmallVec<[Val; 1]>)> = FxHashSet::default();
         let mut visit = |key: &[u8], _: &[u8]| -> io::Result<()> {
             if key.len() > 13 {
-                let (_, to, attrs): (Loc, Loc, SmallVec<[Val; 4]>) = from_bytes(&key[13..])?;
+                let (_, to, attrs): (Loc, Loc, SmallVec<[Val; 1]>) = from_bytes(&key[13..])?;
                 if !dedup || seen.insert((to, attrs.clone())) {
                     out.push((to, attrs));
                 }

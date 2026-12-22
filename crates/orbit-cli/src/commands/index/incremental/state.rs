@@ -147,6 +147,7 @@ impl Project<'_> {
             .indexing(total)
             .reindex(compiled, &mut session, repository, print)?;
         staged.save(&mut session, compiled.program_hash(), total, self.profile)?;
+        session.release_for_export();
         let written = self.writer.in_transaction(|| {
             self.writer.clear(self.ontology)?;
             Exporter::new(self.git, self.writer, self.ontology)?.write(
