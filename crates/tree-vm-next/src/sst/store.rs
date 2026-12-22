@@ -259,11 +259,15 @@ impl LsmTable {
         }
         let upper = end.map_or(Bound::Unbounded, Bound::Excluded);
         let start_opt = (!start.is_empty()).then_some(start);
-        let ssts = self
-            .levels
-            .iter()
-            .map(|l| l.scan(start_opt, end))
-            .collect::<io::Result<Vec<_>>>()?;
+        let mut ssts = Vec::new();
+        for l in &self.levels {
+            if l.may_contain_range(start_opt, end) {
+                ssts.push(l.scan(start_opt, end)?);
+            }
+        }
+        if ssts.is_empty() && self.mem.is_empty() {
+            return Ok(());
+        }
         let mem = (!self.mem.is_empty())
             .then(|| self.mem.range::<[u8], _>((Bound::Included(start), upper)));
         merge_for_each(mem, ssts, true, |key, val| f(key, val.expect("live")))

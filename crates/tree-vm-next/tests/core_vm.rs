@@ -617,9 +617,14 @@ fn pure_program_execution_and_persist_roundtrip_resume_and_edit() {
     assert_eq!(collect_output_text(&reloaded), "keep_alphakeep_gamma");
     let tree_a_reloaded = reloaded.tree(id_a);
     let tagged_a = tree_a_reloaded.kids(tree_a_reloaded.root).next().unwrap();
-    let edges_a = reloaded
-        .rel
-        .edges(&reloaded.store, 0, Loc::new(id_a, tagged_a), 0, 1);
+    let edges_a = reloaded.rel.edges(
+        &reloaded.store,
+        0,
+        Loc::new(id_a, tagged_a),
+        0,
+        tree_vm_next::session::kind_tag(tree_a_reloaded.kind(tagged_a)),
+        1,
+    );
     assert_eq!(edges_a.len(), 1);
     assert_eq!(edges_a[0].0, Loc::new(id_a, tagged_a));
 
@@ -1189,6 +1194,7 @@ fn edge_kinds_and_phases_above_255_never_collide() {
     let e_k44_p4 = Edge {
         phase: 4,
         kind: 44,
+        from_kind: 0,
         from,
         to: to_k44_p4,
         attrs: smallvec![Val::Node(attr_loc)],
@@ -1196,6 +1202,7 @@ fn edge_kinds_and_phases_above_255_never_collide() {
     let e_k300_p4 = Edge {
         phase: 4,
         kind: 300,
+        from_kind: 0,
         from,
         to: to_k300_p4,
         attrs: smallvec![Val::Node(attr_loc)],
@@ -1203,6 +1210,7 @@ fn edge_kinds_and_phases_above_255_never_collide() {
     let e_k44_p260 = Edge {
         phase: 260,
         kind: 44,
+        from_kind: 0,
         from,
         to: to_k44_p260,
         attrs: smallvec![Val::Node(attr_loc)],
@@ -1210,6 +1218,7 @@ fn edge_kinds_and_phases_above_255_never_collide() {
     let e_k300_p260 = Edge {
         phase: 260,
         kind: 300,
+        from_kind: 0,
         from,
         to: to_k300_p260,
         attrs: smallvec![Val::Node(attr_loc)],
@@ -1223,10 +1232,18 @@ fn edge_kinds_and_phases_above_255_never_collide() {
         1
     );
 
-    let v_k44_p4 = session.rel.version(DepKey::edge(4, from, 44, 0));
+    let v_k44_p4 = session.rel.version(DepKey::edge(4, from.tree, 44, 0, 0));
     assert!(v_k44_p4 > 0);
-    assert_eq!(session.rel.version(DepKey::edge(4, from, 300, 0)), 0);
-    assert_eq!(session.rel.version(DepKey::edge(4, attr_loc, 300, 1)), 0);
+    assert_eq!(
+        session.rel.version(DepKey::edge(4, from.tree, 300, 0, 0)),
+        0
+    );
+    assert_eq!(
+        session
+            .rel
+            .version(DepKey::edge(4, attr_loc.tree, 300, 1, 0)),
+        0
+    );
 
     assert_eq!(
         session
@@ -1236,8 +1253,11 @@ fn edge_kinds_and_phases_above_255_never_collide() {
         1
     );
 
-    assert_eq!(session.rel.version(DepKey::edge(4, from, 44, 0)), v_k44_p4);
-    let v_k300_p4 = session.rel.version(DepKey::edge(4, from, 300, 0));
+    assert_eq!(
+        session.rel.version(DepKey::edge(4, from.tree, 44, 0, 0)),
+        v_k44_p4
+    );
+    let v_k300_p4 = session.rel.version(DepKey::edge(4, from.tree, 300, 0, 0));
     assert!(v_k300_p4 > 0);
 
     assert_eq!(
@@ -1252,19 +1272,22 @@ fn edge_kinds_and_phases_above_255_never_collide() {
         2
     );
 
-    assert_eq!(session.rel.version(DepKey::edge(4, from, 44, 0)), v_k44_p4);
     assert_eq!(
-        session.rel.version(DepKey::edge(4, from, 300, 0)),
+        session.rel.version(DepKey::edge(4, from.tree, 44, 0, 0)),
+        v_k44_p4
+    );
+    assert_eq!(
+        session.rel.version(DepKey::edge(4, from.tree, 300, 0, 0)),
         v_k300_p4
     );
-    assert!(session.rel.version(DepKey::edge(260, from, 44, 0)) > v_k44_p4);
-    assert!(session.rel.version(DepKey::edge(260, from, 300, 0)) > v_k300_p4);
+    assert!(session.rel.version(DepKey::edge(260, from.tree, 44, 0, 0)) > v_k44_p4);
+    assert!(session.rel.version(DepKey::edge(260, from.tree, 300, 0, 0)) > v_k300_p4);
 
     let verify = |s: &Session| {
         let targets = |kind: u16, at: Loc, slot: usize, max_phase: u16| -> Vec<Loc> {
             let mut got: Vec<Loc> = s
                 .rel
-                .edges(&s.store, kind, at, slot, max_phase)
+                .edges(&s.store, kind, at, slot, 0, max_phase)
                 .into_iter()
                 .map(|(to, _)| to)
                 .collect();
@@ -1293,9 +1316,12 @@ fn edge_kinds_and_phases_above_255_never_collide() {
     let reopened =
         Session::open_or_create(dir.path(), Arc::default(), &[], prog_hash, budget).unwrap();
     verify(&reopened);
-    assert_eq!(reopened.rel.version(DepKey::edge(4, from, 44, 0)), v_k44_p4);
     assert_eq!(
-        reopened.rel.version(DepKey::edge(4, from, 300, 0)),
+        reopened.rel.version(DepKey::edge(4, from.tree, 44, 0, 0)),
+        v_k44_p4
+    );
+    assert_eq!(
+        reopened.rel.version(DepKey::edge(4, from.tree, 300, 0, 0)),
         v_k300_p4
     );
 }
@@ -1455,9 +1481,8 @@ fn delete_prunes_rel_versions_and_slot_reuse_invalidates_dependents() {
     let edge_vers_before = session.rel.edge_vers.len();
     let tree_ver_before = session.rel.version(DepKey::Tree(id_a));
     let tag_ver_before = session.rel.version(DepKey::Tag(id_a, tag_seen));
-    let edge_ver_before = session
-        .rel
-        .version(DepKey::edge(1, Loc::new(id_a, 1), 0, 0));
+    let item_tag = tree_vm_next::session::kind_tag(kind_item);
+    let edge_ver_before = session.rel.version(DepKey::edge(1, id_a, 0, 0, item_tag));
     assert!(tree_ver_before > 0);
     assert!(tag_ver_before > 0);
     assert!(edge_ver_before > 0);
@@ -1469,9 +1494,7 @@ fn delete_prunes_rel_versions_and_slot_reuse_invalidates_dependents() {
     assert_eq!(session.rel.version(DepKey::Tree(id_a)), 0);
     assert_eq!(session.rel.version(DepKey::Tag(id_a, tag_seen)), 0);
     assert_eq!(
-        session
-            .rel
-            .version(DepKey::edge(1, Loc::new(id_a, 1), 0, 0)),
+        session.rel.version(DepKey::edge(1, id_a, 0, 0, item_tag)),
         0
     );
     assert!(session.item_is_stale(1, id_b));
@@ -1499,12 +1522,7 @@ fn delete_prunes_rel_versions_and_slot_reuse_invalidates_dependents() {
 
     run_pipeline(&plan, &mut reopened, &Signals::noop());
     assert!(reopened.rel.version(DepKey::Tag(id_a, tag_seen)) > tag_ver_before);
-    assert!(
-        reopened
-            .rel
-            .version(DepKey::edge(1, Loc::new(id_a, 1), 0, 0))
-            > edge_ver_before
-    );
+    assert!(reopened.rel.version(DepKey::edge(1, id_a, 0, 0, item_tag)) > edge_ver_before);
     assert_eq!(collect_output_text(&reopened), "beta:1");
 
     let all_ids = FxHashSet::from_iter([id_a, id_b]);

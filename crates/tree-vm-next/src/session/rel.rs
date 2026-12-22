@@ -12,26 +12,35 @@ use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals};
 use crate::sst::{LsmTable, SstStore, TableProfile, from_bytes, to_bytes};
 
+#[inline]
+pub fn kind_tag(sym: Sym) -> u16 {
+    if sym.is_empty() {
+        return 0;
+    }
+    let h =
+        sym.0[0].wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ sym.0[1].wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    ((h ^ (h >> 32) ^ (h >> 16)) as u16).max(1)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DepKey {
     Source(u32),
     Tree(u32),
     Tag(u32, Sym),
-    Edge(EdgeSlotKey, u16),
+    Edge(u32, u16, u16, u8, u16),
     Set(Sym, u32),
     LookupKey(u64, Sym),
 }
 
 impl DepKey {
     #[inline]
-    pub fn edge(phase: u16, at: Loc, kind: u16, slot: u32) -> Self {
+    pub fn edge(phase: u16, tree: u32, kind: u16, slot: u8, from_kind: u16) -> Self {
         Self::Edge(
-            EdgeSlotKey {
-                at,
-                kind,
-                slot: slot as u8,
-            },
+            tree,
+            kind,
             phase,
+            slot,
+            if slot == 0 { from_kind } else { 0 },
         )
     }
 }
@@ -40,6 +49,7 @@ impl DepKey {
 pub struct Edge {
     pub phase: u16,
     pub kind: u16,
+    pub from_kind: u16,
     pub from: Loc,
     pub to: Loc,
     pub attrs: SmallVec<[Val; 1]>,
@@ -257,26 +267,17 @@ pub(crate) fn diff_prepared(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct EdgeSlotKey {
-    pub at: Loc,
-    pub kind: u16,
-    pub slot: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PhaseVersion {
-    pub phase: u16,
-    pub count: u32,
-}
+type EdgeVerKey = (u32, u16, u8, u16);
+type PhaseRevs = SmallVec<[(u16, u32); 2]>;
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Rel {
     pub rev: u32,
     pub versions: FxHashMap<DepKey, u32>,
-    pub edge_vers: FxHashMap<EdgeSlotKey, SmallVec<[PhaseVersion; 2]>>,
+    pub edge_vers: FxHashMap<EdgeVerKey, PhaseRevs>,
     pub live_edges: usize,
     pub edge_trees: FxHashSet<u32>,
+    pub wild_kind_trees: FxHashSet<u32>,
     #[serde(skip)]
     pub(crate) lookup_tables: RwLock<FxHashMap<u64, Arc<RwLock<LookupTable>>>>,
 }
@@ -285,11 +286,20 @@ impl Rel {
     #[inline]
     pub fn version(&self, key: DepKey) -> u32 {
         match key {
-            DepKey::Edge(slot_key, max_phase) => self.edge_vers.get(&slot_key).map_or(0, |vers| {
-                vers.iter()
-                    .filter(|e| e.phase <= max_phase)
-                    .fold(0u32, |acc, e| acc.max(e.count))
-            }),
+            DepKey::Edge(tree, kind, max_phase, slot, from_kind) => {
+                let fk = if slot == 0 && !self.wild_kind_trees.contains(&tree) {
+                    from_kind
+                } else {
+                    0
+                };
+                self.edge_vers
+                    .get(&(tree, kind, slot, fk))
+                    .map_or(0, |vers| {
+                        vers.iter()
+                            .filter(|&&(phase, _)| phase <= max_phase)
+                            .fold(0u32, |acc, &(_, rev)| acc.max(rev))
+                    })
+            }
             DepKey::Tag(tree_id, _) => self
                 .versions
                 .get(&DepKey::Tree(tree_id))
@@ -306,6 +316,31 @@ impl Rel {
         self.versions.insert(key, self.rev);
     }
 
+    pub fn widen_edge_kinds(&mut self, tree: u32) {
+        if !self.edge_trees.contains(&tree) || !self.wild_kind_trees.insert(tree) {
+            return;
+        }
+        let mut moved = Vec::new();
+        self.edge_vers.retain(|&k, v| {
+            if k.0 == tree && k.3 != 0 {
+                moved.push((k, std::mem::take(v)));
+                false
+            } else {
+                true
+            }
+        });
+        for ((t, kind, slot, _), vers) in moved {
+            let dst = self.edge_vers.entry((t, kind, slot, 0)).or_default();
+            for (phase, rev) in vers {
+                if let Some(entry) = dst.iter_mut().find(|(p, _)| *p == phase) {
+                    entry.1 = entry.1.max(rev);
+                } else {
+                    dst.push((phase, rev));
+                }
+            }
+        }
+    }
+
     pub fn prune_trees(&mut self, removed: &FxHashSet<u32>) {
         if removed.is_empty() {
             return;
@@ -316,8 +351,9 @@ impl Rel {
             _ => true,
         });
         self.edge_vers
-            .retain(|slot_key, _| !removed.contains(&slot_key.at.tree));
+            .retain(|&(tree, _, _, _), _| !removed.contains(&tree));
         self.edge_trees.retain(|t| !removed.contains(t));
+        self.wild_kind_trees.retain(|t| !removed.contains(t));
         if self.versions.len() + self.edge_vers.len() != before {
             self.rev = self.rev.wrapping_add(1).max(1);
         }
@@ -389,6 +425,7 @@ impl Rel {
     ) -> io::Result<usize> {
         let edges = store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
         let mut flips = 0;
+        let mut commit_rev = 0u32;
         for chunk in deltas.chunks(8192) {
             let keys: Vec<_> = chunk
                 .par_iter()
@@ -419,35 +456,36 @@ impl Rel {
                     continue;
                 }
                 flips += 1;
+                if commit_rev == 0 {
+                    self.rev = self.rev.wrapping_add(1).max(1);
+                    commit_rev = self.rev;
+                }
                 self.live_edges = self
                     .live_edges
                     .wrapping_add(if add { 1 } else { usize::MAX });
                 if add {
                     self.edge_trees.extend(edge.trees());
                 }
-                let slots = std::iter::once((edge.from, 0u8, None))
-                    .chain(extra.into_iter().map(|(at, slot, k)| (at, slot, Some(k))));
-                for (at, slot, extra_key) in slots {
-                    if let Some(key) = extra_key {
-                        edges.write_mem(key, add.then(Vec::new));
-                    }
-                    self.rev = self.rev.wrapping_add(1).max(1);
+                let mut bump_edge = |tree: u32, slot: u8, from_kind: u16| {
+                    let fk = if slot == 0 && !self.wild_kind_trees.contains(&tree) {
+                        from_kind
+                    } else {
+                        0
+                    };
                     let vers = self
                         .edge_vers
-                        .entry(EdgeSlotKey {
-                            at,
-                            kind: edge.kind,
-                            slot,
-                        })
+                        .entry((tree, edge.kind, slot, fk))
                         .or_default();
-                    if let Some(entry) = vers.iter_mut().find(|e| e.phase == edge.phase) {
-                        entry.count = self.rev;
+                    if let Some(entry) = vers.iter_mut().find(|(p, _)| *p == edge.phase) {
+                        entry.1 = commit_rev;
                     } else {
-                        vers.push(PhaseVersion {
-                            phase: edge.phase,
-                            count: self.rev,
-                        });
+                        vers.push((edge.phase, commit_rev));
                     }
+                };
+                bump_edge(edge.from.tree, 0, edge.from_kind);
+                for (at, slot, key) in extra {
+                    edges.write_mem(key, add.then(Vec::new));
+                    bump_edge(at.tree, slot, 0);
                 }
             }
         }
@@ -460,17 +498,19 @@ impl Rel {
         kind: u16,
         at: Loc,
         slot: usize,
+        from_kind: u16,
         max_phase: u16,
     ) -> SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> {
+        let fk = if slot == 0 && !self.wild_kind_trees.contains(&at.tree) {
+            from_kind
+        } else {
+            0
+        };
         let phases = self
             .edge_vers
-            .get(&EdgeSlotKey {
-                at,
-                kind,
-                slot: slot as u8,
-            })
+            .get(&(at.tree, kind, slot as u8, fk))
             .map_or(0, |vers| {
-                vers.iter().filter(|e| e.phase <= max_phase).count()
+                vers.iter().filter(|&&(p, _)| p <= max_phase).count()
             });
         let Some(tbl) = (phases > 0).then(|| store.get_table(EDGES_TABLE)).flatten() else {
             return SmallVec::new();

@@ -329,10 +329,8 @@ fn run_one_with(
         .filter(|&(key, _)| match key {
             DepKey::Tree(t) if t == item_id => !phase.exclusive,
             DepKey::Tag(t, tag) if t == item_id => !phase.exclusive && !cx.s.tagged.contains(&tag),
-            DepKey::Edge(s, _) => {
-                read_edges = read_edges
-                    .filter(|_| s.kind < 64)
-                    .map(|m| m | (1u64 << s.kind));
+            DepKey::Edge(_, kind, _, _, _) => {
+                read_edges = read_edges.filter(|_| kind < 64).map(|m| m | (1u64 << kind));
                 true
             }
             _ => true,
@@ -495,6 +493,7 @@ fn run_phase(
                         session.items[item_id as usize].version += 1;
                         let entry = &session.items[item_id as usize];
                         let (set, scope) = (entry.set, entry.scope);
+                        session.rel.widen_edge_kinds(item_id);
                         session.rel.bump(DepKey::Tree(item_id));
                         session.bump_set(set, scope);
                     }

@@ -463,12 +463,7 @@ impl SstReader {
         self.scan_with(None, None, false)
     }
 
-    fn scan_with(
-        self: &Arc<Self>,
-        start: Option<&[u8]>,
-        end: Option<&[u8]>,
-        cache_reads: bool,
-    ) -> io::Result<SstIter> {
+    pub fn may_contain_range(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> bool {
         let t = &self.trailer;
         let skip_prefix = matches!(
             (start, end, t.filter_kind),
@@ -478,12 +473,21 @@ impl SstReader {
                     && prefix_upper_bound(&s[..n]).is_none_or(|succ| e <= succ.as_slice())
                     && !t.filter_kind.may_contain_prefix(&t.filter_bytes, &s[..n])
         );
-        let empty = t.entry_count == 0
+        !(t.entry_count == 0
             || skip_prefix
             || start.is_some_and(|s| s > t.max_key.as_slice())
             || end.is_some_and(|e| e <= self.min_key())
-            || matches!((start, end), (Some(s), Some(e)) if s >= e);
-        let next_block = if empty {
+            || matches!((start, end), (Some(s), Some(e)) if s >= e))
+    }
+
+    fn scan_with(
+        self: &Arc<Self>,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        cache_reads: bool,
+    ) -> io::Result<SstIter> {
+        let t = &self.trailer;
+        let next_block = if !self.may_contain_range(start, end) {
             t.blocks.len()
         } else {
             start.map_or(0, |s| {

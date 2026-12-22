@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use crate::base::symbols::{LABELLED, NAMED, ROOT, Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals};
 use crate::program::{Outcome, Program};
-use crate::session::{DepKey, Edge, MemoDeps, MemoEntry, MemoKey, Session, SubtreeSlice};
+use crate::session::{DepKey, Edge, MemoDeps, MemoEntry, MemoKey, Session, SubtreeSlice, kind_tag};
 use crate::tree::{ColdData, NONE, SYNTH, Tree};
 
 pub const MAX_REENTRY_DEPTH: u32 = 32;
@@ -881,10 +881,26 @@ impl<'a> Cx<'a> {
         at: Loc,
         slot: usize,
     ) -> SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> {
-        self.read_key(DepKey::edge(self.phase_idx, at, kind, slot as u32));
-        self.session
-            .rel
-            .edges(&self.session.store, kind, at, slot, self.phase_idx)
+        let from_kind = if slot == 0 && !self.session.rel.wild_kind_trees.contains(&at.tree) {
+            kind_tag(self.tree(at.tree).kind(at.node))
+        } else {
+            0
+        };
+        self.read_key(DepKey::edge(
+            self.phase_idx,
+            at.tree,
+            kind,
+            slot as u8,
+            from_kind,
+        ));
+        self.session.rel.edges(
+            &self.session.store,
+            kind,
+            at,
+            slot,
+            from_kind,
+            self.phase_idx,
+        )
     }
 
     pub fn link(&mut self, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
@@ -903,9 +919,15 @@ impl<'a> Cx<'a> {
             } else {
                 SmallVec::from_slice(attrs)
             };
+        let from_kind = if self.session.rel.wild_kind_trees.contains(&from.tree) {
+            0
+        } else {
+            kind_tag(self.tree(from.tree).kind(from.node))
+        };
         self.s.wrote.push(Edge {
             phase: self.phase_idx,
             kind,
+            from_kind,
             from,
             to,
             attrs: resolved,

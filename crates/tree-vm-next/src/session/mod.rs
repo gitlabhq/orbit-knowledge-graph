@@ -23,7 +23,7 @@ use crate::sst::{
 };
 use crate::tree::{ColdData, Tree};
 
-pub use rel::{DepKey, Edge, EdgeSlotKey, PhaseVersion, Rel};
+pub use rel::{DepKey, Edge, Rel, kind_tag};
 pub(crate) use rel::{LookupQuery, LookupSlice, LookupTable, SubtreeSlice, SyncBatch, SyncRow};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
