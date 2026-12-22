@@ -1137,6 +1137,12 @@ function exitedWithError(result) {
   const { exit } = shellOutput(result);
   return typeof exit === "number" && exit !== 0;
 }
+var NO_MATCH_EXIT = 1;
+var EMPTY_OUTPUT = new Set(["", "(no output)"]);
+function foundNothing(label, result) {
+  const { exit, output } = shellOutput(result);
+  return label === COMMAND_LABELS.grep?.done && exit === NO_MATCH_EXIT && EMPTY_OUTPUT.has(String(output ?? "").trim());
+}
 var SAVED_OUTPUT = /full output saved to ([^\]]+)\]\s*$/;
 function responseText(result) {
   const shown = resultText(result);
@@ -1166,13 +1172,18 @@ function activityOf(event, state) {
   };
   if (!("status" in event))
     return activity;
-  if (event.status === "error" || exitedWithError(event.result))
+  if (event.status === "error")
     return { ...activity, failed: true };
+  const failed = exitedWithError(event.result) && !foundNothing(call.label, event.result);
+  const finished = failed ? { ...activity, failed } : activity;
   const queries = queriesOfInput(event.input);
   if (call.label !== QUERY_LABEL && queries.length === 0)
-    return activity;
+    return finished;
   const text = responseText(event.result);
-  return text === null ? activity : { ...activity, ...usageOf(queries, text) };
+  if (text === null)
+    return finished;
+  const usage = usageOf(queries, text);
+  return failed && usage.apiCalls === 0 ? finished : { ...finished, ...usage };
 }
 var opencode_default = Plugin.define({
   id: "orbit-ui",

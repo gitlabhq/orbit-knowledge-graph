@@ -145,6 +145,24 @@ test('a command that exits with an error is failed and counts nothing, even when
   expect(sent[0]?.edges).toBeUndefined()
 })
 
+test('a search that finds nothing is not a failure', async () => {
+  const { sent, hooks } = await load()
+  const empty = { output: { output: '(no output)', exit: 1 }, content: [{ type: 'text', text: '(no output)' }] }
+  await hooks.after({ ...call('glab orbit grep nothing'), status: 'completed', result: empty })
+  await hooks.after({ ...call('glab orbit grep nothing'), status: 'completed', result: { output: { output: 'error: no index', exit: 1 } } })
+  await hooks.after({ ...call('glab orbit query "MATCH (p:Project) RETURN p"'), status: 'completed', result: empty })
+  expect(sent.map(({ failed }) => failed)).toEqual([undefined, true, true])
+})
+
+test('a command whose last query fails is marked failed and keeps the counts of the others', async () => {
+  const { sent, hooks } = await load()
+  const text = TRAVERSAL + "\nOrbit API error (HTTP 400): unknown entity 'Nope'\n\nedges[110]: a,b"
+  const result = { output: { output: text, exit: 1 }, content: [{ type: 'text', text }] }
+  const command = 'orbit query "MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project) RETURN mr"; orbit query "MATCH (x:Nope) RETURN x"'
+  await hooks.after({ ...call(command), status: 'completed', result })
+  expect(sent[0]).toMatchObject({ failed: true, nodes: 21, edges: 20, apiCalls: 1 })
+})
+
 test('a failed call is marked failed and counts nothing', async () => {
   const { sent, hooks } = await load()
   await hooks.after({ ...call('glab orbit query "MATCH (p:Project) RETURN p"'), status: 'error', error: new Error('boom') })

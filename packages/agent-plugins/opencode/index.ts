@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { Plugin, type ToolExecuteAfter, type ToolExecuteBefore, type ToolResult } from '@opencode/plugin'
 
-import { QUERY_LABEL, describeOrbitCall, othersText } from '../core/calls.ts'
+import { COMMAND_LABELS, QUERY_LABEL, describeOrbitCall, othersText } from '../core/calls.ts'
 import { queriesOfInput } from '../core/cypher.ts'
 import { usageOf } from '../core/stats.ts'
 import { type Activity, OrbitUi } from './rpc.ts'
@@ -16,7 +16,7 @@ function resultText(result: ToolResult): string {
   return typeof result.output === 'string' ? result.output : ''
 }
 
-type ShellOutput = { exit?: unknown; truncated?: unknown }
+type ShellOutput = { output?: unknown; exit?: unknown; truncated?: unknown }
 
 function shellOutput(result: ToolResult): ShellOutput {
   return typeof result.output === 'object' && result.output !== null ? result.output : {}
@@ -25,6 +25,14 @@ function shellOutput(result: ToolResult): ShellOutput {
 function exitedWithError(result: ToolResult): boolean {
   const { exit } = shellOutput(result)
   return typeof exit === 'number' && exit !== 0
+}
+
+const NO_MATCH_EXIT = 1
+const EMPTY_OUTPUT = new Set(['', '(no output)'])
+
+function foundNothing(label: string, result: ToolResult): boolean {
+  const { exit, output } = shellOutput(result)
+  return label === COMMAND_LABELS.grep?.done && exit === NO_MATCH_EXIT && EMPTY_OUTPUT.has(String(output ?? '').trim())
 }
 
 const SAVED_OUTPUT = /full output saved to ([^\]]+)\]\s*$/
@@ -54,11 +62,15 @@ function activityOf(event: ToolExecuteBefore | ToolExecuteAfter, state: Activity
     sessionID: event.sessionID,
   }
   if (!('status' in event)) return activity
-  if (event.status === 'error' || exitedWithError(event.result)) return { ...activity, failed: true }
+  if (event.status === 'error') return { ...activity, failed: true }
+  const failed = exitedWithError(event.result) && !foundNothing(call.label, event.result)
+  const finished: Activity = failed ? { ...activity, failed } : activity
   const queries = queriesOfInput(event.input)
-  if (call.label !== QUERY_LABEL && queries.length === 0) return activity
+  if (call.label !== QUERY_LABEL && queries.length === 0) return finished
   const text = responseText(event.result)
-  return text === null ? activity : { ...activity, ...usageOf(queries, text) }
+  if (text === null) return finished
+  const usage = usageOf(queries, text)
+  return failed && usage.apiCalls === 0 ? finished : { ...finished, ...usage }
 }
 
 export default Plugin.define({
