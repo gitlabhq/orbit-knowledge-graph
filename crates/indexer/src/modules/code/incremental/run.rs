@@ -246,6 +246,16 @@ fn run_inner(
     }
     (options.phase_started)("all", "index", file_count);
     let (signals, rx) = Signals::channel();
+    struct StopWatcher<'a> {
+        done: &'a AtomicBool,
+        thread: std::thread::Thread,
+    }
+    impl Drop for StopWatcher<'_> {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::Release);
+            self.thread.unpark();
+        }
+    }
     let pipeline_done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let watcher = scope.spawn(|| {
@@ -257,9 +267,11 @@ fn run_inner(
                 std::thread::park_timeout(std::time::Duration::from_millis(50));
             }
         });
+        let _stop = StopWatcher {
+            done: &pipeline_done,
+            thread: watcher.thread().clone(),
+        };
         run_pipeline(&compiled.plan, &mut session, &signals);
-        pipeline_done.store(true, Ordering::Release);
-        watcher.thread().unpark();
     });
     drop(signals);
     let mut skipped_cuts = Vec::new();
