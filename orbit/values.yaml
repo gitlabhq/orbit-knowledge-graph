@@ -1,7 +1,7 @@
 image:
   repository: registry.gitlab.com/gitlab-org/orbit/knowledge-graph/gkg
   # renovate: datasource=custom.orbit-prd depName=registry.gitlab.com/gitlab-org/orbit/knowledge-graph/gkg
-  tag: "dev-c65a0c16"
+  tag: "dev-ec23ea74"
   pullPolicy: Always
 # Fails the render when a resolved image tag is older than the minimum Orbit
 # version in Chart.yaml. Tags that are not semver are always skipped.
