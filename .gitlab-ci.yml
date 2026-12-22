@@ -1141,6 +1141,7 @@ fuzz-smoke:
         - crates/code-graph/**/*
         - crates/code-graph-incremental/**/*
         - crates/tree-vm-next/**/*
+        - crates/tree-vm-utils/**/*
         - crates/code-graph/treesitter-visit/**/*
         - crates/fuzz/**/*
         - crates/gitaly-protos/**/*
