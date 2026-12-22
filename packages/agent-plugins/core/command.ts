@@ -67,7 +67,8 @@ export function simpleCommands(command: string): string[][] {
 }
 
 const ORBIT_ENV = /^(?:ORBIT|GLAB|GITLAB)_\w*=/
-const ENV_UNSET = /^(?:-u|--unset=)\w+$/
+const ORBIT_NAME = /^(?:ORBIT|GLAB|GITLAB)_\w*$/
+const ENV_UNSET = /^(?:-u|--unset=)(?:ORBIT|GLAB|GITLAB)_\w*$/
 const TIMEOUT_FLAG = /^(?:--foreground|--preserve-status|-v|--verbose|--(?:kill-after|signal)=\S+)$/
 const DURATION = /^\d+(?:\.\d+)?[smhd]?$/
 
@@ -75,7 +76,7 @@ function afterEnv(words: readonly string[], from: number): number {
   let i = from
   while (i < words.length) {
     const word = words[i] ?? ''
-    if (word === '-u' || word === '--unset') i += 2
+    if ((word === '-u' || word === '--unset') && ORBIT_NAME.test(words[i + 1] ?? '')) i += 2
     else if (ENV_UNSET.test(word) || ORBIT_ENV.test(word)) i++
     else break
   }
@@ -94,11 +95,11 @@ function afterTimeout(words: readonly string[], from: number): number | null {
 }
 
 function launcherAt(words: readonly string[]): number | null {
-  let i: number | null = 0
+  const start = words.findIndex((word) => !ORBIT_ENV.test(word))
+  let i: number | null = start < 0 ? words.length : start
   while (i !== null) {
     const word: string = words[i] ?? ''
-    if (ORBIT_ENV.test(word)) i++
-    else if (word === 'env') i = afterEnv(words, i + 1)
+    if (word === 'env') i = afterEnv(words, i + 1)
     else if (word === 'timeout' || word === 'gtimeout') i = afterTimeout(words, i + 1)
     else break
   }

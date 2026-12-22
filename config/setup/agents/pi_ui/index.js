@@ -485,14 +485,15 @@ function groupCommands(tokens) {
   return commands;
 }
 var ORBIT_ENV = /^(?:ORBIT|GLAB|GITLAB)_\w*=/;
-var ENV_UNSET = /^(?:-u|--unset=)\w+$/;
+var ORBIT_NAME = /^(?:ORBIT|GLAB|GITLAB)_\w*$/;
+var ENV_UNSET = /^(?:-u|--unset=)(?:ORBIT|GLAB|GITLAB)_\w*$/;
 var TIMEOUT_FLAG = /^(?:--foreground|--preserve-status|-v|--verbose|--(?:kill-after|signal)=\S+)$/;
 var DURATION = /^\d+(?:\.\d+)?[smhd]?$/;
 function afterEnv(words, from) {
   let i = from;
   while (i < words.length) {
     const word = words[i] ?? "";
-    if (word === "-u" || word === "--unset")
+    if ((word === "-u" || word === "--unset") && ORBIT_NAME.test(words[i + 1] ?? ""))
       i += 2;
     else if (ENV_UNSET.test(word) || ORBIT_ENV.test(word))
       i++;
@@ -515,12 +516,11 @@ function afterTimeout(words, from) {
   return DURATION.test(words[i] ?? "") ? i + 1 : null;
 }
 function launcherAt(words) {
-  let i = 0;
+  const start = words.findIndex((word) => !ORBIT_ENV.test(word));
+  let i = start < 0 ? words.length : start;
   while (i !== null) {
     const word = words[i] ?? "";
-    if (ORBIT_ENV.test(word))
-      i++;
-    else if (word === "env")
+    if (word === "env")
       i = afterEnv(words, i + 1);
     else if (word === "timeout" || word === "gtimeout")
       i = afterTimeout(words, i + 1);

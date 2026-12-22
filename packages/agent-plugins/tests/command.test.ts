@@ -39,6 +39,12 @@ test('env and timeout keep other programs and a changed PATH visible', () => {
     'timeout glab orbit grep foo',
     'env PATH=/tmp/bin glab orbit grep foo',
     'PATH=/tmp/bin glab orbit grep foo',
+    'env -u PATH glab orbit grep foo',
+    'env -uPATH glab orbit grep foo',
+    'env --unset PATH glab orbit grep foo',
+    'env --unset=PATH glab orbit grep foo',
+    'timeout 60 GITLAB_TOKEN=x glab orbit grep foo',
+    'env -u GITLAB_TOKEN timeout 60 GITLAB_HOST=x glab orbit grep foo',
   ]) {
     expect(orbitInvocations(command)).toEqual([])
   }
