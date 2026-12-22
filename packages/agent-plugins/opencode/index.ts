@@ -29,10 +29,14 @@ function exitedWithError(result: ToolResult): boolean {
 
 const NO_MATCH_EXIT = 1
 const EMPTY_OUTPUT = new Set(['', '(no output)'])
+const NO_MATCH_REASON = /^orbit: no [^\n]* match\b/m
+const SEARCH_ERROR = /^(?:Error:|orbit: GitLab search (?:failed|skipped):)/m
 
 function foundNothing(label: string, result: ToolResult): boolean {
   const { exit, output } = shellOutput(result)
-  return label === COMMAND_LABELS.grep?.done && exit === NO_MATCH_EXIT && EMPTY_OUTPUT.has(String(output ?? '').trim())
+  if (label !== COMMAND_LABELS.grep?.done || exit !== NO_MATCH_EXIT) return false
+  const text = String(output ?? '').trim()
+  return EMPTY_OUTPUT.has(text) || (NO_MATCH_REASON.test(text) && !SEARCH_ERROR.test(text))
 }
 
 const SAVED_OUTPUT = /full output saved to ([^\]]+)\]\s*$/

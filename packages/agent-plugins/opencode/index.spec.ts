@@ -154,6 +154,22 @@ test('a search that finds nothing is not a failure', async () => {
   expect(sent.map(({ failed }) => failed)).toEqual([undefined, true, true])
 })
 
+test('a GitLab search that names why it found nothing is not a failure, a search that broke is', async () => {
+  const { sent, hooks } = await load()
+  const nothing = 'orbit: no work items match "zz" in gitlab-org'
+  const outputs = [
+    nothing,
+    'orbit: GitLab search failed: timeout',
+    'orbit: GitLab search skipped: no GitLab `origin` remote',
+    nothing + '\norbit: GitLab search failed: timeout',
+    'orbit: no such path nope under /repo',
+  ]
+  for (const output of outputs) {
+    await hooks.after({ ...call('glab orbit grep issue:zz'), status: 'completed', result: { output: { output, exit: 1 } } })
+  }
+  expect(sent.map(({ failed }) => failed)).toEqual([undefined, true, true, true, true])
+})
+
 test('a command whose last query fails is marked failed and keeps the counts of the others', async () => {
   const { sent, hooks } = await load()
   const text = TRAVERSAL + "\nOrbit API error (HTTP 400): unknown entity 'Nope'\n\nedges[110]: a,b"
