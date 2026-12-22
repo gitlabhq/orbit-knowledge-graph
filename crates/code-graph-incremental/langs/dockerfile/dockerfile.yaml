@@ -1,0 +1,157 @@
+module:
+  name: dockerfile
+  layer: languages
+  applies:
+    scope: dockerfile
+  imports:
+  - canonical
+  - display_fragments
+  files:
+    extensions:
+    - dockerfile
+    - containerfile
+    grammar: containerfile
+    file_names:
+      exact:
+      - dockerfile
+      - containerfile
+      prefixes:
+      - dockerfile.
+      - containerfile.
+      suffixes:
+      - .dockerfile
+      - .containerfile
+      ignored_extensions:
+      - tt
+      - erb
+      - template
+      - tmpl
+      - tpl
+      - j2
+      - jinja
+      - jinja2
+      - in
+      - diff
+      - patch
+      - md
+      - txt
+      - bak
+      - orig
+      - dockerignore
+      - yml
+      - yaml
+      - json
+      - toml
+      - lock
+    aliases:
+    - docker
+    - containerfile
+data:
+  override kinds:
+  - __import_tag
+  - __import_digest
+  - __port
+  - __entrypoint
+  - __command
+  - '%shared.kinds'
+define:
+  'override locate($place, $path)': 'none'
+  'stage_name($ROOT)': '$ROOT | child("image_spec") | union($ROOT | attr(sibling)) | text(join, "#") | text(regex, "(:[^/:#@]*)?(@[^#]*)?#", "#") | text(regex, "^", "stage:")'
+  'image_import($N, $G, $D)': '(__import (__source @$N) (__source_path @$N) (__name @$N (__alias @{$N | text(regex, "^", "image:")}) {if($G, (__import_tag @{$G | text(regex, "^:", "")}))} {if($D, (__import_digest @{$D | text(regex, "^@", "")}))}))'
+  'earlier_stage($PRE, $N)': 'intersect(text($N), text($PRE | intersect((__def (__class))) | child("__defname")))'
+  'from_def($ROOT, $PRE, $BODY)':
+    '(__from $D:(__defname) (__class) (__bare_base $N $IM:(__import)))': 'if(earlier_stage($PRE, $N), (__def $D (__class) (__call (__callee @$N $N)) $BODY), (__def $D (__class) $IM (__call (__callee @{$N | text(regex, "^", "image:")} $N)) (__call (__callee @$N $N)) $BODY))'
+    '(__from $H*)': '(__def $H $BODY)'
+phases:
+  canonicalize:
+  - name: set-aside-nested-instructions
+    rules:
+    - '(healthcheck_instruction $A* (cmd_instruction $K*) $B*)': '(healthcheck_instruction $A (__inert $K) $B)'
+    - '(onbuild_instruction $A* (cmd_instruction $K*) $B*)': '(onbuild_instruction $A (__inert $K) $B)'
+    - '(onbuild_instruction $A* (entrypoint_instruction $K*) $B*)': '(onbuild_instruction $A (__inert $K) $B)'
+    - '(onbuild_instruction $A* (expose_instruction $K*) $B*)': '(onbuild_instruction $A (__inert $K) $B)'
+  - name: set-aside-nested-ports
+    repeat: true
+    rules:
+    - '(__inert $A* $Q:(expose_port $E*) $B*)': '(__inert $A (__inert $E) $B)'
+  - name: instruction-defs
+    rules:
+    - '$Q:(expose_port $E*)': '(__ports (__def (__defname @{$Q | text(regex, "(?s)^(.{0,512}).*$", "$1")}) (__port)) $E)'
+    - '(entrypoint_instruction $C:(json_string_array|shell_command))': '(__def (__defname @{$C | text(regex, "(?s)^(.{0,512}).*$", "$1")}) (__entrypoint) (__fqn_segment "ENTRYPOINT"))'
+    - '(cmd_instruction $C:(json_string_array|shell_command))': '(__def (__defname @{$C | text(regex, "(?s)^(.{0,512}).*$", "$1")}) (__command) (__fqn_segment "CMD"))'
+  - name: drop-self-expansions
+    repeat: true
+    rules:
+    - '(env_pair name: $N value: (unquoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | intersect(text(text($X))), (env_pair name: $N value: (unquoted_string $A $B)))'
+    - '(env_pair name: $N value: (unquoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | difference(text(text($X))), (env_pair name: $N value: (unquoted_string $A (__expansion $X) $B)))'
+    - '(env_pair name: $N value: (double_quoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | intersect(text(text($X))), (env_pair name: $N value: (double_quoted_string $A $B)))'
+    - '(env_pair name: $N value: (double_quoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | difference(text(text($X))), (env_pair name: $N value: (double_quoted_string $A (__expansion $X) $B)))'
+    - '(arg_pair name: $N default: (unquoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | intersect(text(text($X))), (arg_pair name: $N default: (unquoted_string $A $B)))'
+    - '(arg_pair name: $N default: (unquoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | difference(text(text($X))), (arg_pair name: $N default: (unquoted_string $A (__expansion $X) $B)))'
+    - '(arg_pair name: $N default: (double_quoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | intersect(text(text($X))), (arg_pair name: $N default: (double_quoted_string $A $B)))'
+    - '(arg_pair name: $N default: (double_quoted_string $A* (expansion $X:(variable)) $B*))': 'if(text($N) | text | difference(text(text($X))), (arg_pair name: $N default: (double_quoted_string $A (__expansion $X) $B)))'
+  - name: expansions
+    rules:
+    - '$V:(variable)': '(__call (__callee @$V $V))'
+  - name: pair-defs
+    rules:
+    - '(arg_pair name: $N default: $V?)': '(__def (__defname @$N) (__variable) $V)'
+    - '(env_pair name: $N value: $V?)': '(__def (__defname @$N) (__variable) $V)'
+  - name: from-heads
+    rules:
+    - '(from_instruction (image_spec name: $N tag: $G:(image_tag $T*) digest: $D?) as: $A)': 'if(text($N) | text | intersect(text(text($A))), (__from (__defname @$A) (__class) {image_import($N, $G, $D)} (__call (__callee @{$N | text(regex, "^", "image:")} $N)) $T))'
+    - '(from_instruction (image_spec name: $N digest: $D?) as: $A)': 'if(text($N) | text | intersect(text(text($A))), (__from (__defname @$A) (__class) {image_import($N, none, $D)} (__call (__callee @{$N | text(regex, "^", "image:")} $N))))'
+    - '(from_instruction (image_spec name: (image_name $B* $E:(expansion) $C*) tag: (image_tag $T*)?) as: $A)': '(__from (__defname @$A) (__class) $E $C $T)'
+    - '(from_instruction (image_spec name: (image_name $B* $E:(expansion) $C*) tag: (image_tag $T*)?))': '(__from (__defname @{$ROOT | stage_name}) (__class) $E $C $T)'
+    - '(from_instruction (image_spec name: $N tag: $G:(image_tag $T*) digest: $D?) as: $A)': '(__from (__defname @$A) (__class) {image_import($N, $G, $D)} (__call (__callee @{$N | text(regex, "^", "image:")} $N)) $T)'
+    - '(from_instruction (image_spec name: $N digest: $D) as: $A)': '(__from (__defname @$A) (__class) {image_import($N, none, $D)} (__call (__callee @{$N | text(regex, "^", "image:")} $N)))'
+    - '(from_instruction (image_spec name: $N) as: $A)': '(__from (__defname @$A) (__class) (__bare_base $N {image_import($N, none, none)}))'
+    - '(from_instruction (image_spec name: $N tag: $G:(image_tag $T*) digest: $D?))': '(__from (__defname @{$ROOT | stage_name}) (__class) {image_import($N, $G, $D)} (__call (__callee @{$N | text(regex, "^", "image:")} $N)) $T)'
+    - '(from_instruction (image_spec name: $N digest: $D))': '(__from (__defname @{$ROOT | stage_name}) (__class) {image_import($N, none, $D)} (__call (__callee @{$N | text(regex, "^", "image:")} $N)))'
+    - '(from_instruction (image_spec name: $N))': '(__from (__defname @{$ROOT | stage_name}) (__class) (__bare_base $N {image_import($N, none, none)}))'
+  - name: copy-from
+    rules:
+    - '(copy_instruction $P:(param /^\-\-from=/))': '(__stage_call (__callee @{$P | text(regex, "^\-\-from=", "")} $P))'
+  - name: group-stages
+    repeat: true
+    rules:
+    - '(__source_file $PRE* $F:(__from) $BODY* $G:(__from) $POST*)': '(__source_file @$ROOT $PRE {from_def($F, $PRE, $BODY)} $G $POST)'
+  - name: group-last-stage
+    rules:
+    - '(__source_file $PRE* $F:(__from) $BODY*)': '(__source_file @$ROOT $PRE {from_def($F, $PRE, $BODY)})'
+  - name: group-leftover-stages
+    rules:
+    - '(__from $H*)': '(__def $H)'
+  - name: drop-instructions-before-first-from
+    repeat: true
+    rules:
+    - '(__source_file $A* (expose_instruction $X*) $B*)': '(__source_file @$ROOT $A $B)'
+    - '(__source_file $A* (__def (__entrypoint)) $B*)': '(__source_file @$ROOT $A $B)'
+    - '(__source_file $A* (__def (__command)) $B*)': '(__source_file @$ROOT $A $B)'
+  - name: copy-from-calls
+    rules:
+    - '(__stage_call $K:(__callee))': 'if(text($K) | text | difference(text(text(reach($ROOT, parent, $p => intersect($p, (__def))) | child("__defname")))), (__call $K))'
+  - name: tag-defs
+    rules:
+    - class_def_tags
+    - (__def (__variable)): '$ROOT{#callable #value #scoped}'
+  - tag_file_dir
+  display:
+  - name: fqn
+    before: language
+    rules:
+    - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "")} #language={text($M) | text(regex, "(?s)^.*/", "") | text(regex, "(?is)^(.*)\.(tt|erb|template|tmpl|tpl|j2|jinja|jinja2|in|diff|patch|md|txt|bak|orig|dockerignore|yml|yaml|json|toml|lock)$", "_.${2}") | text(regex, "(?is)^((docker|container)file(\..*)?|.*\.(docker|container)file)$", "dockerfile.dockerfile") | text(regex, "(?s)^.*\.", "")}}'
+    - '(__def !(__impl) !(__entrypoint) !(__command))': '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096)} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+    - '(__def (__entrypoint|__command))': '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__fqn_segment")) | text(join, ".")} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+    - (__def (__impl)): '$ROOT{#entity="Definition" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+  - def_types
+  - name: def_type_names
+    rules:
+    - (__def (__port)): '$ROOT{#def_type="Port"}'
+    - (__def (__entrypoint)): '$ROOT{#def_type="Entrypoint"}'
+    - (__def (__command)): '$ROOT{#def_type="Command"}'
+  - name: imports
+    rules:
+    - import_entity
+    - (__import): '$ROOT{#import_type="Source"}'
+    - aliased_import_type

@@ -139,7 +139,6 @@ tests:
       - { empty: true }
 
   - name: "An Option method on an Option parameter does not call a same-named method of the inner type"
-    known_gap: "Option<T> is typed as T, as the return-type rule does, so Option::take binds to T::take; a fix needs the resolver to try Option's own methods first."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'optional_take'

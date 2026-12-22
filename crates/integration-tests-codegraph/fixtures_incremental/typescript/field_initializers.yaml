@@ -193,7 +193,6 @@ tests:
       - { empty: true }
 
   - name: "a field read through a parameter is typed when the class is in the same file"
-    known_gap: "A member chain through a field of a class in the same file does not resolve."
     query: |
       MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
       WHERE caller.name = "fromLocal" AND callee.name = "get"

@@ -3,15 +3,12 @@ set -euo pipefail
 
 args=(cargo nextest run --workspace \
   --features orbit-prompts/skill-validation \
-  --features code-graph-incremental/pretty-print \
   --exclude integration-tests \
   --exclude integration-tests-codegraph \
   --exclude orbit-fuzz \
   --exclude query-profiler \
   --lib --bin xtask --bin orbit \
   --test vfs_paths --test safe_fs \
-  --test budgets --test export --test link --test parse --test pipeline \
-  --test resolve --test rewrite --test snapshot --test tree_storage \
   --test core_vm --test layer_dag --test sst \
   --test macros --test compile_fail --test introduced_versions \
   --test engine --test protocol)
@@ -30,7 +27,6 @@ doc_tests=(cargo test --doc --workspace
   --exclude orbit-fuzz
   --exclude query-profiler
   --features orbit-prompts/skill-validation
-  --features code-graph-incremental/pretty-print
   --features indexer/testkit)
 echo "+ ${doc_tests[*]}"
 doc_log=$(mktemp)

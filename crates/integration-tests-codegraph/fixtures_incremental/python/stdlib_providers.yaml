@@ -21,11 +21,10 @@ tests:
     assert:
       - { empty: true }
 
-  - name: Import-only provider symbol is not implicitly builtin
+  - name: Unresolved calls do not fall back to wildcard imports
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:ImportedSymbol)
       WHERE caller.name = 'unresolved'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: unknown_package } }
+      - { row_count: 0 }

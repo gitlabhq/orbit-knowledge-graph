@@ -1,0 +1,134 @@
+layers:
+- core
+- shared
+- languages
+scopes:
+- __def
+edges:
+- calls
+- defines
+- imports
+- extends
+- type_flow
+- links
+- stars
+edge_attributes:
+- site
+- resolution
+tree_sets:
+  files: per_input
+  project: whole
+  failures: failures
+guards: project
+modules:
+  core:
+    kinds:
+      mount: __mount
+parse:
+  label: parse
+  tree: file_parse_ms
+failures:
+  unread: fault_file_read
+  killed:
+    parse: skip_timeout_parse
+    stack: skip_stack_limit
+    edges: skip_too_many_edges
+    rewrite: skip_timeout_walk
+    link: skip_timeout_ssa
+  other: skip_timeout_sentinel
+phases:
+- name: canonicalize
+  walks:
+  - files
+  order: bottom_up
+  budget:
+    label: rewrite
+    tree: file_rewrite_ms
+- name: normalize
+  walks:
+  - files
+  order: bottom_up
+  budget:
+    label: rewrite
+    tree: file_rewrite_ms
+- name: dissolve
+  walks:
+  - files
+  budget:
+    label: rewrite
+    tree: file_rewrite_ms
+- name: inherit
+  walks:
+  - files
+  budget:
+    tree: file_link_ms
+- name: project
+  walks:
+  - project
+  order: bottom_up
+- name: placeholders
+  walks:
+  - failures
+- name: stars
+  walks:
+  - files
+  - failures
+  reads:
+  - files
+  - project
+  - failures
+  budget:
+    label: resolve
+    scope: cross_file_resolve_ms
+- name: imports
+  walks:
+  - files
+  reads:
+  - files
+  - project
+  - failures
+  budget:
+    label: resolve
+    scope: cross_file_resolve_ms
+- name: supertypes
+  walks:
+  - files
+  reads:
+  - files
+  - project
+  - failures
+  budget:
+    label: resolve
+    scope: cross_file_resolve_ms
+- name: link
+  walks:
+  - files
+  reads:
+  - files
+  - project
+  - failures
+  budget:
+    tree: file_link_ms
+- name: resolve
+  walks:
+  - files
+  reads:
+  - files
+  - project
+  - failures
+  budget:
+    scope: cross_file_resolve_ms
+- name: display
+  walks:
+  - files
+  reads:
+  - project
+- name: export
+  walks:
+  - files
+  - project
+  - failures
+  reads:
+  - files
+  - project
+  - failures

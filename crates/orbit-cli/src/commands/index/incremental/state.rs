@@ -1,18 +1,24 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
-use code_graph_incremental::pipeline::{Context, Display, Report};
-use code_graph_incremental::treesitter::SupportLang;
-use code_graph_incremental::{Env, State, templates};
-use rustc_hash::FxHashSet;
+use code_graph_incremental::CompiledPlan;
+use code_graph_incremental::backend::tables::Tables;
+use code_graph_incremental::frontend::{SyncLimits, SyncReport, sync_vfs};
+use code_graph_incremental::language::Language;
+use code_graph_incremental::profile::ProfileWriter;
+use orbit_utils::vfs::Vfs;
+use rustc_hash::{FxHashMap, FxHashSet};
+use tree_vm_next::vm::run::run_phases;
+use tree_vm_next::{Config, Fingerprint, MemoryBudget, Session, Signals};
 
-use super::RepositoryBars;
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};
+use super::{FamilyBars, RepositoryBars};
 use crate::database::{GraphWriter, manifest};
 use crate::tui;
 use crate::workspace::{self, GitInfo};
@@ -21,144 +27,199 @@ pub(super) struct Project<'a> {
     pub git: &'a GitInfo,
     pub writer: &'a GraphWriter,
     pub ontology: &'a ontology::Ontology,
-    pub manifest_path: &'a std::path::Path,
+    pub manifest_path: &'a Path,
     pub state_dir: PathBuf,
     pub budget_ms: u64,
-    pub stats: bool,
     pub cancel: &'a Arc<AtomicBool>,
     pub progress: Option<&'a Arc<RepositoryBars>>,
     pub working: workspace::GitChanges,
+    pub profile: Option<&'a ProfileWriter>,
+}
+
+pub(super) fn timed<T>(
+    profile: Option<&ProfileWriter>,
+    family: Option<&str>,
+    stage: &str,
+    files: usize,
+    f: impl FnOnce() -> T,
+) -> T {
+    let t = profile.map(|_| Instant::now());
+    let out = f();
+    if let (Some(p), Some(t)) = (profile, t) {
+        p.write_stage(family, stage, t.elapsed().as_nanos() as u64, files, 0);
+    }
+    out
+}
+
+fn with_signals<T>(
+    profile: Option<&ProfileWriter>,
+    family: &str,
+    f: impl FnOnce(&Signals) -> T,
+) -> T {
+    let (signals, rx) = profile.map_or((Signals::noop(), None), |_| {
+        let (s, r) = Signals::profiling();
+        (s, Some(r))
+    });
+    let out = f(&signals);
+    drop(signals);
+    if let (Some(p), Some(r)) = (profile, rx) {
+        p.drain(family, r);
+    }
+    out
 }
 
 impl Project<'_> {
-    pub(super) fn index_all(&self) -> Result<Vec<FamilyOutput>> {
-        let repository = input::directory(&self.git.repo_path)?;
-        let families = input::split(&repository, None, &[]);
-        let owner = families.values().next().map(|group| group.language);
-        let names: Vec<String> = families.keys().map(|name| name.to_string()).collect();
-        self.begin_progress(families.values().map(|group| {
-            (
-                group.language.family(),
-                Some(group.paths.len() - group.placeholders.len()),
-            )
-        }));
+    pub(super) fn run(&self, incremental: bool) -> Result<Vec<FamilyOutput>> {
+        let started = Instant::now();
+        let mut mode = if incremental { "incremental" } else { "cold" };
+        let outputs = match incremental {
+            true => self
+                .index_changed()
+                .or_else(|error| match self.cancelled() {
+                    true => Err(error),
+                    false => {
+                        mode = "cold";
+                        orbit_log_fields::warn!(
+                            safe(ERROR_TYPE) = "incremental_index",
+                            expanded(ERROR_MESSAGE) = %format_args!("{error:#}"),
+                            "incremental index failed; falling back to full index"
+                        );
+                        self.index_all()
+                    }
+                }),
+            false => self.index_all(),
+        }?;
+        if let Some(prof) = self.profile {
+            let total_ns = started.elapsed().as_nanos() as u64;
+            let budget = memory_budget();
+            prof.write_stage(None, "total", total_ns, 0, 0);
+            prof.write_meta(&serde_json::json!({
+                "mode": mode,
+                "repo": self.git.repo_path.display().to_string(),
+                "commit_sha": self.git.commit_sha,
+                "budget_mb": budget.total_bytes / (1024 * 1024),
+                "threads": budget.max_threads,
+                "total_ns": total_ns,
+            }))?;
+            prof.flush()?;
+            eprintln!("Profile written to {}", prof.dir().display());
+        }
+        Ok(outputs)
+    }
+
+    fn index_all(&self) -> Result<Vec<FamilyOutput>> {
+        let t_scan = self.profile.map(|_| Instant::now());
+        let (repo_path, working) = (&self.git.repo_path, &self.working);
+        let (repository, print) = std::thread::scope(|scope| {
+            let print = scope.spawn(|| input::print(repo_path, working));
+            let repository = input::directory(repo_path);
+            let print = print
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("git_index_blobs panicked")));
+            (repository, print)
+        });
+        let repository = repository?;
+        let print = print?;
+        let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let mut total = 0usize;
+        for file in repository.files() {
+            total += 1;
+            let group = Language::from_path(&file.path).map_or("other", Language::group);
+            *counts.entry(group).or_default() += 1;
+        }
+        if let (Some(p), Some(t)) = (self.profile, t_scan) {
+            p.write_stage(None, "vfs_scan", t.elapsed().as_nanos() as u64, total, 0);
+        }
+        self.begin_progress(counts.iter().map(|(&group, &n)| (group, Some(n))));
+        if self.cancelled() {
+            return Err(tui::cancelled("Indexing cancelled."));
+        }
+        let compiled = code_graph_incremental::plan()?;
         std::fs::create_dir_all(&self.state_dir)?;
-        let mut staged = Vec::new();
+        let read_at = SystemTime::now();
+        let staged = Staged::prepare(snapshot_dir(&self.state_dir), false, read_at)?;
+        let cfg = Config {
+            abort: Some(self.cancel.clone()),
+            ..Config::default()
+        };
+        let mut session = compiled.open_session(&staged.staging, cfg, memory_budget())?;
+        let report = self
+            .indexing(total)
+            .reindex(compiled, &mut session, repository, print)?;
+        staged.save(&mut session, compiled.program_hash(), total, self.profile)?;
         let written = self.writer.in_transaction(|| {
             self.writer.clear(self.ontology)?;
-            let mut exporter = Exporter::new(self.git, self.writer, self.ontology);
-            let mut outputs = Vec::new();
-            for group in families.into_values() {
-                let (family, paths) = (group.language, group.paths);
-                let owned = paths.len() - group.placeholders.len();
-                if self.cancelled() {
-                    return Err(tui::cancelled("Indexing cancelled."));
-                }
-                let read_at = std::time::SystemTime::now();
-                let mut env = Env::for_lang(family)?;
-                env.limits.total_ms = self.budget_ms;
-                let context = self.context(&env, paths, owned)?;
-                let (context, displayed) = templates::index(context)?.then(Display)?.finish();
-                let snapshot = self.snapshot_path(family);
-                staged.push(stage(&env, &displayed.state, &snapshot, None, read_at)?);
-                outputs.push(exporter.write(
-                    family,
-                    &env,
-                    &displayed.state,
-                    &context.report,
-                    self.stats,
-                    &|path| !group.placeholders.contains(path),
-                )?);
-            }
-            Ok(outputs)
+            Exporter::new(self.git, self.writer, self.ontology)?.write(
+                &session,
+                &report,
+                self.profile,
+            )
         });
-        self.finish(written, &staged, &names, owner)
+        drop(session);
+        drop(report);
+        self.finish(written, Some(staged))
     }
 
-    pub(super) fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
+    fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
+        let t_scan = self.profile.map(|_| Instant::now());
         let saved = self.load_state()?;
-        let owner = saved.owner.as_deref().and_then(SupportLang::from_family);
-        let families = saved
-            .families
-            .iter()
-            .map(|name| {
-                SupportLang::from_family(name).with_context(|| {
-                    format!(
-                        "incremental state names a language family this build does not know: {name}"
-                    )
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let saved_files = saved_files(&self.state_dir, &families);
-        let changes = self.changes(&saved, owner, &families, &saved_files)?;
-        let reader = Reader {
-            git: self.git,
-            ontology: self.ontology,
-            state_dir: &self.state_dir,
-            owner,
-            families: &families,
-            saved_files: &saved_files,
-            stats: self.stats,
-            context: &|env, paths, files| self.context(env, paths, files),
-        };
-        let work = reader.work(changes.changed, changes.removed)?;
-        let mut names: Vec<&'static str> = families
-            .iter()
-            .map(|family| family.family())
-            .chain(work.keys().copied())
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        self.begin_progress(names.iter().map(|name| {
-            let files = work.get(name).map(|work| {
-                work.paths
-                    .iter()
-                    .filter(|path| !work.placeholders.contains(*path))
-                    .count()
-            });
-            (*name, files)
-        }));
-        let refresh = reader.read(work, self.budget_ms, &|| self.cancelled())?;
-        let written = self
-            .writer
-            .in_transaction(|| output::apply_refresh(self.writer, self.ontology, &refresh));
-        let outputs: Vec<FamilyOutput> = names
-            .iter()
-            .filter_map(|name| {
-                let read = refresh.families.iter().find(|f| f.family.family() == *name);
-                match read {
-                    Some(family) => Some(family.output.clone()),
-                    None => families.iter().find(|f| f.family() == *name).map(|family| {
-                        let labels = saved_files.get(name).map_or(&[][..], Vec::as_slice);
-                        let files =
-                            input::owned_files(*family, owner, labels.iter().map(String::as_str));
-                        output::family_output(*family, files, &Report::default(), false)
-                    }),
-                }
-            })
-            .collect();
-        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
-        self.finish(written.map(|()| outputs), &refresh.families, &names, owner)
+        let saved_files = read_saved_files(&self.state_dir)?;
+        let changes = self.changes(&saved, &saved_files)?;
+        let work_files = changes.changed.len() + changes.removed.len();
+        if let (Some(p), Some(t)) = (self.profile, t_scan) {
+            p.write_stage(
+                None,
+                "vfs_scan",
+                t.elapsed().as_nanos() as u64,
+                work_files,
+                0,
+            );
+        }
+        let mut family_changes: BTreeMap<&'static str, Option<usize>> = BTreeMap::new();
+        for path in &saved_files {
+            let group = Language::from_path(path).map_or("other", Language::group);
+            family_changes.entry(group).or_insert(None);
+        }
+        for path in changes.changed.iter().chain(&changes.removed) {
+            let group = Language::from_path(path).map_or("other", Language::group);
+            let slot = family_changes.entry(group).or_insert(Some(0));
+            *slot = Some(slot.unwrap_or(0) + 1);
+        }
+        self.begin_progress(family_changes.into_iter());
+        if work_files == 0 {
+            let outputs = output::family_outputs_from_names(&saved_files);
+            return self.finish(Ok(outputs), None);
+        }
+        if self.cancelled() {
+            return Err(tui::cancelled("Indexing cancelled."));
+        }
+        let refresh = refresh_session(
+            self.git,
+            self.ontology,
+            &self.state_dir,
+            &self.working,
+            changes.changed,
+            changes.removed,
+            self.indexing(work_files),
+            self.profile,
+        )?;
+        let written = timed(self.profile, None, "duckdb_insert", work_files, || {
+            self.writer
+                .in_transaction(|| output::apply_refresh(self.writer, self.ontology, &refresh))
+        });
+        self.finish(written.map(|()| refresh.outputs), refresh.snapshot)
     }
 
-    fn finish<T>(
-        &self,
-        written: Result<T>,
-        staged: &[Refreshed],
-        families: &[String],
-        owner: Option<SupportLang>,
-    ) -> Result<T> {
-        match written {
-            Ok(value) => {
-                commit_snapshots(staged)?;
-                self.save_state(families, owner)?;
-                Ok(value)
+    fn finish<T>(&self, written: Result<T>, staged: Option<Staged>) -> Result<T> {
+        let value = written?;
+        timed(self.profile, None, "commit", 0, || -> Result<()> {
+            self.writer.complete(&self.git.commit_sha)?;
+            if let Some(staged) = staged {
+                commit(staged)?;
             }
-            Err(error) => {
-                discard_snapshots(staged);
-                Err(error)
-            }
-        }
+            self.save_state()
+        })?;
+        Ok(value)
     }
 
     fn begin_progress<'f>(&self, families: impl Iterator<Item = (&'f str, Option<usize>)>) {
@@ -170,18 +231,14 @@ impl Project<'_> {
     fn changes(
         &self,
         saved: &manifest::IncrementalState,
-        owner: Option<SupportLang>,
-        families: &[SupportLang],
-        saved_files: &SavedFiles,
+        saved_files: &[String],
     ) -> Result<workspace::GitChanges> {
         let repo = &self.git.repo_path;
         let mut changes = workspace::git_committed_changes(repo, &saved.commit_sha)?;
-        let indexed: FxHashSet<&str> = saved_files.values().flatten().map(String::as_str).collect();
+        let indexed: FxHashSet<&str> = saved_files.iter().map(String::as_str).collect();
         for path in self.working.paths().chain(&saved.dirty_paths) {
             match repo.join(path).is_file() {
-                true if !indexed.contains(path.as_str())
-                    || self.edited_since_read(path, owner, families) =>
-                {
+                true if !indexed.contains(path.as_str()) || self.edited_since_read(path) => {
                     changes.changed.push(path.clone())
                 }
                 true => {}
@@ -192,48 +249,28 @@ impl Project<'_> {
         Ok(changes.settled())
     }
 
-    fn edited_since_read(
-        &self,
-        path: &str,
-        owner: Option<SupportLang>,
-        families: &[SupportLang],
-    ) -> bool {
-        let modified = |path: &std::path::Path| {
-            std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok()
-        };
+    fn edited_since_read(&self, path: &str) -> bool {
         let Some(edited) = modified(&self.git.repo_path.join(path)) else {
             return true;
         };
-        let readers = input::readers(path, owner, families);
-        readers.is_empty()
-            || readers.iter().any(|family| {
-                modified(&self.snapshot_path(*family)).is_none_or(|read| edited >= read)
-            })
+        modified(&snapshot_manifest(&self.state_dir)).is_none_or(|read| edited >= read)
     }
 
-    fn context<'e>(&self, env: &'e Env, paths: Vec<String>, files: usize) -> Result<Context<'e>> {
-        let mut context = Context::new(env, input::paths(&self.git.repo_path, paths)?);
+    fn indexing(&self, files: usize) -> Indexing<'_> {
         let cancel = self.cancel.clone();
-        context.run = context
-            .run
-            .with_cancellation(Arc::new(move || cancel.load(Ordering::Relaxed)));
-        Ok(match self.progress {
-            Some(bars) => context.observe(bars.family(files)),
-            None => context,
-        })
+        let (started, budget) = (Instant::now(), Duration::from_millis(self.budget_ms));
+        Indexing {
+            cancel: Arc::new(move || cancel.load(Ordering::Relaxed) || started.elapsed() > budget),
+            bars: self.progress.map(|bars| bars.family(files)),
+            profile: self.profile,
+        }
     }
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn snapshot_path(&self, family: SupportLang) -> PathBuf {
-        snapshot_file(&self.state_dir, family)
-    }
-
-    fn save_state(&self, families: &[String], owner: Option<SupportLang>) -> Result<()> {
+    fn save_state(&self) -> Result<()> {
         manifest::save_incremental_state(
             self.manifest_path,
             self.git.project_id,
@@ -241,8 +278,6 @@ impl Project<'_> {
                 commit_sha: self.git.commit_sha.clone(),
                 dirty_paths: self.working.paths().cloned().collect(),
                 dirty_removed: self.working.removed.clone(),
-                families: families.to_vec(),
-                owner: owner.map(|lang| lang.family().to_string()),
             },
         )
     }
@@ -259,112 +294,171 @@ impl Project<'_> {
     }
 }
 
-fn snapshot_file(state_dir: &std::path::Path, family: SupportLang) -> PathBuf {
-    state_dir.join(format!("graph.{}.bin", family.family()))
+fn memory_budget() -> MemoryBudget {
+    std::env::var("ORBIT_MEMORY_BUDGET_MB")
+        .ok()
+        .and_then(|val| val.parse::<usize>().ok())
+        .filter(|&mb| mb > 0)
+        .map_or_else(MemoryBudget::default, |mb| {
+            MemoryBudget::from_total_bytes(mb.saturating_mul(1024 * 1024))
+        })
 }
 
-fn set_read_time(snapshot: &std::path::Path, read_at: std::time::SystemTime) -> Result<()> {
-    std::fs::File::options()
-        .write(true)
-        .open(snapshot)?
-        .set_modified(read_at)?;
-    Ok(())
+fn snapshot_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("graph")
 }
 
-pub(super) fn changed_since_snapshot(
-    repo: &std::path::Path,
-    state_dir: &std::path::Path,
-    files: &[&str],
-) -> Vec<String> {
-    let modified = |path: &std::path::Path| {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
+fn snapshot_manifest(state_dir: &Path) -> PathBuf {
+    snapshot_dir(state_dir).join("MANIFEST")
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+pub(super) fn changed_since_snapshot(repo: &Path, state_dir: &Path, files: &[&str]) -> Vec<String> {
+    let Some(snapshot) = modified(&snapshot_manifest(state_dir)) else {
+        return Vec::new();
     };
     files
         .iter()
         .filter(|file| {
-            let Some(language) =
-                SupportLang::from_path(file).filter(|language| language.has_rules())
-            else {
-                return false;
-            };
-            let snapshot = modified(&snapshot_file(state_dir, language));
-            let file = modified(&repo.join(file));
-            matches!((file, snapshot), (Some(file), Some(snapshot)) if file > snapshot)
+            Language::from_path(file).is_some()
+                && modified(&repo.join(file)).is_some_and(|file| file > snapshot)
         })
         .map(|file| file.to_string())
         .collect()
 }
 
-pub(super) struct Refreshed {
-    pub family: SupportLang,
-    pub replacement: Option<Replacement>,
-    pub output: FamilyOutput,
-    pending: PathBuf,
-    snapshot: PathBuf,
+pub(super) struct Staged {
+    staging: PathBuf,
+    target: PathBuf,
+    read_at: SystemTime,
+    committed: bool,
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+impl Staged {
+    fn prepare(target: PathBuf, clone_existing: bool, read_at: SystemTime) -> Result<Self> {
+        let staging = suffixed(&target, ".staging");
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging).with_context(|| {
+                format!("failed to clear staging snapshot at {}", staging.display())
+            })?;
+        }
+        std::fs::create_dir_all(&staging).with_context(|| {
+            format!("failed to create staging snapshot at {}", staging.display())
+        })?;
+        if clone_existing && target.join("MANIFEST").is_file() {
+            for entry in std::fs::read_dir(&target)? {
+                let src = entry?.path();
+                let Some(name) = src.file_name() else {
+                    continue;
+                };
+                let dst = staging.join(name);
+                if src.extension().and_then(|s| s.to_str()) == Some("sst") {
+                    if std::fs::hard_link(&src, &dst).is_err() {
+                        std::fs::copy(&src, &dst)?;
+                    }
+                } else if name == "MANIFEST" {
+                    std::fs::copy(&src, &dst)?;
+                }
+            }
+        }
+        Ok(Self {
+            staging,
+            target,
+            read_at,
+            committed: false,
+        })
+    }
+
+    fn save(
+        &self,
+        session: &mut Session,
+        program_hash: u64,
+        files: usize,
+        profile: Option<&ProfileWriter>,
+    ) -> Result<()> {
+        timed(profile, None, "sst_save", files, || {
+            with_signals(profile, "all", |s| session.save(program_hash, s))
+        })
+        .with_context(|| format!("failed to stage the snapshot at {}", self.staging.display()))?;
+        if let Some(p) = profile {
+            p.write_memory("all", &session.memory_snapshot());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_dir_all(&self.staging);
+        }
+    }
 }
 
 pub(super) struct Refresh {
-    pub families: Vec<Refreshed>,
+    pub replacement: Option<Replacement>,
     pub directories: Option<Vec<(String, RecordBatch)>>,
+    pub outputs: Vec<FamilyOutput>,
+    pub snapshot: Option<Staged>,
 }
 
-fn pending_file(snapshot: &std::path::Path) -> PathBuf {
-    let mut name = snapshot.as_os_str().to_owned();
-    name.push(".pending");
-    PathBuf::from(name)
-}
-
-fn stage(
-    env: &Env,
-    state: &State,
-    snapshot: &std::path::Path,
-    touched: Option<&FxHashSet<u32>>,
-    read_at: std::time::SystemTime,
-) -> Result<Refreshed> {
-    let pending = pending_file(snapshot);
-    let staged = state
-        .stage(env, snapshot, &pending, touched)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| set_read_time(&pending, read_at));
-    if let Err(error) = staged {
-        let _ = std::fs::remove_file(&pending);
-        return Err(error);
+pub(super) fn commit(mut staged: Staged) -> Result<()> {
+    let old = suffixed(&staged.target, ".old");
+    if old.exists() {
+        let _ = std::fs::remove_dir_all(&old);
     }
-    Ok(Refreshed {
-        family: env.lang_id,
-        replacement: None,
-        output: output::family_output(env.lang_id, state.trees.len(), &Report::default(), false),
-        pending,
-        snapshot: snapshot.to_path_buf(),
-    })
-}
-
-/// Puts each pending snapshot in place. The rename keeps the read time that freshness compares against.
-pub(super) fn commit_snapshots(refreshed: &[Refreshed]) -> Result<()> {
-    for family in refreshed {
-        State::commit_staged(&family.pending, &family.snapshot)
-            .with_context(|| format!("failed to save {}", family.snapshot.display()))?;
+    let had_target = staged.target.exists();
+    if had_target {
+        std::fs::rename(&staged.target, &old)
+            .with_context(|| format!("failed to rotate snapshot at {}", staged.target.display()))?;
     }
+    if let Err(err) = std::fs::rename(&staged.staging, &staged.target) {
+        if had_target {
+            let _ = std::fs::rename(&old, &staged.target);
+        }
+        return Err(err).with_context(|| {
+            format!("failed to save the snapshot at {}", staged.target.display())
+        });
+    }
+    staged.committed = true;
+    if had_target {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    std::fs::File::options()
+        .write(true)
+        .open(staged.target.join("MANIFEST"))?
+        .set_modified(staged.read_at)?;
     Ok(())
 }
 
-pub(super) fn discard_snapshots(refreshed: &[Refreshed]) {
-    for family in refreshed {
-        let _ = std::fs::remove_file(&family.pending);
-    }
+pub(super) fn read_saved_files(state_dir: &Path) -> Result<Vec<String>> {
+    let compiled = code_graph_incremental::plan()?;
+    let path = snapshot_dir(state_dir);
+    let entries = Session::read_file_list(&path, compiled.program_hash())
+        .with_context(|| format!("failed to load {}", path.display()))?;
+    Ok(entries.into_iter().map(|(name, _)| name).collect())
 }
 
 pub(super) fn refresh_changes(
-    repo: &std::path::Path,
-    state_dir: &std::path::Path,
-    saved_files: &SavedFiles,
-    working: workspace::GitChanges,
+    repo: &Path,
+    state_dir: &Path,
+    saved_files: &[String],
+    working: &workspace::GitChanges,
     files: Vec<String>,
 ) -> (Vec<String>, Vec<String>) {
-    let indexed: FxHashSet<&str> = saved_files.values().flatten().map(String::as_str).collect();
-    let mut candidates: Vec<String> = working.changed.into_iter().chain(files).collect();
+    let indexed: FxHashSet<&str> = saved_files.iter().map(String::as_str).collect();
+    let mut candidates: Vec<String> = working.changed.iter().cloned().chain(files).collect();
     candidates.sort();
     candidates.dedup();
     let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
@@ -373,210 +467,384 @@ pub(super) fn refresh_changes(
         candidates
             .iter()
             .filter(|path| !indexed.contains(**path) && repo.join(path).is_file())
-            .filter(|path| SupportLang::from_path(path).is_some_and(|lang| lang.has_rules()))
+            .filter(|path| Language::from_path(path).is_some())
             .map(|path| path.to_string()),
     );
     changed.sort();
     changed.dedup();
     let removed = working
         .removed
-        .into_iter()
+        .iter()
         .filter(|path| indexed.contains(path.as_str()) && !repo.join(path).exists())
+        .cloned()
         .collect();
     (changed, removed)
 }
 
-pub(super) type SavedFiles = BTreeMap<&'static str, Vec<String>>;
+pub(super) struct Indexing<'a> {
+    pub cancel: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub bars: Option<FamilyBars>,
+    pub profile: Option<&'a ProfileWriter>,
+}
 
-pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang]) -> SavedFiles {
-    families
+impl Indexing<'_> {
+    fn reindex<P: Fn(&Vfs<()>, &str) -> Fingerprint>(
+        self,
+        compiled: &CompiledPlan,
+        session: &mut Session,
+        repository: Arc<Vfs<()>>,
+        print: P,
+    ) -> Result<SyncReport> {
+        let profile = self.profile;
+        let fresh = session.is_empty();
+        let run = || -> std::result::Result<SyncReport, code_graph_incremental::Error> {
+            let t_sync = profile.map(|_| Instant::now());
+            let report = sync_vfs(
+                session,
+                compiled,
+                &[],
+                &repository,
+                None,
+                SyncLimits::default(),
+                &print,
+                self.cancel.as_ref(),
+            )?;
+            drop(repository);
+            drop(print);
+            let alive = session.alive_names().count();
+            if let (Some(p), Some(t)) = (profile, t_sync) {
+                let skipped = report.failures.iter().filter(|f| f.cut).count();
+                p.write_stage(
+                    None,
+                    "parse_sync",
+                    t.elapsed().as_nanos() as u64,
+                    alive,
+                    skipped,
+                );
+            }
+            if (self.cancel)() || session.aborted() {
+                return Err(code_graph_incremental::Error::Killed(
+                    "cancelled".to_owned(),
+                ));
+            }
+            timed(profile, None, "run_phases", alive, || {
+                with_signals(profile, "all", |signals| {
+                    run_phases(
+                        &compiled.plan,
+                        0..compiled.plan.program.phases.len(),
+                        session,
+                        signals,
+                    );
+                });
+            });
+            if (self.cancel)() || session.aborted() {
+                return Err(code_graph_incremental::Error::Killed(
+                    "cancelled".to_owned(),
+                ));
+            }
+            Ok(report)
+        };
+        let report = run().map_err(|error| match fresh {
+            true => anyhow::Error::new(error),
+            false => anyhow::Error::new(code_graph_incremental::Error::Reindex {
+                cause: Box::new(error),
+            })
+            .context("the saved index is unchanged; run `orbit index` to reindex"),
+        })?;
+        self.bars.inspect(FamilyBars::done);
+        Ok(report)
+    }
+}
+
+fn project_versions(session: &Session, compiled: &CompiledPlan) -> FxHashMap<u32, u32> {
+    session
+        .items
         .iter()
-        .map(|family| {
-            let labels = State::labels(&snapshot_file(state_dir, *family)).unwrap_or_default();
-            (family.family(), labels)
-        })
+        .filter(|e| e.alive && e.name.is_empty())
+        .map(|e| (compiled.plan.program.scope_group(e.scope), e.version))
         .collect()
 }
 
-type ContextFor<'a> = dyn for<'e> Fn(&'e Env, Vec<String>, usize) -> Result<Context<'e>> + 'a;
-
-pub(super) struct Reader<'a> {
-    pub git: &'a GitInfo,
-    pub ontology: &'a ontology::Ontology,
-    pub state_dir: &'a std::path::Path,
-    pub owner: Option<SupportLang>,
-    pub families: &'a [SupportLang],
-    pub saved_files: &'a SavedFiles,
-    pub stats: bool,
-    pub context: &'a ContextFor<'a>,
+fn record_groups(
+    session: &Session,
+    compiled: &CompiledPlan,
+    paths: &[String],
+    groups: &mut FxHashSet<u32>,
+) {
+    for path in paths {
+        if let Some(id) = session.item_id(path) {
+            let entry = &session.items[id as usize];
+            if entry.alive && entry.scope != 0 {
+                groups.insert(compiled.plan.program.scope_group(entry.scope));
+            }
+        }
+    }
 }
 
-pub(super) struct FamilyWork {
-    language: SupportLang,
-    paths: Vec<String>,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refresh_session(
+    git: &GitInfo,
+    ontology: &ontology::Ontology,
+    state_dir: &Path,
+    working: &workspace::GitChanges,
+    changed: Vec<String>,
     removed: Vec<String>,
-    placeholders: FxHashSet<String>,
-}
-
-impl FamilyWork {
-    fn new(language: SupportLang) -> Self {
-        Self {
-            language,
-            paths: Vec::new(),
-            removed: Vec::new(),
-            placeholders: FxHashSet::default(),
+    indexing: Indexing<'_>,
+    profile: Option<&ProfileWriter>,
+) -> Result<Refresh> {
+    let compiled = code_graph_incremental::plan()?;
+    let print = input::print(&git.repo_path, working)?;
+    let tables = Tables::load(ontology, &Default::default())?;
+    let read_at = SystemTime::now();
+    let target = snapshot_dir(state_dir);
+    let staged = Staged::prepare(target.clone(), true, read_at)?;
+    let mut session = compiled
+        .open_session(&staged.staging, Config::default(), memory_budget())
+        .with_context(|| format!("failed to load {}", target.display()))?;
+    let before: FxHashSet<String> = session.alive_names().map(str::to_string).collect();
+    let pre_projects = project_versions(&session, compiled);
+    let mut affected_groups: FxHashSet<u32> = FxHashSet::default();
+    record_groups(&session, compiled, &changed, &mut affected_groups);
+    record_groups(&session, compiled, &removed, &mut affected_groups);
+    let removed_set: FxHashSet<&str> = removed.iter().map(String::as_str).collect();
+    let changed_set: FxHashSet<&str> = changed.iter().map(String::as_str).collect();
+    let mut current: Vec<String> = before
+        .iter()
+        .filter(|path| !removed_set.contains(path.as_str()) || changed_set.contains(path.as_str()))
+        .cloned()
+        .chain(changed.iter().cloned())
+        .collect();
+    current.sort_unstable();
+    current.dedup();
+    let repository = input::paths(&git.repo_path, current)?;
+    let report = indexing.reindex(compiled, &mut session, repository, print)?;
+    record_groups(&session, compiled, &changed, &mut affected_groups);
+    let post_projects = project_versions(&session, compiled);
+    for (&group, &ver) in &post_projects {
+        if pre_projects.get(&group) != Some(&ver) {
+            affected_groups.insert(group);
         }
     }
-}
-
-impl Reader<'_> {
-    pub(super) fn work(
-        &self,
-        changed: Vec<String>,
-        removed: Vec<String>,
-    ) -> Result<BTreeMap<&'static str, FamilyWork>> {
-        let repository = input::paths(&self.git.repo_path, changed)?;
-        let mut work: BTreeMap<&'static str, FamilyWork> = BTreeMap::new();
-        for (name, group) in input::split(&repository, self.owner, self.families) {
-            let entry = work
-                .entry(name)
-                .or_insert_with(|| FamilyWork::new(group.language));
-            entry.paths = group.paths;
-            entry.placeholders = group.placeholders;
+    for (&group, &ver) in &pre_projects {
+        if post_projects.get(&group) != Some(&ver) {
+            affected_groups.insert(group);
         }
-        let gone: FxHashSet<&String> = removed.iter().collect();
-        let indexed: FxHashSet<&String> = self.saved_files.values().flatten().collect();
-        for entry in work.values_mut() {
-            if self.families.contains(&entry.language) || !input::links_to_any_file(entry.language)
+    }
+    let now: Vec<String> = session.alive_names().map(str::to_string).collect();
+    let files_changed = now.len() != before.len() || now.iter().any(|f| !before.contains(f));
+    let mut touched: FxHashSet<String> = changed
+        .into_iter()
+        .chain(removed)
+        .chain(report.removed.iter().cloned())
+        .collect();
+    if !affected_groups.is_empty() {
+        for entry in &session.items {
+            if entry.alive
+                && !entry.name.is_empty()
+                && entry.scope != 0
+                && affected_groups.contains(&compiled.plan.program.scope_group(entry.scope))
             {
-                continue;
-            }
-            let present: FxHashSet<String> = entry.paths.iter().cloned().collect();
-            for path in &indexed {
-                if !present.contains(*path) && !gone.contains(*path) {
-                    entry.placeholders.insert((*path).clone());
-                    entry.paths.push((*path).clone());
-                }
+                touched.insert(entry.name.clone());
             }
         }
-        for (name, group) in input::split_removed(removed, self.owner, self.families) {
-            let entry = work
-                .entry(name)
-                .or_insert_with(|| FamilyWork::new(group.language));
-            entry.removed = group.paths;
-            entry.placeholders.extend(group.placeholders);
-        }
-        Ok(work)
     }
+    let replacement = if touched.is_empty() {
+        None
+    } else {
+        Some(timed(profile, None, "export", touched.len(), || {
+            output::replacement(git, ontology, &tables, &session, &touched)
+        })?)
+    };
+    let directories = if files_changed {
+        let paths: Vec<&str> = now.iter().map(String::as_str).collect();
+        Some(output::directory_rows(git, ontology, &paths)?)
+    } else {
+        None
+    };
+    staged.save(&mut session, compiled.program_hash(), now.len(), profile)?;
+    let outputs = output::family_outputs(&session, &report);
+    drop(session);
+    drop(report);
+    Ok(Refresh {
+        replacement,
+        directories,
+        outputs,
+        snapshot: Some(staged),
+    })
+}
 
-    pub(super) fn read(
-        &self,
-        work: BTreeMap<&'static str, FamilyWork>,
-        budget_ms: u64,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Refresh> {
-        let read_at = std::time::SystemTime::now();
-        let mut refreshed: Vec<Refreshed> = Vec::new();
-        let mut labels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-        let mut labels_changed = false;
-        for work in work.into_values() {
-            let family = work.language;
-            let read = match cancelled() {
-                true => Err(tui::cancelled("Indexing cancelled.")),
-                false => self.read_family(work, budget_ms, read_at),
-            };
-            match read {
-                Ok((family_refreshed, family_labels, changed)) => {
-                    labels_changed |= changed;
-                    labels.insert(family.family(), family_labels);
-                    refreshed.push(family_refreshed);
-                }
-                Err(error) => {
-                    discard_snapshots(&refreshed);
-                    return Err(error);
-                }
-            }
-        }
-        let directories = match labels_changed {
-            false => None,
-            true => Some(self.directories(labels)?),
-        };
-        Ok(Refresh {
-            families: refreshed,
-            directories,
-        })
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::git;
 
-    fn read_family(
-        &self,
-        work: FamilyWork,
-        budget_ms: u64,
-        read_at: std::time::SystemTime,
-    ) -> Result<(Refreshed, Vec<String>, bool)> {
-        let FamilyWork {
-            language: family,
-            paths,
-            removed,
-            placeholders,
-        } = work;
-        let snapshot = snapshot_file(self.state_dir, family);
-        let (mut env, state) = match self.families.contains(&family) {
-            true => State::load(&snapshot, family)
-                .with_context(|| format!("failed to load {}", snapshot.display()))?,
-            false => {
-                let env = Env::for_lang(family)?;
-                let state = State::new(&env);
-                (env, state)
-            }
+    #[test]
+    fn a_failed_complete_leaves_the_snapshots_and_the_incremental_state_where_they_were() {
+        let scratch = tempfile::TempDir::new().unwrap();
+        let repo = dunce::canonicalize(scratch.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init"]);
+        std::fs::write(repo.join("main.py"), "def f():\n    pass\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-m", "init"]);
+        let git_info = workspace::git_info(&repo).unwrap();
+        let db = scratch.path().join("graph.duckdb");
+        drop(GraphWriter::open_waiting(&db, &git_info, std::time::Duration::ZERO).unwrap());
+        let client = duckdb_client::DuckDbClient::open(&db).unwrap();
+        client
+            .execute(
+                "CREATE TABLE meta AS SELECT * FROM _orbit_meta; DROP TABLE _orbit_meta;
+                 CREATE TABLE _orbit_meta (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL,
+                     CHECK (key <> 'indexed_commit'));
+                 INSERT INTO _orbit_meta SELECT * FROM meta; DROP TABLE meta;",
+                &[],
+            )
+            .unwrap();
+        drop(client);
+        let writer = GraphWriter::open_waiting(&db, &git_info, std::time::Duration::ZERO).unwrap();
+        let manifest_path = scratch.path().join("manifest.duckdb");
+        let state_dir = scratch.path().join("state");
+        let project = Project {
+            git: &git_info,
+            writer: &writer,
+            ontology: &ontology::Ontology::load_embedded().unwrap(),
+            manifest_path: &manifest_path,
+            state_dir: state_dir.clone(),
+            budget_ms: u64::MAX,
+            cancel: &Arc::new(AtomicBool::new(false)),
+            progress: None,
+            working: workspace::GitChanges::default(),
+            profile: None,
         };
-        env.limits.total_ms = budget_ms;
-        let before = state.trees.len();
-        let known: FxHashSet<&str> = state.trees.iter().map(|tree| tree.label.as_str()).collect();
-        let owned = paths
-            .iter()
-            .filter(|path| !placeholders.contains(*path))
-            .count();
-        let added = paths.iter().any(|path| !known.contains(path.as_str()));
-        drop(known);
-        let resolved =
-            templates::reindex((self.context)(&env, paths, owned)?, state, removed.clone())?;
-        let touched = resolved.value().touched.clone();
-        let (context, displayed) = resolved.then(Display)?.finish();
-        let state = displayed.state;
-        let labels: Vec<String> = state.trees.iter().map(|tree| tree.label.clone()).collect();
-        let files: FxHashSet<String> = touched
-            .iter()
-            .filter_map(|&index| state.trees.get(index as usize))
-            .map(|tree| tree.label.to_string())
-            .chain(removed)
-            .collect();
-        let replacement =
-            output::replacement(self.git, self.ontology, &env, &state, &files, &placeholders)?;
-        let mut staged = stage(&env, &state, &snapshot, Some(&touched), read_at)?;
-        staged.replacement = Some(replacement);
-        let owned = input::owned_files(
-            family,
-            self.owner,
-            state.trees.iter().map(|tree| tree.label.as_str()),
+
+        assert!(project.run(false).is_err());
+
+        assert!(!snapshot_dir(&state_dir).exists());
+        assert!(
+            manifest::load_incremental_state(&manifest_path, git_info.project_id)
+                .unwrap()
+                .is_none()
         );
-        staged.output = output::family_output(family, owned, &context.report, self.stats);
-        Ok((staged, labels, added || state.trees.len() != before))
     }
 
-    fn directories(
-        &self,
-        read: BTreeMap<&'static str, Vec<String>>,
-    ) -> Result<Vec<(String, RecordBatch)>> {
-        let mut paths: Vec<String> = self
-            .saved_files
-            .iter()
-            .filter(|(family, _)| !read.contains_key(*family))
-            .flat_map(|(_, files)| files.iter().cloned())
-            .collect();
-        paths.extend(read.into_values().flatten());
-        paths.sort_unstable();
-        paths.dedup();
-        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        output::directory_rows(self.git, self.ontology, &paths)
+    #[test]
+    fn incremental_edit_in_one_language_only_replaces_that_language_group() {
+        let scratch = tempfile::TempDir::new().unwrap();
+        let repo = dunce::canonicalize(scratch.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init"]);
+        std::fs::write(repo.join("app.rb"), "def greet\n  1\nend\n").unwrap();
+        std::fs::write(repo.join("util.py"), "def helper():\n    return 1\n").unwrap();
+        std::fs::write(
+            repo.join("web.ts"),
+            "export function render() { return 1; }\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("README.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-m", "init"]);
+
+        let git_info = workspace::git_info(&repo).unwrap();
+        let db = scratch.path().join("graph.duckdb");
+        let manifest_path = scratch.path().join("manifest.duckdb");
+        let state_dir = scratch.path().join("state");
+        let ontology = ontology::Ontology::load_embedded().unwrap();
+        let writer = GraphWriter::open_waiting(&db, &git_info, std::time::Duration::ZERO).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let project = Project {
+            git: &git_info,
+            writer: &writer,
+            ontology: &ontology,
+            manifest_path: &manifest_path,
+            state_dir: state_dir.clone(),
+            budget_ms: u64::MAX,
+            cancel: &cancel,
+            progress: None,
+            working: workspace::GitChanges::default(),
+            profile: None,
+        };
+        project.run(false).unwrap();
+        assert!(snapshot_dir(&state_dir).join("MANIFEST").is_file());
+        assert_eq!(
+            writer
+                .count("SELECT count(*) FROM gl_definition WHERE name = 'greet'")
+                .unwrap(),
+            1
+        );
+
+        std::fs::write(
+            repo.join("app.rb"),
+            "def greet\n  2\nend\n\ndef farewell\n  3\nend\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "app.rb"]);
+        git(&repo, &["commit", "-m", "update ruby"]);
+        let git_info = workspace::git_info(&repo).unwrap();
+        let working = workspace::git_working_changes(&repo).unwrap();
+        let refresh = refresh_session(
+            &git_info,
+            &ontology,
+            &state_dir,
+            &working,
+            vec!["app.rb".to_string()],
+            Vec::new(),
+            Indexing {
+                cancel: Arc::new(|| false),
+                bars: None,
+                profile: None,
+            },
+            None,
+        )
+        .unwrap();
+        let replaced = refresh.replacement.as_ref().expect("ruby replacement");
+        assert!(replaced.files.contains(&"app.rb".to_string()));
+        assert!(!replaced.files.contains(&"util.py".to_string()));
+        assert!(!replaced.files.contains(&"web.ts".to_string()));
+        assert!(!replaced.files.contains(&"README.txt".to_string()));
+        writer
+            .in_transaction(|| output::apply_refresh(&writer, &ontology, &refresh))
+            .unwrap();
+        commit(refresh.snapshot.unwrap()).unwrap();
+        assert_eq!(
+            writer
+                .count("SELECT count(*) FROM gl_definition WHERE name = 'farewell'")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            writer
+                .count("SELECT count(*) FROM gl_definition WHERE name = 'helper'")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            writer
+                .count("SELECT count(*) FROM gl_definition WHERE name = 'render'")
+                .unwrap(),
+            1
+        );
+
+        std::fs::write(repo.join("README.txt"), "updated\n").unwrap();
+        let refresh_txt = refresh_session(
+            &git_info,
+            &ontology,
+            &state_dir,
+            &working,
+            vec!["README.txt".to_string()],
+            Vec::new(),
+            Indexing {
+                cancel: Arc::new(|| false),
+                bars: None,
+                profile: None,
+            },
+            None,
+        )
+        .unwrap();
+        let replaced_txt = refresh_txt
+            .replacement
+            .as_ref()
+            .expect("readme replacement");
+        assert_eq!(replaced_txt.files, vec!["README.txt".to_string()]);
     }
 }

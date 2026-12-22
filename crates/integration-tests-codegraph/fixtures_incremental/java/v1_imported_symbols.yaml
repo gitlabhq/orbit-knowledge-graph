@@ -65,14 +65,14 @@ tests:
     assert:
       - { row_count: 1 }
 
-  - name: "Traceable -> java.lang.annotation.* (annotation wildcard import)"
+  - name: "Traceable -> java.lang.annotation.* does not emit wildcard fallback edges"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
       WHERE caller.fqn = 'com.example.app.Traceable'
         AND sym.import_path = 'java.lang.annotation' AND sym.identifier_name = '*'
       RETURN caller.fqn AS caller, sym.identifier_name AS symbol
     assert:
-      - { row_count: 2 }
+      - { row_count: 0 }
 
   - name: "wildcard annotation imports do not synthesize named imported symbols"
     query: |

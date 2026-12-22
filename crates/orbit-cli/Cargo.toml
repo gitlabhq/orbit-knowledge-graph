@@ -21,6 +21,7 @@ mimalloc = { workspace = true }
 tempfile = { workspace = true }
 arrow = { workspace = true, features = ["prettyprint", "csv", "json"] }
 code-graph-incremental = { workspace = true }
+tree-vm-next = { workspace = true }
 duckdb-client = { workspace = true }
 libduckdb-sys = { workspace = true }
 labkit-events = { workspace = true }

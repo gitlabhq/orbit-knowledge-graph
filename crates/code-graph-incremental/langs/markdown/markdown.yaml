@@ -1,0 +1,49 @@
+module:
+  name: markdown
+  layer: languages
+  applies:
+    scope: markdown
+  files:
+    extensions:
+    - md
+    - markdown
+    grammar: markdown
+    sees_all: true
+    aliases:
+    - md
+    - markdown
+    embeds:
+    - python
+    - typescript
+    - javascript
+    - rust
+    - go
+    - java
+    - ruby
+    - bash
+phases:
+  canonicalize:
+  - name: classify
+    rules:
+    - '(section $N:(heading) $K:(section_key) $C*)': '(__def (__defname @$N) (__section) (__fqn_segment @$K) $C)'
+    - '(front_matter $N:(name) $K:(segment) $C*)': '(__def (__defname @$N) (__front_matter) (__fqn_segment @$K) $C)'
+    - '(agent_instructions $N:(name) $C*)': '(__def (__defname @$N) (__agent_instructions) $C)'
+    - '(skill $N:(name) $C*)': '(__def (__defname @$N) (__skill) $C)'
+  - name: tag-defs
+    rules:
+    - (__def (__section)): '$ROOT{#scoped #definition_span}'
+  - name: embed
+    rules:
+    - '(code_block $I:(code_info))': 'parse($ROOT, text($I))'
+  display:
+  - name: fqn
+    before: language
+    rules:
+    - '$M:(__source_file /\.(md|markdown)$/)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "") | text(regex, "\\", "\\") | text(regex, "\#", "\#")}}'
+    - (__def): '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__fqn_segment")) | text(join, "#")} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+  - name: def_type
+    rules:
+    - (__def (__section)): '$ROOT{#def_type="Section"}'
+    - (__def (__front_matter)): '$ROOT{#def_type="FrontMatter"}'
+    - (__def (__agent_instructions)): '$ROOT{#def_type="AgentInstructions"}'
+    - (__def (__skill)): '$ROOT{#def_type="Skill"}'

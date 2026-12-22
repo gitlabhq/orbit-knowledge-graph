@@ -1,8 +1,5 @@
 name: "JavaScript: a definition nested past the qualified name limit keeps its innermost segments"
 
-limited:
-  - { path: deep.js, label: fqn }
-
 fixtures:
   - path: deep.js
     content:
@@ -10,6 +7,9 @@ fixtures:
       - "target();\n"
       - { repeat: 70, text: "}\n" }
       - "function target() {}\n"
+
+limited:
+  - { path: deep.js, label: fqn }
 
 tests:
   - name: "the innermost definition keeps the last 64 segments of its qualified name"

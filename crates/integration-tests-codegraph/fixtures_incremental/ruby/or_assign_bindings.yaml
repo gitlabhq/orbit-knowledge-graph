@@ -1,13 +1,13 @@
 name: "Ruby: ||= bindings"
 
 fixtures:
-  - path: lib/client.rb
+  - path: app/models/client.rb
     content: |
       class Client
         def get; end
       end
 
-  - path: lib/other.rb
+  - path: app/models/other.rb
     content: |
       class Other
         def get; end

@@ -1,0 +1,32 @@
+module:
+  name: canonical
+  layer: shared
+  imports:
+  - shapes
+define:
+  tag_file_dir:
+  - name: tag-file-dir
+    rules:
+    - '$M:(__source_file)': '$ROOT{#file_dir={text($M) | text(regex, "[^/]*$", "") | text(regex, "/$", "")}}'
+  resolve_paths:
+  - name: resolve-paths
+    rules:
+    - (__import): '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
+    - (__import (__source_path /^\./)): '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or "", $ROOT | child("__source_path"))}}'
+  ssa_cleanup:
+  - name: ssa-cleanup
+    rules:
+    - return_values
+  return_values:
+  - '(__ssa_return $V:(%return_names))': '{return_value_node($V)}'
+  function_def_tags:
+  - '(__def (__function|__method))': '$ROOT{#callable #scoped}'
+  type_def_tags:
+  - (__def (__class)): '$ROOT{#value #declares_type #scoped}'
+  class_def_tags:
+  - type_def_tags
+  - (__def (__class)): 'if(constructs($ROOT), $ROOT{#callable})'
+  callable_struct_def_tags:
+  - (__def (__struct)): '$ROOT{#callable #value #declares_type #scoped}'
+  'constructs($ROOT)':
+    _: 'if($ROOT | attr(tag: flavor) | text(match, "^(module|namespace|object)$"), none) or $ROOT'

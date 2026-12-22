@@ -257,7 +257,7 @@ async fn incremental_flag_records_language_timing_metrics() {
         by_language("gkg.indexer.code.language.files"),
         BTreeMap::from([
             ("python".to_string(), 2),
-            ("javascript".to_string(), 1),
+            ("typescript".to_string(), 1),
             ("markdown".to_string(), 1),
         ])
     );
@@ -265,7 +265,7 @@ async fn incremental_flag_records_language_timing_metrics() {
         by_language("gkg.indexer.code.language.bytes"),
         BTreeMap::from([
             ("python".to_string(), 55),
-            ("javascript".to_string(), 27),
+            ("typescript".to_string(), 27),
             ("markdown".to_string(), 6),
         ])
     );

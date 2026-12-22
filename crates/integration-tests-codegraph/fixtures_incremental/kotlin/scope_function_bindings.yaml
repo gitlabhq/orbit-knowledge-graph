@@ -217,7 +217,6 @@ tests:
       - { row: { caller: ownDirectArgsLambda, target: com.example.Client.get } }
 
   - name: "a class's own apply with only a lambda takes the returned type"
-    known_gap: "The local also takes the receiver's type, so Builder.get is linked too."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = "ownLambda" AND callee.name = "get"

@@ -172,9 +172,9 @@ tests:
       WHERE caller.name = "build" AND callee.name IN ["make", "Client"]
       RETURN callee.name AS callee
     assert:
-      - { row_count: 6 }
-      - { where: { callee: make }, row_count: 3 }
-      - { where: { callee: Client }, row_count: 3 }
+      - { row_count: 2 }
+      - { where: { callee: make }, row_count: 1 }
+      - { where: { callee: Client }, row_count: 1 }
 
   - name: "Control: any other expression is not linked"
     query: |

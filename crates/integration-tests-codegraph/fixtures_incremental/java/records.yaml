@@ -220,7 +220,7 @@ tests:
       RETURN d.name AS name, d.definition_type AS type
     assert:
       - { row_count: 1 }
-      - { row: { name: "Point", type: "Class" } }
+      - { row: { name: "Point", type: "Record" } }
 
   - name: "Record with constructor and method is extracted"
     query: |
@@ -229,7 +229,7 @@ tests:
       RETURN d.definition_type AS type
     assert:
       - { row_count: 1 }
-      - { row: { type: "Class" } }
+      - { row: { type: "Record" } }
 
   - name: "Record implementing interface is extracted"
     query: |
@@ -238,12 +238,13 @@ tests:
       RETURN d.definition_type AS type
     assert:
       - { row_count: 1 }
-      - { row: { type: "Class" } }
+      - { row: { type: "Record" } }
 
   - name: "All ten records (eight top-level plus nested Swap and Inner) are indexed"
     query: |
       MATCH (d:Definition)
-      WHERE d.fqn IN ['com.example.records.Bounds', 'com.example.records.Circle', 'com.example.records.Pair', 'com.example.records.Point', 'com.example.records.Range', 'com.example.records.Rectangle', 'com.example.records.Vector', 'com.example.records.Wrapped', 'com.example.records.Pair.Swap', 'com.example.records.Outer.Inner']
+      WHERE d.definition_type = 'Record'
+        AND d.fqn STARTS WITH 'com.example.records.'
       RETURN d.fqn AS fqn
       ORDER BY d.fqn
     assert:
@@ -254,8 +255,7 @@ tests:
     query: |
       MATCH (r:Definition)-[:CALLS|DEFINES|EXTENDS]->(c:Definition)
       WHERE r.fqn = 'com.example.records.Range'
-        AND c.definition_type = 'Method'
-        AND c.name = 'Range'
+        AND c.definition_type = 'Constructor'
       RETURN c.name AS name
     assert:
       - { row_count: 1 }
@@ -265,7 +265,7 @@ tests:
     query: |
       MATCH (cls:Definition)-[:CALLS|DEFINES|EXTENDS]->(m:Definition)
       WHERE cls.fqn = 'com.example.records.Bounds' AND m.name = 'Bounds'
-        AND m.definition_type = 'Method'
+        AND m.definition_type = 'Constructor'
       RETURN m.fqn AS fqn
     assert:
       - { row_count: 1 }
@@ -304,8 +304,7 @@ tests:
     query: |
       MATCH (r:Definition)-[e:DEFINES]->(c:Definition)
       WHERE r.fqn = 'com.example.records.Range'
-        AND c.definition_type = 'Method'
-        AND c.name = 'Range'
+        AND c.definition_type = 'Constructor'
       RETURN c.fqn AS fqn
     assert:
       - { row_count: 1 }
@@ -326,7 +325,7 @@ tests:
       RETURN d.definition_type AS type
     assert:
       - { row_count: 1 }
-      - { row: { type: "Class" } }
+      - { row: { type: "Record" } }
 
   - name: "Pair record defines nested Swap record"
     query: |
@@ -402,7 +401,7 @@ tests:
         AND callee.fqn = 'com.example.records.Outer.Inner'
       RETURN callee.fqn AS callee
     assert:
-      - { row_count: 2 }
+      - { row_count: 1 }
 
   - name: "Outer.use() calls nested record method Inner.doubled"
     query: |

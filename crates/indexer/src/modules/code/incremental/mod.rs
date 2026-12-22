@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -15,28 +16,61 @@ mod output;
 #[cfg(test)]
 mod policy;
 mod run;
-pub(super) use code_graph_incremental::templates::Options;
 pub(super) use run::run;
-#[cfg(test)]
-mod tests;
 
 pub type Repository = Arc<Vfs<()>>;
 
-pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> code_graph_incremental::Limits {
-    let budget = |ms: u64| if ms == 0 { u64::MAX } else { ms };
-    code_graph_incremental::Limits {
-        max_files: config.max_files,
-        file_parse_ms: budget(config.per_file_parse_timeout_ms),
-        file_rewrite_ms: budget(config.per_file_walk_timeout_ms),
-        file_link_ms: budget(config.per_file_ssa_timeout_ms),
-        file_resolve_ms: budget(config.per_file_timeout_ms),
-        cross_file_resolve_ms: budget(config.cross_file_resolve_timeout_ms),
-        max_tree_depth: config.max_tree_depth,
-        max_cross_file_names: config.max_cross_file_names,
-        max_manifest_bytes: config.max_manifest_bytes,
-        max_file_edges: config.max_file_edges,
-        ..code_graph_incremental::Limits::UNLIMITED
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct EngineLimits {
+    pub max_inputs: usize,
+    pub max_tree_depth: usize,
+    pub max_set_input_bytes: u64,
+    pub max_tree_edges: usize,
+    pub budgets: BTreeMap<String, u64>,
+}
+
+impl EngineLimits {
+    pub fn budget(mut self, name: impl Into<String>, ms: u64) -> Self {
+        self.budgets.insert(name.into(), ms);
+        self
     }
+
+    pub fn file_parse_ms(&self) -> Option<u64> {
+        self.budgets.get("file_parse_ms").copied()
+    }
+}
+
+pub(super) type PhaseStartedCallback = Arc<dyn Fn(&str, &str, usize) + Send + Sync>;
+
+pub(super) struct Options {
+    pub limits: EngineLimits,
+    pub threads: usize,
+    pub batch_bytes: usize,
+    pub cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub family_finished: Arc<dyn Fn() + Send + Sync>,
+    pub phase_started: PhaseStartedCallback,
+}
+
+pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> EngineLimits {
+    let base = EngineLimits {
+        max_inputs: config.max_files,
+        max_tree_depth: config.max_tree_depth,
+        max_set_input_bytes: config.max_manifest_bytes,
+        max_tree_edges: config.max_file_edges,
+        budgets: BTreeMap::new(),
+    };
+    [
+        ("file_parse_ms", config.per_file_parse_timeout_ms),
+        ("file_rewrite_ms", config.per_file_walk_timeout_ms),
+        ("file_link_ms", config.per_file_ssa_timeout_ms),
+        (
+            "cross_file_resolve_ms",
+            config.cross_file_resolve_timeout_ms,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, ms)| *ms != 0)
+    .fold(base, |limits, (name, ms)| limits.budget(name, ms))
 }
 
 pub(super) async fn load(
