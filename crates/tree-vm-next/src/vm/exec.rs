@@ -7,9 +7,9 @@ use crate::base::hash;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, dedup, dedup_by, hash_vals_128};
 use crate::program::{Op, Outcome, SetOp, StepOp};
-use crate::session::{DepKey, MemoEntry, MemoKey};
+use crate::session::{DepKey, MemoDeps, MemoEntry, MemoKey};
 use crate::vm::cx::{
-    ActiveCall, Args, Batch, Capture, Cx, Frame, MAX_REENTRY_DEPTH, Memo, ProfAcc,
+    ActiveCall, Args, Batch, Capture, Cx, CycleEntry, Frame, MAX_REENTRY_DEPTH, Memo, ProfAcc,
 };
 
 #[inline]
@@ -115,6 +115,7 @@ impl<'a> Cx<'a> {
         self.s.stack.resize_with(bp + locals, Vals::new);
         let entry = meta.entry as usize;
         self.s.frames.push(Frame {
+            func,
             bp,
             pc: entry,
             entry,
@@ -224,7 +225,10 @@ impl<'a> Cx<'a> {
         if self.s.in_emit {
             return Ok(None);
         }
-        if !cache && self.s.busy_counts.get(func as usize).copied().unwrap_or(0) == 0 {
+        if !cache
+            && self.s.cycle_memo.is_empty()
+            && self.s.busy_counts.get(func as usize).copied().unwrap_or(0) == 0
+        {
             self.inc_busy(func as usize);
             let started = (!batch).then(|| self.sample_now()).flatten();
             return Ok(Some(Memo {
@@ -257,6 +261,16 @@ impl<'a> Cx<'a> {
             self.record(func, Outcome::Cycle, 0);
             return Err(self.s.busy[pos].value.clone());
         }
+        if !self.s.cycle_memo.is_empty()
+            && let Some(entry) = self.s.cycle_memo.get(&call_hash).filter(|e| e.key == key)
+        {
+            self.s.wrote.extend(entry.wrote.iter().cloned());
+            self.s.out.extend_from_slice(&entry.out);
+            let res = entry.vals.clone();
+            self.s.low = self.s.low.min(self.s.cycle_floor);
+            self.record(func, Outcome::Hit, 0);
+            return Err(res);
+        }
         if cache {
             let l1 = self
                 .s
@@ -283,7 +297,7 @@ impl<'a> Cx<'a> {
                 self.s.wrote.extend(entry.wrote.iter().cloned());
                 self.s.out.extend_from_slice(&entry.out);
                 let res = Vals::from_slice(&entry.vals);
-                self.push_dep_memo(entry);
+                self.push_dep_memo(Arc::clone(&entry.deps));
                 self.record(func, Outcome::Hit, 0);
                 return Err(res);
             }
@@ -325,50 +339,70 @@ impl<'a> Cx<'a> {
             } else {
                 self.s.steps.saturating_sub(m.start_steps)
             };
-            if m.cache
-                && !self.is_cut()
-                && self.local_clean()
-                && self.s.low >= m.depth
-                && (cost >= 8
-                    || !self.s.wrote[m.wrote_mark..].is_empty()
-                    || !self.s.out[m.out_mark..].is_empty())
-            {
-                let deps: Box<[DepKey]> =
-                    dedup_by::<[DepKey; 8], _>(&self.s.dep_keys[m.dep.dep_keys_mark..], |&dk| dk)
-                        .as_slice()
-                        .into();
-                let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
-                let children: Box<[Arc<MemoEntry>]> = self.s.dep_memos[m.dep.dep_memos_mark..]
-                    .iter()
-                    .filter(|c| {
-                        let p = Arc::as_ptr(c) as usize;
-                        !seen.contains(&p) && {
-                            seen.push(p);
-                            true
-                        }
-                    })
-                    .cloned()
-                    .collect();
-                self.s.dep_keys.truncate(m.dep.dep_keys_mark);
-                self.s.dep_memos.truncate(m.dep.dep_memos_mark);
-                self.s.low = usize::MAX;
-                let entry = Arc::new(MemoEntry {
-                    key,
-                    vals: vals.as_slice().into(),
-                    wrote: self.s.wrote[m.wrote_mark..].into(),
-                    out: self.s.out[m.out_mark..].into(),
-                    deps,
-                    children,
-                });
-                let bytes = entry.approx_bytes();
-                let _ = self
-                    .session
-                    .memo
-                    .insert_clean(m.call_hash, Arc::clone(&entry), bytes);
-                if self.s.local_memo.len() < 1024 {
-                    self.s.local_memo.insert(m.call_hash, Arc::clone(&entry));
+            if self.s.low < m.depth {
+                if !self.is_cut() && self.local_clean() && self.s.cycle_memo.len() < 8192 {
+                    self.s.cycle_floor = self.s.cycle_floor.min(self.s.low);
+                    self.s.cycle_memo.insert(
+                        m.call_hash,
+                        CycleEntry {
+                            key,
+                            vals: vals.clone(),
+                            wrote: self.s.wrote[m.wrote_mark..].into(),
+                            out: self.s.out[m.out_mark..].to_vec(),
+                        },
+                    );
                 }
-                self.push_dep_memo(entry);
+            } else {
+                if m.cache
+                    && !self.is_cut()
+                    && self.local_clean()
+                    && (cost >= 8
+                        || !self.s.wrote[m.wrote_mark..].is_empty()
+                        || !self.s.out[m.out_mark..].is_empty())
+                {
+                    let deps: Box<[DepKey]> = dedup_by::<[DepKey; 8], _>(
+                        &self.s.dep_keys[m.dep.dep_keys_mark..],
+                        |&dk| dk,
+                    )
+                    .as_slice()
+                    .into();
+                    let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
+                    let children: Box<[Arc<MemoDeps>]> = self.s.dep_memos[m.dep.dep_memos_mark..]
+                        .iter()
+                        .filter(|c| {
+                            let p = Arc::as_ptr(c) as usize;
+                            !seen.contains(&p) && {
+                                seen.push(p);
+                                true
+                            }
+                        })
+                        .cloned()
+                        .collect();
+                    self.s.dep_keys.truncate(m.dep.dep_keys_mark);
+                    self.s.dep_memos.truncate(m.dep.dep_memos_mark);
+                    self.s.low = usize::MAX;
+                    let memo_deps = Arc::new(MemoDeps { deps, children });
+                    let entry = Arc::new(MemoEntry {
+                        key,
+                        vals: vals.as_slice().into(),
+                        wrote: self.s.wrote[m.wrote_mark..].into(),
+                        out: self.s.out[m.out_mark..].into(),
+                        deps: Arc::clone(&memo_deps),
+                    });
+                    let bytes = entry.approx_bytes();
+                    let _ = self
+                        .session
+                        .memo
+                        .insert_clean(m.call_hash, Arc::clone(&entry), bytes);
+                    if self.s.local_memo.len() < 1024 {
+                        self.s.local_memo.insert(m.call_hash, Arc::clone(&entry));
+                    }
+                    self.push_dep_memo(memo_deps);
+                }
+                if m.depth <= self.s.cycle_floor {
+                    self.s.cycle_memo.clear();
+                    self.s.cycle_floor = usize::MAX;
+                }
             }
             self.s.low = self.s.low.min(m.saved_low);
         }
@@ -415,7 +449,7 @@ impl<'a> Cx<'a> {
             }
             return;
         }
-        let batch_memo = if self.s.stack[bp].len() > 4 && self.should_memo(func) {
+        let batch_memo = if (5..=32).contains(&self.s.stack[bp].len()) && self.should_memo(func) {
             match self.begin_memo(func, true, bp, argc, true) {
                 Ok(memo) => memo,
                 Err(hit) => {
@@ -438,6 +472,7 @@ impl<'a> Cx<'a> {
             out: Vals::new(),
         });
         self.s.frames.push(Frame {
+            func,
             bp,
             pc: 0,
             entry: 0,
@@ -489,6 +524,8 @@ impl<'a> Cx<'a> {
                 && self.s.busy[m.depth].value != got
             {
                 m.had_cycle = true;
+                self.s.cycle_memo.clear();
+                self.s.cycle_floor = usize::MAX;
                 self.s.busy[m.depth].value = got.clone();
                 self.s.busy[m.depth].reentered = false;
                 self.s.wrote.truncate(m.wrote_mark);
@@ -766,11 +803,16 @@ impl<'a> Cx<'a> {
                     } else {
                         &program.syms[names..names + named]
                     };
-                    let prof_t = if let Some(prof) = self.prof.as_deref_mut() {
+                    let (prof_t, sampled_calls) = if let Some(prof) = self.prof.as_deref_mut() {
                         prof.native_stats[id as usize].0 += 1;
-                        prof.sample_now()
+                        let calls = if prof.native_stats[id as usize].0 & 63 == 0 {
+                            64
+                        } else {
+                            0
+                        };
+                        (prof.sample_now(), calls)
                     } else {
-                        None
+                        (None, 0)
                     };
                     let res = native(
                         self,
@@ -780,10 +822,15 @@ impl<'a> Cx<'a> {
                             named_vals: &raw[pos..],
                         },
                     );
-                    if let Some(t) = prof_t
+                    let ns = prof_t.map_or(0, ProfAcc::sample_ns);
+                    if ns > 0
                         && let Some(prof) = self.prof.as_deref_mut()
                     {
-                        prof.native_stats[id as usize].1 += ProfAcc::sample_ns(t);
+                        prof.native_stats[id as usize].1 += ns;
+                    }
+                    if sampled_calls > 0 || ns > 0 {
+                        let slot = self.plan.func_count() as u32 + 1 + id as u32;
+                        self.record_stack(slot, sampled_calls, ns);
                     }
                     self.s.stack.push(res);
                 }

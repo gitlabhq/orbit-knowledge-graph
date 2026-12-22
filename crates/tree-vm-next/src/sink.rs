@@ -54,6 +54,7 @@ pub enum Event {
         natives: Vec<(String, u64, u64)>,
         caches: Vec<CacheSnapshot>,
         slow_items: Vec<(String, u64)>,
+        call_stacks: Vec<(String, u64, u64)>,
     },
     ItemCut {
         phase: String,

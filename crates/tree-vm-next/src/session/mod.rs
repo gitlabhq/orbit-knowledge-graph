@@ -36,21 +36,17 @@ pub struct MemoKey {
     pub args: SmallVec<[Val; 2]>,
 }
 
-pub struct MemoEntry {
-    pub key: MemoKey,
-    pub vals: Box<[Val]>,
-    pub wrote: Box<[Edge]>,
-    pub out: Box<[u8]>,
+pub struct MemoDeps {
     pub deps: Box<[DepKey]>,
-    pub children: Box<[Arc<MemoEntry>]>,
+    pub children: Box<[Arc<MemoDeps>]>,
 }
 
-impl Drop for MemoEntry {
+impl Drop for MemoDeps {
     fn drop(&mut self) {
         if self.children.is_empty() {
             return;
         }
-        let mut stack: Vec<Arc<MemoEntry>> = std::mem::take(&mut self.children).into_vec();
+        let mut stack: Vec<Arc<MemoDeps>> = std::mem::take(&mut self.children).into_vec();
         while let Some(child) = stack.pop() {
             if let Some(mut inner) = Arc::into_inner(child) {
                 stack.extend(std::mem::take(&mut inner.children));
@@ -59,18 +55,27 @@ impl Drop for MemoEntry {
     }
 }
 
+pub struct MemoEntry {
+    pub key: MemoKey,
+    pub vals: Box<[Val]>,
+    pub wrote: Box<[Edge]>,
+    pub out: Box<[u8]>,
+    pub deps: Arc<MemoDeps>,
+}
+
 impl MemoEntry {
     pub(crate) fn approx_bytes(&self) -> usize {
         let spill =
             usize::from(self.key.args.spilled()) * self.key.args.capacity() * size_of::<Val>();
         size_of::<Self>()
+            + size_of::<MemoDeps>()
             + 32
             + spill
             + self.vals.len() * size_of::<Val>()
             + self.wrote.len() * size_of::<Edge>()
             + self.out.len()
-            + self.deps.len() * size_of::<DepKey>()
-            + self.children.len() * size_of::<Arc<MemoEntry>>()
+            + self.deps.deps.len() * size_of::<DepKey>()
+            + self.deps.children.len() * size_of::<Arc<MemoDeps>>()
     }
 }
 

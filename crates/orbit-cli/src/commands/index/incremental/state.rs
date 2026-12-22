@@ -527,17 +527,43 @@ impl Indexing<'_> {
                     "cancelled".to_owned(),
                 ));
             }
+            let prev_abort = session.cfg.abort.replace(Arc::new(AtomicBool::new(false)));
+            let abort = session.cfg.abort.clone().expect("abort");
+            let done = Arc::new(AtomicBool::new(false));
+            let cancel = self.cancel.clone();
             timed(profile, None, "run_phases", alive, || {
-                with_signals(profile, "all", |signals| {
-                    run_phases(
-                        &compiled.plan,
-                        0..compiled.plan.program.phases.len(),
-                        session,
-                        signals,
-                    );
+                std::thread::scope(|s| {
+                    let watch_abort = abort.clone();
+                    let watch_done = done.clone();
+                    let handle = s.spawn(move || {
+                        while !watch_done.load(Ordering::Relaxed) {
+                            if cancel() {
+                                watch_abort.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            std::thread::park_timeout(Duration::from_millis(50));
+                        }
+                    });
+                    struct Stop<'a>(&'a AtomicBool, &'a std::thread::Thread);
+                    impl Drop for Stop<'_> {
+                        fn drop(&mut self) {
+                            self.0.store(true, Ordering::Relaxed);
+                            self.1.unpark();
+                        }
+                    }
+                    let _stop = Stop(&done, handle.thread());
+                    with_signals(profile, "all", |signals| {
+                        run_phases(
+                            &compiled.plan,
+                            0..compiled.plan.program.phases.len(),
+                            session,
+                            signals,
+                        );
+                    });
                 });
             });
-            if (self.cancel)() || session.aborted() {
+            session.cfg.abort = prev_abort;
+            if (self.cancel)() || abort.load(Ordering::Relaxed) || session.aborted() {
                 return Err(code_graph_incremental::Error::Killed(
                     "cancelled".to_owned(),
                 ));

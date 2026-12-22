@@ -56,6 +56,19 @@ impl ProfileWriter {
         let _ = w.write_all(b"\n");
     }
 
+    pub fn write_raw(&self, file: &'static str, line: &str) {
+        let mut g = self.files.lock().expect("profile lock");
+        let w = match g.entry(file) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => match File::create(self.dir.join(file)) {
+                Ok(f) => e.insert(BufWriter::new(f)),
+                Err(_) => return,
+            },
+        };
+        let _ = w.write_all(line.as_bytes());
+        let _ = w.write_all(b"\n");
+    }
+
     fn tag<T: Serialize>(&self, key: &'static str, family: &str, phase: Option<&str>, body: T) {
         self.write(
             key,
@@ -91,7 +104,10 @@ impl ProfileWriter {
         let mut summary = DrainSummary::default();
         for ev in rx {
             match ev {
-                ev @ Event::PhaseEnd { .. } => self.tag("phases", family, None, ev),
+                ev @ Event::PhaseEnd { .. } => {
+                    self.tag("phases", family, None, ev);
+                    let _ = self.flush();
+                }
                 Event::SstOp(body) => self.tag("sst", family, None, body),
                 Event::EvalSummary { phase, rows } => {
                     for (func, o, calls, ns) in rows {
@@ -104,6 +120,7 @@ impl ProfileWriter {
                     natives,
                     caches,
                     slow_items,
+                    call_stacks,
                 } => {
                     for (native, calls, ns) in natives {
                         self.write("natives", &json!({"family": family, "phase": phase, "native": native, "calls": calls, "ns": ns}));
@@ -113,6 +130,15 @@ impl ProfileWriter {
                     }
                     for (item, ns) in slow_items {
                         self.write("slow_items", &json!({"family": family, "phase": phase, "item": item, "ns": ns, "reason": Value::Null}));
+                    }
+                    for (stack, calls, ns) in call_stacks {
+                        self.write("callgraph", &json!({"family": family, "phase": phase, "stack": stack, "calls": calls, "ns": ns}));
+                        if calls > 0 {
+                            self.write_raw(
+                                "calls.folded",
+                                &format!("{family};{phase};{stack} {calls}"),
+                            );
+                        }
                     }
                 }
                 Event::ItemCut {

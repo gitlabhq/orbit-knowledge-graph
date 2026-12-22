@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use crate::base::symbols::{LABELLED, NAMED, ROOT, Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals};
 use crate::program::{Outcome, Program};
-use crate::session::{DepKey, Edge, MemoEntry, MemoKey, Session, SubtreeSlice};
+use crate::session::{DepKey, Edge, MemoDeps, MemoEntry, MemoKey, Session, SubtreeSlice};
 use crate::tree::{ColdData, NONE, SYNTH, Tree};
 
 pub const MAX_REENTRY_DEPTH: u32 = 32;
@@ -52,6 +52,7 @@ pub(crate) struct ProfAcc {
     pub eval_stats: Vec<EvalStats>,
     pub native_stats: Vec<(u64, u64)>,
     pub slow: Vec<(u32, u64)>,
+    pub call_stacks: FxHashMap<SmallVec<[u32; 8]>, (u64, u64)>,
     pub sample_tick: u64,
 }
 
@@ -61,6 +62,7 @@ impl ProfAcc {
             eval_stats: vec![EvalStats::default(); funcs],
             native_stats: vec![(0, 0); natives],
             slow: Vec::new(),
+            call_stacks: FxHashMap::default(),
             sample_tick: seed,
         }
     }
@@ -102,6 +104,11 @@ impl ProfAcc {
         }
         for (item, ns) in other.slow {
             self.push_slow(item, ns);
+        }
+        for (stack, (calls, ns)) in other.call_stacks {
+            let e = self.call_stacks.entry(stack).or_default();
+            e.0 += calls;
+            e.1 += ns;
         }
     }
 }
@@ -188,6 +195,7 @@ pub(crate) struct Batch {
 }
 
 pub(crate) struct Frame {
+    pub func: u32,
     pub bp: usize,
     pub pc: usize,
     pub entry: usize,
@@ -221,6 +229,13 @@ pub(crate) enum Stage {
 
 pub(crate) type L1Entry = (TypeId, u64, Arc<dyn Any + Send + Sync>);
 
+pub(crate) struct CycleEntry {
+    pub key: MemoKey,
+    pub vals: Vals,
+    pub wrote: SmallVec<[Edge; 2]>,
+    pub out: Vec<u8>,
+}
+
 #[derive(Default)]
 pub(crate) struct Scratch {
     pub anchor: Loc,
@@ -228,6 +243,8 @@ pub(crate) struct Scratch {
     pub tagged: FxHashSet<Sym>,
     pub local_subtrees: FxHashMap<u64, Arc<SubtreeSlice>>,
     pub local_memo: FxHashMap<u64, Arc<MemoEntry>>,
+    pub cycle_memo: FxHashMap<u64, CycleEntry>,
+    pub cycle_floor: usize,
     pub wrote: Vec<Edge>,
     pub out: Vec<u8>,
     pub in_emit: bool,
@@ -248,7 +265,7 @@ pub(crate) struct Scratch {
     pub dep_keys: Vec<DepKey>,
     pub dk_floor: usize,
     pub dk_tree: Option<u32>,
-    pub dep_memos: Vec<Arc<MemoEntry>>,
+    pub dep_memos: Vec<Arc<MemoDeps>>,
     pub dm_floor: usize,
     pub low: usize,
     pub staged: Vec<Stage>,
@@ -471,6 +488,7 @@ impl<'a> Cx<'a> {
             prof,
             s: Scratch {
                 low: usize::MAX,
+                cycle_floor: usize::MAX,
                 ..Default::default()
             },
         }
@@ -590,16 +608,41 @@ impl<'a> Cx<'a> {
         self.s.mutated = true;
         self.s.local_subtrees.clear();
         self.s.local_memo.clear();
+        self.s.cycle_memo.clear();
+        self.s.cycle_floor = usize::MAX;
+    }
+
+    pub(crate) fn record_stack(&mut self, leaf: u32, calls: u64, ns: u64) {
+        let Some(prof) = self.prof.as_deref_mut() else {
+            return;
+        };
+        let mut stack: SmallVec<[u32; 8]> = self
+            .s
+            .frames
+            .iter()
+            .filter(|f| f.batch == u32::MAX)
+            .map(|f| f.func)
+            .collect();
+        stack.push(leaf);
+        let entry = prof.call_stacks.entry(stack).or_default();
+        entry.0 += calls;
+        entry.1 += ns;
     }
 
     pub(crate) fn record(&mut self, slot: u32, outcome: Outcome, ns: u64) {
         let idx = outcome as usize;
         self.s.counts[idx] += 1;
-        if let Some(prof) = self.prof.as_deref_mut()
+        let sampled_calls = if let Some(prof) = self.prof.as_deref_mut()
             && let Some(stats) = prof.eval_stats.get_mut(slot as usize)
         {
             stats[idx].0 += 1;
             stats[idx].1 += ns;
+            if stats[idx].0 & 63 == 0 { 64 } else { 0 }
+        } else {
+            return;
+        };
+        if sampled_calls > 0 || ns > 0 {
+            self.record_stack(slot, sampled_calls, ns);
         }
     }
 
@@ -678,7 +721,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    pub(crate) fn push_dep_memo(&mut self, entry: Arc<MemoEntry>) {
+    pub(crate) fn push_dep_memo(&mut self, entry: Arc<MemoDeps>) {
         if !self.track_deps {
             return;
         }
@@ -822,7 +865,14 @@ impl<'a> Cx<'a> {
             .ensure_local(self.session, at.tree)
             .set_tag(at.node, key, val);
         self.s.tagged.insert(key);
-        self.s.local_subtrees.clear();
+        if key == NAMED || key == LABELLED {
+            self.s.local_subtrees.clear();
+        } else {
+            let dep = DepKey::Tag(at.tree, key);
+            self.s
+                .local_subtrees
+                .retain(|_, slice| !slice.deps.iter().any(|&(dk, _)| dk == dep));
+        }
     }
 
     pub fn edges(

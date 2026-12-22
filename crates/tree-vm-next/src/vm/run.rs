@@ -618,11 +618,47 @@ fn run_phase(
             .into_iter()
             .map(|(id, ns)| (session.items[id as usize].name.clone(), ns))
             .collect();
+        let func_count = plan.program.funcs.len();
+        let mut by_stack: FxHashMap<String, (u64, u64)> = FxHashMap::default();
+        for (slots, (calls, ns)) in prof.call_stacks {
+            let mut key = String::new();
+            for &slot in &slots {
+                let s = slot as usize;
+                let (prefix, label) = if let Some(f) = plan.program.funcs.get(s) {
+                    ("", session.resolve(f.name))
+                } else if s == func_count {
+                    ("", session.resolve(Sym::inline("<lookup>")))
+                } else if let Some(&sym) = plan.program.native_names.get(s - func_count - 1) {
+                    ("native:", session.resolve(sym))
+                } else {
+                    continue;
+                };
+                if label.is_empty() {
+                    continue;
+                }
+                if !key.is_empty() {
+                    key.push(';');
+                }
+                key.push_str(prefix);
+                key.push_str(label.as_str());
+            }
+            if !key.is_empty() {
+                let e = by_stack.entry(key).or_default();
+                e.0 += calls;
+                e.1 += ns;
+            }
+        }
+        let mut call_stacks: Vec<_> = by_stack
+            .into_iter()
+            .map(|(stack, (calls, ns))| (stack, calls, ns))
+            .collect();
+        call_stacks.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
         signals.send(Event::PhaseProfile {
             phase: phase.name.clone(),
             natives,
             caches,
             slow_items,
+            call_stacks,
         });
     }
 

@@ -51,6 +51,7 @@ define:
   'include_suffix($path)': 'group(union(reach(files, (__source_file), by: $ROOT | path_suffixes, key: $path), reach(failures, (__source_file), by: $ROOT | path_suffixes, key: $path)), $x => "k", only)'
   'path_suffixes($ROOT)':
     _: 'if($ROOT | text(match, "/"), union($ROOT, $ROOT | text(regex, "^[^/]*/", "") | path_suffixes) or none) or $ROOT'
+  'override star_lookup($f, $name)': 'if(export_files($name), with(file_star_modules($f), $ms => starred($ms, $name)))'
   'override own_export($name, $module)':
     _: 'if($module | text(match, "[.](h|hh|hpp|hxx)$"), shared.own_export($name, $module) or paired($name, $module) or none) or shared.own_export($name, $module)'
   'paired($name, $header)':

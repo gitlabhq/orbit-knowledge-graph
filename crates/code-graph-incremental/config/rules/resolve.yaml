@@ -39,8 +39,10 @@ define:
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
   'submodule($ROOT, $N)': 'files($ROOT | attr(tag: resolved_source) | union(text($N)) | text(join, "/"))'
   'exported($name, $module)':
-    _: 'if(intersect(text($name), "*"), none) or starred($name, $module) or map($module, $m => reach($m, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: $name) | reach(imports, 1)) or map($module, $m => reach($m, (__module_export $ROOT:(__name)), by: local_name($ROOT), 1, key: $name) | reach(imports, 1))'
-  'starred($name, $module)': 'map($module, $m => own_export($name, $m) or reach($m, stars, $f => group(own_export($name, $f) | is_def, $x => "k", only)))'
+    _: 'if(intersect(text($name), "*"), none) or starred($module, $name) or map($module, $m => reach($m, (__module_export (__default_export)), by: $ROOT | child("__default_export"), 1, key: $name) | reach(imports, 1)) or map($module, $m => reach($m, (__module_export $ROOT:(__name)), by: local_name($ROOT), 1, key: $name) | reach(imports, 1))'
+  'export_files($name)': 'union(def_files($name), reach(files, (__def (__default_export))|(__def #exports)|(__module_export)|(%import_kinds $ROOT:(__name (__alias))), (__def (__function|__method|__lambda))|(__lambda), by: export_keys($ROOT), key: $name) | file)'
+  'own_export_in($module, $name)': 'own_export($name, $module)'
+  'starred($module, $name)': 'own_export($name, $module) or reach($module, stars, $f => group(own_export($name, $f) | is_def, $x => "k", only))'
   'own_export($name, $module)': 'reach($module, (__def $N:(__defname)), 1, (__def (__function|__method|__lambda))|(__lambda), key: $name) or reach($module, (__def)|(__module_export)|(__name), (__def (__function|__method|__lambda))|(__lambda), by: export_keys($ROOT), key: $name) | exported_as($name)'
   'export_keys($ROOT)':
     (__def): 'union($ROOT | child("__defname"), top($ROOT, $ROOT | child("__default_export")), $ROOT | attr(tag: exports))'

@@ -116,7 +116,7 @@ define:
   'trait_of_impl($ROOT)':
     '(__def (__impl) $T:(__supertype))': '$T'
   'trait_clash($ROOT)':
-    _: 'if(difference(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl), none) or if(impl_trait($ROOT), fqn_twins($ROOT) or none)'
+    _: 'if(impl_trait($ROOT), with(fqn_twins($ROOT), $t => if(difference($t, $t | in_trait_impl), none, $t)) or none)'
   'fqn_twins($ROOT)': 'difference(reach(file($ROOT), (__def), by: member_fqn($ROOT), key: member_fqn($ROOT)), $ROOT)'
   'member_fqn($ROOT)': '$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
   'in_trait_impl($ROOT)':
@@ -398,7 +398,10 @@ phases:
     - (__def (__impl)): 'if(impl_alias_source($ROOT), $ROOT{#fqn={$ROOT | impl_alias_source | text(regex, "^crate::", "")}})'
   - name: trait_collisions
     rules:
-    - (__def): 'if(trait_clash($ROOT), $ROOT{#fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")}})'
+    - (__def): 'if(trait_clash($ROOT), $ROOT{#trait_fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")}})'
+  - name: trait_collisions_apply
+    rules:
+    - (__def): 'with($ROOT | attr(tag: trait_fqn), $tf => $ROOT{#fqn={$tf}})'
   - def_types
   - name: def_type_names
     rules:
