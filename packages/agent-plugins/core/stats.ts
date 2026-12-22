@@ -120,15 +120,17 @@ function jsonEnd(text: string, open: number): number {
   return -1
 }
 
-function jsonResponses(text: string): string[] {
-  const out: string[] = []
+type Part = { at: number; text: string }
+
+function jsonObjects(text: string): Part[] {
+  const out: Part[] = []
   const open = /^\{/gm
   for (let m = open.exec(text); m; m = open.exec(text)) {
     let at = m.index
     while (text[at] === '{') {
       const end = jsonEnd(text, at)
       if (end < 0) return out
-      out.push(text.slice(at, end))
+      out.push({ at, text: text.slice(at, end) })
       at = end
     }
     open.lastIndex = at
@@ -136,20 +138,27 @@ function jsonResponses(text: string): string[] {
   return out
 }
 
-const RESPONSE_START = /^(?=query_type:|Orbit API error|domains\[)/m
-const SCHEMA_TEXT = /^domains\[/m
-
-function isSchemaJson(text: string): boolean {
+function isResponseJson({ text }: Part): boolean {
   const parsed = tryJson(text)
-  const body = (parsed?.['result'] ?? parsed) as Record<string, unknown> | null
-  return body !== null && 'domains' in body
+  const body = parsed?.['result'] ?? parsed
+  return typeof body === 'object' && body !== null && ('query_type' in body || 'nodes' in body)
+}
+
+const TEXT_START = /^(?:query_type:|Orbit API error|domains\[)/gm
+const SCHEMA_TEXT = /^domains\[/
+
+function textParts(text: string): Part[] {
+  const starts = [...text.matchAll(TEXT_START)].map((m) => m.index)
+  return starts.map((at, i) => ({ at, text: text.slice(at, starts[i + 1]) }))
 }
 
 function responsesIn(text: string): string[] {
-  const json = jsonResponses(text)
-  if (json.length) return json.filter((response) => !isSchemaJson(response))
-  const parts = text.split(RESPONSE_START).filter((part) => /^(?:query_type:|Orbit API error)/.test(part))
-  return parts.length || SCHEMA_TEXT.test(text) ? parts : [text]
+  const json = jsonObjects(text)
+  const parts = textParts(text)
+  if (json.length === 0 && parts.length === 0) return [text]
+  return [...json.filter(isResponseJson), ...parts.filter((part) => !SCHEMA_TEXT.test(part.text))]
+    .sort((a, b) => a.at - b.at)
+    .map((part) => part.text)
 }
 
 export type Usage = { nodes: number; edges: number; apiCalls: number }
