@@ -1084,13 +1084,19 @@ function jsonResponses(text) {
   }
   return out;
 }
-var RESPONSE_START = /^(?=query_type:|Orbit API error)/m;
+var RESPONSE_START = /^(?=query_type:|Orbit API error|domains\[)/m;
+var SCHEMA_TEXT = /^domains\[/m;
+function isSchemaJson(text) {
+  const parsed = tryJson(text);
+  const body = parsed?.["result"] ?? parsed;
+  return body !== null && "domains" in body;
+}
 function responsesIn(text) {
   const json = jsonResponses(text);
   if (json.length)
-    return json;
+    return json.filter((response) => !isSchemaJson(response));
   const parts = text.split(RESPONSE_START).filter((part) => /^(?:query_type:|Orbit API error)/.test(part));
-  return parts.length ? parts : [text];
+  return parts.length || SCHEMA_TEXT.test(text) ? parts : [text];
 }
 var SCHEMA_CALL = /^\s*CALL\s+db\.schema\(/i;
 var AGGREGATE = /\b(?:count|sum|avg|min|max|collect)\s*\(/i;

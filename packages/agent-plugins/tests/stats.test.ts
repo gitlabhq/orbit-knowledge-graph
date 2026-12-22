@@ -353,6 +353,17 @@ test('a failed query whose error is not in the output does not shift the pairing
   expect(usageOf([LIST, COUNT], 'rate limited, retry later\n' + byState)).toEqual({ nodes: 250, edges: 250, apiCalls: 3 })
 })
 
+test('schema output never counts as edges, in either format', () => {
+  const text = 'domains[1]:\n  - name: plan\nedges[110]: a\n'
+  const json = JSON.stringify({ domains: [{ name: 'plan' }], edges: Array.from({ length: 110 }, () => 'a') })
+  const nothing = { nodes: 0, edges: 0, apiCalls: 0 }
+  const raw = JSON.stringify({ result: { query_type: 'traversal', nodes: [{ type: 'Project' }], edges: [{}] } })
+  expect(usageOf(['CALL db.schema()', 'MATCH (x:Nope) RETURN x'], text)).toEqual(nothing)
+  expect(usageOf(['CALL db.schema()', 'MATCH (x:Nope) RETURN x'], json)).toEqual(nothing)
+  expect(usageOf(['CALL db.schema()', LIST], json + '\n' + raw)).toEqual({ nodes: 1, edges: 1, apiCalls: 1 })
+  expect(usageOf([LIST, 'CALL db.schema()'], 'query_type: traversal\nnodes:\n  Project[1]{id}:\n    2\n' + text)).toEqual({ nodes: 1, edges: 0, apiCalls: 1 })
+})
+
 test('a loop over two queries pairs each round in order', () => {
   expect(usageOf([LIST, COUNT], traversalOf(5) + byState + traversalOf(5) + byState)).toEqual({ nodes: 512, edges: 510, apiCalls: 8 })
 })
