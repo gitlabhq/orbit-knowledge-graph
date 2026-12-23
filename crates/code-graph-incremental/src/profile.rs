@@ -104,6 +104,7 @@ impl ProfileWriter {
         let mut summary = DrainSummary::default();
         let mut calls: HashMap<(String, String, u8), (u64, u64)> = HashMap::new();
         let mut leaves: HashMap<(String, String), (u64, u64)> = HashMap::new();
+        let mut stacks: HashMap<(String, String), (u64, u64)> = HashMap::new();
         for ev in rx {
             match ev {
                 ev @ Event::PhaseEnd { .. } => {
@@ -114,10 +115,16 @@ impl ProfileWriter {
                 Event::Call {
                     phase,
                     func,
+                    stack,
                     outcome,
                     calls: c,
                     ns,
                 } => {
+                    if !stack.is_empty() {
+                        let se = stacks.entry((phase.clone(), stack)).or_default();
+                        se.0 += c;
+                        se.1 += ns;
+                    }
                     let e = calls.entry((phase, func, outcome)).or_default();
                     e.0 += c;
                     e.1 += ns;
@@ -125,14 +132,21 @@ impl ProfileWriter {
                 Event::Leaf {
                     phase,
                     native,
+                    stack,
                     calls: c,
                     ns,
                 } => {
+                    if !stack.is_empty() {
+                        let se = stacks.entry((phase.clone(), stack)).or_default();
+                        se.0 += c;
+                        se.1 += ns;
+                    }
                     let e = leaves.entry((phase, native)).or_default();
                     e.0 += c;
                     e.1 += ns;
                 }
                 Event::Cache { phase, snap } => self.tag("caches", family, Some(&phase), snap),
+                Event::Table { phase, stats } => self.tag("tables", family, Some(&phase), stats),
                 Event::Item {
                     phase,
                     item,
@@ -155,7 +169,6 @@ impl ProfileWriter {
                         aborted,
                     };
                 }
-                Event::Out { .. } => {}
             }
         }
         for ((phase, func, o), (c, ns)) in calls {
@@ -167,6 +180,20 @@ impl ProfileWriter {
                 "natives",
                 &json!({"family": family, "phase": phase, "native": native, "calls": c, "ns": ns}),
             );
+        }
+        let mut call_stacks: Vec<_> = stacks
+            .into_iter()
+            .map(|((phase, stack), (c, ns))| (phase, stack, c, ns))
+            .collect();
+        call_stacks.sort_unstable_by(|a, b| b.3.cmp(&a.3).then_with(|| b.2.cmp(&a.2)));
+        for (phase, stack, c, ns) in call_stacks {
+            self.write(
+                "callgraph",
+                &json!({"family": family, "phase": phase, "stack": stack, "calls": c, "ns": ns}),
+            );
+            if c > 0 {
+                self.write_raw("calls.folded", &format!("{family};{phase};{stack} {c}"));
+            }
         }
         summary
     }

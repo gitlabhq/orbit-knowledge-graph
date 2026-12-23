@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
-use crate::sst::{LsmTable, SstStore, TableProfile, from_bytes, to_bytes};
+use crate::sst::{LsmTable, Store, TableProfile, from_bytes, to_bytes};
 
 #[inline]
 pub fn kind_tag(sym: Sym) -> u16 {
@@ -287,7 +287,7 @@ impl Rel {
 
     pub fn retract_trees(
         &mut self,
-        store: &mut SstStore,
+        store: &mut Store,
         trees: &FxHashSet<u32>,
     ) -> io::Result<Vec<(u16, u32)>> {
         if trees.is_empty() {
@@ -330,7 +330,7 @@ impl Rel {
 
     pub fn commit_with(
         &mut self,
-        store: &mut SstStore,
+        store: &mut Store,
         deltas: &[(Edge, bool)],
         mem_only: bool,
     ) -> io::Result<usize> {
@@ -412,7 +412,7 @@ impl Rel {
 
     pub fn edges(
         &self,
-        store: &SstStore,
+        store: &Store,
         kind: u16,
         at: Loc,
         slot: usize,

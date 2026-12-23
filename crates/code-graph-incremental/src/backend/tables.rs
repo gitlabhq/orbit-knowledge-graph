@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 use tree_vm_next::session::for_each_store_output;
 use tree_vm_next::vm::run_pipeline;
-use tree_vm_next::{Config, Fingerprint, Session, Signals, SstStore, TreeMeta};
+use tree_vm_next::{Config, Fingerprint, Session, Signals, Store, TreeMeta};
 
 use crate::error::Error;
 use crate::frontend::{Content, Input, sync};
@@ -475,7 +475,7 @@ impl Tables {
 const EXPORT_CHUNK_ROWS: usize = 65_536;
 
 pub fn export_store_each<E: From<Error>>(
-    store: &SstStore,
+    store: &Store,
     items: &[TreeMeta],
     tables: &Tables,
     envelope: &Envelope,
@@ -597,7 +597,7 @@ fn bad_line(why: String) -> Error {
 impl Exporter<'_> {
     fn lines<E: From<Error>>(
         &self,
-        store: &SstStore,
+        store: &Store,
         items: &[TreeMeta],
         want_id: bool,
         mut each: impl FnMut(&Line<'_>) -> Result<(), E>,
@@ -689,7 +689,7 @@ impl Exporter<'_> {
     fn export_store<E: From<Error>>(
         &self,
         scope: &Scope,
-        store: &SstStore,
+        store: &Store,
         items: &[TreeMeta],
         mut emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -774,6 +774,7 @@ impl Exporter<'_> {
             }
             Ok(())
         })?;
+        drop(seen_nodes);
         for (at, table) in tables.iter().enumerate() {
             if !table.entity.is_empty()
                 && let Some(builder) = builders[at].take()

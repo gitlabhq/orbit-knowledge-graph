@@ -69,6 +69,17 @@ pub struct ColdData {
 
 impl ColdData {
     #[inline]
+    pub fn approx_bytes(&self) -> usize {
+        self.source.len()
+            + crate::base::cap_bytes(&self.spans)
+            + self
+                .lines
+                .get()
+                .map_or(0, |l| l.len() * std::mem::size_of::<u32>())
+            + 64
+    }
+
+    #[inline]
     pub fn span(&self, id: u32) -> (u32, u32) {
         self.spans.get(id as usize).copied().unwrap_or((0, 0))
     }

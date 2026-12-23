@@ -15,7 +15,6 @@ memchr = { workspace = true }
 ontology = { workspace = true }
 orbit-arrow = { workspace = true }
 orbit-utils = { workspace = true, features = ["markdown"] }
-quick_cache = { workspace = true }
 rayon = { workspace = true }
 regex = { workspace = true }
 rustc-hash = { workspace = true }

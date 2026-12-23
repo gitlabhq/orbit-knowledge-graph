@@ -107,9 +107,20 @@ struct Timings {
     limited_reasons: Vec<&'static str>,
 }
 
-async fn timings_for(files: &[(&str, &[u8])], limits: EngineLimits) -> Timings {
+fn budget_cfg(name: &str, ms: u64) -> Config {
+    let mut cfg = Config::default();
+    cfg.budgets.insert(name.to_owned(), ms);
+    cfg
+}
+
+async fn timings_for(
+    files: &[(&str, &[u8])],
+    sync_limits: SyncLimits,
+    session_config: Config,
+) -> Timings {
     let mut options = options();
-    options.limits = limits;
+    options.sync_limits = sync_limits;
+    options.session_config = session_config;
     let sink = Arc::new(|_: &str, _: RecordBatch| Ok(()));
     let report = IndexFixture::new().run(files, options, sink).await.unwrap();
     let mut languages: Vec<_> = report
@@ -158,7 +169,7 @@ async fn language_timings_skip_excluded_and_binary_files() {
         ("root/vendor.min.js", b"function v(){}\n"),
         ("root/blob.js", b"function b(){}\0\0\0"),
     ];
-    let timings = timings_for(files, EngineLimits::UNLIMITED).await;
+    let timings = timings_for(files, SyncLimits::default(), Config::default()).await;
     assert_eq!(timings.languages, [("typescript".to_owned(), 1)]);
 }
 
@@ -169,11 +180,11 @@ async fn language_timings_exclude_files_beyond_max_files() {
         ("root/b.js", b"function b() {}\n"),
         ("root/c.js", b"function c() {}\n"),
     ];
-    let limits = EngineLimits {
+    let sync = SyncLimits {
         max_inputs: 1,
-        ..EngineLimits::UNLIMITED
+        ..SyncLimits::default()
     };
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(files, sync, Config::default()).await;
     assert_eq!(timings.languages, [("javascript".to_owned(), 1)]);
 }
 
@@ -188,11 +199,11 @@ async fn files_nested_past_the_default_depth_limit_are_indexed_up_to_the_limit()
         ("root/nested.js", nested.as_bytes()),
         ("root/flat.js", b"function flat() {}\n"),
     ];
-    let limits = EngineLimits {
-        max_tree_depth: limits(&config()).max_tree_depth,
-        ..EngineLimits::UNLIMITED
+    let sync = SyncLimits {
+        max_tree_depth: limits(&config()).0.max_tree_depth,
+        ..SyncLimits::default()
     };
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(files, sync, Config::default()).await;
     assert!(timings.skipped_paths.is_empty());
     assert_eq!(timings.limited_reasons, ["deeply_nested"]);
     assert_eq!(timings.languages, [("javascript".to_owned(), 2)]);
@@ -203,11 +214,11 @@ async fn a_long_operator_chain_is_indexed_under_the_default_depth_limit() {
     let terms = vec!["c"; 5_000].join(" +\n");
     let source = format!("function t() {{}}\nfunction f(c) {{\nt();\nreturn {terms};\n}}\n");
     let files: &[(&str, &[u8])] = &[("root/sum.js", source.as_bytes())];
-    let limits = EngineLimits {
-        max_tree_depth: limits(&config()).max_tree_depth,
-        ..EngineLimits::UNLIMITED
+    let sync = SyncLimits {
+        max_tree_depth: limits(&config()).0.max_tree_depth,
+        ..SyncLimits::default()
     };
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(files, sync, Config::default()).await;
     assert!(timings.skipped_paths.is_empty());
     assert_eq!(timings.languages, [("javascript".to_owned(), 1)]);
 }
@@ -224,11 +235,11 @@ async fn a_long_or_pattern_is_indexed_under_the_default_depth_limit() {
         codes.join("\n            or ")
     );
     let files: &[(&str, &[u8])] = &[("root/Facts.cs", source.as_bytes())];
-    let limits = EngineLimits {
-        max_tree_depth: limits(&config()).max_tree_depth,
-        ..EngineLimits::UNLIMITED
+    let sync = SyncLimits {
+        max_tree_depth: limits(&config()).0.max_tree_depth,
+        ..SyncLimits::default()
     };
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(files, sync, Config::default()).await;
     assert!(timings.skipped_paths.is_empty());
     assert_eq!(timings.languages, [("csharp".to_owned(), 1)]);
 }
@@ -240,8 +251,12 @@ async fn a_deep_relative_import_stays_inside_the_rewrite_budget() {
         ".".repeat(60_000)
     );
     let files: &[(&str, &[u8])] = &[("root/main.py", deep.as_bytes())];
-    let limits = EngineLimits::UNLIMITED.budget("file_rewrite_ms", 2_000);
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(
+        files,
+        SyncLimits::default(),
+        budget_cfg("file_rewrite_ms", 2_000),
+    )
+    .await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
     assert_eq!(timings.languages, [("python".to_owned(), 1)]);
 }
@@ -273,8 +288,12 @@ async fn the_cross_file_budget_stops_package_reexports() {
         "namespace Big;",
         "public class NAME {}\n",
     );
-    let limits = EngineLimits::UNLIMITED.budget("cross_file_resolve_ms", 1);
-    let timings = timings_for(&as_files(&files), limits.clone()).await;
+    let timings = timings_for(
+        &as_files(&files),
+        SyncLimits::default(),
+        budget_cfg("cross_file_resolve_ms", 1),
+    )
+    .await;
     assert_eq!(timings.skipped_paths, [""]);
     assert_eq!(timings.skipped_reasons, ["timeout_cross_file"]);
     assert_eq!(timings.skipped_families, [Some(String::new())]);
@@ -283,13 +302,13 @@ async fn the_cross_file_budget_stops_package_reexports() {
 
 #[tokio::test]
 async fn a_package_shared_by_many_files_resolves_inside_the_cross_file_budget() {
-    let limits = EngineLimits::UNLIMITED.budget("cross_file_resolve_ms", 60_000);
+    let cfg = budget_cfg("cross_file_resolve_ms", 60_000);
     for (path, header, class) in [
         ("Big/F{}.cs", "namespace Big;", "public class NAME {}\n"),
         ("big/F{}.scala", "package big", "class NAME\n"),
     ] {
         let files = one_package(300, path, header, class);
-        let timings = timings_for(&as_files(&files), limits.clone()).await;
+        let timings = timings_for(&as_files(&files), SyncLimits::default(), cfg.clone()).await;
         assert_eq!(timings.skipped_paths, Vec::<String>::new(), "{path}");
         assert_eq!(timings.languages.len(), 1, "{path}");
         assert_eq!(timings.languages[0].1, 300, "{path}");
@@ -304,8 +323,12 @@ async fn a_read_inside_deeply_nested_loops_links_inside_the_budget() {
         "}\n".repeat(2_000)
     );
     let files: &[(&str, &[u8])] = &[("root/loops.js", nested.as_bytes())];
-    let limits = EngineLimits::UNLIMITED.budget("file_link_ms", 5_000);
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(
+        files,
+        SyncLimits::default(),
+        budget_cfg("file_link_ms", 5_000),
+    )
+    .await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
 }
 
@@ -317,7 +340,7 @@ async fn a_value_copied_into_its_own_fields_links_without_a_copy_limit() {
         ("root/src/lib.rs", body.as_bytes()),
         ("root/src/flat.rs", b"fn flat() {}\n"),
     ];
-    let timings = timings_for(files, EngineLimits::UNLIMITED).await;
+    let timings = timings_for(files, SyncLimits::default(), Config::default()).await;
     assert!(timings.skipped_paths.is_empty());
     assert!(timings.limited_reasons.is_empty());
 }
@@ -334,17 +357,19 @@ async fn a_file_with_more_edges_than_the_limit_is_skipped() {
         ("root/wide.js", wide.as_bytes()),
         ("root/flat.js", b"function flat() {}\n"),
     ];
-    let limits = EngineLimits {
-        max_tree_edges: 1_000,
-        ..EngineLimits::UNLIMITED
+    let cfg = Config {
+        max_edges: 1_000,
+        ..Config::default()
     };
     assert_eq!(
-        timings_for(files, limits.clone()).await.skipped_paths,
+        timings_for(files, SyncLimits::default(), cfg.clone())
+            .await
+            .skipped_paths,
         ["wide.js"]
     );
-    let unlimited = timings_for(files, EngineLimits::UNLIMITED).await;
+    let unlimited = timings_for(files, SyncLimits::default(), Config::default()).await;
     assert!(unlimited.skipped_paths.is_empty());
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(files, SyncLimits::default(), cfg).await;
     assert_eq!(timings.skipped_reasons, ["too_many_edges"]);
 }
 
@@ -354,8 +379,11 @@ async fn language_timings_exclude_files_killed_by_the_parse_budget() {
         ("root/a.js", b"function a() {}\n"),
         ("root/b.js", b"function b() {}\n"),
     ];
-    let limits = EngineLimits::UNLIMITED.budget("file_parse_ms", 0);
-    let timings = timings_for(files, limits).await;
+    let sync = SyncLimits {
+        file_parse_ms: Some(0),
+        ..SyncLimits::default()
+    };
+    let timings = timings_for(files, sync, Config::default()).await;
     assert_eq!(timings.errors, 0);
     assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
     assert!(timings.languages.is_empty());
@@ -751,8 +779,8 @@ fn config() -> CodeIndexingPipelineConfig {
 
 fn options() -> Options {
     Options {
-        limits: EngineLimits::UNLIMITED,
-        threads: config().worker_threads,
+        sync_limits: SyncLimits::default(),
+        session_config: Config::default(),
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),
         family_finished: Arc::new(|| {}),
@@ -763,26 +791,19 @@ fn options() -> Options {
 #[test]
 fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
     let configured = config();
-    let mapped = limits(&configured);
+    let (sync, cfg) = limits(&configured);
     assert_eq!(
         [
-            mapped
-                .budgets
-                .get("file_parse_ms")
-                .copied()
-                .map(|ms| format!("{ms}ms")),
-            mapped
-                .budgets
+            sync.file_parse_ms.map(|ms| format!("{ms}ms")),
+            cfg.budgets
                 .get("file_rewrite_ms")
                 .copied()
                 .map(|ms| format!("{ms}ms")),
-            mapped
-                .budgets
+            cfg.budgets
                 .get("file_link_ms")
                 .copied()
                 .map(|ms| format!("{ms}ms")),
-            mapped
-                .budgets
+            cfg.budgets
                 .get("cross_file_resolve_ms")
                 .copied()
                 .map(|ms| format!("{ms}ms")),
@@ -795,12 +816,12 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
         ]
         .map(|ms| Some(format!("{ms}ms")))
     );
-    assert_eq!(mapped.max_inputs, configured.max_files);
-    assert_eq!(mapped.max_tree_depth, configured.max_tree_depth);
-    assert_eq!(mapped.max_set_input_bytes, configured.max_manifest_bytes);
-    assert_eq!(mapped.max_tree_edges, configured.max_file_edges);
+    assert_eq!(sync.max_inputs, configured.max_files);
+    assert_eq!(sync.max_tree_depth, configured.max_tree_depth);
+    assert_eq!(sync.max_manifest_bytes, configured.max_manifest_bytes);
+    assert_eq!(cfg.max_edges, configured.max_file_edges);
 
-    let unlimited = limits(&CodeIndexingPipelineConfig {
+    let (u_sync, u_cfg) = limits(&CodeIndexingPipelineConfig {
         max_files: 0,
         per_file_timeout_ms: 0,
         per_file_parse_timeout_ms: 0,
@@ -812,7 +833,12 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
         max_file_edges: 0,
         ..configured
     });
-    assert_eq!(unlimited, EngineLimits::UNLIMITED);
+    assert_eq!(u_sync.max_inputs, 0);
+    assert_eq!(u_sync.max_tree_depth, 0);
+    assert_eq!(u_sync.max_manifest_bytes, 0);
+    assert_eq!(u_sync.file_parse_ms, None);
+    assert_eq!(u_cfg.max_edges, 0);
+    assert!(u_cfg.budgets.is_empty());
 }
 
 #[tokio::test]
@@ -944,11 +970,11 @@ async fn manifests_past_the_byte_limit_are_reported_and_not_read() {
         ("root/c/package.json", manifest),
         ("root/a/index.js", b"export function a() {}\n"),
     ];
-    let limits = EngineLimits {
-        max_set_input_bytes: 2 * manifest.len() as u64,
-        ..EngineLimits::UNLIMITED
+    let sync = SyncLimits {
+        max_manifest_bytes: 2 * manifest.len() as u64,
+        ..SyncLimits::default()
     };
-    let timings = timings_for(files, limits).await;
+    let timings = timings_for(files, sync, Config::default()).await;
     assert!(timings.skipped_paths.is_empty());
     assert_eq!(timings.limited_reasons, ["too_many_manifest_bytes"]);
     assert_eq!(timings.errors, 0);
@@ -974,7 +1000,7 @@ async fn nested_definitions_index_without_a_member_limit() {
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_bytes()))
         .collect();
-    let timings = timings_for(&files, EngineLimits::UNLIMITED).await;
+    let timings = timings_for(&files, SyncLimits::default(), Config::default()).await;
     assert!(timings.skipped_paths.is_empty());
     assert_eq!(timings.languages, [("javascript".to_owned(), 26)]);
     assert_eq!(timings.errors, 0);

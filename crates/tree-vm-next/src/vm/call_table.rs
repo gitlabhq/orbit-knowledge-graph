@@ -24,7 +24,6 @@ pub(crate) struct CycleEntry {
 
 pub(crate) struct MemoFrame {
     pub func: u32,
-    pub batch: bool,
     pub call_hash: u64,
     pub depth: usize,
     pub dep: DepFrame,
@@ -61,7 +60,7 @@ impl Default for CallTable {
     }
 }
 
-pub(crate) fn memo_key(func: u32, scope: usize, phase: u16, batch: bool, args: &[Vals]) -> MemoKey {
+pub(crate) fn memo_key(func: u32, scope: usize, phase: u16, args: &[Vals]) -> MemoKey {
     let single = args.iter().all(|a| a.len() == 1);
     let mut arg_vals: SmallVec<[Val; 2]> = SmallVec::new();
     if single {
@@ -87,7 +86,6 @@ pub(crate) fn memo_key(func: u32, scope: usize, phase: u16, batch: bool, args: &
         func,
         scope: scope as u32,
         phase,
-        batch,
         single,
         args: arg_vals,
     }
@@ -112,7 +110,7 @@ impl CallTable {
         if let Some(entry) = self.local_memo.get(&call_hash).filter(|e| e.key == *key) {
             return Some(Arc::clone(entry));
         }
-        let entry = view.session.memo.get(call_hash).filter(|e| e.key == *key)?;
+        let entry = view.session.memo_get(call_hash).filter(|e| e.key == *key)?;
         if self.local_memo.len() < 1024 {
             self.local_memo.insert(call_hash, Arc::clone(&entry));
         }
@@ -133,14 +131,13 @@ impl CallTable {
         view: &View<'_>,
         writes: &mut Writes,
         func: u32,
-        batch: bool,
         args: &[Vals],
         cache: bool,
         cyclic: bool,
         started: Option<Duration>,
     ) -> Result<MemoFrame, (Vals, Outcome)> {
         if !cyclic {
-            let key = memo_key(func, view.scope, view.phase_idx, batch, args);
+            let key = memo_key(func, view.scope, view.phase_idx, args);
             let call_hash = hash(&key);
             if let Some(entry) = self.lookup_memo(view, call_hash, &key) {
                 view.session.note_memo_hit(func);
@@ -151,7 +148,6 @@ impl CallTable {
             let dep = writes.push_dep_frame();
             return Ok(MemoFrame {
                 func,
-                batch,
                 call_hash,
                 depth: usize::MAX,
                 dep,
@@ -171,7 +167,6 @@ impl CallTable {
             self.inc_busy(func as usize);
             return Ok(MemoFrame {
                 func,
-                batch,
                 call_hash: 0,
                 depth: usize::MAX,
                 dep: Default::default(),
@@ -186,7 +181,7 @@ impl CallTable {
                 acyclic_key: None,
             });
         }
-        let key = memo_key(func, view.scope, view.phase_idx, batch, args);
+        let key = memo_key(func, view.scope, view.phase_idx, args);
         let call_hash = hash(&key);
         if active > 0
             && let Some(pos) = self
@@ -222,7 +217,6 @@ impl CallTable {
         });
         Ok(MemoFrame {
             func,
-            batch,
             call_hash,
             depth,
             dep,
@@ -259,7 +253,7 @@ impl CallTable {
         writes: &mut Writes,
         mut m: MemoFrame,
         vals: &Vals,
-    ) -> Option<(u32, Outcome, u64)> {
+    ) -> (u32, Outcome, u64) {
         if let Some(key) = self.exit(writes, &mut m) {
             let pure = writes.wrote.len() == m.wrote_mark && writes.out.len() == m.out_mark;
             let cost = if m.had_cycle {
@@ -293,11 +287,7 @@ impl CallTable {
                     if self.local_memo.len() < 1024 {
                         self.local_memo.insert(m.call_hash, Arc::clone(&entry));
                     }
-                    let _ = view.session.memo.insert_clean(
-                        m.call_hash,
-                        entry.clone(),
-                        entry.approx_bytes(),
-                    );
+                    view.session.memo_put(m.call_hash, entry);
                 }
                 if m.cyclic && m.depth <= self.cycle_floor {
                     self.clear_cycles();
@@ -307,13 +297,11 @@ impl CallTable {
                 self.low = self.low.min(m.saved_low);
             }
         }
-        (!m.batch).then(|| {
-            let outcome = if !m.cache && view.cache_memos && writes.local_clean() {
-                Outcome::Gated
-            } else {
-                Outcome::Miss
-            };
-            (m.func, outcome, m.started.map_or(0, sample_ns))
-        })
+        let outcome = if !m.cache && view.cache_memos && writes.local_clean() {
+            Outcome::Gated
+        } else {
+            Outcome::Miss
+        };
+        (m.func, outcome, m.started.map_or(0, sample_ns))
     }
 }

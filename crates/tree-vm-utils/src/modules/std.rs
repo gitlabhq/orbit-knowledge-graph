@@ -3,6 +3,7 @@ use std::io::Write;
 use std::sync::{Arc, LazyLock};
 
 use quick_cache::sync::Cache as QuickCache;
+use quick_cache::{OptionsBuilder, Weighter};
 use regex::{Regex, RegexBuilder};
 use rustc_hash::FxBuildHasher;
 use tree_vm_next::base::symbols::Sym;
@@ -60,17 +61,26 @@ syms! {
     S_REF = "ref", S_TREE = "tree", S_SPAN = "span", S_SIB = "sibling",
 }
 
-static REGEX_CACHE: LazyLock<
-    QuickCache<Sym, Arc<Regex>, quick_cache::UnitWeighter, FxBuildHasher>,
-> = LazyLock::new(|| {
-    QuickCache::with(
-        1024,
-        1024,
-        quick_cache::UnitWeighter,
-        FxBuildHasher,
-        Default::default(),
-    )
-});
+#[derive(Clone, Default)]
+struct RegexWeighter;
+
+impl Weighter<Sym, Arc<Regex>> for RegexWeighter {
+    #[inline]
+    fn weight(&self, _: &Sym, re: &Arc<Regex>) -> u64 {
+        (re.as_str().len() * 128 + 16 * 1024) as u64
+    }
+}
+
+static REGEX_CACHE: LazyLock<QuickCache<Sym, Arc<Regex>, RegexWeighter, FxBuildHasher>> =
+    LazyLock::new(|| {
+        let opts = OptionsBuilder::new()
+            .shards(8)
+            .weight_capacity(16 * 1024 * 1024)
+            .estimated_items_capacity(256)
+            .build()
+            .expect("regex cache options");
+        QuickCache::with_options(opts, RegexWeighter, FxBuildHasher, Default::default())
+    });
 
 fn cached_regex(view: &View<'_>, pat_sym: Sym) -> Arc<Regex> {
     REGEX_CACHE

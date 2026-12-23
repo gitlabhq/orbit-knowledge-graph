@@ -405,7 +405,7 @@ pub fn analyze(prog: &mut Program) {
                 Op::Emit(EmitOp::Edge { kind, .. }) => {
                     eff.writes_edges |= edge_bit(kind);
                 }
-                Op::Emit(EmitOp::Out | EmitOp::Kv { .. }) => {
+                Op::Emit(EmitOp::Kv { .. }) => {
                     eff.emits_out = true;
                 }
                 Op::Leaf { id, .. } if prog.native_names[id as usize] == parse_sym => {

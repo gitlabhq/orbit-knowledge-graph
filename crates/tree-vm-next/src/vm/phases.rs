@@ -66,12 +66,6 @@ struct PhaseAcc {
     timed_out: bool,
 }
 
-enum PhaseState {
-    Start,
-    Lap { candidates: Vec<u32>, acc: PhaseAcc },
-    Done(PhaseAcc),
-}
-
 pub fn any_match(
     plan: &BoundPlan,
     session: &Session,
@@ -297,190 +291,174 @@ fn run_one(
     }
 }
 
-impl PhaseState {
-    #[allow(clippy::too_many_arguments)]
-    fn step(
-        self,
-        plan: &BoundPlan,
-        phase_idx: usize,
-        session: &mut Session,
-        signals: &Signals,
-        group_filter: Option<&FxHashSet<u32>>,
-        live_indexes: &[LazyIndex],
-        base_phase_limit: u16,
-        phase_deadline: Option<Instant>,
-    ) -> Self {
-        let phase = &plan.program.phases[phase_idx];
-        let profiling = signals.is_profiling();
-        match self {
-            Self::Start => {
-                let skip_local = phase_idx == 0 && phase.local;
-                let candidates: Vec<u32> = session
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, entry)| {
-                        (entry.alive
-                            && phase.walks.contains(&entry.set)
-                            && group_filter
-                                .is_none_or(|gs| gs.contains(&session.scope_group(entry.scope)))
-                            && !(skip_local && entry.local_done))
-                            .then_some(idx as u32)
-                    })
-                    .collect();
-                if candidates.is_empty() || session.aborted() {
-                    return Self::Done(PhaseAcc::default());
-                }
-                session.clear_memo();
-                Self::Lap {
-                    candidates,
-                    acc: PhaseAcc::default(),
-                }
-            }
-            Self::Lap {
-                candidates,
-                mut acc,
-            } => {
-                if session.aborted() || acc.timed_out {
-                    return Self::Done(acc);
-                }
-                let cold_phase = acc.laps == 0 && (phase_idx as u16) >= base_phase_limit;
-                let mut stale: Vec<u32> = if cold_phase {
-                    candidates.clone()
-                } else {
-                    candidates
-                        .par_iter()
-                        .copied()
-                        .filter(|&id| session.item_is_stale(phase_idx as u16, id))
-                        .collect()
-                };
-                if stale.is_empty() {
-                    return Self::Done(acc);
-                }
-                acc.laps += 1;
-                let gn = group_nodes(session, stale.iter().copied());
-                stale.sort_unstable_by_key(|&id| {
-                    let entry = &session.items[id as usize];
-                    let group = session.scope_group(entry.scope);
-                    (Reverse(gn[&group]), group, Reverse(entry.nodes), id)
-                });
-                acc.total_items += stale.len();
-                let mut deltas = Vec::new();
-                let wave = session.store.budget().wave_size.max(256);
-                let chunk_size = if phase.exclusive { wave } else { wave * 4 };
-                let parallel = stale.len() >= 16;
-                let mut chunks = stale.chunks(chunk_size).peekable();
-                while let Some(chunk) = chunks.next() {
-                    if session.aborted() {
-                        break;
-                    }
-                    if phase_deadline.is_some_and(|d| Instant::now() >= d) {
-                        acc.timed_out = true;
-                        break;
-                    }
-                    let eval_id = |&id: &u32| {
-                        run_one(
-                            plan,
-                            phase_idx,
-                            session,
-                            signals,
-                            live_indexes,
-                            id,
-                            None,
-                            phase_deadline,
-                        )
-                    };
-                    let results: Vec<ItemResult> = timed(profiling, &mut acc.eval_ns, || {
-                        if parallel {
-                            chunk.par_iter().map(eval_id).collect()
-                        } else {
-                            chunk
-                                .iter()
-                                .take_while(|_| {
-                                    !session.aborted()
-                                        && !phase_deadline.is_some_and(|d| Instant::now() >= d)
-                                })
-                                .map(eval_id)
-                                .collect()
-                        }
-                    });
-                    if phase_deadline.is_some_and(|d| Instant::now() >= d) {
-                        acc.timed_out = true;
-                    }
-                    timed(profiling, &mut acc.apply_ns, || {
-                        let rev_before = session.rel.rev;
-                        for result in results {
-                            let id = result.item_id;
-                            if let Some(boxed) = result.tree {
-                                let (tree, cold) = *boxed;
-                                if result.mutated {
-                                    session.items[id as usize].version += 1;
-                                    let (set, scope) = (
-                                        session.items[id as usize].set,
-                                        session.items[id as usize].scope,
-                                    );
-                                    session.rel.widen_edge_kinds(id);
-                                    session.rel.bump(DepKey::Tree(id));
-                                    session.bump_set(set, scope);
-                                }
-                                session.store_frozen_tree(id, tree, cold, None);
-                            }
-                            for (node, key, val) in result.tags {
-                                session.tags.insert(Loc::new(id, node), key, val);
-                            }
-                            if result.cut_reason == "phase_timeout" {
-                                acc.timed_out = true;
-                            } else if !result.cut_reason.is_empty()
-                                && result.cut_reason != "abort"
-                                && !profiling
-                            {
-                                signals.send(Event::Item {
-                                    phase: phase.name.clone(),
-                                    item: session.items[id as usize].name.clone(),
-                                    reason: result.cut_reason,
-                                    ns: result.ns,
-                                });
-                            }
-                            for &tag_key in &result.tagged {
-                                session.rel.bump(DepKey::Tag(id, tag_key));
-                            }
-                            for (dst, src) in acc.counts.iter_mut().zip(result.counts) {
-                                *dst += src;
-                            }
-                            session.write_item(
-                                phase_idx as u16,
-                                id,
-                                cold_phase,
-                                result.payload,
-                                &mut deltas,
-                            );
-                        }
-                        if chunks.peek().is_some() && session.rel.rev != rev_before {
-                            session.clear_memo();
-                        }
-                    });
-                    timed(profiling, &mut acc.flush_ns, || {
-                        flush_budget(session, signals)
-                    });
-                }
-                let flips = if phase.writes_edges && !deltas.is_empty() {
-                    timed(profiling, &mut acc.commit_ns, || {
-                        session
-                            .rel
-                            .commit_with(&mut session.store, &deltas, cold_phase)
-                            .expect("commit edges")
-                    })
-                } else {
-                    0
-                };
-                if flips == 0 || !phase.fixpoint {
-                    return Self::Done(acc);
-                }
-                session.clear_memo();
-                Self::Lap { candidates, acc }
-            }
-            done @ Self::Done(_) => done,
+#[allow(clippy::too_many_arguments)]
+fn run_phase(
+    plan: &BoundPlan,
+    phase_idx: usize,
+    session: &mut Session,
+    signals: &Signals,
+    group_filter: Option<&FxHashSet<u32>>,
+    live_indexes: &[LazyIndex],
+    base_phase_limit: u16,
+    phase_deadline: Option<Instant>,
+) -> PhaseAcc {
+    let phase = &plan.program.phases[phase_idx];
+    let profiling = signals.is_profiling();
+    let skip_local = phase_idx == 0 && phase.local;
+    let candidates: Vec<u32> = session
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| {
+            (entry.alive
+                && phase.walks.contains(&entry.set)
+                && group_filter.is_none_or(|gs| gs.contains(&session.scope_group(entry.scope)))
+                && !(skip_local && entry.local_done))
+                .then_some(idx as u32)
+        })
+        .collect();
+    if candidates.is_empty() || session.aborted() {
+        return PhaseAcc::default();
+    }
+    session.clear_memo();
+    let mut acc = PhaseAcc::default();
+    loop {
+        if session.aborted() || acc.timed_out {
+            return acc;
         }
+        let cold_phase = acc.laps == 0 && (phase_idx as u16) >= base_phase_limit;
+        let mut stale: Vec<u32> = if cold_phase {
+            candidates.clone()
+        } else {
+            candidates
+                .par_iter()
+                .copied()
+                .filter(|&id| session.item_is_stale(phase_idx as u16, id))
+                .collect()
+        };
+        if stale.is_empty() {
+            return acc;
+        }
+        acc.laps += 1;
+        let gn = group_nodes(session, stale.iter().copied());
+        stale.sort_unstable_by_key(|&id| {
+            let entry = &session.items[id as usize];
+            let group = session.scope_group(entry.scope);
+            (Reverse(gn[&group]), group, Reverse(entry.nodes), id)
+        });
+        acc.total_items += stale.len();
+        let mut deltas = Vec::new();
+        let wave = session.store.budget().wave_size.max(256);
+        let chunk_size = if phase.exclusive { wave } else { wave * 4 };
+        let parallel = stale.len() >= 16;
+        let mut chunks = stale.chunks(chunk_size).peekable();
+        while let Some(chunk) = chunks.next() {
+            if session.aborted() {
+                break;
+            }
+            if phase_deadline.is_some_and(|d| Instant::now() >= d) {
+                acc.timed_out = true;
+                break;
+            }
+            let eval_id = |&id: &u32| {
+                run_one(
+                    plan,
+                    phase_idx,
+                    session,
+                    signals,
+                    live_indexes,
+                    id,
+                    None,
+                    phase_deadline,
+                )
+            };
+            let results: Vec<ItemResult> = timed(profiling, &mut acc.eval_ns, || {
+                if parallel {
+                    chunk.par_iter().map(eval_id).collect()
+                } else {
+                    chunk
+                        .iter()
+                        .take_while(|_| {
+                            !session.aborted()
+                                && !phase_deadline.is_some_and(|d| Instant::now() >= d)
+                        })
+                        .map(eval_id)
+                        .collect()
+                }
+            });
+            if phase_deadline.is_some_and(|d| Instant::now() >= d) {
+                acc.timed_out = true;
+            }
+            timed(profiling, &mut acc.apply_ns, || {
+                let rev_before = session.rel.rev;
+                for result in results {
+                    let id = result.item_id;
+                    if let Some(boxed) = result.tree {
+                        let (tree, cold) = *boxed;
+                        if result.mutated {
+                            session.items[id as usize].version += 1;
+                            let (set, scope) = (
+                                session.items[id as usize].set,
+                                session.items[id as usize].scope,
+                            );
+                            session.rel.widen_edge_kinds(id);
+                            session.rel.bump(DepKey::Tree(id));
+                            session.bump_set(set, scope);
+                        }
+                        session.store_frozen_tree(id, tree, cold, None);
+                    }
+                    if !result.tags.is_empty() {
+                        session.insert_tags(id, result.tags);
+                    }
+                    if result.cut_reason == "phase_timeout" {
+                        acc.timed_out = true;
+                    } else if !result.cut_reason.is_empty()
+                        && result.cut_reason != "abort"
+                        && !profiling
+                    {
+                        signals.send(Event::Item {
+                            phase: phase.name.clone(),
+                            item: session.items[id as usize].name.clone(),
+                            reason: result.cut_reason,
+                            ns: result.ns,
+                        });
+                    }
+                    for &tag_key in &result.tagged {
+                        session.rel.bump(DepKey::Tag(id, tag_key));
+                    }
+                    for (dst, src) in acc.counts.iter_mut().zip(result.counts) {
+                        *dst += src;
+                    }
+                    session.write_item(
+                        phase_idx as u16,
+                        id,
+                        cold_phase,
+                        result.payload,
+                        &mut deltas,
+                    );
+                }
+                if chunks.peek().is_some() && session.rel.rev != rev_before {
+                    session.clear_memo();
+                }
+            });
+            timed(profiling, &mut acc.flush_ns, || {
+                flush_budget(session, signals)
+            });
+        }
+        let flips = if phase.writes_edges && !deltas.is_empty() {
+            timed(profiling, &mut acc.commit_ns, || {
+                session
+                    .rel
+                    .commit_with(&mut session.store, &deltas, cold_phase)
+                    .expect("commit edges")
+            })
+        } else {
+            0
+        };
+        if flips == 0 || !phase.fixpoint {
+            return acc;
+        }
+        session.clear_memo();
     }
 }
 
@@ -575,22 +553,16 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
             let started = Instant::now();
             let caches_before: Option<Vec<CacheSnapshot>> =
                 profiling.then(|| session.cache_snapshots());
-            let mut state = PhaseState::Start;
-            let acc = loop {
-                state = state.step(
-                    plan,
-                    phase_idx,
-                    session,
-                    signals,
-                    batch.as_ref(),
-                    &live_indexes,
-                    base_phase_limit,
-                    phase_deadline,
-                );
-                if let PhaseState::Done(acc) = state {
-                    break acc;
-                }
-            };
+            let acc = run_phase(
+                plan,
+                phase_idx,
+                session,
+                signals,
+                batch.as_ref(),
+                &live_indexes,
+                base_phase_limit,
+                phase_deadline,
+            );
             for &drop_idx in &phase.drop_indexes {
                 if let Some(slot) = live_indexes.get_mut(drop_idx as usize) {
                     *slot = LazyIndex::default();
@@ -603,9 +575,18 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                         snap: after.delta(&prev),
                     });
                 }
+                for stats in session.store.table_stats() {
+                    signals.send(Event::Table {
+                        phase: phase.name.clone(),
+                        stats,
+                    });
+                }
             }
-            let memos = session.memo.count();
-            session.clear_memo();
+            let memos = session.store.hot().ephemeral_count();
+            session.store.hot().bump_phase_gen();
+            for slot in &mut session.memo_stats {
+                *slot.get_mut() = 0;
+            }
             signals.send(Event::PhaseEnd {
                 phase: phase.name.clone(),
                 mode: if phase.exclusive {

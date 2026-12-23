@@ -30,7 +30,6 @@ pub enum NavOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmitOp {
     Edge { kind: u16, argc: u8 },
-    Out,
     Kv { keys_start: u32, count: u8 },
 }
 

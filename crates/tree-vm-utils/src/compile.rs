@@ -371,7 +371,7 @@ impl<'a> Compiler<'a> {
         }
         if ops
             .iter()
-            .any(|op| matches!(op, Op::Emit(EmitOp::Out | EmitOp::Kv { .. })))
+            .any(|op| matches!(op, Op::Emit(EmitOp::Kv { .. })))
         {
             self.prog.funcs[fid as usize].flags = 0;
         }
@@ -1183,7 +1183,7 @@ impl<'a> Compiler<'a> {
                     }));
                 } else if let Some(first) = args.first() {
                     self.emit_expr(scope, first, slots, ops, None);
-                    ops.push(Op::Emit(EmitOp::Out));
+                    ops.push(Op::Pop);
                 }
                 self.emit_stop(ops, stop);
             }

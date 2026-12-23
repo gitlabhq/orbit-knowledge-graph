@@ -366,7 +366,10 @@ impl Staged {
                     continue;
                 };
                 let dst = staging.join(name);
-                if src.extension().and_then(|s| s.to_str()) == Some("sst") {
+                if matches!(
+                    src.extension().and_then(|s| s.to_str()),
+                    Some("pack" | "sst")
+                ) {
                     if std::fs::hard_link(&src, &dst).is_err() {
                         std::fs::copy(&src, &dst)?;
                     }
@@ -532,29 +535,8 @@ impl Indexing<'_> {
             }
             let prev_abort = session.cfg.abort.replace(Arc::new(AtomicBool::new(false)));
             let abort = session.cfg.abort.clone().expect("abort");
-            let done = Arc::new(AtomicBool::new(false));
-            let cancel = self.cancel.clone();
             timed(profile, None, "run_phases", alive, || {
-                std::thread::scope(|s| {
-                    let watch_abort = abort.clone();
-                    let watch_done = done.clone();
-                    let handle = s.spawn(move || {
-                        while !watch_done.load(Ordering::Relaxed) {
-                            if cancel() {
-                                watch_abort.store(true, Ordering::Relaxed);
-                                break;
-                            }
-                            std::thread::park_timeout(Duration::from_millis(50));
-                        }
-                    });
-                    struct Stop<'a>(&'a AtomicBool, &'a std::thread::Thread);
-                    impl Drop for Stop<'_> {
-                        fn drop(&mut self) {
-                            self.0.store(true, Ordering::Relaxed);
-                            self.1.unpark();
-                        }
-                    }
-                    let _stop = Stop(&done, handle.thread());
+                code_graph_incremental::watch_cancel(&abort, self.cancel.as_ref(), || {
                     with_signals(profile, "all", |signals| {
                         run_phases(
                             &compiled.plan,

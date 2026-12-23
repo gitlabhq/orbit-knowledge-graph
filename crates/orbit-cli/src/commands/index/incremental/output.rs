@@ -11,7 +11,7 @@ use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
 
-use tree_vm_next::{Session, SstStore, TreeMeta};
+use tree_vm_next::{Session, Store, TreeMeta};
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -44,7 +44,7 @@ impl<'a> Exporter<'a> {
 
     pub(super) fn write(
         &mut self,
-        store: &SstStore,
+        store: &Store,
         items: &[TreeMeta],
         report: &SyncReport,
         profile: Option<&ProfileWriter>,

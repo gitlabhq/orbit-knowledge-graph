@@ -10,11 +10,14 @@ pub mod profile;
 
 use std::io;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use rustc_hash::FxHashMap;
+use tree_vm_next::modules::{Module, bind};
 use tree_vm_next::{BoundPlan, Config, MemoryBudget, Sym};
-use tree_vm_utils::{CompiledVariants, load_plan};
+use tree_vm_utils::{CompiledVariants, Std, load_plan};
 
 pub use backend::tables::{Envelope, Scalar, export};
 pub use error::Error;
@@ -48,8 +51,9 @@ static COMPILED_PLAN: LazyLock<Result<CompiledPlan, String>> = LazyLock::new(|| 
         })
         .collect();
     let loaded = load_plan(pipeline, &modules, &scopes)?;
+    let mods: [&dyn Module; 3] = [&Std, &modules::code::Code, &modules::ssa::Ssa];
     Ok(CompiledPlan {
-        plan: modules::bind_all(loaded.program),
+        plan: bind(loaded.program, &mods),
         variants: loaded.variants,
         settings: loaded.settings,
         sets: loaded.sets,
@@ -112,4 +116,32 @@ impl CompiledPlan {
         session.cfg = cfg;
         Ok(session)
     }
+}
+
+pub fn watch_cancel<F: FnOnce() -> R, R>(
+    abort: &Arc<AtomicBool>,
+    cancel: &(dyn Fn() -> bool + Sync),
+    f: F,
+) -> R {
+    struct Stop<'a>(&'a AtomicBool, std::thread::Thread);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            self.1.unpark();
+        }
+    }
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                if cancel() {
+                    abort.store(true, Ordering::Relaxed);
+                    break;
+                }
+                std::thread::park_timeout(Duration::from_millis(50));
+            }
+        });
+        let _stop = Stop(&done, watcher.thread().clone());
+        f()
+    })
 }

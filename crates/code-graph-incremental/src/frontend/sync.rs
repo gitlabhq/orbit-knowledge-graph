@@ -13,7 +13,7 @@ use tree_vm_next::{Fingerprint, Session};
 use crate::CompiledPlan;
 use crate::error::Error;
 use crate::frontend::project::ProjectTree;
-use crate::frontend::{ParseLimits, failed_tree, prepared_grammar};
+use crate::frontend::{ParseLimits, failed_tree};
 use crate::language::{Language, Routing, routing};
 
 #[derive(Clone, Copy)]
@@ -68,10 +68,7 @@ pub(crate) fn parse_with(
     name: &str,
     limits: ParseLimits,
 ) -> Option<(Tree, bool)> {
-    match prepared_grammar(lang.name()) {
-        Some(grammar) => grammar.parse(bytes, name, limits),
-        None => lang.grammar().parse(bytes, name, lang.name(), limits),
-    }
+    lang.grammar().parse(bytes, name, lang.name(), limits)
 }
 
 fn read_content(
@@ -488,11 +485,16 @@ pub fn sync(
                         let cold = tree.cold.take();
                         (tree, cold, None)
                     };
+                    let cold = cold.unwrap_or_default();
+                    let tree_encoded = tree_vm_next::sst::to_bytes(&tree);
+                    let cold_encoded = tree_vm_next::sst::to_bytes(&cold);
                     (
                         id,
                         idx,
                         tree,
+                        tree_encoded,
                         cold,
+                        cold_encoded,
                         d_bytes,
                         set,
                         eff_scope,
@@ -505,8 +507,21 @@ pub fn sync(
             })
             .collect();
         check_cancel(cancel)?;
-        for (id, idx, tree, cold, d_bytes, set, scope, lang, reason, truncated, was_skipped) in
-            parsed
+        for (
+            id,
+            idx,
+            tree,
+            tree_encoded,
+            cold,
+            cold_encoded,
+            d_bytes,
+            set,
+            scope,
+            lang,
+            reason,
+            truncated,
+            was_skipped,
+        ) in parsed
         {
             let input = &inputs[idx];
             if let Some(lang) = lang {
@@ -526,7 +541,7 @@ pub fn sync(
                 });
             }
             session.set_item_meta(id, set, scope, false);
-            session.store_frozen_tree(id, tree, Some(cold.unwrap_or_default()), d_bytes);
+            session.store_encoded_tree(id, tree, tree_encoded, Some((cold, cold_encoded)), d_bytes);
         }
         let _ = session.flush_if_over_budget();
     }

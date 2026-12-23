@@ -6,12 +6,12 @@ use code_graph::v2::error::{AbortPhase, CodeGraphError, FaultedFile, FileFault, 
 use code_graph::v2::pipeline::{LanguageTimings, PhaseTimings, PipelineStats};
 use code_graph::v2::{OnBatch, SinkError};
 use code_graph_incremental::backend::tables::{ExportConfig, Tables};
-use code_graph_incremental::frontend::{SyncLimits, content_print, sync_vfs};
+use code_graph_incremental::frontend::{content_print, sync_vfs};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::vm::run_pipeline;
-use tree_vm_next::{Config, Event, MemoryBudget, Signals, Sym};
+use tree_vm_next::{Event, MemoryBudget, Signals, Sym};
 
 use super::super::pipeline::IndexingReport;
 use super::super::{arrow_converter::IndexerEnvelope, config::CodeTableNames};
@@ -161,18 +161,8 @@ fn run_inner(
     export_tables.batch_bytes = options.batch_bytes;
 
     let abort = Arc::new(AtomicBool::new(false));
-    let session_cfg = Config {
-        budget_ms: 0,
-        budgets: options
-            .limits
-            .budgets
-            .iter()
-            .map(|(k, &v)| (k.clone(), v))
-            .collect(),
-        max_edges: options.limits.max_tree_edges,
-        max_steps: 0,
-        abort: Some(Arc::clone(&abort)),
-    };
+    let mut session_cfg = options.session_config;
+    session_cfg.abort = Some(Arc::clone(&abort));
     let spill_dir = tempfile::tempdir().ok();
     let mut session = match spill_dir.as_ref().and_then(|dir| {
         compiled
@@ -182,20 +172,13 @@ fn run_inner(
         Some(session) => session,
         None => compiled.new_session(session_cfg),
     };
-    let _threads = options.threads;
-    let sync_limits = SyncLimits {
-        max_inputs: options.limits.max_inputs,
-        max_tree_depth: options.limits.max_tree_depth,
-        max_manifest_bytes: options.limits.max_set_input_bytes,
-        file_parse_ms: options.limits.file_parse_ms(),
-    };
     let sync_result = sync_vfs(
         &mut session,
         compiled,
         &[],
         &repository,
         None,
-        sync_limits,
+        options.sync_limits,
         &content_print,
         &|| {
             let stop = cancelled();
@@ -252,31 +235,7 @@ fn run_inner(
     }
     (options.phase_started)("all", "index", file_count);
     let (signals, rx) = Signals::channel();
-    struct StopWatcher<'a> {
-        done: &'a AtomicBool,
-        thread: std::thread::Thread,
-    }
-    impl Drop for StopWatcher<'_> {
-        fn drop(&mut self) {
-            self.done.store(true, Ordering::Release);
-            self.thread.unpark();
-        }
-    }
-    let pipeline_done = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| {
-            while !pipeline_done.load(Ordering::Acquire) {
-                if cancelled() {
-                    abort.store(true, Ordering::Relaxed);
-                    break;
-                }
-                std::thread::park_timeout(std::time::Duration::from_millis(50));
-            }
-        });
-        let _stop = StopWatcher {
-            done: &pipeline_done,
-            thread: watcher.thread().clone(),
-        };
+    code_graph_incremental::watch_cancel(&abort, cancelled.as_ref(), || {
         run_pipeline(&compiled.plan, &mut session, &signals);
     });
     drop(signals);

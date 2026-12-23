@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::frontend::Grammar;
+use crate::frontend::PreparedGrammar;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +46,7 @@ struct ModuleHead {
 struct Entry {
     name: String,
     files: Files,
-    grammar: &'static Grammar,
+    grammar: &'static PreparedGrammar,
 }
 
 static LANGUAGES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
@@ -107,7 +107,7 @@ impl Language {
         &self.0.files.extensions
     }
 
-    pub fn grammar(self) -> &'static Grammar {
+    pub fn grammar(self) -> &'static PreparedGrammar {
         self.0.grammar
     }
 
@@ -154,16 +154,8 @@ pub fn members(group: &str) -> Vec<&'static str> {
 }
 
 #[derive(Clone, Debug)]
-pub struct Route {
-    pub name: String,
-    pub embeds: Vec<String>,
-    pub sees: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
 pub struct WholeSet {
     pub name: String,
-    pub group: String,
     pub scopes: Vec<String>,
 }
 
@@ -171,20 +163,12 @@ pub type RouteFn = Arc<dyn Fn(&str) -> Option<&'static str> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Routing {
-    pub routes: Vec<Route>,
     pub sets: Vec<WholeSet>,
     pub route: RouteFn,
 }
 
 pub fn routing(enabled: &[&str]) -> Routing {
     let project_name = |lang: Language| format!("project.{}", lang.group());
-    let routes = Language::all()
-        .map(|lang| Route {
-            name: lang.name().into(),
-            embeds: lang.0.files.embeds.clone(),
-            sees: members(lang.group()).into_iter().map(Into::into).collect(),
-        })
-        .collect();
     let by_extension = Language::all().map(|lang| Rule {
         route: lang.name(),
         any: lang
@@ -223,7 +207,6 @@ pub fn routing(enabled: &[&str]) -> Routing {
             Some(set) => set.scopes.push(lang.name().into()),
             None => sets.push(WholeSet {
                 name,
-                group: lang.group().into(),
                 scopes: vec![lang.name().into()],
             }),
         }
@@ -240,7 +223,6 @@ pub fn routing(enabled: &[&str]) -> Routing {
             .map(|rule| rule.route)
     };
     Routing {
-        routes,
         sets,
         route: Arc::new(route),
     }

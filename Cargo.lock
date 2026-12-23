@@ -1496,7 +1496,6 @@ dependencies = [
  "ontology",
  "orbit-arrow",
  "orbit-utils",
- "quick_cache",
  "rayon",
  "regex",
  "rustc-hash 2.1.3",

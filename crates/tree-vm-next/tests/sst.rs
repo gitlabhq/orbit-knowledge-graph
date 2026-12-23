@@ -3,10 +3,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tempfile::tempdir;
-use tree_vm_next::base::Cache;
 use tree_vm_next::sst::{
-    BlockCache, FilterKind, LsmTable, Manifest, MemoryBudget, SstReader, SstStore, SstWriter,
-    TableProfile,
+    BlockCache, FilterKind, HotCache, LsmTable, Manifest, MemoryBudget, PackReader, PackWriter,
+    Store, TableProfile,
 };
 
 fn scan_table(tbl: &LsmTable, start: &[u8], end: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -20,15 +19,16 @@ fn scan_table(tbl: &LsmTable, start: &[u8], end: &[u8]) -> Vec<(Vec<u8>, Vec<u8>
 }
 
 #[test]
-fn sst_round_trip_and_prefix_compression() {
+fn pack_round_trip_and_block_compression() {
     let dir = tempdir().expect("tempdir");
     let count = 12_000usize;
-    let path = dir.path().join("round_trip.sst");
+    let path = dir.path().join("round_trip.pack");
     let profile = TableProfile {
         block_bytes: 2048,
         filter: FilterKind::Xor8,
     };
-    let mut writer = SstWriter::create(&path, profile).expect("create writer");
+    let mut writer = PackWriter::create(&path).expect("create writer");
+    writer.begin_section("items", profile).expect("section");
     for n in 0..count {
         let key = format!("shared/prefix/bucket_{:02}/item_{:06}", n / 500, n);
         let val = format!("payload_{n:06}_data");
@@ -37,7 +37,8 @@ fn sst_round_trip_and_prefix_compression() {
     writer.finish().expect("finish");
 
     let cache = Arc::new(BlockCache::new(1024 * 1024));
-    let reader = SstReader::open(&path, 1, Arc::clone(&cache)).expect("open");
+    let (_, sections) = PackReader::open(&path, 1, Arc::clone(&cache)).expect("open");
+    let reader = sections.get("items").expect("section");
     assert_eq!(cache.bytes(), 0);
     assert_eq!(reader.id(), 1);
     assert_eq!(reader.min_key(), b"shared/prefix/bucket_00/item_000000");
@@ -86,15 +87,16 @@ fn sst_round_trip_and_prefix_compression() {
 #[test]
 fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
     let dir = tempdir().expect("tempdir");
-    let xor_path = dir.path().join("xor_skip.sst");
-    let mut xw = SstWriter::create(
-        &xor_path,
+    let xor_path = dir.path().join("xor_skip.pack");
+    let mut xw = PackWriter::create(&xor_path).expect("xor writer");
+    xw.begin_section(
+        "xor",
         TableProfile {
             block_bytes: 1024,
             filter: FilterKind::Xor8,
         },
     )
-    .expect("xor writer");
+    .expect("section");
     let mut present = Vec::with_capacity(2000);
     for n in 0..2000u32 {
         let key = format!("grp{:04}:key_{n:06}", n / 10).into_bytes();
@@ -103,7 +105,8 @@ fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
     }
     xw.finish().expect("finish");
     let xcache = Arc::new(BlockCache::new(64 * 1024));
-    let xr = SstReader::open(&xor_path, 1, Arc::clone(&xcache)).expect("open xor");
+    let (_, xsecs) = PackReader::open(&xor_path, 1, Arc::clone(&xcache)).expect("open xor");
+    let xr = xsecs.get("xor").expect("xor section");
     let mut xor_skipped = 0usize;
     for n in 0..1000u32 {
         let absent = format!("grp{:04}:absent_{n:06}", n / 10);
@@ -121,12 +124,13 @@ fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
         assert!(xr.get_with(key, |_| ()).expect("hit").is_some());
     }
 
-    let path = dir.path().join("prefix_skip.sst");
+    let path = dir.path().join("prefix_skip.pack");
     let profile = TableProfile {
         block_bytes: 1024,
         filter: FilterKind::PrefixBloom(8),
     };
-    let mut writer = SstWriter::create(&path, profile).expect("writer");
+    let mut writer = PackWriter::create(&path).expect("writer");
+    writer.begin_section("pfx", profile).expect("section");
     for n in 0..500u32 {
         let key = format!("pfx_{:04}_item_{n:04}", (n / 10) * 2);
         writer.add(key.as_bytes(), b"v").expect("add");
@@ -134,7 +138,8 @@ fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
     writer.finish().expect("finish");
 
     let cache = Arc::new(BlockCache::new(64 * 1024));
-    let reader = SstReader::open(&path, 1, Arc::clone(&cache)).expect("open");
+    let (_, secs) = PackReader::open(&path, 1, Arc::clone(&cache)).expect("open");
+    let reader = secs.get("pfx").expect("pfx section");
     let mut skipped_without_io = 0usize;
     for odd in (1..99u32).step_by(2) {
         let start = format!("pfx_{odd:04}_item_0000");
@@ -164,17 +169,17 @@ fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
 
 #[test]
 fn block_cache_budget_and_eviction() {
-    let noop = Cache::<(u64, u32), Vec<u8>>::new(0);
-    noop.insert_clean((1, 0), Arc::new(vec![7u8; 64]), 128);
+    let noop = HotCache::new(0);
+    noop.insert(1, 0, Arc::new(vec![7u8; 64]), 128);
     assert_eq!(noop.bytes(), 0);
-    assert_eq!(noop.snapshot("b").budget_bytes, 0);
-    assert!(noop.get((1, 0)).is_none());
+    assert_eq!(noop.budget(), 0);
+    assert!(noop.get::<Vec<u8>>(1, 0).is_none());
 
     let budget = 16 * 1024;
-    let cache = Cache::<(u64, u32), Vec<u8>>::new(budget);
-    assert_eq!(cache.snapshot("b").budget_bytes, budget);
-    for block_no in 0..400u32 {
-        cache.insert_clean((1, block_no), Arc::new(vec![block_no as u8; 256]), 320);
+    let cache = HotCache::new(budget);
+    assert_eq!(cache.budget(), budget);
+    for block_no in 0..400u64 {
+        cache.insert(1, block_no, Arc::new(vec![block_no as u8; 256]), 320);
         assert!(
             cache.bytes() <= budget,
             "cache bytes {} exceeded budget {}",
@@ -184,8 +189,8 @@ fn block_cache_budget_and_eviction() {
     }
     assert!(cache.bytes() > 0);
     let mut hits = 0usize;
-    for block_no in 0..400u32 {
-        if cache.get((1, block_no)).is_some() {
+    for block_no in 0..400u64 {
+        if cache.get::<Vec<u8>>(1, block_no).is_some() {
             hits += 1;
         }
     }
@@ -195,77 +200,65 @@ fn block_cache_budget_and_eviction() {
 #[test]
 fn lsm_table_shadowing_tombstones_reopen_and_compact() {
     let dir = tempdir().expect("tempdir");
-    let cache = Arc::new(BlockCache::new(256 * 1024));
+    let budget = MemoryBudget::default();
     let profile = TableProfile::default();
 
-    let mut tbl =
-        LsmTable::from_levels("edges".to_owned(), profile, Vec::new(), Arc::clone(&cache));
-    for n in 0..100u32 {
-        tbl.put(
-            format!("k{n:03}").into_bytes(),
-            format!("v1_{n}").into_bytes(),
-        );
+    {
+        let mut store = Store::open_or_create(dir.path(), budget).expect("open");
+        {
+            let tbl = store.table("edges", profile).expect("table");
+            for n in 0..100u32 {
+                tbl.put(
+                    format!("k{n:03}").into_bytes(),
+                    format!("v1_{n}").into_bytes(),
+                );
+            }
+            assert!(tbl.mem_bytes() > 0);
+        }
+        store.flush_all().expect("flush 1");
+        assert_eq!(store.get_table("edges").expect("edges").mem_bytes(), 0);
+
+        {
+            let tbl = store.table("edges", profile).expect("table");
+            tbl.put(b"k010".to_vec(), b"v2_10".to_vec());
+            tbl.delete(b"k020".to_vec());
+            tbl.put(b"k025".to_vec(), b"v2_25".to_vec());
+            assert_eq!(
+                tbl.get_with(b"k010", <[u8]>::to_vec).expect("get"),
+                Some(b"v2_10".to_vec())
+            );
+            assert_eq!(tbl.get_with(b"k020", <[u8]>::to_vec).expect("get"), None);
+            assert_eq!(
+                tbl.get_with(b"k015", <[u8]>::to_vec).expect("get"),
+                Some(b"v1_15".to_vec())
+            );
+
+            let scan_before = scan_table(tbl, b"k010", b"k026");
+            assert_eq!(scan_before.len(), 15);
+            assert!(scan_before.iter().all(|(k, _)| k.as_slice() != b"k020"));
+            assert_eq!(scan_before[0], (b"k010".to_vec(), b"v2_10".to_vec()));
+        }
+        store.flush_all().expect("flush 2");
     }
-    assert!(tbl.mem_bytes() > 0);
-    let id1 = tbl.flush(dir.path(), 1).expect("flush 1").expect("id1");
-    assert_eq!(id1, 1);
-    assert_eq!(tbl.mem_bytes(), 0);
 
-    tbl.put(b"k010".to_vec(), b"v2_10".to_vec());
-    tbl.delete(b"k020".to_vec());
-    tbl.put(b"k025".to_vec(), b"v2_25".to_vec());
+    let mut reopened = Store::open_or_create(dir.path(), budget).expect("reopen");
+    let tbl = reopened.table("edges", profile).expect("reopen table");
     assert_eq!(
-        tbl.get_with(b"k010", <[u8]>::to_vec).expect("get"),
-        Some(b"v2_10".to_vec())
-    );
-    assert_eq!(tbl.get_with(b"k020", <[u8]>::to_vec).expect("get"), None);
-    assert_eq!(
-        tbl.get_with(b"k015", <[u8]>::to_vec).expect("get"),
-        Some(b"v1_15".to_vec())
-    );
-
-    let scan_before = scan_table(&tbl, b"k010", b"k026");
-    assert_eq!(scan_before.len(), 15);
-    assert!(scan_before.iter().all(|(k, _)| k.as_slice() != b"k020"));
-    assert_eq!(scan_before[0], (b"k010".to_vec(), b"v2_10".to_vec()));
-
-    let id2 = tbl.flush(dir.path(), 2).expect("flush 2").expect("id2");
-    assert_eq!(id2, 2);
-
-    let level_readers = vec![
-        SstReader::open(&dir.path().join("edges.000002.sst"), 2, Arc::clone(&cache))
-            .expect("reopen 2"),
-        SstReader::open(&dir.path().join("edges.000001.sst"), 1, Arc::clone(&cache))
-            .expect("reopen 1"),
-    ];
-    let reopened = LsmTable::from_levels(
-        "edges".to_owned(),
-        profile,
-        level_readers,
-        Arc::clone(&cache),
-    );
-    assert_eq!(
-        reopened
-            .get_with(b"k010", <[u8]>::to_vec)
-            .expect("reopen get"),
+        tbl.get_with(b"k010", <[u8]>::to_vec).expect("reopen get"),
         Some(b"v2_10".to_vec())
     );
     assert_eq!(
-        reopened
-            .get_with(b"k020", <[u8]>::to_vec)
-            .expect("reopen tomb"),
+        tbl.get_with(b"k020", <[u8]>::to_vec).expect("reopen tomb"),
         None
     );
     assert_eq!(
-        reopened
-            .get_with(b"k099", <[u8]>::to_vec)
-            .expect("reopen base"),
+        tbl.get_with(b"k099", <[u8]>::to_vec).expect("reopen base"),
         Some(b"v1_99".to_vec())
     );
 }
 
 #[test]
-fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
+fn store_manifest_reopen_autocompact_and_budget_flush() {
     let dir = tempdir().expect("tempdir");
     let budget = MemoryBudget {
         total_bytes: 16 * 1024,
@@ -287,13 +280,9 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
     );
 
     {
-        let mut store = SstStore::open_or_create(dir.path(), budget).expect("open store");
+        let mut store = Store::open_or_create(dir.path(), budget).expect("open store");
         store.manifest_mut().program_hash = 0xdead_beef_cafe_1234;
         store.manifest_mut().completed_phase = 3;
-        store
-            .manifest_mut()
-            .meta
-            .insert("kind".to_owned(), b"step1".to_vec());
 
         for wave in 0..8u32 {
             let tbl = store.table("rel", TableProfile::default()).expect("table");
@@ -308,14 +297,13 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
             store.flush_all().expect("flush wave");
         }
 
-        let rel_ids = store.manifest().tables.get("rel").expect("rel ids");
-        assert_eq!(rel_ids.len(), 1);
-        let sst_files: Vec<_> = fs::read_dir(dir.path())
+        assert!(store.manifest().packs.len() <= 4);
+        let pack_files: Vec<_> = fs::read_dir(dir.path())
             .expect("read dir")
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("sst"))
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("pack"))
             .collect();
-        assert_eq!(sst_files.len(), 1);
+        assert_eq!(pack_files.len(), store.manifest().packs.len());
 
         let tiered = store
             .table("tiered", TableProfile::default())
@@ -327,7 +315,6 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
             );
         }
         store.flush_all().expect("flush base");
-        let base_id = store.manifest().tables.get("tiered").expect("base")[0];
         for wave in 0..7u32 {
             let t = store
                 .table("tiered", TableProfile::default())
@@ -338,9 +325,7 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
             }
             store.flush_all().expect("flush tiny");
         }
-        let tiered_ids = store.manifest().tables.get("tiered").expect("tiered ids");
-        assert_eq!(tiered_ids.len(), 2);
-        assert_eq!(tiered_ids[1], base_id);
+        assert!(store.manifest().packs.len() <= 4);
         let t = store
             .table("tiered", TableProfile::default())
             .expect("tiered");
@@ -357,17 +342,13 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
     }
 
     let t0 = Instant::now();
-    let manifest: Manifest = SstStore::read_manifest(dir.path()).expect("read manifest");
+    let manifest: Manifest = Store::read_manifest(dir.path()).expect("read manifest");
     let elapsed = t0.elapsed();
     assert!(elapsed.as_millis() < 50, "read_manifest took {:?}", elapsed);
     assert_eq!(manifest.program_hash, 0xdead_beef_cafe_1234);
     assert_eq!(manifest.completed_phase, 3);
-    assert_eq!(
-        manifest.meta.get("kind").map(Vec::as_slice),
-        Some(&b"step1"[..])
-    );
 
-    let mut reopened = SstStore::open_or_create(dir.path(), budget).expect("reopen store");
+    let mut reopened = Store::open_or_create(dir.path(), budget).expect("reopen store");
     {
         let tbl = reopened.table("rel", TableProfile::default()).expect("rel");
         assert_eq!(
@@ -420,7 +401,7 @@ fn sst_store_manifest_reopen_autocompact_and_budget_flush() {
         Some(vec![b'x'; 80])
     );
 
-    let mut mem = SstStore::in_memory(budget);
+    let mut mem = Store::in_memory(budget);
     assert!(mem.get_table("k").is_none());
     mem.table("k", TableProfile::default())
         .expect("mem table")

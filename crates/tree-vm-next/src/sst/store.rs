@@ -1,82 +1,40 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, btree_map::Range};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
-use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use twox_hash::XxHash64;
 
-use crate::sst::file::{
-    BlockCache, SstIter, SstReader, SstWriter, TableProfile, from_bytes, invalid,
-    prefix_upper_bound, to_bytes,
+use crate::sst::budget::{HotCache, MemoryBudget, TableStats};
+use crate::sst::segment::{
+    BlockCache, PackReader, PackWriter, SstReader, TableProfile, from_bytes, invalid, to_bytes,
 };
+use crate::sst::table::LsmTable;
 
-const MEM_ENTRY_OVERHEAD: usize = 48;
-const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN07";
+const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN09";
 const MANIFEST_FILE: &str = "MANIFEST";
-const AUTO_COMPACT_LEVELS: usize = 8;
+const MAX_PACKS_BEFORE_COMPACT: usize = 4;
 
-fn sst_path(dir: &Path, name: &str, sst_id: u64) -> PathBuf {
-    dir.join(format!("{name}.{sst_id:06}.sst"))
+fn pack_path(dir: &Path, pack_id: u64) -> PathBuf {
+    dir.join(format!("pack-{pack_id:06}.pack"))
 }
 
-fn take_id(next_sst_id: &mut u64) -> u64 {
-    let id = *next_sst_id;
-    *next_sst_id += 1;
+fn take_id(next_id: &mut u64) -> u64 {
+    let id = *next_id;
+    *next_id += 1;
     id
 }
 
-fn write_entry(
-    writer: &mut SstWriter,
-    buf: &mut Vec<u8>,
-    key: &[u8],
-    val: Option<&[u8]>,
-) -> io::Result<()> {
-    let Some(bytes) = val else {
-        return writer.add(key, &[]);
-    };
-    buf.clear();
-    buf.push(1);
-    buf.extend_from_slice(bytes);
-    writer.add(key, buf)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryBudget {
-    pub total_bytes: usize,
-    pub max_threads: usize,
-    pub wave_size: usize,
-}
-
-impl Default for MemoryBudget {
-    fn default() -> Self {
-        Self::from_total_bytes(2 * 1024 * 1024 * 1024)
-    }
-}
-
-impl MemoryBudget {
-    pub fn from_total_bytes(total_bytes: usize) -> Self {
-        let wave_size = match total_bytes {
-            n if n >= 1024 * 1024 * 1024 => 1024,
-            n if n >= 512 * 1024 * 1024 => 256,
-            _ => 128,
-        };
-        Self {
-            total_bytes,
-            max_threads: rayon::current_num_threads().max(1),
-            wave_size,
-        }
-    }
-
-    pub fn share(&self, pct: usize) -> usize {
-        self.total_bytes * pct / 100
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackRef {
+    pub id: u64,
+    pub bytes: u64,
+    pub tables: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,8 +42,7 @@ pub struct Manifest {
     pub program_hash: u64,
     pub completed_phase: u32,
     pub next_sst_id: u64,
-    pub tables: BTreeMap<String, Vec<u64>>,
-    pub meta: BTreeMap<String, Vec<u8>>,
+    pub packs: Vec<PackRef>,
 }
 
 impl Default for Manifest {
@@ -94,8 +51,7 @@ impl Default for Manifest {
             program_hash: 0,
             completed_phase: 0,
             next_sst_id: 1,
-            tables: BTreeMap::new(),
-            meta: BTreeMap::new(),
+            packs: Vec::new(),
         }
     }
 }
@@ -130,247 +86,28 @@ impl Manifest {
     }
 }
 
-type MergeHeap = BinaryHeap<Reverse<(Vec<u8>, usize, Option<Vec<u8>>)>>;
-
-fn merge_for_each(
-    mut mem: Option<Range<'_, Vec<u8>, Option<Vec<u8>>>>,
-    mut ssts: Vec<SstIter>,
-    drop_tombstones: bool,
-    mut visit: impl FnMut(&[u8], Option<&[u8]>) -> io::Result<()>,
-) -> io::Result<()> {
-    if ssts.is_empty() {
-        for (key, val) in mem.into_iter().flatten() {
-            if !drop_tombstones || val.is_some() {
-                visit(key, val.as_deref())?;
-            }
-        }
-        return Ok(());
-    }
-    let sst_count = ssts.len();
-    let mut heap: MergeHeap = BinaryHeap::with_capacity(1 + sst_count);
-    let mut push = |rank: usize, heap: &mut MergeHeap| -> io::Result<()> {
-        let next = if rank == 0 {
-            mem.as_mut()
-                .and_then(Iterator::next)
-                .map(|(k, v)| (k.clone(), v.clone()))
-        } else {
-            match ssts[rank - 1].next() {
-                Some(res) => {
-                    let (key, raw) = res?;
-                    Some((key, raw.strip_prefix(&[1]).map(<[u8]>::to_vec)))
-                }
-                None => None,
-            }
-        };
-        if let Some((key, val)) = next {
-            heap.push(Reverse((key, rank, val)));
-        }
-        Ok(())
-    };
-    for rank in 0..=sst_count {
-        push(rank, &mut heap)?;
-    }
-    while let Some(Reverse((key, rank, val))) = heap.pop() {
-        push(rank, &mut heap)?;
-        while heap.peek().is_some_and(|next| next.0.0 == key) {
-            let Reverse((_, dup, _)) = heap.pop().expect("peeked");
-            push(dup, &mut heap)?;
-        }
-        if !drop_tombstones || val.is_some() {
-            visit(&key, val.as_deref())?;
-        }
-    }
-    Ok(())
-}
-
-pub struct LsmTable {
-    name: String,
-    profile: TableProfile,
-    levels: Vec<Arc<SstReader>>,
-    mem: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    mem_bytes: usize,
-    cache: Arc<BlockCache>,
-}
-
-impl LsmTable {
-    pub fn from_levels(
-        name: String,
-        profile: TableProfile,
-        levels: Vec<Arc<SstReader>>,
-        cache: Arc<BlockCache>,
-    ) -> Self {
-        Self {
-            name,
-            profile,
-            levels,
-            mem: BTreeMap::new(),
-            mem_bytes: 0,
-            cache,
-        }
-    }
-
-    pub(crate) fn write_mem(&mut self, key: Vec<u8>, val: Option<Vec<u8>>) {
-        let (klen, vlen) = (key.len(), val.as_ref().map_or(0, Vec::len));
-        match self.mem.insert(key, val) {
-            Some(old) => self.mem_bytes = self.mem_bytes - old.as_ref().map_or(0, Vec::len) + vlen,
-            None => self.mem_bytes += klen + vlen + MEM_ENTRY_OVERHEAD,
-        }
-    }
-
-    pub fn put(&mut self, key: Vec<u8>, val: Vec<u8>) {
-        self.write_mem(key, Some(val));
-    }
-
-    pub fn delete(&mut self, key: Vec<u8>) {
-        self.write_mem(key, None);
-    }
-
-    pub fn get_mem_with<R>(&self, key: &[u8], f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        self.mem.get(key).and_then(|e| e.as_deref().map(f))
-    }
-
-    pub fn get_with<R>(&self, key: &[u8], f: impl FnOnce(&[u8]) -> R) -> io::Result<Option<R>> {
-        if let Some(entry) = self.mem.get(key) {
-            return Ok(entry.as_deref().map(f));
-        }
-        let mut f = Some(f);
-        for level in &self.levels {
-            if let Some(found) = level.get_with(key, |raw| {
-                raw.strip_prefix(&[1]).map(|s| f.take().expect("once")(s))
-            })? {
-                return Ok(found);
-            }
-        }
-        Ok(None)
-    }
-
-    pub fn contains_key(&self, key: &[u8]) -> io::Result<bool> {
-        Ok(self.get_with(key, |_| ())?.is_some())
-    }
-
-    pub fn for_each_range(
-        &self,
-        start: &[u8],
-        end: Option<&[u8]>,
-        mut f: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
-    ) -> io::Result<()> {
-        if end.is_some_and(|e| start >= e) {
-            return Ok(());
-        }
-        let upper = end.map_or(Bound::Unbounded, Bound::Excluded);
-        let start_opt = (!start.is_empty()).then_some(start);
-        let mut ssts = Vec::new();
-        for l in &self.levels {
-            if l.may_contain_range(start_opt, end) {
-                ssts.push(l.scan(start_opt, end)?);
-            }
-        }
-        if ssts.is_empty() && self.mem.is_empty() {
-            return Ok(());
-        }
-        let mem = (!self.mem.is_empty())
-            .then(|| self.mem.range::<[u8], _>((Bound::Included(start), upper)));
-        merge_for_each(mem, ssts, true, |key, val| f(key, val.expect("live")))
-    }
-
-    pub fn for_each_prefix(
-        &self,
-        prefix: &[u8],
-        f: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let end = prefix_upper_bound(prefix);
-        self.for_each_range(prefix, end.as_deref(), f)
-    }
-
-    pub fn flush(&mut self, dir: &Path, sst_id: u64) -> io::Result<Option<u64>> {
-        if self.mem.is_empty() {
-            return Ok(None);
-        }
-        self.compact_prefix(dir, sst_id, 0, true, false)?;
-        Ok(Some(sst_id))
-    }
-
-    pub(crate) fn compact_prefix(
-        &mut self,
-        dir: &Path,
-        sst_id: u64,
-        merge_count: usize,
-        include_mem: bool,
-        drop_tombstones: bool,
-    ) -> io::Result<Vec<u64>> {
-        let has_mem = include_mem && !self.mem.is_empty();
-        if !has_mem && merge_count == 0 {
-            return Ok(Vec::new());
-        }
-        let ssts = self.levels[..merge_count]
-            .iter()
-            .map(|l| l.scan_uncached())
-            .collect::<io::Result<Vec<_>>>()?;
-        let path = sst_path(dir, &self.name, sst_id);
-        let mut writer: Option<SstWriter> = None;
-        let mut buf = Vec::new();
-        let mem = has_mem.then(|| {
-            self.mem
-                .range::<[u8], _>((Bound::Unbounded, Bound::Unbounded))
-        });
-        merge_for_each(mem, ssts, drop_tombstones, |key, val| {
-            let w = match writer.as_mut() {
-                Some(w) => w,
-                None => writer.insert(SstWriter::create(&path, self.profile)?),
-            };
-            write_entry(w, &mut buf, key, val)
-        })?;
-        let old_ids: Vec<u64> = self.levels[..merge_count].iter().map(|l| l.id()).collect();
-        let mut next = Vec::with_capacity(1 + self.levels.len() - merge_count);
-        if let Some(w) = writer {
-            w.finish()?;
-            next.push(SstReader::open(&path, sst_id, Arc::clone(&self.cache))?);
-        }
-        next.extend(self.levels.drain(merge_count..));
-        self.levels = next;
-        if include_mem {
-            self.mem.clear();
-            self.mem_bytes = 0;
-        }
-        Ok(old_ids)
-    }
-
-    pub fn mem_bytes(&self) -> usize {
-        self.mem_bytes
-    }
-
-    fn make_op(&self, id: u64, op: &'static str, t0: Instant) -> SstOp {
-        let bytes = self
-            .levels
-            .first()
-            .filter(|l| l.id() == id)
-            .map_or(0, |l| l.file_bytes);
-        SstOp {
-            table: self.name.clone(),
-            op,
-            levels: self.levels.len(),
-            bytes,
-            ns: t0.elapsed().as_nanos() as u64,
-        }
-    }
-}
-
-pub struct SstStore {
+pub struct Store {
     dir: Option<PathBuf>,
     manifest: Manifest,
     budget: MemoryBudget,
+    hot: Arc<HotCache>,
     cache: Arc<BlockCache>,
     tables: BTreeMap<String, LsmTable>,
+    opened_packs: BTreeMap<u64, BTreeMap<String, Arc<SstReader>>>,
+    profiling: bool,
 }
 
-impl SstStore {
+impl Store {
     fn with_dir(dir: Option<PathBuf>, manifest: Manifest, budget: MemoryBudget) -> Self {
         Self {
             dir,
             manifest,
             budget,
+            hot: Arc::new(HotCache::new(budget.share(80))),
             cache: Arc::new(BlockCache::new(budget.share(5))),
             tables: BTreeMap::new(),
+            opened_packs: BTreeMap::new(),
+            profiling: false,
         }
     }
 
@@ -393,7 +130,8 @@ impl SstStore {
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if path.extension().and_then(|s| s.to_str()) == Some("sst") || name == MANIFEST_FILE {
+            let ext = path.extension().and_then(|s| s.to_str());
+            if ext == Some("sst") || ext == Some("pack") || name == MANIFEST_FILE {
                 let _ = fs::remove_file(path);
             }
         }
@@ -417,6 +155,29 @@ impl SstStore {
         from_bytes(&body[8..])
     }
 
+    pub fn read_persisted(
+        dir: &Path,
+        manifest: &Manifest,
+        table: &str,
+        key: &[u8],
+    ) -> io::Result<Option<Vec<u8>>> {
+        let cache = Arc::new(BlockCache::new(64 * 1024));
+        for pack in &manifest.packs {
+            if !pack.tables.iter().any(|name| name == table) {
+                continue;
+            }
+            let (_, sections) =
+                PackReader::open(&pack_path(dir, pack.id), pack.id, Arc::clone(&cache))?;
+            if let Some(reader) = sections.get(table)
+                && let Some(val) =
+                    reader.get_with(key, |raw| raw.strip_prefix(&[1]).map(<[u8]>::to_vec))?
+            {
+                return Ok(val);
+            }
+        }
+        Ok(None)
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -429,8 +190,25 @@ impl SstStore {
         &self.budget
     }
 
+    pub fn hot(&self) -> &HotCache {
+        &self.hot
+    }
+
     pub fn block_cache(&self) -> &BlockCache {
         &self.cache
+    }
+
+    pub fn set_profiling(&mut self, on: bool) {
+        self.profiling = on;
+        self.hot.set_profiling(on);
+        self.cache.set_profiling(on);
+        for tbl in self.tables.values_mut() {
+            tbl.profiling = on;
+        }
+    }
+
+    pub fn table_stats(&self) -> Vec<TableStats> {
+        self.tables.values().map(LsmTable::stats).collect()
     }
 
     pub fn memtable_bytes(&self) -> usize {
@@ -448,35 +226,201 @@ impl SstStore {
         self.tables.get(name)
     }
 
+    fn load_pack_section(
+        &mut self,
+        pack_id: u64,
+        table_name: &str,
+    ) -> io::Result<Option<Arc<SstReader>>> {
+        let Some(dir) = self.dir.clone() else {
+            return Ok(None);
+        };
+        if !self.opened_packs.contains_key(&pack_id) {
+            let (_, sections) =
+                PackReader::open(&pack_path(&dir, pack_id), pack_id, Arc::clone(&self.cache))?;
+            self.opened_packs.insert(pack_id, sections);
+        }
+        Ok(self
+            .opened_packs
+            .get(&pack_id)
+            .and_then(|s| s.get(table_name))
+            .cloned())
+    }
+
     pub fn table(&mut self, name: &str, profile: TableProfile) -> io::Result<&mut LsmTable> {
         if !self.tables.contains_key(name) {
             let mut levels = Vec::new();
-            if let Some(dir) = &self.dir {
-                for &id in self.manifest.tables.get(name).into_iter().flatten() {
-                    levels.push(SstReader::open(
-                        &sst_path(dir, name, id),
-                        id,
-                        Arc::clone(&self.cache),
-                    )?);
+            if self.dir.is_some() {
+                let pack_ids: Vec<u64> = self
+                    .manifest
+                    .packs
+                    .iter()
+                    .filter(|p| p.tables.iter().any(|t| t == name))
+                    .map(|p| p.id)
+                    .collect();
+                for pid in pack_ids {
+                    if let Some(reader) = self.load_pack_section(pid, name)? {
+                        levels.push(reader);
+                    }
                 }
             }
-            self.tables.insert(
-                name.to_owned(),
-                LsmTable::from_levels(name.to_owned(), profile, levels, Arc::clone(&self.cache)),
-            );
+            let mut tbl = LsmTable::new(name.to_owned(), profile, levels);
+            tbl.profiling = self.profiling;
+            self.tables.insert(name.to_owned(), tbl);
         }
         Ok(self.tables.get_mut(name).expect("inserted"))
     }
 
-    fn sync_manifest_tables(&mut self) {
-        for (name, tbl) in &self.tables {
-            let ids: Vec<u64> = tbl.levels.iter().map(|l| l.id()).collect();
-            if ids.is_empty() {
-                self.manifest.tables.remove(name);
-            } else {
-                self.manifest.tables.insert(name.clone(), ids);
+    fn flush_pack(&mut self, dir: &Path, names: &[String]) -> io::Result<Option<SstOp>> {
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let t0 = Instant::now();
+        let pack_id = take_id(&mut self.manifest.next_sst_id);
+        let path = pack_path(dir, pack_id);
+        let mut writer = PackWriter::create(&path)?;
+        let mut written = Vec::new();
+        for name in names {
+            if let Some(tbl) = self.tables.get(name)
+                && !tbl.mem.is_empty()
+                && tbl.write_pack_section(&mut writer, 0, true, false)?
+            {
+                written.push(name.clone());
             }
         }
+        if written.is_empty() {
+            let _ = fs::remove_file(&path);
+            return Ok(None);
+        }
+        let (bytes, table_names) = writer.finish()?;
+        let (_, sections) = PackReader::open(&path, pack_id, Arc::clone(&self.cache))?;
+        for (name, reader) in &sections {
+            if let Some(tbl) = self.tables.get_mut(name) {
+                tbl.levels.insert(0, Arc::clone(reader));
+                tbl.mem.clear();
+                tbl.mem_bytes = 0;
+                tbl.metrics
+                    .spills
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        self.opened_packs.insert(pack_id, sections);
+        self.manifest.packs.insert(
+            0,
+            PackRef {
+                id: pack_id,
+                bytes,
+                tables: table_names,
+            },
+        );
+        Ok(Some(SstOp {
+            table: format!("pack-{pack_id:06}"),
+            op: "flush",
+            levels: self.manifest.packs.len(),
+            bytes,
+            ns: t0.elapsed().as_nanos() as u64,
+        }))
+    }
+
+    fn ensure_all_manifest_tables_loaded(&mut self) -> io::Result<()> {
+        let names: Vec<String> = self
+            .manifest
+            .packs
+            .iter()
+            .flat_map(|p| p.tables.iter().cloned())
+            .collect();
+        for name in names {
+            if !self.tables.contains_key(&name) {
+                self.table(&name, TableProfile::default())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn compact_packs(&mut self, dir: &Path) -> io::Result<(Vec<PathBuf>, Option<SstOp>)> {
+        if self.manifest.packs.len() <= MAX_PACKS_BEFORE_COMPACT {
+            return Ok((Vec::new(), None));
+        }
+        self.ensure_all_manifest_tables_loaded()?;
+        let t0 = Instant::now();
+        let pack_count = self.manifest.packs.len();
+        let max_keep = (MAX_PACKS_BEFORE_COMPACT - 1).min(pack_count - 2);
+        let keep = (1..=max_keep)
+            .rev()
+            .find(|&k| {
+                let merge = pack_count - k;
+                let merge_bytes: u64 = self.manifest.packs[..merge].iter().map(|p| p.bytes).sum();
+                let min_kept = self.manifest.packs[merge..]
+                    .iter()
+                    .map(|p| p.bytes)
+                    .min()
+                    .unwrap_or(0);
+                min_kept >= 64 * 1024 * 1024 || min_kept.saturating_mul(2) > merge_bytes
+            })
+            .unwrap_or(0);
+        let (merge_packs, drop_tombstones) = (pack_count - keep, keep == 0);
+        let old_pack_ids: Vec<u64> = self.manifest.packs[..merge_packs]
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        let pack_id = take_id(&mut self.manifest.next_sst_id);
+        let path = pack_path(dir, pack_id);
+        let mut writer = PackWriter::create(&path)?;
+        let mut merged_counts: Vec<(String, usize)> = Vec::new();
+        for (name, tbl) in &self.tables {
+            let count = tbl
+                .levels
+                .iter()
+                .take_while(|l| old_pack_ids.contains(&l.id()))
+                .count();
+            if count > 0 {
+                tbl.write_pack_section(&mut writer, count, false, drop_tombstones)?;
+                merged_counts.push((name.clone(), count));
+            }
+        }
+        let (bytes, table_names) = writer.finish()?;
+        let (_, sections) = PackReader::open(&path, pack_id, Arc::clone(&self.cache))?;
+        for (name, count) in merged_counts {
+            if let Some(tbl) = self.tables.get_mut(&name) {
+                let mut next = Vec::with_capacity(1 + tbl.levels.len() - count);
+                if let Some(reader) = sections.get(&name) {
+                    next.push(Arc::clone(reader));
+                }
+                next.extend(tbl.levels.drain(count..));
+                tbl.levels = next;
+                tbl.metrics
+                    .compactions
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        for &old_id in &old_pack_ids {
+            self.opened_packs.remove(&old_id);
+        }
+        self.opened_packs.insert(pack_id, sections);
+        self.manifest.packs.drain(..merge_packs);
+        if !table_names.is_empty() {
+            self.manifest.packs.insert(
+                0,
+                PackRef {
+                    id: pack_id,
+                    bytes,
+                    tables: table_names,
+                },
+            );
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+        let obsolete: Vec<PathBuf> = old_pack_ids
+            .into_iter()
+            .map(|id| pack_path(dir, id))
+            .collect();
+        let op = SstOp {
+            table: format!("pack-{pack_id:06}"),
+            op: "compact",
+            levels: self.manifest.packs.len(),
+            bytes,
+            ns: t0.elapsed().as_nanos() as u64,
+        };
+        Ok((obsolete, Some(op)))
     }
 
     fn flush_dirty(&mut self, dir: &Path, limit: Option<usize>) -> io::Result<Vec<SstOp>> {
@@ -484,29 +428,25 @@ impl SstStore {
         if limit.is_some_and(|lim| total_mem <= lim) {
             return Ok(Vec::new());
         }
-        let mut dirty: Vec<_> = self
+        let mut dirty: Vec<(String, usize)> = self
             .tables
-            .values_mut()
-            .filter(|t| !t.mem.is_empty())
+            .iter()
+            .filter(|(_, t)| !t.mem.is_empty())
+            .map(|(n, t)| (n.clone(), t.mem_bytes()))
             .collect();
         if limit.is_some() {
-            dirty.sort_by_key(|t| Reverse(t.mem_bytes()));
+            dirty.sort_by_key(|(_, bytes)| Reverse(*bytes));
         }
-        let mut work = Vec::new();
-        for tbl in dirty {
-            if limit.is_some_and(|lim| total_mem <= lim) {
+        let target = limit.map(|lim| lim / 4);
+        let mut names = Vec::new();
+        for (name, bytes) in dirty {
+            if target.is_some_and(|tgt| total_mem <= tgt) {
                 break;
             }
-            total_mem = total_mem.saturating_sub(tbl.mem_bytes());
-            work.push((tbl, take_id(&mut self.manifest.next_sst_id)));
+            total_mem = total_mem.saturating_sub(bytes);
+            names.push(name);
         }
-        work.par_iter_mut()
-            .map(|(tbl, id)| {
-                let t0 = Instant::now();
-                tbl.flush(dir, *id)?;
-                Ok(tbl.make_op(*id, "flush", t0))
-            })
-            .collect()
+        Ok(self.flush_pack(dir, &names)?.into_iter().collect())
     }
 
     pub fn flush_all(&mut self) -> io::Result<Vec<SstOp>> {
@@ -514,44 +454,16 @@ impl SstStore {
             return Ok(Vec::new());
         };
         let mut ops = self.flush_dirty(&dir, None)?;
-
-        let mut compact: Vec<_> = self
-            .tables
-            .iter_mut()
-            .filter(|(_, t)| t.levels.len() >= AUTO_COMPACT_LEVELS)
-            .map(|(n, t)| (n.as_str(), t, take_id(&mut self.manifest.next_sst_id)))
-            .collect();
-        let compacted: Vec<(Vec<PathBuf>, SstOp)> = compact
-            .par_iter_mut()
-            .map(|(name, tbl, id)| {
-                let t0 = Instant::now();
-                let count = tbl.levels.len();
-                let base = tbl.levels.last().map_or(0, |l| l.file_bytes);
-                let newer: u64 = tbl.levels[..count - 1].iter().map(|l| l.file_bytes).sum();
-                let (merge, drop) = if base > newer.saturating_mul(4) {
-                    (count - 1, false)
-                } else {
-                    (count, true)
-                };
-                let old = tbl.compact_prefix(&dir, *id, merge, false, drop)?;
-                Ok((
-                    old.into_iter().map(|o| sst_path(&dir, name, o)).collect(),
-                    tbl.make_op(*id, "compact", t0),
-                ))
-            })
-            .collect::<io::Result<_>>()?;
-        let mut obsolete = Vec::new();
-        for (paths, op) in compacted {
-            obsolete.extend(paths);
+        let (obsolete, compact_op) = self.compact_packs(&dir)?;
+        if let Some(op) = compact_op {
             ops.push(op);
         }
-        self.sync_manifest_tables();
         let t0 = Instant::now();
         let bytes = self.manifest.write_atomic(&dir)?;
         ops.push(SstOp {
             table: MANIFEST_FILE.to_owned(),
             op: "manifest",
-            levels: self.manifest.tables.values().map(Vec::len).sum(),
+            levels: self.manifest.packs.len(),
             bytes,
             ns: t0.elapsed().as_nanos() as u64,
         });
@@ -565,16 +477,13 @@ impl SstStore {
         let Some(dir) = self.dir.clone() else {
             return Ok(Vec::new());
         };
-        let ops = self.flush_dirty(&dir, Some(self.budget.share(10)))?;
-        if !ops.is_empty() {
-            self.sync_manifest_tables();
-        }
-        Ok(ops)
+        self.flush_dirty(&dir, Some(self.budget.share(10)))
     }
 
     pub fn release_for_export(&mut self) {
         self.tables.retain(|name, _| name == "kv");
-        self.manifest.meta.clear();
+        self.opened_packs.clear();
+        self.hot.clear();
         self.cache.clear_clean();
     }
 }

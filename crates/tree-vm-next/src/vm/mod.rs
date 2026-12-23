@@ -5,7 +5,7 @@ pub mod pat;
 pub mod phases;
 pub mod view;
 
-pub use machine::{Step, Vm, VmError};
+pub use machine::{Vm, VmError};
 pub use phases::{any_match, run_local_tree, run_phases, run_pipeline};
 pub use view::{Args, BoundPlan, Native, OutcomeCounts, TextVal, View, Writes};
 

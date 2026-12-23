@@ -1,10 +1,8 @@
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-use quick_cache::sync::Cache as QuickCache;
-use quick_cache::{OptionsBuilder, Weighter};
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, preorder};
@@ -190,37 +188,20 @@ struct FileSsa {
     wildcards: Box<[(u32, SmallVec<[u32; 2]>)]>,
 }
 
-fn sorted_find<T>(slice: &[(u32, T)], key: u32) -> Option<usize> {
-    slice.binary_search_by_key(&key, |&(k, _)| k).ok()
-}
-
-#[derive(Clone, Default)]
-struct SsaWeighter;
-
-impl Weighter<(u64, u32, u32), Arc<FileSsa>> for SsaWeighter {
-    #[inline]
-    fn weight(&self, _: &(u64, u32, u32), f: &Arc<FileSsa>) -> u64 {
-        (std::mem::size_of::<FileSsa>()
-            + std::mem::size_of_val(&*f.read_sites)
-            + std::mem::size_of_val(&*f.read_vals)
-            + std::mem::size_of_val(&*f.phi_prev)
-            + std::mem::size_of_val(&*f.wildcards)
-            + 64) as u64
+impl FileSsa {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of_val(&*self.read_sites)
+            + std::mem::size_of_val(&*self.read_vals)
+            + std::mem::size_of_val(&*self.phi_prev)
+            + std::mem::size_of_val(&*self.wildcards)
+            + 64
     }
 }
 
-type SsaCache = QuickCache<(u64, u32, u32), Arc<FileSsa>, SsaWeighter, FxBuildHasher>;
-
-static SSA_CACHE: LazyLock<SsaCache> = LazyLock::new(|| {
-    let opts = OptionsBuilder::new()
-        .shards(8)
-        .weight_capacity(256 * 1024 * 1024)
-        .estimated_items_capacity(4096)
-        .ghost_allocation(0.25)
-        .build()
-        .expect("ssa cache options");
-    QuickCache::with_options(opts, SsaWeighter, FxBuildHasher, Default::default())
-});
+fn sorted_find<T>(slice: &[(u32, T)], key: u32) -> Option<usize> {
+    slice.binary_search_by_key(&key, |&(k, _)| k).ok()
+}
 
 fn load_file(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
     if !writes.tick(1) {
@@ -228,12 +209,10 @@ fn load_file(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Option<(L
     }
     let site = args.arg(0).first().copied().and_then(Val::loc)?;
     writes.read_key(DepKey::Tree(site.tree));
-    let key = (
-        view.session_id(),
-        site.tree,
-        view.dep_version(writes, DepKey::Tree(site.tree)),
-    );
-    let ssa = if let Some(hit) = SSA_CACHE.get(&key) {
+    let tree_ver = view.dep_version(writes, DepKey::Tree(site.tree));
+    let key = (u64::from(site.tree) << 32) | u64::from(tree_ver);
+    let hot = view.session.store.hot();
+    let ssa = if let Some(hit) = hot.get::<FileSsa>(0, key) {
         hit
     } else {
         let session = view.session;
@@ -247,7 +226,7 @@ fn load_file(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Option<(L
             id: tree.root,
         };
         let built = Arc::new(Builder::new(root, session).run());
-        SSA_CACHE.insert(key, Arc::clone(&built));
+        hot.insert(0, key, Arc::clone(&built), built.approx_bytes());
         built
     };
     Some((site, ssa))

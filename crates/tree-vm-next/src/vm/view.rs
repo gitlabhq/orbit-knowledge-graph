@@ -15,7 +15,7 @@ use crate::base::val::{Loc, Val, Vals, dedup_by};
 use crate::program::{Outcome, Program};
 use crate::session::{DepKey, Edge, MemoDeps, Session, kind_tag};
 use crate::sink::{Event, Signals};
-use crate::tree::{ColdData, NONE, SYNTH, Tree};
+use crate::tree::{ColdData, NONE, SYNTH, TagMap, Tree};
 
 pub struct PhaseIndex {
     pub set: Sym,
@@ -159,6 +159,7 @@ pub struct Writes {
     pub(crate) local: Option<(u32, Box<Tree>)>,
     pub(crate) last_tree: [Option<(u32, Arc<Tree>)>; 8],
     pub(crate) last_cold: [Option<(u32, Arc<ColdData>)>; 8],
+    pub(crate) last_tags: [Option<(u32, Arc<TagMap>)>; 8],
     pub(crate) anchor: Loc,
     pub(crate) mutated: bool,
     pub(crate) tags: FxHashMap<(u32, Sym), Val>,
@@ -261,7 +262,14 @@ impl Writes {
             .to_owned()
     }
 
-    pub(crate) fn note_call(&mut self, view: &View<'_>, func: u32, outcome: Outcome, ns: u64) {
+    pub(crate) fn note_call(
+        &mut self,
+        view: &View<'_>,
+        func: u32,
+        outcome: Outcome,
+        ns: u64,
+        stack: impl FnOnce() -> String,
+    ) {
         let idx = outcome as usize;
         self.counts[idx] += 1;
         if view.signals.is_profiling() && (ns > 0 || self.counts[idx] & 63 == 0) {
@@ -272,6 +280,7 @@ impl Writes {
             view.signals.send(Event::Call {
                 phase: self.phase_name(view),
                 func: name,
+                stack: stack(),
                 outcome: idx as u8,
                 calls: 64,
                 ns,
@@ -279,7 +288,13 @@ impl Writes {
         }
     }
 
-    pub(crate) fn note_leaf(&mut self, view: &View<'_>, id: u16, ns: u64) {
+    pub(crate) fn note_leaf(
+        &mut self,
+        view: &View<'_>,
+        id: u16,
+        ns: u64,
+        stack: impl FnOnce() -> String,
+    ) {
         if view.signals.is_profiling() && ns > 0 {
             let sym = view
                 .session
@@ -298,6 +313,7 @@ impl Writes {
             view.signals.send(Event::Leaf {
                 phase: self.phase_name(view),
                 native,
+                stack: stack(),
                 calls: 64,
                 ns,
             });
@@ -521,11 +537,6 @@ impl Writes {
         });
     }
 
-    pub(crate) fn write_out(&mut self, view: &View<'_>, val: Val) {
-        let text = view.text(self, val).into_owned();
-        self.out.extend_from_slice(text.as_bytes());
-    }
-
     pub(crate) fn write_kv(&mut self, view: &View<'_>, keys: &[Sym], vals: &[Vals]) {
         let (mut first, mut buf) = (true, Vec::new());
         for (&key, values) in keys.iter().zip(vals) {
@@ -587,11 +598,6 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    #[inline]
-    pub fn session_id(&self) -> u64 {
-        self.session.id
-    }
-
     #[inline]
     pub fn scope_name(&self) -> &str {
         &self.plan.program.scope_names[self.scope]
@@ -683,10 +689,15 @@ impl<'a> View<'a> {
         {
             return Some(val);
         }
-        self.session
-            .tags
-            .get(at, key)
-            .or_else(|| self.tree(writes, at.tree).tag(at.node, key))
+        if self.session.has_tags()
+            && let Some(&val) = cache_slot(&mut writes.last_tags, at.tree, || {
+                self.session.tree_tags(at.tree)
+            })
+            .get(&(at.node, key))
+        {
+            return Some(val);
+        }
+        self.tree(writes, at.tree).tag(at.node, key)
     }
 
     pub fn root_of(&self, writes: &mut Writes, loc: Loc) -> Loc {

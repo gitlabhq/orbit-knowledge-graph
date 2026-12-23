@@ -1,9 +1,13 @@
-pub mod file;
+pub mod budget;
+pub mod segment;
 pub mod store;
+pub mod table;
 
-pub use file::{
-    Block, BlockCache, Cache, FilterKind, FlatBlock, SstIter, SstReader, SstWriter, TableProfile,
-    prefix_upper_bound, to_bytes,
+pub use budget::{CacheSnapshot, HotCache, MemoryBudget, TableMetrics, TableStats};
+pub(crate) use segment::invalid;
+pub use segment::{
+    Block, BlockCache, FilterKind, FlatBlock, PackReader, PackWriter, PreadIo, SstIter, SstReader,
+    TableProfile, Trailer, from_bytes, prefix_upper_bound, to_bytes,
 };
-pub(crate) use file::{from_bytes, invalid};
-pub use store::{LsmTable, Manifest, MemoryBudget, SstOp, SstStore};
+pub use store::{Manifest, PackRef, SstOp, Store};
+pub use table::LsmTable;

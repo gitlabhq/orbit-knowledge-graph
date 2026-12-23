@@ -1,13 +1,13 @@
-pub mod cache;
 pub mod symbols;
 pub mod val;
-
-pub use cache::{Cache, CacheSnapshot};
 
 use std::hash::{BuildHasher, Hash};
 use std::mem::size_of;
 
 use rustc_hash::FxHashMap;
+
+pub use symbols::{Sym, SymStr};
+pub use val::{Loc, TRUE, Val, Vals};
 
 pub const NONE: u32 = u32::MAX;
 

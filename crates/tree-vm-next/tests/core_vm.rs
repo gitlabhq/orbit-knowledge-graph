@@ -7,7 +7,7 @@ use tree_vm_next::program::{
 };
 use tree_vm_next::session::for_each_store_output;
 use tree_vm_next::vm::{bind, run_pipeline};
-use tree_vm_next::{Fingerprint, Loc, MemoryBudget, Session, Signals, Sym, Tags, Tree, Val, Vals};
+use tree_vm_next::{Fingerprint, Loc, MemoryBudget, Session, Signals, Sym, Tree, Val, Vals};
 
 fn sym(s: &str) -> Sym {
     Sym::from_str(s)
@@ -129,16 +129,24 @@ fn pipeline_emits_escaped_kv_and_into_store_reads_outputs() {
 
 #[test]
 fn tags_store_tracks_insert_get_and_clear() {
-    let mut tags = Tags::default();
+    let dir = tempdir().unwrap();
+    let prog = empty_program();
     let loc = Loc::new(1, 2);
     let key = sym("fqn");
-    assert_eq!(tags.get(loc, key), None);
-    assert!(tags.insert(loc, key, Val::Int(7)));
-    assert!(!tags.insert(loc, key, Val::Int(7)));
-    assert_eq!(tags.get(loc, key), Some(Val::Int(7)));
-    assert!(tags.bytes() > 0);
-    tags.clear_tree(1);
-    assert_eq!(tags.get(loc, key), None);
+    {
+        let mut session = open_session(dir.path(), &prog);
+        assert_eq!(session.tag(loc, key), None);
+        assert!(session.insert_tags(1, [(2, key, Val::Int(7))]));
+        assert!(!session.insert_tags(1, [(2, key, Val::Int(7))]));
+        assert_eq!(session.tag(loc, key), Some(Val::Int(7)));
+        session
+            .save(prog.program_hash_u64(), &Signals::noop())
+            .unwrap();
+    }
+    let mut reopened = open_session(dir.path(), &prog);
+    assert_eq!(reopened.tag(loc, key), Some(Val::Int(7)));
+    reopened.clear_tree_tags(1);
+    assert_eq!(reopened.tag(loc, key), None);
 }
 
 #[test]

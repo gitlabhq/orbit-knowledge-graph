@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use code_graph_incremental::frontend::SyncLimits;
 use futures::StreamExt;
 use orbit_server_config::CodeIndexingPipelineConfig;
 use orbit_utils::vfs::{
@@ -9,6 +9,7 @@ use orbit_utils::vfs::{
 };
 use orbit_utils::vfs_policies::CodePolicy;
 use tokio_util::io::{StreamReader, SyncIoBridge};
+use tree_vm_next::Config;
 
 use super::repository::{ByteStream, CancelOnDrop, cache::RepositoryCacheError};
 
@@ -22,56 +23,26 @@ mod tests;
 
 pub type Repository = Arc<Vfs<()>>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct EngineLimits {
-    pub max_inputs: usize,
-    pub max_tree_depth: usize,
-    pub max_set_input_bytes: u64,
-    pub max_tree_edges: usize,
-    pub budgets: BTreeMap<String, u64>,
-}
-
-impl EngineLimits {
-    #[cfg(test)]
-    pub const UNLIMITED: Self = Self {
-        max_inputs: 0,
-        max_tree_depth: 0,
-        max_set_input_bytes: 0,
-        max_tree_edges: 0,
-        budgets: BTreeMap::new(),
-    };
-
-    pub fn budget(mut self, name: impl Into<String>, ms: u64) -> Self {
-        self.budgets.insert(name.into(), ms);
-        self
-    }
-
-    pub fn file_parse_ms(&self) -> Option<u64> {
-        self.budgets.get("file_parse_ms").copied()
-    }
-}
-
 pub(super) type PhaseStartedCallback = Arc<dyn Fn(&str, &str, usize) + Send + Sync>;
 
 pub(super) struct Options {
-    pub limits: EngineLimits,
-    pub threads: usize,
+    pub sync_limits: SyncLimits,
+    pub session_config: Config,
     pub batch_bytes: usize,
     pub cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub family_finished: Arc<dyn Fn() + Send + Sync>,
     pub phase_started: PhaseStartedCallback,
 }
 
-pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> EngineLimits {
-    let base = EngineLimits {
+pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> (SyncLimits, Config) {
+    let sync_limits = SyncLimits {
         max_inputs: config.max_files,
         max_tree_depth: config.max_tree_depth,
-        max_set_input_bytes: config.max_manifest_bytes,
-        max_tree_edges: config.max_file_edges,
-        budgets: BTreeMap::new(),
+        max_manifest_bytes: config.max_manifest_bytes,
+        file_parse_ms: (config.per_file_parse_timeout_ms != 0)
+            .then_some(config.per_file_parse_timeout_ms),
     };
-    [
-        ("file_parse_ms", config.per_file_parse_timeout_ms),
+    let budgets = [
         ("file_rewrite_ms", config.per_file_walk_timeout_ms),
         ("file_link_ms", config.per_file_ssa_timeout_ms),
         ("file_resolve_ms", config.per_file_timeout_ms),
@@ -82,7 +53,14 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> EngineLimits {
     ]
     .into_iter()
     .filter(|(_, ms)| *ms != 0)
-    .fold(base, |limits, (name, ms)| limits.budget(name, ms))
+    .map(|(name, ms)| (name.to_owned(), ms))
+    .collect();
+    let session_config = Config {
+        budgets,
+        max_edges: config.max_file_edges,
+        ..Config::default()
+    };
+    (sync_limits, session_config)
 }
 
 pub(super) async fn load(
