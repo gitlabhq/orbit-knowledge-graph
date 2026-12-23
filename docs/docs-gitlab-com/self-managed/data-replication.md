@@ -326,6 +326,8 @@ To install Siphon:
            username: siphon
            password: "${CLICKHOUSE_SIPHON_PASSWORD}"
            database: gitlab_clickhouse_main_production
+         internal_events:
+           target_table: siphon_internal_events
          databases:
            main:
              host: <postgresql_host>
@@ -450,6 +452,7 @@ For all chart values, see the [Siphon Helm chart README](https://gitlab.com/gitl
 | `ssl_mode` | Must match what the PostgreSQL server offers. The example uses `require`, which works with a Linux package PostgreSQL because it serves TLS by default. A server that does not serve TLS refuses the connection, and the producer stops at startup with `server refused TLS connection`. |
 | `connection.replication.use_alter_publication_function` | Must stay `true`, which is the chart default. The `EXECUTE` grant on `public.siphon_alter_publication` exists for this setting: the publication belongs to the GitLab database user, so a direct `ALTER PUBLICATION` from a Siphon role fails. |
 | `connection.clickhouse.connection_settings` | Required on a replicated ClickHouse cluster: `insert_quorum: "auto"`, `insert_quorum_parallel: "0"`, and `async_insert: "0"`. Siphon reads with `select_sequential_consistency` by default, and these three make its delete and refresh queries safe against a lagging replica. Leave them out on a single node and on ClickHouse Cloud. For more information, see [ClickHouse for GitLab Orbit](clickhouse.md). |
+| `internal_events.target_table` | Required. Must be `siphon_internal_events`. GitLab detects Siphon from the rows Siphon writes to this table. Without this setting, data still replicates, but GitLab treats Siphon as not enabled: analytics panels that require Siphon return an error, and features that can read from Siphon use their non-Siphon path instead. |
 | `max_age_seconds` | Controls how far back a consumer can replay. The example keeps 15 days of changed rows, so size the NATS volume for the full window, or lower the value. |
 
 ### Object storage for large rows
@@ -490,6 +493,20 @@ To verify replication:
    Compare the counts with the same tables in PostgreSQL.
    `FINAL` is required, because the tables are `ReplacingMergeTree` and an updated row appears more than once until a background merge completes.
    The ClickHouse counts are usually slightly higher, because a table can receive a placeholder row on first write.
+
+1. Confirm that GitLab detects Siphon.
+   Make a change in GitLab, wait a few seconds, and run:
+
+   ```sql
+   SELECT count() FROM gitlab_clickhouse_main_production.siphon_internal_events;
+   ```
+
+   The count must be greater than `0`.
+   If the count stays at `0`, check that `internal_events.target_table` is set in `siphon-values.yaml`, then restart the Siphon deployments:
+
+   ```shell
+   kubectl -n siphon rollout restart deployment
+   ```
 
 > [!warning]
 > An inactive replication slot holds write-ahead log on the GitLab PostgreSQL disk and can fill it.
