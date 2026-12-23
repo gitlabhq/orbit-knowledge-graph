@@ -1,0 +1,69 @@
+name: "Java: annotated and whitespace-split supertypes"
+
+fixtures:
+  - path: com/example/Ann.java
+    content: |
+      package com.example;
+
+      import java.lang.annotation.ElementType;
+      import java.lang.annotation.Target;
+
+      @Target(ElementType.TYPE_USE)
+      public @interface Ann {}
+
+  - path: com/example/Base.java
+    content: |
+      package com.example;
+
+      public abstract class Base<T> {
+          protected int helper() { return 1; }
+      }
+
+  - path: com/example/Outer.java
+    content: |
+      package com.example;
+
+      public class Outer<E> {
+          public class Inner {
+              protected int innerHelper() { return 2; }
+          }
+      }
+
+  - path: com/example/AnnChild.java
+    content: |
+      package com.example;
+
+      public class AnnChild extends @Ann Base<String> {
+          int run() { return helper(); }
+      }
+
+  - path: com/example/SpacedChild.java
+    content: |
+      package com.example;
+
+      public class SpacedChild extends Outer<String> .Inner {
+          int run() { return innerHelper(); }
+      }
+
+tests:
+  - name: "Annotated and whitespace-split supertypes resolve"
+    query: |
+      MATCH (c:Definition)-[:EXTENDS]->(p:Definition)
+      WHERE c.fqn IN ['com.example.AnnChild', 'com.example.SpacedChild']
+      RETURN c.fqn AS child, p.fqn AS parent
+      ORDER BY child, parent
+    assert:
+      - { row_count: 2 }
+      - { row: { child: "com.example.AnnChild", parent: "com.example.Base" } }
+      - { row: { child: "com.example.SpacedChild", parent: "com.example.Outer.Inner" } }
+
+  - name: "Inherited calls resolve through both supertypes"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(m:Definition)
+      WHERE c.fqn IN ['com.example.AnnChild.run', 'com.example.SpacedChild.run']
+      RETURN c.fqn AS caller, m.fqn AS callee
+      ORDER BY caller, callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: "com.example.AnnChild.run", callee: "com.example.Base.helper" } }
+      - { row: { caller: "com.example.SpacedChild.run", callee: "com.example.Outer.Inner.innerHelper" } }

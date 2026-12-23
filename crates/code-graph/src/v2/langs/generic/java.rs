@@ -22,38 +22,39 @@ type N<'a> = Node<'a, StrDoc<SupportLang>>;
 
 fn java_type_name(node: &N<'_>) -> String {
     let text = node.text();
-    if !text.contains('<') {
-        return text.into_owned();
-    }
     let mut out = String::with_capacity(text.len());
     let mut depth = 0usize;
     for ch in text.chars() {
         match ch {
             '<' => depth += 1,
             '>' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(ch),
+            _ if depth == 0 && !ch.is_whitespace() => out.push(ch),
             _ => {}
         }
     }
-    out.trim().to_string()
+    out
 }
 
-fn java_super_types(node: &N<'_>) -> Vec<String> {
-    let mut result = Vec::new();
+fn java_super_type_name(node: N<'_>) -> Option<String> {
     let is_type = |n: &N<'_>| {
         matches!(
             n.kind().as_ref(),
             "type_identifier" | "generic_type" | "scoped_type_identifier"
         )
     };
+    if node.kind() == "annotated_type" {
+        node.children().find(is_type).map(|t| java_type_name(&t))
+    } else if is_type(&node) {
+        Some(java_type_name(&node))
+    } else {
+        None
+    }
+}
 
+fn java_super_types(node: &N<'_>) -> Vec<String> {
+    let mut result = Vec::new();
     if let Some(superclass) = node.field("superclass") {
-        result.extend(
-            superclass
-                .children()
-                .filter(is_type)
-                .map(|c| java_type_name(&c)),
-        );
+        result.extend(superclass.children().filter_map(java_super_type_name));
     }
     let list_holders = node
         .field("interfaces")
@@ -61,10 +62,10 @@ fn java_super_types(node: &N<'_>) -> Vec<String> {
         .chain(node.children().filter(|c| c.kind() == "extends_interfaces"));
     for holder in list_holders {
         for child in holder.children() {
-            if is_type(&child) {
-                result.push(java_type_name(&child));
-            } else if child.kind() == "type_list" {
-                result.extend(child.children().filter(is_type).map(|c| java_type_name(&c)));
+            if child.kind() == "type_list" {
+                result.extend(child.children().filter_map(java_super_type_name));
+            } else if let Some(name) = java_super_type_name(child) {
+                result.push(name);
             }
         }
     }
@@ -452,6 +453,41 @@ mod tests {
         let dog = result.definitions.iter().find(|d| d.name == "Dog").unwrap();
         let meta = dog.metadata.as_ref().expect("Dog should have metadata");
         assert_eq!(meta.super_types, vec!["Animal", "Serializable"]);
+    }
+
+    #[test]
+    fn annotated_supertypes_are_extracted() {
+        for (code, expected) in [
+            ("class A extends @Ann Base<String> {}", &["Base"][..]),
+            (
+                "class A implements @Ann IfaceA, @Ann(value = 1) IfaceB<T> {}",
+                &["IfaceA", "IfaceB"],
+            ),
+            ("interface X extends @Ann A, B<String> {}", &["A", "B"]),
+        ] {
+            assert_supertypes(code, expected);
+        }
+    }
+
+    #[test]
+    fn qualified_supertypes_are_normalized() {
+        for (code, expected) in [
+            ("class A extends Outer<String> .Inner {}", "Outer.Inner"),
+            ("class A extends Outer . Inner {}", "Outer.Inner"),
+            ("class A extends Outer<String>.Inner {}", "Outer.Inner"),
+            (
+                "class A extends com.example.Base<String> {}",
+                "com.example.Base",
+            ),
+        ] {
+            assert_supertypes(code, &[expected]);
+        }
+    }
+
+    fn assert_supertypes(code: &str, expected: &[&str]) {
+        let parsed = parse(code).unwrap();
+        let meta = parsed.definitions[0].metadata.as_ref().unwrap();
+        assert_eq!(meta.super_types, expected, "{code}");
     }
 
     #[test]
