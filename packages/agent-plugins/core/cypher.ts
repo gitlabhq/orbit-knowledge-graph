@@ -21,12 +21,20 @@ export function queryText(args: readonly string[], stdin: string): string {
   return ''
 }
 
-export function queryOf(command: string): string {
-  for (const { words, stdin } of orbitRuns(command)) {
+export function queriesOf(command: string): string[] {
+  return orbitRuns(command).flatMap(({ words, stdin }) => {
     const query = words[0] === 'query' ? queryText(words.slice(1), stdin) : ''
-    if (query) return query
-  }
-  return ''
+    return query ? [query] : []
+  })
+}
+
+type McpInput = { command?: unknown; query?: unknown; parameters?: { query?: unknown } | null }
+
+export function queriesOfInput(input: unknown): string[] {
+  const { command, query, parameters } = (input ?? {}) as McpInput
+  if (typeof command === 'string') return queriesOf(command)
+  const sent = parameters?.query ?? query
+  return typeof sent === 'string' && sent ? [sent] : []
 }
 
 export type Segment = { kind: 'prose' | 'code'; text: string }

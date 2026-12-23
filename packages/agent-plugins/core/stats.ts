@@ -1,4 +1,4 @@
-import { variablesOf } from './cypher.ts'
+import { hopsOf, variablesOf } from './cypher.ts'
 import { countBy, sumBy } from './lib.js'
 
 export type ResponseCounts = {
@@ -103,6 +103,103 @@ export function apiCallsFor(counts: ResponseCounts, query = ''): number {
   if (counts.grouped) return pages(counts.aggregated)
   const listed = counts.counted.filter(({ target }) => !hasGraphqlCount(query, target))
   return pages(Math.max(0, ...listed.map((count) => count.total)))
+}
+
+function jsonEnd(text: string, open: number): number {
+  let depth = 0
+  let quoted = false
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === '\\') i++
+      else if (c === '"') quoted = false
+    } else if (c === '"') quoted = true
+    else if (c === '{') depth++
+    else if (c === '}' && --depth === 0) return i + 1
+  }
+  return -1
+}
+
+type Part = { at: number; text: string }
+
+function jsonObjects(text: string): Part[] {
+  const out: Part[] = []
+  const open = /^\{/gm
+  for (let m = open.exec(text); m; m = open.exec(text)) {
+    let at = m.index
+    while (text[at] === '{') {
+      const end = jsonEnd(text, at)
+      if (end < 0) return out
+      out.push({ at, text: text.slice(at, end) })
+      at = end
+    }
+    open.lastIndex = at
+  }
+  return out
+}
+
+function isResponseJson({ text }: Part): boolean {
+  const parsed = tryJson(text)
+  const body = parsed?.['result'] ?? parsed
+  return typeof body === 'object' && body !== null && ('query_type' in body || 'nodes' in body)
+}
+
+const TEXT_START = /^(?:query_type:|Orbit API error|domains\[)/gm
+const SCHEMA_TEXT = /^domains\[/
+
+function textParts(text: string): Part[] {
+  const starts = [...text.matchAll(TEXT_START)].map((m) => m.index)
+  return starts.map((at, i) => ({ at, text: text.slice(at, starts[i + 1]) }))
+}
+
+function responsesIn(text: string): string[] {
+  const json = jsonObjects(text)
+  const parts = textParts(text)
+  if (json.length === 0 && parts.length === 0) return [text]
+  return [...json.filter(isResponseJson), ...parts.filter((part) => !SCHEMA_TEXT.test(part.text))]
+    .sort((a, b) => a.at - b.at)
+    .map((part) => part.text)
+}
+
+export type Usage = { nodes: number; edges: number; apiCalls: number }
+
+const SCHEMA_CALL = /^\s*CALL\s+db\.schema\(/i
+
+const AGGREGATE = /\b(?:count|sum|avg|min|max|collect)\s*\(/i
+
+function canAnswer(query: string, counts: ResponseCounts): boolean {
+  if (counts.kind === 'aggregation') {
+    return AGGREGATE.test(query) && counts.counted.every(({ target }) => new RegExp(`\\(\\s*(?:DISTINCT\\s+)?${target}\\b`, 'i').test(query.split(/\bRETURN\b/i)[1] ?? ''))
+  }
+  if (AGGREGATE.test(query)) return false
+  const entities = Object.keys(counts.byEntity)
+  return entities.length === 0 || entities.some((entity) => new RegExp(`:\\s*${entity}\\b`).test(query))
+}
+
+function answeredFrom(queries: readonly string[], from: number, counts: ResponseCounts): number {
+  const inOrder = queries.map((_, step) => (from + step) % queries.length)
+  return inOrder.find((at) => canAnswer(queries[at] ?? '', counts)) ?? from % queries.length
+}
+
+export function usageOf(queries: readonly string[], text: string): Usage {
+  const asked = queries.filter((query) => !SCHEMA_CALL.test(query))
+  const usage: Usage = { nodes: 0, edges: 0, apiCalls: 0 }
+  if (queries.length && !asked.length) return usage
+  let next = 0
+  for (const response of responsesIn(text)) {
+    if (response.startsWith('Orbit API error')) {
+      next++
+      continue
+    }
+    const counts = parseResponse(response)
+    const at = asked.length ? answeredFrom(asked, next, counts) : 0
+    const query = asked[at]
+    next = at + 1
+    usage.nodes += counts.nodes + counts.aggregated
+    usage.edges += counts.edges + counts.aggregated * hopsOf(query ?? '')
+    usage.apiCalls += apiCallsFor(counts, query)
+  }
+  return usage
 }
 
 function tryJson(text: string): Record<string, unknown> | null {

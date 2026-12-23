@@ -614,6 +614,27 @@ function queryText(args, stdin) {
   }
   return "";
 }
+function queriesOf(command) {
+  return orbitRuns(command).flatMap(({ words, stdin }) => {
+    const query = words[0] === "query" ? queryText(words.slice(1), stdin) : "";
+    return query ? [query] : [];
+  });
+}
+function queriesOfInput(input) {
+  const { command, query, parameters } = input ?? {};
+  if (typeof command === "string")
+    return queriesOf(command);
+  const sent = parameters?.query ?? query;
+  return typeof sent === "string" && sent ? [sent] : [];
+}
+function hopsOf(query) {
+  const patterns = query.split(/\bMATCH\b/i).slice(1).map((clause) => clause.split(/\b(?:WHERE|RETURN|ORDER\s+BY|SKIP|OFFSET|LIMIT|CALL)\b/i)[0] ?? "");
+  const hops = patterns.flatMap((pattern) => [...pattern.matchAll(/<?-(?:\[([^\]]*)\])?->?/g)]);
+  return s(hops, (hop) => {
+    const range = (hop[1] ?? "").match(/\*\s*(\d+)?/);
+    return range ? Number(range[1] ?? 1) : 1;
+  });
+}
 var NO_ENTITIES = new Set;
 var UNIQUE_KEYS = new Set(["id", "full_path", "username"]);
 function entityOfKey(key, known) {
@@ -755,6 +776,24 @@ function patternsOf(text) {
     }
   }
   return patterns;
+}
+function variablesOf(query) {
+  const variables = new Map;
+  for (const elements of patternsOf(query)) {
+    elements.forEach((element, i) => {
+      if (element.kind !== "node" || !element.name)
+        return;
+      const variable = variables.get(element.name) ?? { label: "", relationships: new Set };
+      variable.label ||= element.label;
+      for (const next of [elements[i - 1], elements[i + 1]]) {
+        if (next?.kind === "hop")
+          for (const type of next.types)
+            variable.relationships.add(type);
+      }
+      variables.set(element.name, variable);
+    });
+  }
+  return variables;
 }
 function splitTopLevel(text) {
   const parts = [""];
@@ -990,6 +1029,114 @@ function plainCounts(columns) {
   return columns.filter(({ function: fn, name, target = "", property }) => fn === "count" && name && (!property || name === `count_${target}_${property}`));
 }
 var COUNTABLE_LISTS = new Set(["MergeRequest", "WorkItem", "Pipeline", "Job", "Runner", "Project", "Group", "Label", "Note", "Package", "User", "Vulnerability"]);
+function hasGraphqlCount(query, variable) {
+  const found = variablesOf(query).get(variable);
+  if (!found?.label)
+    return true;
+  if (found.label === "User" && found.relationships.has("MEMBER_OF"))
+    return false;
+  return COUNTABLE_LISTS.has(found.label);
+}
+function apiCallsFor(counts, query = "") {
+  const pages = (records) => Math.max(1, Math.ceil(records / 100));
+  if (counts.kind === "traversal")
+    return pages(Math.max(0, ...Object.values(counts.byEntity)));
+  if (counts.kind !== "aggregation")
+    return 0;
+  if (counts.grouped)
+    return pages(counts.aggregated);
+  const listed = counts.counted.filter(({ target }) => !hasGraphqlCount(query, target));
+  return pages(Math.max(0, ...listed.map((count) => count.total)));
+}
+function jsonEnd(text, open) {
+  let depth = 0;
+  let quoted = false;
+  for (let i = open;i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\")
+        i++;
+      else if (c === '"')
+        quoted = false;
+    } else if (c === '"')
+      quoted = true;
+    else if (c === "{")
+      depth++;
+    else if (c === "}" && --depth === 0)
+      return i + 1;
+  }
+  return -1;
+}
+function jsonObjects(text) {
+  const out = [];
+  const open = /^\{/gm;
+  for (let m = open.exec(text);m; m = open.exec(text)) {
+    let at = m.index;
+    while (text[at] === "{") {
+      const end = jsonEnd(text, at);
+      if (end < 0)
+        return out;
+      out.push({ at, text: text.slice(at, end) });
+      at = end;
+    }
+    open.lastIndex = at;
+  }
+  return out;
+}
+function isResponseJson({ text }) {
+  const parsed = tryJson(text);
+  const body = parsed?.["result"] ?? parsed;
+  return typeof body === "object" && body !== null && (("query_type" in body) || ("nodes" in body));
+}
+var TEXT_START = /^(?:query_type:|Orbit API error|domains\[)/gm;
+var SCHEMA_TEXT = /^domains\[/;
+function textParts(text) {
+  const starts = [...text.matchAll(TEXT_START)].map((m) => m.index);
+  return starts.map((at, i) => ({ at, text: text.slice(at, starts[i + 1]) }));
+}
+function responsesIn(text) {
+  const json = jsonObjects(text);
+  const parts = textParts(text);
+  if (json.length === 0 && parts.length === 0)
+    return [text];
+  return [...json.filter(isResponseJson), ...parts.filter((part) => !SCHEMA_TEXT.test(part.text))].sort((a, b) => a.at - b.at).map((part) => part.text);
+}
+var SCHEMA_CALL = /^\s*CALL\s+db\.schema\(/i;
+var AGGREGATE = /\b(?:count|sum|avg|min|max|collect)\s*\(/i;
+function canAnswer(query, counts) {
+  if (counts.kind === "aggregation") {
+    return AGGREGATE.test(query) && counts.counted.every(({ target }) => new RegExp(`\\(\\s*(?:DISTINCT\\s+)?${target}\\b`, "i").test(query.split(/\bRETURN\b/i)[1] ?? ""));
+  }
+  if (AGGREGATE.test(query))
+    return false;
+  const entities = Object.keys(counts.byEntity);
+  return entities.length === 0 || entities.some((entity) => new RegExp(`:\\s*${entity}\\b`).test(query));
+}
+function answeredFrom(queries, from, counts) {
+  const inOrder = queries.map((_, step) => (from + step) % queries.length);
+  return inOrder.find((at) => canAnswer(queries[at] ?? "", counts)) ?? from % queries.length;
+}
+function usageOf(queries, text) {
+  const asked = queries.filter((query) => !SCHEMA_CALL.test(query));
+  const usage = { nodes: 0, edges: 0, apiCalls: 0 };
+  if (queries.length && !asked.length)
+    return usage;
+  let next = 0;
+  for (const response of responsesIn(text)) {
+    if (response.startsWith("Orbit API error")) {
+      next++;
+      continue;
+    }
+    const counts = parseResponse(response);
+    const at = asked.length ? answeredFrom(asked, next, counts) : 0;
+    const query = asked[at];
+    next = at + 1;
+    usage.nodes += counts.nodes + counts.aggregated;
+    usage.edges += counts.edges + counts.aggregated * hopsOf(query ?? "");
+    usage.apiCalls += apiCallsFor(counts, query);
+  }
+  return usage;
+}
 function tryJson(text) {
   try {
     const value = JSON.parse(text);
@@ -1033,8 +1180,11 @@ function activityOf(event, state) {
     return { ...activity, failed: true };
   if (isTruncated(event.result))
     return activity;
-  const counts = parseResponse(resultText(event.result));
-  return { ...activity, nodes: counts.nodes + counts.aggregated, edges: counts.edges };
+  const queries = queriesOfInput(event.input);
+  if (call.label !== QUERY_LABEL && queries.length === 0)
+    return { ...activity, nodes: 0, edges: 0 };
+  const { nodes, edges } = usageOf(queries, resultText(event.result));
+  return { ...activity, nodes, edges };
 }
 var opencode_default = Plugin.define({
   id: "orbit-ui",
