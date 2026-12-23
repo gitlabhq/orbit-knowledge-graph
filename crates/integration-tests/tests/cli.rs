@@ -1558,10 +1558,17 @@ fn grep_lists_matching_lines_with_their_definitions() {
         ok && err.contains("orbit: lib/utils.py not found; searched src/utils.py\n"),
         "{err}\n{out}"
     );
-    for missing in ["src.utils.read", "' OR true --", "../outside.py"] {
+    for (missing, note) in [
+        (
+            "src.utils.read",
+            "no indexed definition named `src.utils.read`",
+        ),
+        ("' OR true --", "no indexed definition named `' OR true --`"),
+        ("../outside.py", "../outside.py does not exist"),
+    ] {
         let (out, err, ok) = run_cmd(&["context", fqn, missing, "--repo", repo_arg], dd);
         assert!(
-            ok && out.starts_with(&format!("» {missing} does not exist\n"))
+            ok && out.starts_with(&format!("» {note}\n"))
                 && out.contains(&format!("{fqn}  [Function]")),
             "{out}\n{err}"
         );

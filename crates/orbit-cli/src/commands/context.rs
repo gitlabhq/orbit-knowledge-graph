@@ -796,18 +796,22 @@ fn resolve_targets(
                     if found.is_empty() {
                         found = named(client, git, target, None)?;
                     }
+                    let mut in_file = None;
                     if found.is_empty()
                         && let Some((path, symbol)) = target.rsplit_once(':')
                         && !symbol.is_empty()
                         && let Ok(path) = repo_relative(&git.repo_path, path)
                     {
                         found = named(client, git, symbol, Some(&path))?;
+                        in_file = Some((path, symbol));
                     }
                     if found.is_empty() {
-                        missing.push(if looks_like_path(target) {
-                            error
-                        } else {
-                            anyhow::anyhow!("no indexed definition named `{target}`")
+                        missing.push(match in_file {
+                            Some((path, symbol)) => anyhow::anyhow!(
+                                "no indexed definition named `{symbol}` in `{path}`"
+                            ),
+                            None if names_a_file(target) => error,
+                            None => anyhow::anyhow!("no indexed definition named `{target}`"),
                         });
                         continue;
                     }
@@ -829,6 +833,14 @@ fn resolve_targets(
         return Err(missing.remove(0));
     }
     Ok(resolved)
+}
+
+/// A target that failed both the file and the definition lookups reads as a file when it has a
+/// directory part or a source extension Orbit indexes. Dotted names such as `src.utils.read` or
+/// `tools.nope` read as definitions, even though their last part looks like an extension.
+fn names_a_file(target: &str) -> bool {
+    target.contains(['/', '\\'])
+        || code_graph_incremental::treesitter::SupportLang::from_path(target).is_some()
 }
 
 fn missing_note(missing: &[anyhow::Error]) -> String {

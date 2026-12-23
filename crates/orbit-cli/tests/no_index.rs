@@ -248,3 +248,67 @@ fn no_index_gives_up_at_once_on_a_locked_database_when_the_wait_limit_is_zero() 
         );
     }
 }
+
+fn indexed_repo() -> (tempfile::TempDir, tempfile::TempDir) {
+    let (repo, data) = (repo(), tempfile::tempdir().expect("tempdir"));
+    let indexed = orbit(repo.path(), data.path(), &["index"]);
+    assert!(
+        indexed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+    (repo, data)
+}
+
+#[test]
+fn context_names_a_missing_definition_instead_of_a_missing_file() {
+    let (repo, data) = indexed_repo();
+    for (target, message) in [
+        ("no_such_fn", "no indexed definition named `no_such_fn`"),
+        ("tools.nope", "no indexed definition named `tools.nope`"),
+        (
+            "lib.rs:no_such_fn",
+            "no indexed definition named `no_such_fn` in `lib.rs`",
+        ),
+    ] {
+        let output = orbit(repo.path(), data.path(), &["context", "--no-index", target]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{target}: {stderr}");
+        assert!(stderr.contains(message), "{target}: {stderr}");
+        assert!(
+            !stderr.contains("No such file or directory"),
+            "{target}: {stderr}"
+        );
+    }
+
+    let output = orbit(
+        repo.path(),
+        data.path(),
+        &["context", "--no-index", "parse_widget", "no_such_fn"],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("» no indexed definition named `no_such_fn`"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("parse_widget"), "{stdout}");
+}
+
+#[test]
+fn context_still_reports_a_missing_file_for_a_path() {
+    let (repo, data) = indexed_repo();
+    for target in ["missing.rs", "src/missing.txt"] {
+        let output = orbit(repo.path(), data.path(), &["context", "--no-index", target]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{target}: {stderr}");
+        assert!(
+            stderr.contains(&format!("{target} does not exist")),
+            "{target}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("no indexed definition"),
+            "{target}: {stderr}"
+        );
+    }
+}
