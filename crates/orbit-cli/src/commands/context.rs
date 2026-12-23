@@ -835,12 +835,9 @@ fn resolve_targets(
     Ok(resolved)
 }
 
-/// A target that failed both the file and the definition lookups reads as a file when it has a
-/// directory part or a source extension Orbit indexes. Dotted names such as `src.utils.read` or
-/// `tools.nope` read as definitions, even though their last part looks like an extension.
 fn names_a_file(target: &str) -> bool {
     target.contains(['/', '\\'])
-        || code_graph_incremental::treesitter::SupportLang::from_path(target).is_some()
+        || code_graph_incremental::Language::from_path(target).is_some()
 }
 
 fn missing_note(missing: &[anyhow::Error]) -> String {
