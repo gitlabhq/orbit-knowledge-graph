@@ -61,6 +61,10 @@ test('orbit as an argument of another program is not an Orbit call', () => {
   for (const command of [
     'echo glab orbit grep foo',
     'timeout 5 rg glab orbit query',
+    'env -i echo glab orbit grep foo',
+    'sudo echo glab orbit grep foo',
+    'xargs echo glab orbit grep',
+    'git grep glab orbit query',
     'brew install glab orbit',
     'rm -rf ../orbit schema',
     'cd orbit',
