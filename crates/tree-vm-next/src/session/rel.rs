@@ -99,7 +99,7 @@ fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> [u8; 11] {
 
 type ExtraKeys = SmallVec<[(Loc, u8, Vec<u8>); 2]>;
 
-fn encode_edge_keys(edge: &Edge) -> (Vec<u8>, ExtraKeys) {
+fn encode_edge_keys(edge: &Edge, slot_mask: u16) -> (Vec<u8>, ExtraKeys) {
     let tail = to_bytes(&(edge.from, edge.to, &edge.attrs));
     let key = |slot, at| {
         let mut out = Vec::with_capacity(13 + tail.len());
@@ -111,7 +111,12 @@ fn encode_edge_keys(edge: &Edge) -> (Vec<u8>, ExtraKeys) {
         .attrs
         .iter()
         .enumerate()
-        .filter_map(|(i, v)| v.loc().map(|at| (at, i as u8 + 1, key(i as u8 + 1, at))))
+        .filter_map(|(i, v)| {
+            let slot = i as u8 + 1;
+            let keep = slot >= 16 || (slot_mask & (1u16 << slot)) != 0;
+            keep.then(|| v.loc().map(|at| (at, slot, key(slot, at))))
+                .flatten()
+        })
         .collect();
     (key(0, edge.from), extra)
 }
@@ -199,6 +204,8 @@ pub struct Rel {
     pub live_edges: usize,
     pub edge_trees: FxHashSet<u32>,
     pub wild_kind_trees: FxHashSet<u32>,
+    #[serde(default)]
+    pub used_edge_slots: Vec<u16>,
 }
 
 impl Rel {
@@ -329,11 +336,19 @@ impl Rel {
     ) -> io::Result<usize> {
         let edges = store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
         let (mut flips, mut commit_rev) = (0, 0u32);
+        let used_slots = &self.used_edge_slots;
+        let slot_mask_for = |kind: u16| {
+            if used_slots.is_empty() {
+                u16::MAX
+            } else {
+                used_slots.get(kind as usize).copied().unwrap_or(0)
+            }
+        };
         for chunk in deltas.chunks(8192) {
             let keys: Vec<_> = chunk
                 .par_iter()
                 .with_min_len(256)
-                .map(|(e, _)| encode_edge_keys(e))
+                .map(|(e, _)| encode_edge_keys(e, slot_mask_for(e.kind)))
                 .collect();
             for ((edge, add), (key0, extra)) in chunk.iter().zip(keys) {
                 let add = *add;

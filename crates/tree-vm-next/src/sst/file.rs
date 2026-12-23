@@ -195,7 +195,7 @@ pub(crate) fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
 }
 
-pub(crate) fn to_bytes<T: Serialize + ?Sized>(val: &T) -> Vec<u8> {
+pub fn to_bytes<T: Serialize + ?Sized>(val: &T) -> Vec<u8> {
     postcard::to_allocvec(val).expect("postcard encode")
 }
 

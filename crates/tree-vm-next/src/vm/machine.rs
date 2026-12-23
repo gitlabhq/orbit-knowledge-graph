@@ -1,13 +1,16 @@
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::base::hash;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, dedup, kind_bit};
 use crate::program::{EmitOp, NavOp, Op, Pass, PatElem, SetOp};
-use crate::session::DepKey;
+use crate::session::{DepKey, SubtreeEntry};
 use crate::tree::NONE;
 use crate::vm::call_table::{CallTable, MemoFrame};
-use crate::vm::index::index_subtree;
+use crate::vm::index::{get_or_build_phase_index, index_subtree};
 use crate::vm::pat::{build_pat, match_pat};
 use crate::vm::view::{Args, View, Writes, sample_ns};
 
@@ -80,14 +83,11 @@ fn collect_buckets<S: AsRef<[Loc]>>(
     }
 }
 
-type SubtreeCache = FxHashMap<(u16, Loc), FxHashMap<Sym, Box<[Loc]>>>;
-
 #[derive(Default)]
 pub struct Vm {
     pub(crate) stack: Vec<Vals>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) calls: CallTable,
-    pub(crate) subtree_cache: SubtreeCache,
 }
 
 impl Vm {
@@ -95,7 +95,6 @@ impl Vm {
         self.stack.clear();
         self.frames.clear();
         self.calls = CallTable::default();
-        self.subtree_cache.clear();
     }
 
     fn pop_val(&mut self) -> Result<Vals, VmError> {
@@ -116,8 +115,9 @@ impl Vm {
                 Frame::Batch(batch) => (batch.bp, batch.memo),
             };
             self.stack.truncate(bp);
-            if let Some(memo) = memo
-                && self.calls.exit(writes, &memo).is_some()
+            if let Some(mut memo) = memo
+                && self.calls.exit(writes, &mut memo).is_some()
+                && memo.cyclic
             {
                 self.calls.low = self.calls.low.min(memo.saved_low);
             }
@@ -164,7 +164,21 @@ impl Vm {
         bp: usize,
         argc: usize,
     ) -> Result<Option<Vals>, VmError> {
-        let cache = view.cache_memos && writes.local_clean();
+        let meta = view
+            .plan
+            .program
+            .funcs
+            .get(func as usize)
+            .ok_or(VmError("bad func"))?;
+        let cyclic = meta.is_cyclic();
+        let cache = meta.is_memo()
+            && view.cache_memos
+            && writes.local_clean()
+            && view.session.memo_admit(func);
+        if !cyclic && !cache {
+            self.push_call(view, func, bp, argc, None)?;
+            return Ok(None);
+        }
         let started = writes.sample_now(view);
         match self.calls.begin(
             view,
@@ -173,6 +187,7 @@ impl Vm {
             false,
             &self.stack[bp..bp + argc],
             cache,
+            cyclic,
             started,
         ) {
             Ok(memo) => {
@@ -212,7 +227,7 @@ impl Vm {
             self.stack.truncate(bp);
             return Ok(Some(val));
         }
-        if !meta.memo {
+        if !meta.is_lifted() {
             self.push_call(view, func, bp, argc, None)?;
             return Ok(None);
         }
@@ -223,28 +238,33 @@ impl Vm {
         if argc == 0 || self.stack[bp].len() == 1 {
             return self.start_single(view, writes, func, bp, argc);
         }
-        let batch_memo =
-            if (5..=32).contains(&self.stack[bp].len()) && view.cache_memos && writes.local_clean()
-            {
-                match self.calls.begin(
-                    view,
-                    writes,
-                    func,
-                    true,
-                    &self.stack[bp..bp + argc],
-                    true,
-                    None,
-                ) {
-                    Ok(memo) => Some(memo),
-                    Err((hit, outcome)) => {
-                        self.stack.truncate(bp);
-                        writes.note_call(view, func, outcome, 0);
-                        return Ok(Some(hit));
-                    }
+        let cyclic = meta.is_cyclic();
+        let batch_memo = if meta.is_memo()
+            && (5..=32).contains(&self.stack[bp].len())
+            && view.cache_memos
+            && writes.local_clean()
+            && view.session.memo_admit(func)
+        {
+            match self.calls.begin(
+                view,
+                writes,
+                func,
+                true,
+                &self.stack[bp..bp + argc],
+                true,
+                cyclic,
+                None,
+            ) {
+                Ok(memo) => Some(memo),
+                Err((hit, outcome)) => {
+                    self.stack.truncate(bp);
+                    writes.note_call(view, func, outcome, 0);
+                    return Ok(Some(hit));
                 }
-            } else {
-                None
-            };
+            }
+        } else {
+            None
+        };
         let mut drained = self.stack.drain(bp..bp + argc);
         let items = drained.next().unwrap_or_default();
         let rest: SmallVec<[Vals; 3]> = drained.collect();
@@ -559,7 +579,15 @@ impl Vm {
                 };
                 let mut out = Vals::new();
                 if spec.set.is_some() {
-                    if let Some(Some(pi)) = view.indexes.get(index as usize) {
+                    if let Some(slot) = view.indexes.get(index as usize) {
+                        let pi = get_or_build_phase_index(
+                            slot,
+                            view.plan,
+                            view.phase_idx as usize,
+                            view.session,
+                            index,
+                            eval_detached,
+                        );
                         writes.read_key(DepKey::Set(pi.set, pi.group));
                         if !pi.empty {
                             collect_buckets(&pi.buckets, keys.as_deref(), &mut out);
@@ -569,41 +597,63 @@ impl Vm {
                     let target = self.pop_val()?;
                     if keys.as_ref().is_none_or(|ks| !ks.is_empty()) {
                         let caps_len = program.pats[spec.pat as usize].caps as usize;
-                        let cacheable = caps_len == 0 && writes.local.is_none();
+                        let cacheable = view.cache_memos && writes.local_clean();
                         for loc in view.roots(&target) {
                             writes.read_key(DepKey::Tree(loc.tree));
+                            let caps = &self.stack[bp..bp + caps_len];
                             if cacheable {
-                                if !self.subtree_cache.contains_key(&(index, loc)) {
-                                    if self.subtree_cache.len() >= 1024 {
-                                        self.subtree_cache.clear();
-                                    }
-                                    let built = index_subtree(
+                                let cache_key = if caps.is_empty() {
+                                    hash(&(index, loc))
+                                } else {
+                                    hash(&(index, loc, caps))
+                                };
+                                if let Some(entry) =
+                                    view.session.subtrees.get(cache_key).filter(|e| {
+                                        e.index == index
+                                            && e.loc == loc
+                                            && e.caps.as_slice() == caps
+                                    })
+                                {
+                                    writes.push_dep_memo(Arc::clone(&entry.deps));
+                                    collect_buckets(&entry.buckets, keys.as_deref(), &mut out);
+                                } else {
+                                    let dep = writes.push_dep_frame();
+                                    let raw = index_subtree(
                                         view,
                                         writes,
                                         spec,
                                         loc,
-                                        &[],
+                                        caps,
                                         &mut |w, f, a| eval_detached(view, w, f, a),
-                                    )
-                                    .into_iter()
-                                    .map(|(k, v)| (k, v.into_boxed_slice()))
-                                    .collect();
-                                    self.subtree_cache.insert((index, loc), built);
+                                    );
+                                    let buckets: FxHashMap<Sym, Box<[Loc]>> = raw
+                                        .into_iter()
+                                        .map(|(k, v)| (k, v.into_boxed_slice()))
+                                        .collect();
+                                    collect_buckets(&buckets, keys.as_deref(), &mut out);
+                                    if !writes.is_cut() && writes.local_clean() {
+                                        let deps = writes.finish_dep_frame(dep);
+                                        let entry = Arc::new(SubtreeEntry {
+                                            index,
+                                            loc,
+                                            caps: caps.into(),
+                                            buckets,
+                                            deps,
+                                        });
+                                        let _ = view.session.subtrees.insert_clean(
+                                            cache_key,
+                                            entry.clone(),
+                                            entry.approx_bytes(),
+                                        );
+                                    } else {
+                                        writes.restore_dep_frame(dep);
+                                    }
                                 }
-                                collect_buckets(
-                                    &self.subtree_cache[&(index, loc)],
-                                    keys.as_deref(),
-                                    &mut out,
-                                );
                             } else {
-                                let buckets = index_subtree(
-                                    view,
-                                    writes,
-                                    spec,
-                                    loc,
-                                    &self.stack[bp..bp + caps_len],
-                                    &mut |w, f, a| eval_detached(view, w, f, a),
-                                );
+                                let buckets =
+                                    index_subtree(view, writes, spec, loc, caps, &mut |w, f, a| {
+                                        eval_detached(view, w, f, a)
+                                    });
                                 collect_buckets(&buckets, keys.as_deref(), &mut out);
                             }
                         }
@@ -794,7 +844,7 @@ impl Vm {
                 writes.apply_staged(view);
                 writes.mutated = true;
                 self.calls.clear_cycles();
-                self.subtree_cache.clear();
+                self.calls.clear_local();
                 writes
                     .local_tree_mut(view.session, item_id)
                     .replace(node_id, &replacement);
@@ -804,6 +854,7 @@ impl Vm {
             }
             if writes.apply_staged(view) {
                 self.calls.clear_cycles();
+                self.calls.clear_local();
             }
             let tree = view.tree(writes, item_id);
             node_id = match next_override {

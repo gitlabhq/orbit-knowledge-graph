@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::base::symbols::{ROOT, Sym, SymStr};
-use crate::base::val::{Loc, TRUE, Val};
+use crate::base::val::{Loc, TRUE, Val, Vals};
 use crate::base::{Cache, cap_bytes};
 use crate::program::Program;
 use crate::session::rel::{
@@ -119,6 +119,30 @@ impl MemoEntry {
     }
 }
 
+pub struct SubtreeEntry {
+    pub index: u16,
+    pub loc: Loc,
+    pub caps: SmallVec<[Vals; 2]>,
+    pub buckets: FxHashMap<Sym, Box<[Loc]>>,
+    pub deps: Arc<MemoDeps>,
+}
+
+impl SubtreeEntry {
+    pub(crate) fn approx_bytes(&self) -> usize {
+        let bucket_bytes: usize = self
+            .buckets
+            .values()
+            .map(|locs| locs.len() * size_of::<Loc>() + 48)
+            .sum();
+        size_of::<Self>()
+            + size_of::<MemoDeps>()
+            + bucket_bytes
+            + self.deps.deps.len() * size_of::<DepKey>()
+            + self.deps.children.len() * size_of::<Arc<MemoDeps>>()
+            + 64
+    }
+}
+
 const TREES_TABLE: &str = "trees";
 const COLD_TABLE: &str = "cold";
 const META_SESSION_KEY: &str = "session";
@@ -216,6 +240,8 @@ pub struct Session {
     pub rel: Rel,
     pub tags: Tags,
     pub memo: Cache<u64, MemoEntry, 256>,
+    pub subtrees: Cache<u64, SubtreeEntry, 128>,
+    pub memo_stats: Vec<AtomicU64>,
     pub bits: Arc<[Sym]>,
     pub store: SstStore,
     pub completed_phase: usize,
@@ -247,14 +273,16 @@ impl Session {
             items: Vec::new(),
             rel: Rel::default(),
             tags: Tags::default(),
-            memo: Cache::new(budget.share(20)),
+            memo: Cache::new(budget.share(15)),
+            subtrees: Cache::new(budget.share(12)),
+            memo_stats: Vec::new(),
             bits,
             store,
             completed_phase: 0,
             cfg: Config::default(),
             strings: Cache::new(budget.share(5)),
-            trees: Cache::new(budget.share(45)),
-            cold: Cache::new(budget.share(15)),
+            trees: Cache::new(budget.share(40)),
+            cold: Cache::new(budget.share(13)),
             name_map: FxHashMap::default(),
             phase_limit: 0,
             scope_groups: Vec::new(),
@@ -263,6 +291,8 @@ impl Session {
 
     pub fn into_store(mut self) -> (Vec<TreeMeta>, SstStore) {
         self.memo.clear();
+        self.subtrees.clear();
+        self.memo_stats.clear();
         self.trees.clear();
         self.cold.clear();
         self.strings.clear();
@@ -271,6 +301,74 @@ impl Session {
         self.name_map = FxHashMap::default();
         self.store.release_for_export();
         (self.items, self.store)
+    }
+
+    pub fn reset_memo_stats(&mut self, func_count: usize) {
+        self.memo_stats
+            .resize_with(func_count, || AtomicU64::new(0));
+        for slot in &mut self.memo_stats {
+            *slot.get_mut() = 0;
+        }
+    }
+
+    pub fn clear_memo(&mut self) {
+        self.memo.clear();
+        self.subtrees.clear();
+        for slot in &mut self.memo_stats {
+            *slot.get_mut() = 0;
+        }
+    }
+
+    #[inline]
+    pub fn memo_admit(&self, func: u32) -> bool {
+        if !self.memo.over_half_budget() {
+            return true;
+        }
+        self.memo_stats.get(func as usize).is_none_or(|slot| {
+            let raw = slot.load(Ordering::Relaxed);
+            if raw & (1 << 56) != 0 {
+                return true;
+            }
+            let mask = (1u64 << 28) - 1;
+            let (hits, misses) = ((raw >> 28) & mask, raw & mask);
+            misses < 256
+                || hits * 8 >= misses
+                || (slot.fetch_add(1u64 << 58, Ordering::Relaxed) >> 58) == 0
+        })
+    }
+
+    #[inline]
+    fn bump_memo_stat(&self, func: u32, hit: bool) {
+        if let Some(slot) = self.memo_stats.get(func as usize) {
+            let inc = if hit { 1u64 << 28 } else { 1 };
+            let prev = slot.fetch_add(inc, Ordering::Relaxed);
+            let mask = (1u64 << 28) - 1;
+            let (hits, misses) = ((prev >> 28) & mask, prev & mask);
+            if hits + misses + 1 >= 2048 {
+                let _ = slot.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    let (ch, cm) = ((cur >> 28) & mask, cur & mask);
+                    (ch + cm >= 2048)
+                        .then_some((cur & !((1u64 << 56) - 1)) | ((ch >> 1) << 28) | (cm >> 1))
+                });
+            }
+        }
+    }
+
+    #[inline]
+    pub fn note_memo_hit(&self, func: u32) {
+        self.bump_memo_stat(func, true);
+    }
+
+    #[inline]
+    pub fn note_memo_miss(&self, func: u32) {
+        self.bump_memo_stat(func, false);
+    }
+
+    #[inline]
+    pub fn note_memo_cycle(&self, func: u32) {
+        if let Some(slot) = self.memo_stats.get(func as usize) {
+            slot.fetch_or(1 << 56, Ordering::Relaxed);
+        }
     }
 
     pub fn set_scope_groups(&mut self, program: &Program) {
@@ -303,6 +401,7 @@ impl Session {
         self.trees.set_profiling(on);
         self.cold.set_profiling(on);
         self.memo.set_profiling(on);
+        self.subtrees.set_profiling(on);
         self.strings.set_profiling(on);
         self.store.block_cache().set_profiling(on);
     }
@@ -312,6 +411,7 @@ impl Session {
             self.trees.snapshot("trees"),
             self.cold.snapshot("cold"),
             self.memo.snapshot("memo"),
+            self.subtrees.snapshot("subtrees"),
             self.strings.snapshot("strings"),
             self.store.block_cache().snapshot("blocks"),
         ]

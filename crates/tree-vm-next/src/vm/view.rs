@@ -1,7 +1,9 @@
 use std::fmt;
 use std::ops::Deref;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use parking_lot::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
@@ -9,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::symbols::{LABELLED, NAMED, ROOT, Sym, SymStr};
-use crate::base::val::{Loc, Val, Vals};
+use crate::base::val::{Loc, Val, Vals, dedup_by};
 use crate::program::{Outcome, Program};
 use crate::session::{DepKey, Edge, MemoDeps, Session, kind_tag};
 use crate::sink::{Event, Signals};
@@ -20,6 +22,21 @@ pub struct PhaseIndex {
     pub group: u32,
     pub buckets: FxHashMap<Sym, Box<[Loc]>>,
     pub empty: bool,
+}
+
+pub(crate) struct IndexBuild {
+    pub(crate) members: Vec<(u32, u32)>,
+    pub(crate) cursor: AtomicUsize,
+    pub(crate) active: AtomicUsize,
+    pub(crate) merged: Mutex<FxHashMap<Sym, Vec<Loc>>>,
+    pub(crate) done_mu: Mutex<()>,
+    pub(crate) done: Condvar,
+}
+
+#[derive(Default)]
+pub struct LazyIndex {
+    pub(crate) ready: OnceLock<PhaseIndex>,
+    pub(crate) build: Mutex<Option<Arc<IndexBuild>>>,
 }
 
 pub struct Args<'a>(pub &'a [Vals]);
@@ -373,6 +390,31 @@ impl Writes {
         self.dm_floor = dep.prev_dm_floor;
     }
 
+    pub(crate) fn finish_dep_frame(&mut self, dep: DepFrame) -> Arc<MemoDeps> {
+        let deps: Box<[DepKey]> =
+            dedup_by::<[DepKey; 8], _>(&self.dep_keys[dep.dep_keys_mark..], |&dk| dk)
+                .as_slice()
+                .into();
+        let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
+        let children: Box<[Arc<MemoDeps>]> = self.dep_memos[dep.dep_memos_mark..]
+            .iter()
+            .filter(|c| {
+                let p = Arc::as_ptr(c) as usize;
+                !seen.contains(&p) && {
+                    seen.push(p);
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+        self.dep_keys.truncate(dep.dep_keys_mark);
+        self.dep_memos.truncate(dep.dep_memos_mark);
+        self.restore_dep_frame(dep);
+        let memo_deps = Arc::new(MemoDeps { deps, children });
+        self.push_dep_memo(Arc::clone(&memo_deps));
+        memo_deps
+    }
+
     pub(crate) fn rollback_memo(&mut self, wrote_mark: usize, out_mark: usize, dep: DepFrame) {
         self.wrote.truncate(wrote_mark);
         self.out.truncate(out_mark);
@@ -538,7 +580,7 @@ pub struct View<'a> {
     pub plan: &'a BoundPlan,
     pub session: &'a Session,
     pub signals: &'a Signals,
-    pub indexes: &'a [Option<PhaseIndex>],
+    pub indexes: &'a [LazyIndex],
     pub phase_idx: u16,
     pub scope: usize,
     pub cache_memos: bool,

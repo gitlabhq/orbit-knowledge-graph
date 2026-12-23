@@ -595,10 +595,9 @@ pub fn load_plan(
                 name: pv.get("name").map_or("", as_str).to_owned(),
                 exclusive: !reads.iter().any(|r| walks.contains(r)),
                 walks,
-                local: false,
-                max_stage: 0,
                 tree_budget: bget("tree"),
                 scope_budget: bget("scope"),
+                ..Phase::default()
             }
         })
         .collect();

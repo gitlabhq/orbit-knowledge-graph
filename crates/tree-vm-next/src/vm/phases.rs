@@ -12,10 +12,9 @@ use crate::session::{DepKey, Session};
 use crate::sink::{CacheSnapshot, Event, Signals};
 use crate::sst::to_bytes;
 use crate::tree::{ColdData, NONE, Tree};
-use crate::vm::index::build_phase_indexes;
 use crate::vm::machine::{Vm, eval_detached};
 use crate::vm::pat::match_pat;
-use crate::vm::view::{BoundPlan, DepFrame, OutcomeCounts, PhaseIndex, View, Writes};
+use crate::vm::view::{BoundPlan, DepFrame, LazyIndex, OutcomeCounts, View, Writes};
 
 fn group_nodes(session: &Session, ids: impl IntoIterator<Item = u32>) -> FxHashMap<u32, u64> {
     let mut out: FxHashMap<u32, u64> = FxHashMap::default();
@@ -48,7 +47,6 @@ struct ItemResult {
     tree: Option<Box<(Tree, Option<ColdData>)>>,
     tags: Vec<(u32, Sym, Val)>,
     payload: (Vec<u8>, Vec<u8>, PreparedEdges),
-    read_edges: Option<u64>,
     tagged: Vec<Sym>,
     counts: OutcomeCounts,
     mutated: bool,
@@ -70,11 +68,7 @@ struct PhaseAcc {
 
 enum PhaseState {
     Start,
-    Lap {
-        candidates: Vec<u32>,
-        indexes: Vec<Option<PhaseIndex>>,
-        acc: PhaseAcc,
-    },
+    Lap { candidates: Vec<u32>, acc: PhaseAcc },
     Done(PhaseAcc),
 }
 
@@ -149,7 +143,7 @@ fn run_one(
     phase_idx: usize,
     session: &Session,
     signals: &Signals,
-    indexes: &[Option<PhaseIndex>],
+    indexes: &[LazyIndex],
     item_id: u32,
     initial: Option<(usize, Tree)>,
     phase_deadline: Option<Instant>,
@@ -264,20 +258,17 @@ fn run_one(
                 .collect(),
         )
     };
-    let edges = prepare_edges(phase_idx as u16, item_id, wrote);
-    let mut read_edges = Some(0u64);
+    let edges = if phase.writes_edges {
+        prepare_edges(phase_idx as u16, item_id, wrote)
+    } else {
+        (Vec::new(), None, Default::default())
+    };
     let mut deps: Vec<_> = deps
         .into_iter()
         .filter(|&(key, _)| match key {
             DepKey::Tree(tree) if tree == item_id => !phase.exclusive,
             DepKey::Tag(tree, tag) if tree == item_id => {
                 !phase.exclusive && (cut || !writes.tagged.contains(&tag))
-            }
-            DepKey::Edge(_, kind, _, _, _) => {
-                read_edges = read_edges
-                    .filter(|_| kind < 64)
-                    .map(|mask| mask | (1u64 << kind));
-                true
             }
             _ => true,
         })
@@ -298,7 +289,6 @@ fn run_one(
         tree,
         tags,
         payload: (d_bytes, out, edges),
-        read_edges,
         tagged,
         counts: writes.counts,
         mutated: writes.mutated,
@@ -316,6 +306,7 @@ impl PhaseState {
         session: &mut Session,
         signals: &Signals,
         group_filter: Option<&FxHashSet<u32>>,
+        live_indexes: &[LazyIndex],
         base_phase_limit: u16,
         phase_deadline: Option<Instant>,
     ) -> Self {
@@ -340,24 +331,14 @@ impl PhaseState {
                 if candidates.is_empty() || session.aborted() {
                     return Self::Done(PhaseAcc::default());
                 }
-                session.memo.clear();
-                let indexes = build_phase_indexes(
-                    plan,
-                    phase_idx,
-                    session,
-                    &candidates,
-                    group_filter,
-                    eval_detached,
-                );
+                session.clear_memo();
                 Self::Lap {
                     candidates,
-                    indexes,
                     acc: PhaseAcc::default(),
                 }
             }
             Self::Lap {
                 candidates,
-                indexes,
                 mut acc,
             } => {
                 if session.aborted() || acc.timed_out {
@@ -385,7 +366,6 @@ impl PhaseState {
                 });
                 acc.total_items += stale.len();
                 let mut deltas = Vec::new();
-                let (mut read_edges, mut lap_non_edge) = (Some(0u64), false);
                 let wave = session.store.budget().wave_size.max(256);
                 let chunk_size = if phase.exclusive { wave } else { wave * 4 };
                 let parallel = stale.len() >= 16;
@@ -404,7 +384,7 @@ impl PhaseState {
                             phase_idx,
                             session,
                             signals,
-                            &indexes,
+                            live_indexes,
                             id,
                             None,
                             phase_deadline,
@@ -434,7 +414,6 @@ impl PhaseState {
                             if let Some(boxed) = result.tree {
                                 let (tree, cold) = *boxed;
                                 if result.mutated {
-                                    lap_non_edge = true;
                                     session.items[id as usize].version += 1;
                                     let (set, scope) = (
                                         session.items[id as usize].set,
@@ -463,11 +442,7 @@ impl PhaseState {
                                 });
                             }
                             for &tag_key in &result.tagged {
-                                lap_non_edge = true;
                                 session.rel.bump(DepKey::Tag(id, tag_key));
-                            }
-                            if cold_phase {
-                                read_edges = read_edges.zip(result.read_edges).map(|(a, b)| a | b);
                             }
                             for (dst, src) in acc.counts.iter_mut().zip(result.counts) {
                                 *dst += src;
@@ -481,34 +456,28 @@ impl PhaseState {
                             );
                         }
                         if chunks.peek().is_some() && session.rel.rev != rev_before {
-                            session.memo.clear();
+                            session.clear_memo();
                         }
                     });
                     timed(profiling, &mut acc.flush_ns, || {
                         flush_budget(session, signals)
                     });
                 }
-                let flips = timed(profiling, &mut acc.commit_ns, || {
-                    session
-                        .rel
-                        .commit_with(&mut session.store, &deltas, cold_phase)
-                        .expect("commit edges")
-                });
-                let written = deltas.iter().try_fold(0u64, |mask, (edge, _)| {
-                    (edge.kind < 64).then_some(mask | (1u64 << edge.kind))
-                });
-                let no_conflict = cold_phase
-                    && !lap_non_edge
-                    && read_edges.zip(written).is_some_and(|(r, w)| (r & w) == 0);
-                if flips == 0 || no_conflict {
+                let flips = if phase.writes_edges && !deltas.is_empty() {
+                    timed(profiling, &mut acc.commit_ns, || {
+                        session
+                            .rel
+                            .commit_with(&mut session.store, &deltas, cold_phase)
+                            .expect("commit edges")
+                    })
+                } else {
+                    0
+                };
+                if flips == 0 || !phase.fixpoint {
                     return Self::Done(acc);
                 }
-                session.memo.clear();
-                Self::Lap {
-                    candidates,
-                    indexes,
-                    acc,
-                }
+                session.clear_memo();
+                Self::Lap { candidates, acc }
             }
             done @ Self::Done(_) => done,
         }
@@ -569,6 +538,8 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
     if session.scope_groups.is_empty() && !plan.program.scope_sees.is_empty() {
         session.set_scope_groups(&plan.program);
     }
+    session.rel.used_edge_slots = plan.program.used_edge_slots.clone();
+    session.reset_memo_stats(plan.program.funcs.len());
     let profiling = signals.is_profiling();
     if profiling {
         session.set_profiling(true);
@@ -583,6 +554,9 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
         if session.aborted() {
             break;
         }
+        let mut live_indexes: Vec<LazyIndex> = (0..plan.program.indexes.len())
+            .map(|_| LazyIndex::default())
+            .collect();
         for phase_idx in range.start..end {
             if session.aborted() {
                 break;
@@ -609,6 +583,7 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                     session,
                     signals,
                     batch.as_ref(),
+                    &live_indexes,
                     base_phase_limit,
                     phase_deadline,
                 );
@@ -616,6 +591,11 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                     break acc;
                 }
             };
+            for &drop_idx in &phase.drop_indexes {
+                if let Some(slot) = live_indexes.get_mut(drop_idx as usize) {
+                    *slot = LazyIndex::default();
+                }
+            }
             if let Some(before) = caches_before {
                 for (after, prev) in session.cache_snapshots().into_iter().zip(before) {
                     signals.send(Event::Cache {
@@ -625,7 +605,7 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                 }
             }
             let memos = session.memo.count();
-            session.memo.clear();
+            session.clear_memo();
             signals.send(Event::PhaseEnd {
                 phase: phase.name.clone(),
                 mode: if phase.exclusive {
@@ -662,7 +642,7 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
             flush_budget(session, signals);
         }
         if batched {
-            session.memo.clear();
+            session.clear_memo();
         }
     }
     if batched && !session.aborted() {

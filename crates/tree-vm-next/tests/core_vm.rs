@@ -68,7 +68,7 @@ fn pipeline_emits_escaped_kv_and_into_store_reads_outputs() {
         len: 1,
         locals: 1,
         const_lit: None,
-        memo: false,
+        flags: 0,
     });
     prog.code.extend([
         Op::Load(0),
@@ -98,7 +98,6 @@ fn pipeline_emits_escaped_kv_and_into_store_reads_outputs() {
         any_kind: Vec::new(),
         kind_mask: u32::MAX,
     }]);
-    prog.phase_indexes.push(Vec::new());
 
     let plan = bind(prog, &[]);
     let mut session = open_session(dir.path(), &plan.program);
@@ -187,7 +186,7 @@ fn incremental_update_invalidates_and_reemits_output() {
         len: 2,
         locals: 2,
         const_lit: None,
-        memo: false,
+        flags: 0,
     });
     prog.code.extend([
         Op::Load(1),
@@ -216,7 +215,6 @@ fn incremental_update_invalidates_and_reemits_output() {
         any_kind: Vec::new(),
         kind_mask: u32::MAX,
     }]);
-    prog.phase_indexes.push(vec![0]);
 
     let plan = bind(prog, &[]);
     let mut session = open_session(dir.path(), &plan.program);

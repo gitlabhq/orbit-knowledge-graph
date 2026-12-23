@@ -65,6 +65,10 @@ pub enum Outcome {
     Gated = 3,
 }
 
+pub const FUNC_LIFT: u8 = 1;
+pub const FUNC_CYCLIC: u8 = 2;
+pub const FUNC_MEMO: u8 = 4;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FuncMeta {
     pub name: Sym,
@@ -72,7 +76,24 @@ pub struct FuncMeta {
     pub len: u32,
     pub locals: u16,
     pub const_lit: Option<u32>,
-    pub memo: bool,
+    pub flags: u8,
+}
+
+impl FuncMeta {
+    #[inline]
+    pub fn is_lifted(&self) -> bool {
+        self.flags & FUNC_LIFT != 0
+    }
+
+    #[inline]
+    pub fn is_cyclic(&self) -> bool {
+        self.flags & FUNC_CYCLIC != 0
+    }
+
+    #[inline]
+    pub fn is_memo(&self) -> bool {
+        self.flags & FUNC_MEMO != 0
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -179,17 +200,37 @@ pub struct Pass {
     pub kind_mask: u32,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Phase {
     pub name: String,
     pub walks: Vec<Sym>,
     pub exclusive: bool,
     pub local: bool,
     pub max_stage: u8,
+    pub fixpoint: bool,
+    pub writes_edges: bool,
+    pub drop_indexes: Vec<u16>,
     #[serde(default)]
     pub tree_budget: String,
     #[serde(default)]
     pub scope_budget: String,
+}
+
+impl Default for Phase {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            walks: Vec::new(),
+            exclusive: false,
+            local: false,
+            max_stage: 0,
+            fixpoint: true,
+            writes_edges: true,
+            drop_indexes: Vec::new(),
+            tree_budget: String::new(),
+            scope_budget: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -202,7 +243,7 @@ pub struct Program {
     pub native_names: Vec<Sym>,
     pub indexes: Vec<IndexSpec>,
     pub reaches: Vec<ReachSpec>,
-    pub phase_indexes: Vec<Vec<u16>>,
+    pub used_edge_slots: Vec<u16>,
     pub scope_kinds: Vec<Sym>,
     pub phases: Vec<Phase>,
     pub passes: Vec<Vec<Vec<Pass>>>,

@@ -1,5 +1,8 @@
-use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use parking_lot::{Condvar, Mutex};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::base::symbols::Sym;
@@ -9,7 +12,7 @@ use crate::session::{DepKey, Session};
 use crate::sink::Signals;
 use crate::tree::Tree;
 use crate::vm::pat::{EvalFn, match_pat};
-use crate::vm::view::{BoundPlan, PhaseIndex, View, Writes};
+use crate::vm::view::{BoundPlan, IndexBuild, LazyIndex, PhaseIndex, View, Writes};
 
 #[inline]
 fn vocab_ok(tree: &Tree, pat: &Pat) -> bool {
@@ -172,50 +175,59 @@ pub(crate) fn index_subtree(
     buckets
 }
 
-pub(crate) fn build_phase_indexes(
+pub(crate) fn get_or_build_phase_index<'a>(
+    slot: &'a LazyIndex,
     plan: &BoundPlan,
     phase_idx: usize,
     session: &Session,
-    candidates: &[u32],
-    group_filter: Option<&FxHashSet<u32>>,
+    idx: u16,
     run_func: fn(&View<'_>, &mut Writes, u32, &[Vals]) -> Vals,
-) -> Vec<Option<PhaseIndex>> {
-    let mut out: Vec<Option<PhaseIndex>> = (0..plan.program.indexes.len()).map(|_| None).collect();
-    let Some(ids) = plan.program.phase_indexes.get(phase_idx) else {
-        return out;
-    };
-    let mut active_scopes: FxHashSet<u32> = FxHashSet::default();
-    for &id in candidates {
-        let meta = &session.items[id as usize];
-        active_scopes.insert(meta.scope);
-        if meta.has_mounts {
-            active_scopes.extend(session.tree(id).mounts.iter().map(|&(_, ms)| ms));
-        }
+) -> &'a PhaseIndex {
+    if let Some(pi) = slot.ready.get() {
+        return pi;
     }
+    let spec = &plan.program.indexes[idx as usize];
+    let set_sym = spec.set.expect("set index");
+    let scope = spec.scope as usize;
+    let group = if plan.program.scope_sees[scope].len() == plan.program.scope_sees.len() {
+        0
+    } else {
+        session.scope_group(spec.scope)
+    };
+    let build = {
+        let mut guard = slot.build.lock();
+        if let Some(pi) = slot.ready.get() {
+            return pi;
+        }
+        let b = guard
+            .get_or_insert_with(|| {
+                let members: Vec<(u32, u32)> = session
+                    .set_members(set_sym, &plan.program.scope_sees[scope])
+                    .map(|(tree_id, root, _)| (tree_id, root))
+                    .collect();
+                Arc::new(IndexBuild {
+                    members,
+                    cursor: AtomicUsize::new(0),
+                    active: AtomicUsize::new(0),
+                    merged: Mutex::new(FxHashMap::default()),
+                    done_mu: Mutex::new(()),
+                    done: Condvar::new(),
+                })
+            })
+            .clone();
+        b.active.fetch_add(1, Ordering::AcqRel);
+        b
+    };
     let noop = Signals::noop();
-    for &idx in ids {
-        let spec = &plan.program.indexes[idx as usize];
-        let Some(set_sym) = spec.set else { continue };
-        if !active_scopes.contains(&spec.scope) {
-            continue;
+    let mut local: FxHashMap<Sym, Vec<Loc>> = FxHashMap::default();
+    let total = build.members.len();
+    loop {
+        let start = build.cursor.fetch_add(16, Ordering::Relaxed);
+        if start >= total {
+            break;
         }
-        let scope = spec.scope as usize;
-        let group = if plan.program.scope_sees[scope].len() == plan.program.scope_sees.len() {
-            0
-        } else {
-            session.scope_group(spec.scope)
-        };
-        if let Some(groups) = group_filter
-            && group != 0
-            && !groups.contains(&group)
-        {
-            continue;
-        }
-        let members: Vec<(u32, u32)> = session
-            .set_members(set_sym, &plan.program.scope_sees[scope])
-            .map(|(tree_id, root, _)| (tree_id, root))
-            .collect();
-        let run = |&(tree_id, root): &(u32, u32)| {
+        let end = (start + 16).min(total);
+        for &(tree_id, root) in &build.members[start..end] {
             let view = View {
                 plan,
                 session,
@@ -227,37 +239,55 @@ pub(crate) fn build_phase_indexes(
             };
             let mut writes =
                 Writes::new(plan, session, tree_id, phase_idx as u16, false, None, None);
-            index_subtree(
+            let part = index_subtree(
                 &view,
                 &mut writes,
                 spec,
                 Loc::new(tree_id, root),
                 &[],
                 &mut |w, f, a| run_func(&view, w, f, a),
-            )
-        };
-        let parts: Vec<_> = if members.len() >= 16 {
-            members.par_iter().map(run).collect()
-        } else {
-            members.iter().map(run).collect()
-        };
-        let mut merged: FxHashMap<Sym, Vec<Loc>> = FxHashMap::default();
-        for part in parts {
+            );
             for (key, locs) in part {
-                merged.entry(key).or_default().extend(locs);
+                local.entry(key).or_default().extend(locs);
             }
         }
-        let empty = merged.is_empty();
-        let buckets = merged
-            .into_iter()
-            .map(|(key, locs)| (key, locs.into_boxed_slice()))
-            .collect();
-        out[idx as usize] = Some(PhaseIndex {
-            set: set_sym,
-            group,
-            buckets,
-            empty,
-        });
     }
-    out
+    if !local.is_empty() {
+        let mut merged = build.merged.lock();
+        for (key, locs) in local {
+            merged.entry(key).or_default().extend(locs);
+        }
+    }
+    if build.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let mut guard = slot.build.lock();
+        if build.active.load(Ordering::Acquire) == 0 && slot.ready.get().is_none() {
+            let merged = std::mem::take(&mut *build.merged.lock());
+            let empty = merged.is_empty();
+            let buckets = merged
+                .into_iter()
+                .map(|(key, mut locs)| {
+                    locs.sort_unstable();
+                    (key, locs.into_boxed_slice())
+                })
+                .collect();
+            let _ = slot.ready.set(PhaseIndex {
+                set: set_sym,
+                group,
+                buckets,
+                empty,
+            });
+            *guard = None;
+            drop(guard);
+            let _done = build.done_mu.lock();
+            build.done.notify_all();
+        }
+    }
+    if let Some(pi) = slot.ready.get() {
+        return pi;
+    }
+    let mut done = build.done_mu.lock();
+    while slot.ready.get().is_none() {
+        build.done.wait(&mut done);
+    }
+    slot.ready.get().expect("phase index")
 }

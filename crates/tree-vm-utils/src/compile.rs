@@ -3,8 +3,8 @@ use smallvec::SmallVec;
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals};
 use tree_vm_next::program::{
-    EmitOp, FuncMeta, Hole, IndexSpec, NavOp, Op, Pass, PassCase, Pat, PatElem, PatHead, PatItem,
-    PatText, Program, Quant, ReachSpec, SetOp,
+    EmitOp, FUNC_LIFT, FuncMeta, Hole, IndexSpec, NavOp, Op, Pass, PassCase, Pat, PatElem, PatHead,
+    PatItem, PatText, Program, Quant, ReachSpec, SetOp,
 };
 
 use crate::ir::{
@@ -255,7 +255,7 @@ impl<'a> Compiler<'a> {
         id
     }
 
-    fn alloc_func(&mut self, name: Sym, memo: bool) -> u32 {
+    fn alloc_func(&mut self, name: Sym, lift: bool) -> u32 {
         let id = self.prog.funcs.len() as u32;
         self.prog.funcs.push(FuncMeta {
             name,
@@ -263,7 +263,7 @@ impl<'a> Compiler<'a> {
             len: 0,
             locals: 0,
             const_lit: None,
-            memo,
+            flags: if lift { FUNC_LIFT } else { 0 },
         });
         id
     }
@@ -373,7 +373,7 @@ impl<'a> Compiler<'a> {
             .iter()
             .any(|op| matches!(op, Op::Emit(EmitOp::Out | EmitOp::Kv { .. })))
         {
-            self.prog.funcs[fid as usize].memo = false;
+            self.prog.funcs[fid as usize].flags = 0;
         }
         ops.push(Op::Ret);
         self.finish_func(fid, slots.len() as u16, ops);
@@ -1397,7 +1397,7 @@ impl<'a> Compiler<'a> {
             })
             .collect();
         merge_local_prefix(&mut self.prog);
-        compute_phase_indexes(&mut self.prog);
+        crate::analyze::analyze(&mut self.prog);
         let variants = self
             .fe
             .variants
@@ -1631,29 +1631,4 @@ fn merge_local_prefix(prog: &mut Program) {
         .max()
         .unwrap_or(0);
     prog.phases.drain(1..count);
-}
-
-fn compute_phase_indexes(prog: &mut Program) {
-    prog.phase_indexes = (0..prog.phases.len())
-        .map(|phase_idx| {
-            let mut seen = FxHashSet::default();
-            walk_phase(
-                prog,
-                phase_idx,
-                |_| true,
-                |_| true,
-                |op| {
-                    if let Op::Query { index, .. } = op
-                        && prog.indexes[index as usize].set.is_some()
-                    {
-                        seen.insert(index);
-                    }
-                    true
-                },
-            );
-            let mut ids: Vec<u16> = seen.into_iter().collect();
-            ids.sort_unstable();
-            ids
-        })
-        .collect();
 }

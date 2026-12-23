@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+pub mod analyze;
 pub mod compile;
 pub mod frontends;
 pub mod ir;

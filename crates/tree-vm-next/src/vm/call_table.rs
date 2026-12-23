@@ -5,9 +5,9 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::base::hash;
-use crate::base::val::{Loc, Val, Vals, dedup_by, hash_vals_128};
+use crate::base::val::{Loc, Val, Vals, hash_vals_128};
 use crate::program::Outcome;
-use crate::session::{DepKey, MemoDeps, MemoEntry, MemoKey};
+use crate::session::{MemoEntry, MemoKey};
 use crate::vm::view::{DepFrame, View, Writes, sample_ns};
 
 pub(crate) struct ActiveCall {
@@ -35,12 +35,15 @@ pub(crate) struct MemoFrame {
     pub started: Option<Duration>,
     pub had_cycle: bool,
     pub cache: bool,
+    pub cyclic: bool,
+    pub acyclic_key: Option<MemoKey>,
 }
 
 pub(crate) struct CallTable {
     pub busy: Vec<ActiveCall>,
     pub busy_counts: Vec<u32>,
     pub cycle_memo: FxHashMap<u64, CycleEntry>,
+    pub local_memo: FxHashMap<u64, Arc<MemoEntry>>,
     pub cycle_floor: usize,
     pub low: usize,
 }
@@ -51,6 +54,7 @@ impl Default for CallTable {
             busy: Vec::new(),
             busy_counts: Vec::new(),
             cycle_memo: FxHashMap::default(),
+            local_memo: FxHashMap::default(),
             cycle_floor: usize::MAX,
             low: usize::MAX,
         }
@@ -95,6 +99,26 @@ impl CallTable {
         self.cycle_floor = usize::MAX;
     }
 
+    pub fn clear_local(&mut self) {
+        self.local_memo.clear();
+    }
+
+    fn lookup_memo(
+        &mut self,
+        view: &View<'_>,
+        call_hash: u64,
+        key: &MemoKey,
+    ) -> Option<Arc<MemoEntry>> {
+        if let Some(entry) = self.local_memo.get(&call_hash).filter(|e| e.key == *key) {
+            return Some(Arc::clone(entry));
+        }
+        let entry = view.session.memo.get(call_hash).filter(|e| e.key == *key)?;
+        if self.local_memo.len() < 1024 {
+            self.local_memo.insert(call_hash, Arc::clone(&entry));
+        }
+        Some(entry)
+    }
+
     #[inline]
     fn inc_busy(&mut self, func: usize) {
         if func >= self.busy_counts.len() {
@@ -112,8 +136,36 @@ impl CallTable {
         batch: bool,
         args: &[Vals],
         cache: bool,
+        cyclic: bool,
         started: Option<Duration>,
     ) -> Result<MemoFrame, (Vals, Outcome)> {
+        if !cyclic {
+            let key = memo_key(func, view.scope, view.phase_idx, batch, args);
+            let call_hash = hash(&key);
+            if let Some(entry) = self.lookup_memo(view, call_hash, &key) {
+                view.session.note_memo_hit(func);
+                writes.push_dep_memo(Arc::clone(&entry.deps));
+                return Err((Vals::from_slice(&entry.vals), Outcome::Hit));
+            }
+            view.session.note_memo_miss(func);
+            let dep = writes.push_dep_frame();
+            return Ok(MemoFrame {
+                func,
+                batch,
+                call_hash,
+                depth: usize::MAX,
+                dep,
+                wrote_mark: writes.wrote.len(),
+                out_mark: writes.out.len(),
+                saved_low: usize::MAX,
+                start_steps: writes.steps,
+                started,
+                had_cycle: false,
+                cache: true,
+                cyclic: false,
+                acyclic_key: Some(key),
+            });
+        }
         let active = self.busy_counts.get(func as usize).copied().unwrap_or(0);
         if !cache && self.cycle_memo.is_empty() && active == 0 {
             self.inc_busy(func as usize);
@@ -130,6 +182,8 @@ impl CallTable {
                 started,
                 had_cycle: false,
                 cache: false,
+                cyclic: true,
+                acyclic_key: None,
             });
         }
         let key = memo_key(func, view.scope, view.phase_idx, batch, args);
@@ -140,6 +194,7 @@ impl CallTable {
                 .iter()
                 .rposition(|a| a.hash == call_hash && a.key == key)
         {
+            view.session.note_memo_cycle(func);
             self.busy[pos].reentered = true;
             self.low = self.low.min(pos);
             return Err((self.busy[pos].value.clone(), Outcome::Cycle));
@@ -148,9 +203,13 @@ impl CallTable {
             self.low = self.low.min(self.cycle_floor);
             return Err((entry.vals.clone(), Outcome::Hit));
         }
-        if cache && let Some(entry) = view.session.memo.get(call_hash).filter(|e| e.key == key) {
-            writes.push_dep_memo(Arc::clone(&entry.deps));
-            return Err((Vals::from_slice(&entry.vals), Outcome::Hit));
+        if cache {
+            if let Some(entry) = self.lookup_memo(view, call_hash, &key) {
+                view.session.note_memo_hit(func);
+                writes.push_dep_memo(Arc::clone(&entry.deps));
+                return Err((Vals::from_slice(&entry.vals), Outcome::Hit));
+            }
+            view.session.note_memo_miss(func);
         }
         let dep = writes.push_dep_frame();
         self.inc_busy(func as usize);
@@ -174,11 +233,16 @@ impl CallTable {
             started,
             had_cycle: false,
             cache,
+            cyclic: true,
+            acyclic_key: None,
         })
     }
 
-    pub fn exit(&mut self, writes: &mut Writes, m: &MemoFrame) -> Option<MemoKey> {
-        if m.depth == usize::MAX {
+    pub fn exit(&mut self, writes: &mut Writes, m: &mut MemoFrame) -> Option<MemoKey> {
+        if !m.cyclic {
+            writes.restore_dep_frame(m.dep);
+            m.acyclic_key.take()
+        } else if m.depth == usize::MAX {
             self.busy_counts[m.func as usize] -= 1;
             None
         } else {
@@ -193,17 +257,17 @@ impl CallTable {
         &mut self,
         view: &View<'_>,
         writes: &mut Writes,
-        m: MemoFrame,
+        mut m: MemoFrame,
         vals: &Vals,
     ) -> Option<(u32, Outcome, u64)> {
-        if let Some(key) = self.exit(writes, &m) {
+        if let Some(key) = self.exit(writes, &mut m) {
             let pure = writes.wrote.len() == m.wrote_mark && writes.out.len() == m.out_mark;
             let cost = if m.had_cycle {
                 64
             } else {
                 writes.steps.saturating_sub(m.start_steps)
             };
-            if self.low < m.depth {
+            if m.cyclic && self.low < m.depth {
                 if pure && !writes.is_cut() && writes.local_clean() && self.cycle_memo.len() < 8192
                 {
                     self.cycle_floor = self.cycle_floor.min(self.low);
@@ -217,45 +281,31 @@ impl CallTable {
                 }
             } else {
                 if m.cache && pure && !writes.is_cut() && writes.local_clean() && cost >= 8 {
-                    let deps: Box<[DepKey]> = dedup_by::<[DepKey; 8], _>(
-                        &writes.dep_keys[m.dep.dep_keys_mark..],
-                        |&dk| dk,
-                    )
-                    .as_slice()
-                    .into();
-                    let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
-                    let children: Box<[Arc<MemoDeps>]> = writes.dep_memos[m.dep.dep_memos_mark..]
-                        .iter()
-                        .filter(|c| {
-                            let p = Arc::as_ptr(c) as usize;
-                            !seen.contains(&p) && {
-                                seen.push(p);
-                                true
-                            }
-                        })
-                        .cloned()
-                        .collect();
-                    writes.dep_keys.truncate(m.dep.dep_keys_mark);
-                    writes.dep_memos.truncate(m.dep.dep_memos_mark);
-                    self.low = usize::MAX;
-                    let memo_deps = Arc::new(MemoDeps { deps, children });
+                    let memo_deps = writes.finish_dep_frame(m.dep);
+                    if m.cyclic {
+                        self.low = usize::MAX;
+                    }
                     let entry = Arc::new(MemoEntry {
                         key,
                         vals: vals.as_slice().into(),
-                        deps: Arc::clone(&memo_deps),
+                        deps: memo_deps,
                     });
+                    if self.local_memo.len() < 1024 {
+                        self.local_memo.insert(m.call_hash, Arc::clone(&entry));
+                    }
                     let _ = view.session.memo.insert_clean(
                         m.call_hash,
                         entry.clone(),
                         entry.approx_bytes(),
                     );
-                    writes.push_dep_memo(memo_deps);
                 }
-                if m.depth <= self.cycle_floor {
+                if m.cyclic && m.depth <= self.cycle_floor {
                     self.clear_cycles();
                 }
             }
-            self.low = self.low.min(m.saved_low);
+            if m.cyclic {
+                self.low = self.low.min(m.saved_low);
+            }
         }
         (!m.batch).then(|| {
             let outcome = if !m.cache && view.cache_memos && writes.local_clean() {

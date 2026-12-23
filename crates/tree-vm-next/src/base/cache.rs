@@ -49,6 +49,8 @@ pub struct Cache<K, V: ?Sized, const SHARDS: usize = 16> {
     clean: InnerCache<K, V>,
     dirty: RwLock<FxHashMap<K, Entry<V>>>,
     dirty_bytes: AtomicUsize,
+    insert_count: AtomicU64,
+    over_half: AtomicBool,
     stats: [AtomicU64; 3],
     profiling: AtomicBool,
     budget: usize,
@@ -72,6 +74,8 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
             clean: Self::make_clean(budget),
             dirty: RwLock::default(),
             dirty_bytes: AtomicUsize::new(0),
+            insert_count: AtomicU64::new(0),
+            over_half: AtomicBool::new(false),
             stats: Default::default(),
             profiling: AtomicBool::new(false),
             budget,
@@ -128,6 +132,12 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
             return val;
         }
         self.clean.insert(key, (Arc::clone(&val), bytes));
+        if !self.over_half.load(Ordering::Relaxed)
+            && self.insert_count.fetch_add(1, Ordering::Relaxed) & 4095 == 4095
+            && (self.clean.weight() as usize) >= self.budget / 2
+        {
+            self.over_half.store(true, Ordering::Relaxed);
+        }
         self.bump(2);
         val
     }
@@ -169,10 +179,14 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
         } else if self.clean.weight() > 0 {
             self.clean.clear();
         }
+        *self.insert_count.get_mut() = 0;
+        *self.over_half.get_mut() = false;
     }
 
     pub fn clear_clean(&self) {
         self.clean.clear();
+        self.insert_count.store(0, Ordering::Relaxed);
+        self.over_half.store(false, Ordering::Relaxed);
     }
 
     pub fn drain_dirty(&mut self, all_dirty: bool) -> Vec<(K, Arc<V>)> {
@@ -192,6 +206,11 @@ impl<K: Copy + Eq + Hash, V: ?Sized, const SHARDS: usize> Cache<K, V, SHARDS> {
 
     pub fn count(&self) -> usize {
         self.clean.len() + self.dirty.read().len()
+    }
+
+    #[inline]
+    pub fn over_half_budget(&self) -> bool {
+        self.over_half.load(Ordering::Relaxed)
     }
 
     pub fn bytes(&self) -> usize {
