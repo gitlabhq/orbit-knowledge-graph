@@ -104,7 +104,7 @@ test('the end counts the nodes and edges the response returned', async () => {
   await hooks.after({ ...query, id: 'call-2', status: 'completed', result: { output: AGGREGATION } })
   expect(sent.map(({ nodes, edges }) => ({ nodes, edges }))).toEqual([
     { nodes: 21, edges: 20 },
-    { nodes: 2522, edges: 0 },
+    { nodes: 2522, edges: 2522 },
   ])
 })
 

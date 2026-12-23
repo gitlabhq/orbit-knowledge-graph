@@ -1,7 +1,8 @@
 import { Plugin, type ToolExecuteAfter, type ToolExecuteBefore, type ToolResult } from '@opencode/plugin'
 
-import { describeOrbitCall, othersText } from '../core/calls.ts'
-import { parseResponse } from '../core/stats.ts'
+import { QUERY_LABEL, describeOrbitCall, othersText } from '../core/calls.ts'
+import { queriesOfInput } from '../core/cypher.ts'
+import { usageOf } from '../core/stats.ts'
 import { type Activity, OrbitUi } from './rpc.ts'
 
 function resultText(result: ToolResult): string {
@@ -32,8 +33,10 @@ function activityOf(event: ToolExecuteBefore | ToolExecuteAfter, state: Activity
   if (!('status' in event)) return activity
   if (event.status === 'error') return { ...activity, failed: true }
   if (isTruncated(event.result)) return activity
-  const counts = parseResponse(resultText(event.result))
-  return { ...activity, nodes: counts.nodes + counts.aggregated, edges: counts.edges }
+  const queries = queriesOfInput(event.input)
+  if (call.label !== QUERY_LABEL && queries.length === 0) return { ...activity, nodes: 0, edges: 0 }
+  const { nodes, edges } = usageOf(queries, resultText(event.result))
+  return { ...activity, nodes, edges }
 }
 
 export default Plugin.define({

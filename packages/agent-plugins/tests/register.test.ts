@@ -34,6 +34,23 @@ test('a failed Orbit call shows its mark in the error color and no extra text', 
   expect(await ui.find({ type: 'Text', text: /failed/ })).toBeUndefined()
 })
 
+test('an expanded call shows every query it ran and shortens the command', async ($, on) => {
+  on('ui.render', (_$, e) => ({ type: 'Text', props: {}, children: [JSON.stringify((e.props as { input?: unknown }).input)] }))
+  const call = toolUse(QUERY + '; glab orbit query "MATCH (p:Pipeline) RETURN p"')
+  const ui = await $.ui.mount({ ...call, props: { ...call.props, isExpanded: true } })
+  expect(await ui.find({ type: 'Text', text: 'User' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Pipeline' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /query \\"…\\"; glab orbit query \\"…\\"/ })).toBeDefined()
+})
+
+test('an expanded MCP call shows its query', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['drawn by Claude Code'] }))
+  const call = toolUse('')
+  const input = { command_name: 'query_graph', parameters: { query: 'MATCH (p:Pipeline) RETURN p' } }
+  const ui = await $.ui.mount({ ...call, props: { ...call.props, tool: 'mcp__gitlab-orbit__invoke_command', input, isExpanded: true } })
+  expect(await ui.find({ type: 'Text', text: 'Pipeline' })).toBeDefined()
+})
+
 test('other tool calls keep Claude Code row', async ($, on) => {
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['drawn by Claude Code'] }))
   const ui = await $.ui.mount(toolUse('ls -la'))

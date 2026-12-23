@@ -4,8 +4,8 @@ import { Container, Text } from '@earendil-works/pi-tui'
 import type { Color, ExtensionApi, ExtensionContext, RenderContext, Theme, ToolRenderers, ToolResultEvent } from 'pi'
 
 import { MARK, QUERY_LABEL, describeOrbitCall, othersText } from '../core/calls.ts'
-import { hopsOf, queryOf } from '../core/cypher.ts'
-import { apiCallsFor, compact, parseResponse } from '../core/stats.ts'
+import { queriesOfInput } from '../core/cypher.ts'
+import { compact, usageOf } from '../core/stats.ts'
 import { layout, type TokenKind } from '../hooks/highlight.ts'
 
 const TOKEN_COLOR: Partial<Record<TokenKind, Color>> = {
@@ -19,11 +19,6 @@ const TOKEN_COLOR: Partial<Record<TokenKind, Color>> = {
 }
 
 const stats = { calls: 0, nodes: 0, edges: 0, apiCalls: 0 }
-
-function commandOf(input: unknown): string {
-  const command = (input as { command?: unknown } | null)?.command
-  return typeof command === 'string' ? command : ''
-}
 
 function rowText(theme: Theme, call: NonNullable<ReturnType<typeof describeOrbitCall>>, context: RenderContext): string {
   const finished = !context.isPartial
@@ -51,8 +46,8 @@ function orbitRenderers(toolName: string, theirs: ToolRenderers | undefined): To
     renderCall(args, theme, context) {
       const call = describeOrbitCall(toolName, args)
       if (!call) return theirs?.renderCall?.(args, theme, context) ?? new Text(theme.fg('toolTitle', toolName), 0, 0)
-      const query = queryOf(commandOf(args))
-      const body = context.expanded && query ? rowText(theme, call, context) + '\n' + queryLines(theme, query) : rowText(theme, call, context)
+      const queries = context.expanded ? queriesOfInput(args) : []
+      const body = [rowText(theme, call, context), ...queries.map((query) => queryLines(theme, query))].join('\n')
       const text = (context.lastComponent as Text | undefined) ?? new Text('', 0, 0)
       text.setText(body)
       return text
@@ -81,12 +76,12 @@ function record(event: ToolResultEvent): boolean {
   const call = describeOrbitCall(event.toolName, event.input)
   if (!call || event.isError) return false
   stats.calls += 1
-  if (call.label !== QUERY_LABEL) return true
-  const command = commandOf(event.input)
-  const parsed = parseResponse(responseText(event))
-  stats.nodes += parsed.nodes + parsed.aggregated
-  stats.apiCalls += apiCallsFor(parsed, queryOf(command))
-  stats.edges += parsed.edges + parsed.aggregated * hopsOf(queryOf(command))
+  const queries = queriesOfInput(event.input)
+  if (call.label !== QUERY_LABEL && queries.length === 0) return true
+  const usage = usageOf(queries, responseText(event))
+  stats.nodes += usage.nodes
+  stats.apiCalls += usage.apiCalls
+  stats.edges += usage.edges
   return true
 }
 
