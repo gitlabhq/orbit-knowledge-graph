@@ -836,8 +836,7 @@ fn resolve_targets(
 }
 
 fn names_a_file(target: &str) -> bool {
-    target.contains(['/', '\\'])
-        || code_graph_incremental::Language::from_path(target).is_some()
+    target.contains(['/', '\\']) || code_graph_incremental::Language::from_path(target).is_some()
 }
 
 fn missing_note(missing: &[anyhow::Error]) -> String {
