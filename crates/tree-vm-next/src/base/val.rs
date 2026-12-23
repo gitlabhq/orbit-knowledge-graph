@@ -33,12 +33,8 @@ impl Loc {
 pub enum Val {
     Node(Loc),
     Marked(Loc),
-    Str(Sym),
-    Tmp(u32),
     Int(i64),
-    Code(u32),
-    Pat(u32),
-    Stop,
+    Str(Sym),
 }
 
 pub type Vals = SmallVec<[Val; 1]>;
@@ -98,12 +94,6 @@ pub fn dedup(vals: Vals) -> Vals {
     } else {
         dedup_by(&vals, |&item| item)
     }
-}
-
-#[inline]
-pub fn live(mut vals: Vals) -> Vals {
-    vals.retain(|item| *item != Val::Stop);
-    vals
 }
 
 pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T, &mut Vec<T>)) -> Vec<T> {

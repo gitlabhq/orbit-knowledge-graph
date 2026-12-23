@@ -13,7 +13,7 @@ use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
 use orbit_utils::vfs::Vfs;
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::vm::run::run_phases;
+use tree_vm_next::vm::run_phases;
 use tree_vm_next::{Config, Fingerprint, MemoryBudget, Session, Signals};
 
 use super::input;
@@ -147,16 +147,18 @@ impl Project<'_> {
             .indexing(total)
             .reindex(compiled, &mut session, repository, print)?;
         staged.save(&mut session, compiled.program_hash(), total, self.profile)?;
-        session.release_for_export();
+        let (items, store) = session.into_store();
         let written = self.writer.in_transaction(|| {
             self.writer.clear(self.ontology)?;
             Exporter::new(self.git, self.writer, self.ontology)?.write(
-                &session,
+                &store,
+                &items,
                 &report,
                 self.profile,
             )
         });
-        drop(session);
+        drop(store);
+        drop(items);
         drop(report);
         self.finish(written, Some(staged))
     }

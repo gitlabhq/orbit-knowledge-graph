@@ -10,7 +10,7 @@ use code_graph_incremental::frontend::{SyncLimits, content_print, sync_vfs};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::vm::run::run_pipeline;
+use tree_vm_next::vm::run_pipeline;
 use tree_vm_next::{Config, Event, MemoryBudget, Signals, Sym};
 
 use super::super::pipeline::IndexingReport;
@@ -284,13 +284,15 @@ fn run_inner(
     let mut cut_files = FxHashSet::default();
     let mut seen_cuts = FxHashSet::default();
     for event in rx {
-        if let Event::ItemCut {
+        if let Event::Item {
             phase,
             item,
             reason,
-            ms,
+            ns,
         } = event
+            && !reason.is_empty()
         {
+            let ms = ns / 1_000_000;
             let label = match (reason, phase.as_str()) {
                 ("timeout", "canonicalize" | "normalize" | "dissolve") => "rewrite",
                 ("timeout", "inherit" | "link") => "link",
@@ -322,7 +324,7 @@ fn run_inner(
         });
     }
 
-    session.release_for_export();
+    let (items, store) = session.into_store();
     let export_env = Envelope::new([
         ("project_id", Scalar::Int(envelope.project_id)),
         ("branch", Scalar::Str(&envelope.branch)),
@@ -335,7 +337,8 @@ fn run_inner(
         ("_deleted", Scalar::Bool(false)),
     ]);
     if let Err(error) = output.export(
-        &session,
+        &store,
+        &items,
         &export_tables,
         &export_env,
         &tables,
@@ -359,8 +362,7 @@ fn run_inner(
 
     stats.phase_timings.total_ms = started.elapsed().as_secs_f64() * 1000.0;
     stats.phase_timings.language_processing_ms = stats.phase_timings.total_ms;
-    let indexed_names: Vec<String> = session
-        .items
+    let indexed_names: Vec<String> = items
         .iter()
         .filter(|e| e.alive && e.set == files_set && !cut_files.contains(e.name.as_str()))
         .map(|e| e.name.clone())

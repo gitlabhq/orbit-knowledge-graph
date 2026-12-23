@@ -7,7 +7,7 @@ use code_graph_incremental::backend::tables::{self, Scope, Tables};
 use ontology::Ontology;
 use orbit_arrow::{ArrowUtils, AsRecordBatch, BatchBuilder};
 use rustc_hash::FxHashMap;
-use tree_vm_next::Session;
+use tree_vm_next::{SstStore, TreeMeta};
 
 use super::super::arrow_converter::{
     IndexerEdgeRow, IndexerEnvelope, build_tag_properties, compute_branch_id, convert_branch_row,
@@ -71,7 +71,8 @@ impl<'a> Output<'a> {
     )]
     pub fn export(
         &self,
-        session: &Session,
+        store: &SstStore,
+        items: &[TreeMeta],
         export_tables: &Tables,
         export_env: &Envelope<'_>,
         table_names: &CodeTableNames,
@@ -217,8 +218,9 @@ impl<'a> Output<'a> {
             Ok(())
         };
 
-        let streamed = tables::export_each(
-            session,
+        let streamed = tables::export_store_each(
+            store,
+            items,
             export_tables,
             export_env,
             &Scope::all(),

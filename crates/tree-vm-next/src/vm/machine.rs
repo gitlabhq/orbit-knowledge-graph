@@ -1,0 +1,969 @@
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
+
+use crate::base::symbols::Sym;
+use crate::base::val::{Loc, Val, Vals, dedup, kind_bit};
+use crate::program::{EmitOp, NavOp, Op, Pass, PatElem, SetOp};
+use crate::session::DepKey;
+use crate::tree::NONE;
+use crate::vm::call_table::{CallTable, MemoFrame};
+use crate::vm::index::index_subtree;
+use crate::vm::pat::{build_pat, match_pat};
+use crate::vm::view::{Args, View, Writes, sample_ns};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmError(pub &'static str);
+
+#[derive(Debug)]
+pub enum Step {
+    Continue,
+    Done(Vals),
+    Cut(&'static str),
+}
+
+pub(crate) struct CallFrame {
+    pub bp: usize,
+    pub pc: usize,
+    pub entry: usize,
+    pub arity: usize,
+    pub locals: usize,
+    pub memo: Option<MemoFrame>,
+    pub cursors: SmallVec<[(u16, u32); 2]>,
+}
+
+pub(crate) struct BatchFrame {
+    pub func: u32,
+    pub bp: usize,
+    pub items: Vals,
+    pub next: usize,
+    pub rest: SmallVec<[Vals; 3]>,
+    pub out: Vals,
+    pub memo: Option<MemoFrame>,
+}
+
+pub(crate) enum Frame {
+    Call(CallFrame),
+    Batch(BatchFrame),
+}
+
+#[inline]
+fn extend_vals(dst: &mut Vals, src: Vals) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.is_empty() {
+        *dst = src;
+    } else {
+        dst.extend_from_slice(&src);
+    }
+}
+
+#[inline]
+fn collect_buckets<S: AsRef<[Loc]>>(
+    buckets: &FxHashMap<Sym, S>,
+    keys: Option<&[Sym]>,
+    out: &mut Vals,
+) {
+    match keys {
+        Some(keys) => {
+            for key in keys {
+                if let Some(locs) = buckets.get(key) {
+                    out.extend(locs.as_ref().iter().copied().map(Val::Node));
+                }
+            }
+        }
+        None => {
+            if let Some(locs) = buckets.get(&Sym::EMPTY) {
+                out.extend(locs.as_ref().iter().copied().map(Val::Node));
+            }
+        }
+    }
+}
+
+type SubtreeCache = FxHashMap<(u16, Loc), FxHashMap<Sym, Box<[Loc]>>>;
+
+#[derive(Default)]
+pub struct Vm {
+    pub(crate) stack: Vec<Vals>,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) calls: CallTable,
+    pub(crate) subtree_cache: SubtreeCache,
+}
+
+impl Vm {
+    pub fn reset(&mut self) {
+        self.stack.clear();
+        self.frames.clear();
+        self.calls = CallTable::default();
+        self.subtree_cache.clear();
+    }
+
+    fn pop_val(&mut self) -> Result<Vals, VmError> {
+        self.stack.pop().ok_or(VmError("stack underflow"))
+    }
+
+    fn top_call_mut(&mut self) -> &mut CallFrame {
+        match self.frames.last_mut() {
+            Some(Frame::Call(frame)) => frame,
+            _ => unreachable!("expected call frame"),
+        }
+    }
+
+    fn unwind(&mut self, writes: &mut Writes) {
+        while let Some(frame) = self.frames.pop() {
+            let (bp, memo) = match frame {
+                Frame::Call(call) => (call.bp, call.memo),
+                Frame::Batch(batch) => (batch.bp, batch.memo),
+            };
+            self.stack.truncate(bp);
+            if let Some(memo) = memo
+                && self.calls.exit(writes, &memo).is_some()
+            {
+                self.calls.low = self.calls.low.min(memo.saved_low);
+            }
+        }
+        self.stack.clear();
+    }
+
+    fn push_call(
+        &mut self,
+        view: &View<'_>,
+        func: u32,
+        bp: usize,
+        argc: usize,
+        memo: Option<MemoFrame>,
+    ) -> Result<(), VmError> {
+        let meta = view
+            .plan
+            .program
+            .funcs
+            .get(func as usize)
+            .ok_or(VmError("bad func"))?;
+        let locals = meta.locals as usize;
+        let arity = argc.min(locals);
+        self.stack.truncate(bp + arity);
+        self.stack.resize_with(bp + locals, Vals::new);
+        let entry = meta.entry as usize;
+        self.frames.push(Frame::Call(CallFrame {
+            bp,
+            pc: entry,
+            entry,
+            arity,
+            locals,
+            memo,
+            cursors: SmallVec::new(),
+        }));
+        Ok(())
+    }
+
+    fn start_single(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        func: u32,
+        bp: usize,
+        argc: usize,
+    ) -> Result<Option<Vals>, VmError> {
+        let cache = view.cache_memos && writes.local_clean();
+        let started = writes.sample_now(view);
+        match self.calls.begin(
+            view,
+            writes,
+            func,
+            false,
+            &self.stack[bp..bp + argc],
+            cache,
+            started,
+        ) {
+            Ok(memo) => {
+                self.push_call(view, func, bp, argc, Some(memo))?;
+                Ok(None)
+            }
+            Err((hit, outcome)) => {
+                self.stack.truncate(bp);
+                writes.note_call(view, func, outcome, 0);
+                Ok(Some(hit))
+            }
+        }
+    }
+
+    fn invoke(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        func: u32,
+        bp: usize,
+        argc: usize,
+    ) -> Result<Option<Vals>, VmError> {
+        let meta = view
+            .plan
+            .program
+            .funcs
+            .get(func as usize)
+            .ok_or(VmError("bad func"))?;
+        if let Some(cid) = meta.const_lit {
+            let val = view
+                .plan
+                .program
+                .consts
+                .get(cid as usize)
+                .ok_or(VmError("bad const"))?
+                .clone();
+            self.stack.truncate(bp);
+            return Ok(Some(val));
+        }
+        if !meta.memo {
+            self.push_call(view, func, bp, argc, None)?;
+            return Ok(None);
+        }
+        if argc > 0 && self.stack[bp].is_empty() {
+            self.stack.truncate(bp);
+            return Ok(Some(Vals::new()));
+        }
+        if argc == 0 || self.stack[bp].len() == 1 {
+            return self.start_single(view, writes, func, bp, argc);
+        }
+        let batch_memo =
+            if (5..=32).contains(&self.stack[bp].len()) && view.cache_memos && writes.local_clean()
+            {
+                match self.calls.begin(
+                    view,
+                    writes,
+                    func,
+                    true,
+                    &self.stack[bp..bp + argc],
+                    true,
+                    None,
+                ) {
+                    Ok(memo) => Some(memo),
+                    Err((hit, outcome)) => {
+                        self.stack.truncate(bp);
+                        writes.note_call(view, func, outcome, 0);
+                        return Ok(Some(hit));
+                    }
+                }
+            } else {
+                None
+            };
+        let mut drained = self.stack.drain(bp..bp + argc);
+        let items = drained.next().unwrap_or_default();
+        let rest: SmallVec<[Vals; 3]> = drained.collect();
+        self.frames.push(Frame::Batch(BatchFrame {
+            func,
+            bp,
+            items,
+            next: 0,
+            rest,
+            out: Vals::new(),
+            memo: batch_memo,
+        }));
+        Ok(None)
+    }
+
+    fn deliver(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        mut val: Vals,
+    ) -> Result<Option<Vals>, VmError> {
+        loop {
+            match self.frames.last_mut() {
+                None => return Ok(Some(val)),
+                Some(Frame::Call(_)) => {
+                    self.stack.push(val);
+                    return Ok(None);
+                }
+                Some(Frame::Batch(batch)) => {
+                    extend_vals(&mut batch.out, val);
+                    if batch.next < batch.items.len() {
+                        return Ok(None);
+                    }
+                    let out = dedup(std::mem::take(&mut batch.out));
+                    if self.finish_frame(view, writes, out)? {
+                        return Ok(None);
+                    }
+                    val = self.stack.pop().unwrap_or_default();
+                }
+            }
+        }
+    }
+
+    fn finish_and_deliver(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        got: Vals,
+    ) -> Result<Option<Vals>, VmError> {
+        if self.finish_frame(view, writes, got)? {
+            return Ok(None);
+        }
+        let val = self.stack.pop().unwrap_or_default();
+        self.deliver(view, writes, val)
+    }
+
+    fn finish_frame(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        got: Vals,
+    ) -> Result<bool, VmError> {
+        let cut = writes.is_cut();
+        let frame = self.frames.last_mut().ok_or(VmError("stack underflow"))?;
+        let memo_mut = match frame {
+            Frame::Call(call) => &mut call.memo,
+            Frame::Batch(batch) => &mut batch.memo,
+        };
+        if let Some(memo) = memo_mut.as_mut()
+            && memo.depth != usize::MAX
+            && !cut
+            && self.calls.busy[memo.depth].reentered
+            && self.calls.busy[memo.depth].value != got
+        {
+            memo.had_cycle = true;
+            self.calls.clear_cycles();
+            self.calls.busy[memo.depth].value = got;
+            self.calls.busy[memo.depth].reentered = false;
+            writes.rollback_memo(memo.wrote_mark, memo.out_mark, memo.dep);
+            match frame {
+                Frame::Call(top) => {
+                    self.stack.truncate(top.bp + top.locals);
+                    self.stack[top.bp + top.arity..top.bp + top.locals]
+                        .iter_mut()
+                        .for_each(Vals::clear);
+                    top.cursors.clear();
+                    top.pc = top.entry;
+                }
+                Frame::Batch(top) => {
+                    top.next = 0;
+                    top.out.clear();
+                }
+            }
+            return Ok(true);
+        }
+        let (bp, memo) = match self.frames.pop().expect("frame") {
+            Frame::Call(call) => (call.bp, call.memo),
+            Frame::Batch(batch) => (batch.bp, batch.memo),
+        };
+        self.stack.truncate(bp);
+        if let Some(memo) = memo
+            && let Some((func, outcome, ns)) = self.calls.complete(view, writes, memo, &got)
+        {
+            writes.note_call(view, func, outcome, ns);
+        }
+        self.stack.push(got);
+        Ok(false)
+    }
+
+    pub fn step(&mut self, view: &View<'_>, writes: &mut Writes) -> Result<Step, VmError> {
+        if !writes.tick(1) {
+            self.unwind(writes);
+            return Ok(Step::Cut(writes.cut_reason));
+        }
+        match self.frames.last_mut() {
+            None => return Ok(Step::Done(self.stack.pop().unwrap_or_default())),
+            Some(Frame::Batch(batch)) => {
+                if batch.next < batch.items.len() {
+                    let (func, item, rest) =
+                        (batch.func, batch.items[batch.next], batch.rest.clone());
+                    batch.next += 1;
+                    let bp = self.stack.len();
+                    self.stack.push(item.one());
+                    self.stack.extend_from_slice(&rest);
+                    if let Some(hit) = self.start_single(view, writes, func, bp, 1 + rest.len())?
+                        && let Some(done) = self.deliver(view, writes, hit)?
+                    {
+                        return Ok(Step::Done(done));
+                    }
+                } else {
+                    let out = dedup(std::mem::take(&mut batch.out));
+                    if let Some(done) = self.finish_and_deliver(view, writes, out)? {
+                        return Ok(Step::Done(done));
+                    }
+                }
+                return Ok(Step::Continue);
+            }
+            Some(Frame::Call(_)) => {}
+        }
+
+        let program = &view.plan.program;
+        let (op, bp) = {
+            let frame = self.top_call_mut();
+            let op = *program.code.get(frame.pc).ok_or(VmError("bad pc"))?;
+            frame.pc += 1;
+            (op, frame.bp)
+        };
+
+        match op {
+            Op::Const(cid) => {
+                self.stack.push(
+                    program
+                        .consts
+                        .get(cid as usize)
+                        .ok_or(VmError("bad const"))?
+                        .clone(),
+                );
+            }
+            Op::Load(slot) => {
+                self.stack.push(
+                    self.stack
+                        .get(bp + slot as usize)
+                        .ok_or(VmError("bad local"))?
+                        .clone(),
+                );
+            }
+            Op::Store(slot) => {
+                let val = self.pop_val()?;
+                *self
+                    .stack
+                    .get_mut(bp + slot as usize)
+                    .ok_or(VmError("bad local"))? = val;
+                if let Some(entry) = self
+                    .top_call_mut()
+                    .cursors
+                    .iter_mut()
+                    .find(|(s, _)| *s == slot)
+                {
+                    entry.1 = 0;
+                }
+            }
+            Op::Dup => self
+                .stack
+                .push(self.stack.last().ok_or(VmError("stack underflow"))?.clone()),
+            Op::Pop => {
+                self.pop_val()?;
+            }
+            Op::Jump(target) => self.top_call_mut().pc = target as usize,
+            Op::Branch { empty, target } => {
+                if self.pop_val()?.is_empty() == empty {
+                    self.top_call_mut().pc = target as usize;
+                }
+            }
+            Op::Iter { iter, elem, done } => {
+                let (iter_idx, elem_idx) = (bp + iter as usize, bp + elem as usize);
+                let len = self.stack.get(iter_idx).ok_or(VmError("bad local"))?.len();
+                let pos = {
+                    let cursors = &mut self.top_call_mut().cursors;
+                    if let Some(entry) = cursors.iter_mut().find(|(s, _)| *s == iter) {
+                        let cur = entry.1 as usize;
+                        (cur < len).then(|| {
+                            entry.1 += 1;
+                            cur
+                        })
+                    } else if len > 0 {
+                        cursors.push((iter, 1));
+                        Some(0)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(cur) = pos {
+                    *self.stack.get_mut(elem_idx).ok_or(VmError("bad local"))? =
+                        self.stack[iter_idx][cur].one();
+                } else {
+                    self.stack[iter_idx].clear();
+                    let frame = self.top_call_mut();
+                    if let Some(idx) = frame.cursors.iter().position(|&(s, _)| s == iter) {
+                        frame.cursors.swap_remove(idx);
+                    }
+                    frame.pc = done as usize;
+                }
+            }
+            Op::Call { func, argc } => {
+                let argc = argc as usize;
+                if self.stack.len() < argc {
+                    return Err(VmError("stack underflow"));
+                }
+                let call_bp = self.stack.len() - argc;
+                if let Some(hit) = self.invoke(view, writes, func, call_bp, argc)?
+                    && let Some(done) = self.deliver(view, writes, hit)?
+                {
+                    return Ok(Step::Done(done));
+                }
+            }
+            Op::Ret => {
+                let got = self.pop_val()?;
+                if let Some(done) = self.finish_and_deliver(view, writes, got)? {
+                    return Ok(Step::Done(done));
+                }
+            }
+            Op::Set(set_op) => {
+                let rhs = self.pop_val()?;
+                let mut lhs = self.pop_val()?;
+                match set_op {
+                    SetOp::Extend => extend_vals(&mut lhs, rhs),
+                    SetOp::Union => {
+                        extend_vals(&mut lhs, rhs);
+                        lhs = dedup(lhs);
+                    }
+                    SetOp::Intersect | SetOp::Difference => {
+                        let keep = set_op == SetOp::Intersect;
+                        if lhs.len() > 16 && rhs.len() > 16 {
+                            let set: FxHashSet<Val> = rhs.iter().copied().collect();
+                            lhs.retain(|val| set.contains(val) == keep);
+                        } else {
+                            lhs.retain(|val| rhs.contains(val) == keep);
+                        }
+                        lhs = dedup(lhs);
+                    }
+                }
+                self.stack.push(lhs);
+            }
+            Op::Match { pat, fail } => {
+                let pat_meta = program.pats.get(pat as usize).ok_or(VmError("bad pat"))?;
+                let ok = match self.pop_val()?.first().copied().and_then(Val::loc) {
+                    Some(loc) => match_pat(
+                        view,
+                        writes,
+                        &mut self.stack,
+                        pat,
+                        bp,
+                        pat_meta.caps as usize,
+                        loc,
+                        (pat_meta.up_depth > 0).then_some(loc),
+                        true,
+                        &mut |w, f, a| eval_detached(view, w, f, a),
+                    )
+                    .is_some(),
+                    None => matches!(pat_meta.elem, PatElem::Any),
+                };
+                if !ok {
+                    self.top_call_mut().pc = fail as usize;
+                }
+            }
+            Op::Build(pat) => {
+                if (pat as usize) >= program.pats.len() {
+                    return Err(VmError("bad pat"));
+                }
+                self.stack
+                    .push(build_pat(view, writes, &self.stack, pat, bp));
+            }
+            Op::Nav(nav) => {
+                let src = self.pop_val()?;
+                let out = exec_nav(view, writes, nav, src, &self.stack, bp);
+                self.stack.push(out);
+            }
+            Op::Query { index, keyed } => {
+                let spec = program
+                    .indexes
+                    .get(index as usize)
+                    .ok_or(VmError("bad index"))?;
+                let keys: Option<SmallVec<[Sym; 4]>> = if keyed {
+                    Some(
+                        self.pop_val()?
+                            .into_iter()
+                            .map(|k| view.symbol(writes, k))
+                            .collect(),
+                    )
+                } else {
+                    None
+                };
+                let mut out = Vals::new();
+                if spec.set.is_some() {
+                    if let Some(Some(pi)) = view.indexes.get(index as usize) {
+                        writes.read_key(DepKey::Set(pi.set, pi.group));
+                        if !pi.empty {
+                            collect_buckets(&pi.buckets, keys.as_deref(), &mut out);
+                        }
+                    }
+                } else {
+                    let target = self.pop_val()?;
+                    if keys.as_ref().is_none_or(|ks| !ks.is_empty()) {
+                        let caps_len = program.pats[spec.pat as usize].caps as usize;
+                        let cacheable = caps_len == 0 && writes.local.is_none();
+                        for loc in view.roots(&target) {
+                            writes.read_key(DepKey::Tree(loc.tree));
+                            if cacheable {
+                                if !self.subtree_cache.contains_key(&(index, loc)) {
+                                    if self.subtree_cache.len() >= 1024 {
+                                        self.subtree_cache.clear();
+                                    }
+                                    let built = index_subtree(
+                                        view,
+                                        writes,
+                                        spec,
+                                        loc,
+                                        &[],
+                                        &mut |w, f, a| eval_detached(view, w, f, a),
+                                    )
+                                    .into_iter()
+                                    .map(|(k, v)| (k, v.into_boxed_slice()))
+                                    .collect();
+                                    self.subtree_cache.insert((index, loc), built);
+                                }
+                                collect_buckets(
+                                    &self.subtree_cache[&(index, loc)],
+                                    keys.as_deref(),
+                                    &mut out,
+                                );
+                            } else {
+                                let buckets = index_subtree(
+                                    view,
+                                    writes,
+                                    spec,
+                                    loc,
+                                    &self.stack[bp..bp + caps_len],
+                                    &mut |w, f, a| eval_detached(view, w, f, a),
+                                );
+                                collect_buckets(&buckets, keys.as_deref(), &mut out);
+                            }
+                        }
+                    }
+                }
+                self.stack.push(dedup(out));
+            }
+            Op::Emit(EmitOp::Edge { kind, argc }) => {
+                let argc = argc as usize;
+                if argc < 2 || self.stack.len() < argc {
+                    return Err(VmError("stack underflow"));
+                }
+                let start = self.stack.len() - argc;
+                let raw: SmallVec<[Vals; 4]> = self.stack.drain(start..).collect();
+                if !raw[0].is_empty() && !raw[1].is_empty() {
+                    let mut rows: SmallVec<[SmallVec<[Val; 4]>; 2]> =
+                        smallvec::smallvec![SmallVec::new()];
+                    for vals in &raw[2..] {
+                        let slice: &[Val] = if vals.is_empty() {
+                            &[Val::Str(Sym::EMPTY)]
+                        } else {
+                            vals.as_slice()
+                        };
+                        rows = rows
+                            .iter()
+                            .flat_map(|row| {
+                                slice.iter().map(move |&val| {
+                                    let mut next = row.clone();
+                                    next.push(val);
+                                    next
+                                })
+                            })
+                            .collect();
+                    }
+                    for to_loc in raw[1].iter().filter_map(|v| v.loc()) {
+                        for from_loc in raw[0].iter().filter_map(|v| v.loc()) {
+                            for row in &rows {
+                                writes.link(view, kind, from_loc, to_loc, row);
+                            }
+                        }
+                    }
+                }
+            }
+            Op::Emit(EmitOp::Out) => {
+                for val in self.pop_val()? {
+                    writes.write_out(view, val);
+                }
+            }
+            Op::Emit(EmitOp::Kv { keys_start, count }) => {
+                let count = count as usize;
+                if self.stack.len() < count {
+                    return Err(VmError("stack underflow"));
+                }
+                let start = self.stack.len() - count;
+                let raw: SmallVec<[Vals; 8]> = self.stack.drain(start..).collect();
+                let ks = keys_start as usize;
+                writes.write_kv(view, &program.syms[ks..ks + count], &raw);
+            }
+            Op::Leaf { id, argc } => {
+                let argc = argc as usize;
+                let native = *view
+                    .plan
+                    .natives
+                    .get(id as usize)
+                    .ok_or(VmError("bad native"))?;
+                if self.stack.len() < argc {
+                    return Err(VmError("stack underflow"));
+                }
+                let start = self.stack.len() - argc;
+                let raw: SmallVec<[Vals; 4]> = self.stack.drain(start..).collect();
+                let started = writes.sample_now(view);
+                let result = native(view, writes, &Args(&raw));
+                if let Some(started) = started {
+                    writes.note_leaf(view, id, sample_ns(started));
+                }
+                self.stack.push(result);
+            }
+        }
+        Ok(Step::Continue)
+    }
+
+    pub(crate) fn run_func(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        func: u32,
+        args: &[Vals],
+    ) -> Result<Vals, VmError> {
+        let bp = self.stack.len();
+        self.stack.extend_from_slice(args);
+        if let Some(hit) = self.invoke(view, writes, func, bp, args.len())? {
+            return Ok(hit);
+        }
+        loop {
+            match self.step(view, writes)? {
+                Step::Continue => {}
+                Step::Done(vals) => return Ok(vals),
+                Step::Cut(_) => return Ok(Vals::new()),
+            }
+        }
+    }
+
+    pub(crate) fn run_pass(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        at: Loc,
+        pass: &Pass,
+    ) -> bool {
+        let (item_id, top_down) = (at.tree, !pass.bottom_up);
+        let (start, mut node_id, born_cutoff) = {
+            let tree = view.tree(writes, item_id);
+            if pass.any_kind.is_empty()
+                && ((tree.kind_mask & pass.kind_mask) == 0
+                    || !tree.vocab.iter().any(|k| pass.by_kind.contains_key(k)))
+            {
+                return false;
+            }
+            let start = if at.node == NONE { tree.root } else { at.node };
+            (start, tree.begin(start, top_down), tree.nodes.len() as u32)
+        };
+        let mut changed = false;
+        while node_id != NONE && !writes.is_cut() {
+            let (kind, skip) = {
+                let tree = view.tree(writes, item_id);
+                (
+                    tree.kind(node_id),
+                    node_id >= born_cutoff || tree.mounted(node_id),
+                )
+            };
+            let candidates = if skip {
+                &[][..]
+            } else if (pass.kind_mask & kind_bit(kind)) != 0 {
+                pass.by_kind
+                    .get(&kind)
+                    .map_or(pass.any_kind.as_slice(), Vec::as_slice)
+            } else {
+                pass.any_kind.as_slice()
+            };
+            if candidates.is_empty() {
+                node_id = view.tree(writes, item_id).step(node_id, start, top_down);
+                continue;
+            }
+            let mut next_override = None;
+            for group_run in candidates.chunk_by(|a, b| a.0 == b.0) {
+                let group = &pass.groups[group_run[0].0 as usize];
+                let loc = Loc::new(item_id, node_id);
+                writes.anchor = loc;
+                let mut vals = Vals::new();
+                for &(_, case_idx) in group_run {
+                    let case = &group[case_idx as usize];
+                    let locals = view.plan.program.pats[case.pat as usize].locals as usize;
+                    self.stack.clear();
+                    if match_pat(
+                        view,
+                        writes,
+                        &mut self.stack,
+                        case.pat,
+                        0,
+                        0,
+                        loc,
+                        Some(loc),
+                        true,
+                        &mut |w, f, a| eval_detached(view, w, f, a),
+                    )
+                    .is_some()
+                    {
+                        let args: SmallVec<[Vals; 4]> = self.stack[..locals].into();
+                        self.stack.clear();
+                        vals = self
+                            .run_func(view, writes, case.body, &args)
+                            .unwrap_or_default();
+                        if !vals.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                self.stack.clear();
+                let replacement: SmallVec<[u32; 4]> = vals
+                    .iter()
+                    .filter_map(|v| v.loc())
+                    .filter(|l| l.tree == item_id)
+                    .map(|l| l.node)
+                    .collect();
+                if replacement.is_empty() || replacement.as_slice() == [node_id] {
+                    continue;
+                }
+                writes.apply_staged(view);
+                writes.mutated = true;
+                self.calls.clear_cycles();
+                self.subtree_cache.clear();
+                writes
+                    .local_tree_mut(view.session, item_id)
+                    .replace(node_id, &replacement);
+                next_override = Some(replacement[0]);
+                changed = true;
+                break;
+            }
+            if writes.apply_staged(view) {
+                self.calls.clear_cycles();
+            }
+            let tree = view.tree(writes, item_id);
+            node_id = match next_override {
+                Some(first_new) if pass.bottom_up => tree.step(first_new, start, false),
+                Some(first_new) => first_new,
+                None => tree.step(node_id, start, top_down),
+            };
+        }
+        changed
+    }
+}
+
+pub(crate) fn eval_detached(
+    view: &View<'_>,
+    writes: &mut Writes,
+    func: u32,
+    args: &[Vals],
+) -> Vals {
+    Vm::default()
+        .run_func(view, writes, func, args)
+        .unwrap_or_default()
+}
+
+fn exec_reach(
+    view: &View<'_>,
+    writes: &mut Writes,
+    spec_id: u16,
+    mut level: Vals,
+    stack: &[Vals],
+    bp: usize,
+) -> Vals {
+    let spec = view.plan.program.reaches[spec_id as usize];
+    let (mut seen, mut out, mut scratch) = (FxHashSet::default(), Vals::new(), Vec::new());
+    for hop in 0..spec.depth.map_or(usize::MAX, usize::from) {
+        if level.is_empty() || writes.is_cut() {
+            break;
+        }
+        let mut next = Vals::new();
+        for val in level {
+            if !writes.tick(1) {
+                break;
+            }
+            if hop > 0
+                && let Some(stop_pat) = spec.stop
+                && let Some(loc) = val.loc()
+            {
+                let stop_caps = view.plan.program.pats[stop_pat as usize].caps as usize;
+                scratch.clear();
+                scratch.extend_from_slice(&stack[bp..bp + stop_caps]);
+                if match_pat(
+                    view,
+                    writes,
+                    &mut scratch,
+                    stop_pat,
+                    0,
+                    stop_caps,
+                    loc,
+                    None,
+                    false,
+                    &mut |w, f, a| eval_detached(view, w, f, a),
+                )
+                .is_some()
+                {
+                    continue;
+                }
+            }
+            extend_vals(
+                &mut next,
+                exec_nav(view, writes, spec.nav, val.one(), stack, bp),
+            );
+        }
+        next.retain(|val| seen.insert(*val));
+        if next.is_empty() {
+            break;
+        }
+        out.extend_from_slice(&next);
+        level = next;
+    }
+    out
+}
+
+fn exec_nav(
+    view: &View<'_>,
+    writes: &mut Writes,
+    nav: NavOp,
+    src: Vals,
+    stack: &[Vals],
+    bp: usize,
+) -> Vals {
+    if src.is_empty() {
+        return Vals::new();
+    }
+    if let NavOp::Reach(spec_id) = nav {
+        return exec_reach(view, writes, spec_id, src, stack, bp);
+    }
+    let mut expanded = src.len() > 1;
+    let allow_roots = !matches!(nav, NavOp::Root | NavOp::Tag(_));
+    let sym = match nav {
+        NavOp::Tag(sid) | NavOp::Child(sid) => view.plan.program.syms[sid as usize],
+        _ => Sym::EMPTY,
+    };
+    let mut out = Vals::new();
+    let mut emit = |writes: &mut Writes, loc: Loc| match nav {
+        NavOp::Root => out.push(Val::Node(view.root_of(writes, loc))),
+        NavOp::Tag(_) => out.extend(view.node_tag(writes, loc, sym)),
+        NavOp::Parent => out.extend(view.up(writes, loc, 1).map(Val::Node)),
+        NavOp::Scope => out.extend(view.scope_owner(writes, loc).map(Val::Node)),
+        NavOp::Children => {
+            writes.read_key(DepKey::Tree(loc.tree));
+            out.extend(
+                view.tree(writes, loc.tree)
+                    .kids(loc.node)
+                    .map(|k| Val::Node(Loc::new(loc.tree, k))),
+            );
+        }
+        NavOp::Child(_) => {
+            writes.read_key(DepKey::Tree(loc.tree));
+            let tree = view.tree(writes, loc.tree);
+            out.extend(
+                tree.kids(loc.node)
+                    .filter(|&k| tree.field(k) == sym)
+                    .map(|k| Val::Node(Loc::new(loc.tree, k))),
+            );
+        }
+        NavOp::Edge {
+            kind,
+            slot,
+            without,
+        } => {
+            for (to, attrs) in view.edges(writes, kind, loc, slot as usize) {
+                if without == u8::MAX
+                    || attrs
+                        .get(without as usize)
+                        .is_none_or(|v| *v == Val::Str(Sym::EMPTY))
+                {
+                    out.push(Val::Node(to));
+                }
+            }
+        }
+        NavOp::Reach(_) => unreachable!(),
+    };
+    'outer: for val in src {
+        if let Some(loc) = val.loc() {
+            if expanded && !matches!(nav, NavOp::Root) && !writes.tick(1) {
+                break;
+            }
+            emit(writes, loc);
+        } else if allow_roots && matches!(val, Val::Str(_)) {
+            expanded = true;
+            for loc in view.roots(&[val]) {
+                if !writes.tick(1) {
+                    break 'outer;
+                }
+                emit(writes, loc);
+            }
+        }
+    }
+    if expanded && out.len() > 1 {
+        dedup(out)
+    } else {
+        out
+    }
+}

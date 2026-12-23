@@ -11,7 +11,7 @@ use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
 
-use tree_vm_next::Session;
+use tree_vm_next::{Session, SstStore, TreeMeta};
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -44,19 +44,24 @@ impl<'a> Exporter<'a> {
 
     pub(super) fn write(
         &mut self,
-        state: &Session,
+        store: &SstStore,
+        items: &[TreeMeta],
         report: &SyncReport,
         profile: Option<&ProfileWriter>,
     ) -> Result<Vec<FamilyOutput>> {
-        let files = state.alive_names().count();
+        let files = items
+            .iter()
+            .filter(|i| i.alive && !i.name.is_empty())
+            .count();
         let env = envelope(self.git);
         let (tables, writer) = (&self.tables, self.writer);
         super::state::timed(profile, None, "export", files, || {
             let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(8);
             std::thread::scope(|scope| {
                 let producer = scope.spawn(move || {
-                    code_graph_incremental::backend::tables::export_each(
-                        state,
+                    code_graph_incremental::backend::tables::export_store_each(
+                        store,
+                        items,
                         tables,
                         &env,
                         &Scope::all(),
@@ -82,14 +87,18 @@ impl<'a> Exporter<'a> {
                 prod_res
             })
         })?;
-        Ok(family_outputs(state, report))
+        Ok(family_outputs_from_items(items, report))
     }
 }
 
 pub(super) fn family_outputs(state: &Session, report: &SyncReport) -> Vec<FamilyOutput> {
+    family_outputs_from_items(&state.items, report)
+}
+
+fn family_outputs_from_items(items: &[TreeMeta], report: &SyncReport) -> Vec<FamilyOutput> {
     let mut counts: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
-    for name in state.alive_names() {
-        let group = Language::from_path(name).map_or("other", Language::group);
+    for item in items.iter().filter(|i| i.alive && !i.name.is_empty()) {
+        let group = Language::from_path(&item.name).map_or("other", Language::group);
         counts.entry(group).or_default().0 += 1;
     }
     for failure in report.failures.iter().filter(|f| f.cut) {

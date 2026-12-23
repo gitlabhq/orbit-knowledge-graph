@@ -1,15 +1,17 @@
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use quick_cache::sync::Cache as QuickCache;
+use quick_cache::{OptionsBuilder, Weighter};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, preorder};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::{DepKey, Session};
 use tree_vm_next::tree::{ColdData, NAMED_FLAG, NONE, Node, SYNTH, Tree};
-use tree_vm_next::vm::{Args, Cx, Native};
+use tree_vm_next::vm::{Args, Native, View, Writes};
 
 #[derive(Clone, Copy)]
 struct NodeRef<'a> {
@@ -192,40 +194,67 @@ fn sorted_find<T>(slice: &[(u32, T)], key: u32) -> Option<usize> {
     slice.binary_search_by_key(&key, |&(k, _)| k).ok()
 }
 
-fn load_file(cx: &mut Cx<'_>, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
-    if !cx.tick(1) {
+#[derive(Clone, Default)]
+struct SsaWeighter;
+
+impl Weighter<(u64, u32, u32), Arc<FileSsa>> for SsaWeighter {
+    #[inline]
+    fn weight(&self, _: &(u64, u32, u32), f: &Arc<FileSsa>) -> u64 {
+        (std::mem::size_of::<FileSsa>()
+            + std::mem::size_of_val(&*f.read_sites)
+            + std::mem::size_of_val(&*f.read_vals)
+            + std::mem::size_of_val(&*f.phi_prev)
+            + std::mem::size_of_val(&*f.wildcards)
+            + 64) as u64
+    }
+}
+
+type SsaCache = QuickCache<(u64, u32, u32), Arc<FileSsa>, SsaWeighter, FxBuildHasher>;
+
+static SSA_CACHE: LazyLock<SsaCache> = LazyLock::new(|| {
+    let opts = OptionsBuilder::new()
+        .shards(8)
+        .weight_capacity(256 * 1024 * 1024)
+        .estimated_items_capacity(4096)
+        .ghost_allocation(0.25)
+        .build()
+        .expect("ssa cache options");
+    QuickCache::with_options(opts, SsaWeighter, FxBuildHasher, Default::default())
+});
+
+fn load_file(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
+    if !writes.tick(1) {
         return None;
     }
-    let site = args.live(0).next().and_then(Val::loc)?;
-    cx.read_key(DepKey::Tree(site.tree));
-    let key = ((site.tree as u64) << 32) | (cx.dep_version(DepKey::Tree(site.tree)) as u64);
-    let ssa = cx.cached(
-        key,
-        |f: &FileSsa| {
-            std::mem::size_of::<FileSsa>()
-                + std::mem::size_of_val(&*f.read_sites)
-                + std::mem::size_of_val(&*f.read_vals)
-                + std::mem::size_of_val(&*f.phi_prev)
-                + std::mem::size_of_val(&*f.wildcards)
-        },
-        |cx| {
-            let session = cx.session;
-            let (tree, cold) = (cx.tree(site.tree), OnceCell::new());
-            let root = NodeRef {
-                tree,
-                session,
-                cold: &cold,
-                ti: site.tree,
-                id: tree.root,
-            };
-            Builder::new(root, session).run()
-        },
+    let site = args.arg(0).first().copied().and_then(Val::loc)?;
+    writes.read_key(DepKey::Tree(site.tree));
+    let key = (
+        view.session_id(),
+        site.tree,
+        view.dep_version(writes, DepKey::Tree(site.tree)),
     );
+    let ssa = if let Some(hit) = SSA_CACHE.get(&key) {
+        hit
+    } else {
+        let session = view.session;
+        let tree = view.tree(writes, site.tree);
+        let cold = OnceCell::new();
+        let root = NodeRef {
+            tree,
+            session,
+            cold: &cold,
+            ti: site.tree,
+            id: tree.root,
+        };
+        let built = Arc::new(Builder::new(root, session).run());
+        SSA_CACHE.insert(key, Arc::clone(&built));
+        built
+    };
     Some((site, ssa))
 }
 
-fn ssa_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    load_file(cx, args)
+fn ssa_lookup(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    load_file(view, writes, args)
         .and_then(|(site, ssa)| {
             let pos = sorted_find(&ssa.read_sites, site.node)?;
             let start = pos.checked_sub(1).map_or(0, |p| ssa.read_sites[p].1) as usize;
@@ -239,8 +268,8 @@ fn ssa_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .unwrap_or_default()
 }
 
-fn ssa_phi_prev(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    load_file(cx, args)
+fn ssa_phi_prev(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    load_file(view, writes, args)
         .and_then(|(site, ssa)| {
             let prev = ssa.phi_prev[sorted_find(&ssa.phi_prev, site.node)?].1;
             Some(Val::Node(Loc::new(site.tree, prev)).one())
@@ -248,8 +277,8 @@ fn ssa_phi_prev(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .unwrap_or_default()
 }
 
-fn ssa_before(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    load_file(cx, args)
+fn ssa_before(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    load_file(view, writes, args)
         .and_then(|(site, ssa)| {
             let stars = &ssa.wildcards[sorted_find(&ssa.wildcards, site.node)?].1;
             Some(

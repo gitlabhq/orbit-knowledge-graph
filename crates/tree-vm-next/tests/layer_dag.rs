@@ -19,10 +19,11 @@ const SUB_LAYERS: &[(&str, &[&[&str]])] = &[
     (
         "vm",
         &[
-            &["cx"],
-            &["exec", "pattern"],
-            &["lookup"],
-            &["run"],
+            &["view"],
+            &["call_table", "pat"],
+            &["index"],
+            &["machine"],
+            &["phases"],
             &["mod"],
         ],
     ),

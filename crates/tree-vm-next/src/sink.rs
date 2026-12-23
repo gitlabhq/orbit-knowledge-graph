@@ -14,7 +14,6 @@ pub struct MemorySnapshot {
     pub sst_levels: BTreeMap<String, usize>,
     pub rel_versions: usize,
     pub rel_edge_vers: usize,
-    pub rel_lookups: usize,
     pub live_edges: usize,
     pub trees: usize,
 }
@@ -38,29 +37,33 @@ pub enum Event {
         flush_ns: u64,
         commit_ns: u64,
     },
-    Lap {
+    Call {
         phase: String,
-        lap: usize,
-        stale: usize,
-        flips: usize,
+        func: String,
+        outcome: u8,
+        calls: u64,
         ns: u64,
     },
-    EvalSummary {
+    Leaf {
         phase: String,
-        rows: Vec<(String, u8, u64, u64)>,
+        native: String,
+        calls: u64,
+        ns: u64,
     },
-    PhaseProfile {
-        phase: String,
-        natives: Vec<(String, u64, u64)>,
-        caches: Vec<CacheSnapshot>,
-        slow_items: Vec<(String, u64)>,
-        call_stacks: Vec<(String, u64, u64)>,
-    },
-    ItemCut {
+    Item {
         phase: String,
         item: String,
         reason: &'static str,
-        ms: u64,
+        ns: u64,
+    },
+    Out {
+        phase: u16,
+        item: u32,
+        bytes: Vec<u8>,
+    },
+    Cache {
+        phase: String,
+        snap: CacheSnapshot,
     },
     SstOp(SstOp),
     Halted {
@@ -73,6 +76,8 @@ pub enum Event {
 pub struct Signals {
     tx: Option<(Sender<Event>, bool)>,
 }
+
+pub type Sink = Signals;
 
 impl Signals {
     pub fn noop() -> Self {
@@ -97,14 +102,12 @@ impl Signals {
         Self::open(true)
     }
 
-    pub fn is_noop(&self) -> bool {
-        self.tx.is_none()
-    }
-
+    #[inline]
     pub fn is_profiling(&self) -> bool {
         self.tx.as_ref().is_some_and(|(_, p)| *p)
     }
 
+    #[inline]
     pub fn send(&self, event: Event) {
         if let Some((tx, _)) = &self.tx {
             let _ = tx.send(event);

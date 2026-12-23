@@ -22,16 +22,14 @@ use crate::ir::{
 struct Rules;
 
 type JsonValue = serde_json::Value;
-type TagFlags = FxHashMap<Sym, bool>;
 
 struct ParserCtx {
     long_strings: FxHashMap<Sym, Box<str>>,
-    tags: TagFlags,
-    next_call_id: u32,
+    tags: FxHashMap<Sym, bool>,
     root: Sym,
     edges: Vec<Sym>,
     attrs: Vec<Sym>,
-    scope_kinds: Vals,
+    scope_kinds: Vec<Sym>,
     mount_kind: Sym,
 }
 
@@ -39,22 +37,15 @@ impl ParserCtx {
     fn new() -> Self {
         let mut ctx = Self {
             long_strings: FxHashMap::default(),
-            tags: TagFlags::default(),
-            next_call_id: 1,
+            tags: FxHashMap::default(),
             root: Sym::EMPTY,
             edges: Vec::new(),
             attrs: Vec::new(),
-            scope_kinds: Vals::new(),
+            scope_kinds: Vec::new(),
             mount_kind: Sym::EMPTY,
         };
         ctx.root = ctx.intern("ROOT");
         ctx
-    }
-
-    fn alloc_call_id(&mut self) -> u32 {
-        let id = self.next_call_id;
-        self.next_call_id += 1;
-        id
     }
 
     fn intern(&mut self, text: &str) -> Sym {
@@ -68,31 +59,32 @@ impl ParserCtx {
     fn tail_sym(&mut self, text: &str) -> Sym {
         self.intern(&text[1..])
     }
-
     fn val_sym(&mut self, text: &str) -> Val {
         Val::Str(self.intern(text))
     }
 
     fn resolve_owned(&self, sym: Sym) -> String {
-        if let Some(inline) = sym.decode_inline() {
-            return inline.as_str().to_owned();
-        }
-        self.long_strings
-            .get(&sym)
-            .map(|s| s.to_string())
-            .unwrap_or_default()
+        sym.decode_inline().map_or_else(
+            || {
+                self.long_strings
+                    .get(&sym)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default()
+            },
+            |i| i.as_str().to_owned(),
+        )
     }
 
     fn parse_rule<'s>(&mut self, rule: Rule, src: &'s str) -> Result<Pair<'s, Rule>, String> {
         let pair = Rules::parse(rule, src)
-            .map_err(|err| format!("{rule:?} {src:?}: {err}"))?
+            .map_err(|e| format!("{rule:?} {src:?}: {e}"))?
             .next()
             .expect("pair");
         for tag in pair
             .clone()
             .into_inner()
             .flatten()
-            .filter(|node| node.as_rule() == Rule::tag)
+            .filter(|n| n.as_rule() == Rule::tag)
         {
             let mut inner = tag.into_inner();
             let key = self.tail_sym(inner.next().expect("key").as_str());
@@ -105,8 +97,8 @@ impl ParserCtx {
         let alts = self
             .parse_rule(Rule::pattern, src)?
             .into_inner()
-            .filter(|pair| pair.as_rule() == Rule::item)
-            .map(|pair| self.parse_item(pair).elem)
+            .filter(|p| p.as_rule() == Rule::item)
+            .map(|p| self.parse_item(p).elem)
             .collect();
         Ok(one_or(alts, Elem::Alt))
     }
@@ -119,27 +111,25 @@ impl ParserCtx {
     fn parse_term(&mut self, pair: Pair<'_, Rule>) -> Elem {
         let nodes = pair
             .into_inner()
-            .map(|node_pair| {
-                let mut inner = node_pair.into_inner();
-                let mut neg = false;
-                let mut heads = Vec::new();
+            .map(|np| {
+                let mut inner = np.into_inner();
+                let (mut neg, mut heads) = (false, Vec::new());
                 for head in inner.next().expect("head").into_inner() {
                     match (head.as_rule(), head.as_str()) {
                         (Rule::neg, _) => neg = true,
-                        (Rule::data, text) => heads.push(Head::Data(self.tail_sym(text))),
-                        (Rule::var, text) => heads.push(Head::Hole(self.sigil(text))),
-                        (Rule::string, text) => heads.push(Head::Kind(self.intern(unquote(text)))),
+                        (Rule::data, t) => heads.push(Head::Data(self.tail_sym(t))),
+                        (Rule::var, t) => heads.push(Head::Hole(self.sigil(t))),
+                        (Rule::string, t) => heads.push(Head::Kind(self.intern(unquote(t)))),
                         (_, "_") => heads.push(Head::Any),
-                        (_, kind) => heads.push(Head::Kind(self.intern(kind))),
+                        (_, k) => heads.push(Head::Kind(self.intern(k))),
                     }
                 }
                 if neg {
                     heads = vec![Head::Not(heads)];
-                } else if heads.iter().all(|head| matches!(head, Head::Any)) {
+                } else if heads.iter().all(|h| matches!(h, Head::Any)) {
                     heads = vec![Head::Any];
                 }
-                let items = inner.map(|item_pair| self.parse_item(item_pair)).collect();
-                Elem::Node(heads, items)
+                Elem::Node(heads, inner.map(|p| self.parse_item(p)).collect())
             })
             .collect();
         one_or(nodes, Elem::Alt)
@@ -160,12 +150,12 @@ impl ParserCtx {
                         Quant::Opt
                     } else {
                         Quant::Star
-                    };
+                    }
                 }
                 Rule::field => {
-                    let mut field_inner = child.into_inner();
-                    out.field = Some(self.intern(field_inner.next().expect("name").as_str()));
-                    for entry in field_inner {
+                    let mut fi = child.into_inner();
+                    out.field = Some(self.intern(fi.next().expect("name").as_str()));
+                    for entry in fi {
                         if entry.as_rule() == Rule::neg {
                             out.neg = true;
                         } else {
@@ -182,10 +172,7 @@ impl ParserCtx {
     fn parse_text(&mut self, pair: Pair<'_, Rule>) -> Text {
         match pair.as_rule() {
             Rule::string => Text::Lit(self.intern(unquote(pair.as_str()))),
-            Rule::regex => {
-                let body = unquote(pair.as_str()).replace("\\/", "/");
-                Text::Regex(self.intern(&body))
-            }
+            Rule::regex => Text::Regex(self.intern(&unquote(pair.as_str()).replace("\\/", "/"))),
             Rule::data | Rule::var => Text::Hole(self.sigil(pair.as_str())),
             Rule::splice => self.parse_text(next_pair(pair)),
             Rule::hole => Text::Hole(self.parse_expr(next_pair(pair))),
@@ -200,26 +187,25 @@ impl ParserCtx {
             Rule::tag => {
                 let mut inner = pair.into_inner();
                 let key = self.tail_sym(inner.next().expect("key").as_str());
-                let text = inner.next().map(|next| self.parse_text(next));
-                Elem::Tag(key, text)
+                Elem::Tag(key, inner.next().map(|n| self.parse_text(n)))
             }
             Rule::hole => {
                 let mut inner = pair.into_inner();
                 let expr = self.parse_expr(inner.next().expect("expr"));
-                let rekind = inner.next().map(|rk| self.intern(next_pair(rk).as_str()));
-                Elem::Hole(expr, rekind)
+                Elem::Hole(
+                    expr,
+                    inner.next().map(|rk| self.intern(next_pair(rk).as_str())),
+                )
             }
             Rule::extend => {
                 let mut inner = pair.into_inner();
                 let name = self.intern(unquote(inner.next().expect("open").as_str()));
-                let items = inner.map(|item_pair| self.parse_item(item_pair)).collect();
-                Elem::Extend(name, items)
+                Elem::Extend(name, inner.map(|p| self.parse_item(p)).collect())
             }
             Rule::capture => {
                 let mut inner = pair.into_inner();
                 let name = self.tail_sym(inner.next().expect("var").as_str());
-                let mut test = None;
-                let mut rekind = None;
+                let (mut test, mut rekind) = (None, None);
                 for part in inner {
                     match part.as_rule() {
                         Rule::term => test = Some((false, Box::new(self.parse_term(part)))),
@@ -248,15 +234,17 @@ impl ParserCtx {
             Rule::lambda => {
                 let mut inner = pair.into_inner();
                 let param = self.tail_sym(inner.next().expect("var").as_str());
-                let body = self.parse_expr(inner.next().expect("body"));
-                Expr::Lambda(vec![param], Arc::new(body))
+                Expr::Lambda(
+                    vec![param],
+                    Arc::new(self.parse_expr(inner.next().expect("body"))),
+                )
             }
             Rule::call => self.parse_call(pair, None),
             Rule::term | Rule::hole | Rule::extend => Expr::Term(Arc::new(self.parse_elem(pair))),
             Rule::var | Rule::data => self.sigil(pair.as_str()),
             Rule::string => Expr::Lit(self.val_sym(unquote(pair.as_str())).one()),
             Rule::number => Expr::Lit(Val::Int(pair.as_str().parse().unwrap_or(0)).one()),
-            Rule::literal if pair.as_str() == "none" => Expr::Lit(Val::Stop.one()),
+            Rule::literal if pair.as_str() == "none" => Expr::None,
             Rule::literal if pair.as_str() == "false" => Expr::Lit(Default::default()),
             _ => Expr::Lit(self.val_sym(pair.as_str()).one()),
         }
@@ -266,24 +254,25 @@ impl ParserCtx {
         let mut inner = pair.into_inner();
         let func_name = inner.next().expect("path").as_str();
         let func_sym = self.intern(func_name);
-        let mut args: Vec<Expr> = first.into_iter().collect();
-        let mut named = Vec::new();
-
+        let (mut args, mut named): (Vec<Expr>, Vec<(Sym, Expr)>) =
+            (first.into_iter().collect(), Vec::new());
         for arg in inner.next().into_iter().flat_map(|list| list.into_inner()) {
             if arg.as_rule() == Rule::named {
-                let mut pair_inner = arg.into_inner();
-                let name = self.intern(pair_inner.next().expect("name").as_str());
-                let value = pair_inner.next().expect("val");
-                let text = value.as_str().trim();
-                let is_bare_ident = text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && !matches!(text, "none" | "true" | "false" | "opaque")
-                    && !text.chars().all(|c| c.is_ascii_digit());
-                let expr = if is_bare_ident {
-                    Expr::Lit(self.val_sym(text).one())
-                } else {
-                    self.parse_expr(value)
-                };
-                named.push((name, expr));
+                let mut pi = arg.into_inner();
+                let name = self.intern(pi.next().expect("name").as_str());
+                let val = pi.next().expect("val");
+                let t = val.as_str().trim();
+                let bare = t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !matches!(t, "none" | "true" | "false" | "opaque")
+                    && !t.chars().all(|c| c.is_ascii_digit());
+                named.push((
+                    name,
+                    if bare {
+                        Expr::Lit(self.val_sym(t).one())
+                    } else {
+                        self.parse_expr(val)
+                    },
+                ));
             } else {
                 args.push(self.parse_expr(arg));
             }
@@ -310,20 +299,13 @@ impl ParserCtx {
             }
             "with" => {
                 let mut it = args.into_iter();
-                let val_e = it.next().unwrap_or_else(empty);
+                let v = it.next().unwrap_or_else(empty);
                 return match it.next().unwrap_or_else(empty) {
                     Expr::Lambda(ps, b) => {
-                        Expr::With(Box::new(val_e), ps.first().copied(), Box::new((*b).clone()))
+                        Expr::With(Box::new(v), ps.first().copied(), Box::new((*b).clone()))
                     }
-                    other => Expr::With(Box::new(val_e), None, Box::new(other)),
+                    other => Expr::With(Box::new(v), None, Box::new(other)),
                 };
-            }
-            "emit" => {
-                if named.is_empty()
-                    && let Some(e) = args.pop()
-                {
-                    args.push(Expr::Lambda(Vec::new(), Arc::new(e)));
-                }
             }
             "edge" => {
                 if let Some(Expr::Lit(vs)) = args.first()
@@ -337,10 +319,10 @@ impl ParserCtx {
                 }
                 args.resize_with(args.len().max(3), empty);
                 for attr_sym in self.attrs.clone() {
-                    let expr = named
-                        .iter()
-                        .position(|(k, _)| *k == attr_sym)
-                        .map_or_else(|| Expr::Lit(Val::Stop.one()), |p| named.remove(p).1);
+                    let expr = named.iter().position(|(k, _)| *k == attr_sym).map_or_else(
+                        || Expr::Lit(Val::Str(Sym::EMPTY).one()),
+                        |p| named.remove(p).1,
+                    );
                     args.push(expr);
                 }
                 named.clear();
@@ -377,17 +359,13 @@ impl ParserCtx {
                 }
             }
             "reach" => self.desugar_reach(&mut args, &mut named),
-            "parse" => named.push((
-                Sym::inline("mount_kind"),
-                Expr::Lit(Val::Str(self.mount_kind).one()),
-            )),
+            "parse" => args.push(Expr::Lit(Val::Str(self.mount_kind).one())),
             _ => {}
         }
         Expr::Call(Arc::new(Call { f, args, named }))
     }
 
-    fn desugar_reach(&mut self, args: &mut [Expr], named: &mut Vec<(Sym, Expr)>) {
-        let call_id = self.alloc_call_id();
+    fn desugar_reach(&mut self, args: &mut [Expr], named: &mut [(Sym, Expr)]) {
         for a in args.iter_mut().skip(2) {
             if let Expr::Term(e) = a {
                 *a = Expr::Pat {
@@ -403,42 +381,17 @@ impl ParserCtx {
                 elem: pat,
                 bind_root: true,
             };
-            if args
-                .iter()
-                .skip(2)
-                .any(|a| matches!(a, Expr::Lit(v) if v.first() == Some(&Val::Int(1))))
-            {
-                named.push((
-                    Sym::inline("stop_kinds"),
-                    Expr::Lit(self.scope_kinds.clone()),
-                ));
-            }
             if let Some(e) = named.iter_mut().find(|(k, _)| *k == Sym::inline("by")) {
                 let inner = std::mem::replace(&mut e.1, Expr::Lit(Vals::new()));
                 e.1 = Expr::Lambda(by_params, Arc::new(inner));
             }
-            if let Some(e) = named.iter_mut().find(|(k, _)| *k == Sym::inline("key"))
-                && !is_cheap_key(&e.1)
-            {
-                let inner = std::mem::replace(&mut e.1, Expr::Lit(Vals::new()));
-                e.1 = Expr::Lambda(Vec::new(), Arc::new(inner));
-            }
-            named.push((
-                Sym::inline("site"),
-                Expr::Lit(Val::Int(call_id as i64).one()),
-            ));
             return;
         }
         if let Some(Expr::Lit(vs)) = args.get(1)
             && let Some(&Val::Str(sym)) = vs.first()
         {
             let s = self.resolve_owned(sym);
-            if s == "scope" {
-                named.push((
-                    Sym::inline("scope_kinds"),
-                    Expr::Lit(self.scope_kinds.clone()),
-                ));
-            } else {
+            if !matches!(s.as_str(), "scope" | "parent" | "child") {
                 let (en, an) = s.split_once('.').unwrap_or((&s, ""));
                 let es = self.intern(en);
                 if let Some(ki) = self.edges.iter().position(|&e| e == es) {
@@ -467,11 +420,11 @@ impl ParserCtx {
     fn parse_expr(&mut self, pair: Pair<'_, Rule>) -> Expr {
         let pipes = pair
             .into_inner()
-            .filter(|child| child.as_rule() == Rule::pipe)
+            .filter(|c| c.as_rule() == Rule::pipe)
             .map(|pipe| {
                 let mut inner = pipe.into_inner();
                 let init = self.parse_atom(inner.next().expect("atom"));
-                inner.fold(init, |acc, call_pair| self.parse_call(call_pair, Some(acc)))
+                inner.fold(init, |acc, cp| self.parse_call(cp, Some(acc)))
             })
             .collect();
         one_or(pipes, Expr::Or)
@@ -482,54 +435,47 @@ impl ParserCtx {
         map: &serde_json::Map<String, JsonValue>,
     ) -> Result<Vec<Case>, String> {
         map.iter()
-            .map(|(pattern, body)| {
+            .map(|(p, b)| {
                 Ok(Case {
-                    term: self.parse_pattern(pattern)?,
-                    body: self.parse_value(as_str(body))?,
+                    term: self.parse_pattern(p)?,
+                    body: self.parse_value(as_str(b))?,
                 })
             })
             .collect()
     }
 }
 
-fn as_str(val: &JsonValue) -> &str {
-    val.as_str().unwrap_or("")
+fn as_str(v: &JsonValue) -> &str {
+    v.as_str().unwrap_or("")
 }
-
-fn as_list(val: &JsonValue) -> Vec<&JsonValue> {
-    match val {
-        JsonValue::Array(list) => list.iter().collect(),
-        JsonValue::String(_) => vec![val],
+fn as_list(v: &JsonValue) -> Vec<&JsonValue> {
+    match v {
+        JsonValue::Array(l) => l.iter().collect(),
+        JsonValue::String(_) => vec![v],
         _ => Vec::new(),
     }
 }
-
-fn as_map(val: &JsonValue) -> impl Iterator<Item = (&String, &JsonValue)> {
-    val.as_object().into_iter().flatten()
+fn as_map(v: &JsonValue) -> impl Iterator<Item = (&String, &JsonValue)> {
+    v.as_object().into_iter().flatten()
 }
-
-fn as_strings(val: &JsonValue) -> Vec<String> {
-    as_list(val)
+fn as_strings(v: &JsonValue) -> Vec<String> {
+    as_list(v)
         .into_iter()
-        .map(|item| as_str(item).to_owned())
+        .map(|i| as_str(i).to_owned())
         .collect()
 }
-
-fn as_symbols(val: &JsonValue, ctx: &mut ParserCtx) -> Vec<Sym> {
-    as_list(val)
+fn as_symbols(v: &JsonValue, ctx: &mut ParserCtx) -> Vec<Sym> {
+    as_list(v)
         .into_iter()
-        .map(|item| ctx.intern(as_str(item)))
+        .map(|i| ctx.intern(as_str(i)))
         .collect()
 }
-
 fn next_pair<'s>(pair: Pair<'s, Rule>) -> Pair<'s, Rule> {
     pair.into_inner().next().expect("pair")
 }
-
 fn unquote(text: &str) -> &str {
     &text[1..text.len() - 1]
 }
-
 fn one_or<T>(mut list: Vec<T>, combine: fn(Vec<T>) -> T) -> T {
     if list.len() == 1 {
         list.pop().expect("one")
@@ -539,17 +485,16 @@ fn one_or<T>(mut list: Vec<T>, combine: fn(Vec<T>) -> T) -> T {
 }
 
 fn parse_yaml(name: &str, text: &str) -> Result<JsonValue, String> {
-    fn flatten(val: &mut JsonValue) {
-        match val {
-            JsonValue::Array(list) => list.iter_mut().for_each(flatten),
-            JsonValue::Object(map) => map.values_mut().for_each(flatten),
+    fn flatten(v: &mut JsonValue) {
+        match v {
+            JsonValue::Array(l) => l.iter_mut().for_each(flatten),
+            JsonValue::Object(m) => m.values_mut().for_each(flatten),
             JsonValue::String(_) => {}
-            JsonValue::Null => *val = "none".into(),
+            JsonValue::Null => *v = "none".into(),
             other => *other = other.to_string().into(),
         }
     }
-    let mut value: JsonValue =
-        serde_saphyr::from_str(text).map_err(|err| format!("{name}: {err}"))?;
+    let mut value: JsonValue = serde_saphyr::from_str(text).map_err(|e| format!("{name}: {e}"))?;
     flatten(&mut value);
     Ok(value)
 }
@@ -560,20 +505,19 @@ fn compute_program_hash(
     scopes: &[(String, Vec<String>)],
 ) -> [u8; 16] {
     let mut buf = Vec::with_capacity(pipeline.len() + 256);
-    buf.extend_from_slice(pipeline.as_bytes());
-    buf.push(0);
-    for (path, text) in modules {
-        buf.extend_from_slice(path.as_bytes());
+    let mut push = |s: &str| {
+        buf.extend_from_slice(s.as_bytes());
         buf.push(0);
-        buf.extend_from_slice(text.as_bytes());
-        buf.push(0);
+    };
+    push(pipeline);
+    for (p, t) in modules {
+        push(p);
+        push(t);
     }
-    for (scope, sees) in scopes {
-        buf.extend_from_slice(scope.as_bytes());
-        buf.push(0);
-        for seen in sees {
-            buf.extend_from_slice(seen.as_bytes());
-            buf.push(0);
+    for (s, sees) in scopes {
+        push(s);
+        for x in sees {
+            push(x);
         }
     }
     XxHash3_128::oneshot(&buf).to_le_bytes()
@@ -623,54 +567,38 @@ pub fn load_plan(
     ctx.scope_kinds = pipeline_yaml
         .get("scopes")
         .map(|v| as_symbols(v, &mut ctx))
-        .unwrap_or_default()
-        .into_iter()
-        .map(Val::Str)
-        .collect();
+        .unwrap_or_default();
     ctx.mount_kind = ctx.intern(
         pipeline_yaml
             .pointer("/modules/core/kinds/mount")
             .map_or("", as_str),
     );
-    let mut phase_orders: Vec<bool> = Vec::new();
+    let mut phase_orders = Vec::new();
     let phases: Vec<Phase> = pipeline_yaml
         .get("phases")
         .map(as_list)
         .unwrap_or_default()
         .into_iter()
-        .map(|phase_val| {
-            let walks = phase_val
+        .map(|pv| {
+            let walks = pv
                 .get("walks")
                 .map(|v| as_symbols(v, &mut ctx))
                 .unwrap_or_default();
-            let reads = phase_val
+            let reads = pv
                 .get("reads")
                 .map(|v| as_symbols(v, &mut ctx))
                 .unwrap_or_default();
-            phase_orders.push(
-                phase_val
-                    .get("order")
-                    .is_some_and(|order| as_str(order) == "bottom_up"),
-            );
-            let budget = phase_val.get("budget");
+            phase_orders.push(pv.get("order").is_some_and(|o| as_str(o) == "bottom_up"));
+            let b = pv.get("budget");
+            let bget = |k: &str| b.and_then(|m| m.get(k)).map_or("", as_str).to_owned();
             Phase {
-                name: phase_val.get("name").map_or("", as_str).to_owned(),
-                exclusive: !reads.iter().any(|read| walks.contains(read)),
+                name: pv.get("name").map_or("", as_str).to_owned(),
+                exclusive: !reads.iter().any(|r| walks.contains(r)),
                 walks,
                 local: false,
                 max_stage: 0,
-                budget_label: budget
-                    .and_then(|b| b.get("label"))
-                    .map_or("", as_str)
-                    .to_owned(),
-                tree_budget: budget
-                    .and_then(|b| b.get("tree"))
-                    .map_or("", as_str)
-                    .to_owned(),
-                scope_budget: budget
-                    .and_then(|b| b.get("scope"))
-                    .map_or("", as_str)
-                    .to_owned(),
+                tree_budget: bget("tree"),
+                scope_budget: bget("scope"),
             }
         })
         .collect();
@@ -683,10 +611,10 @@ pub fn load_plan(
             .map(as_strings)
             .unwrap_or_default()
             .iter()
-            .map(|src| ctx.parse_pattern(src))
+            .map(|s| ctx.parse_pattern(s))
             .collect::<Result<_, _>>()?;
         let applies = match yaml.pointer("/module/applies") {
-            Some(JsonValue::String(text)) if text == "all" => Some(Vec::new()),
+            Some(JsonValue::String(t)) if t == "all" => Some(Vec::new()),
             Some(node) => node.get("scope").map(as_strings),
             None => None,
         };
@@ -703,14 +631,11 @@ pub fn load_plan(
     }
 
     let root = ctx.root;
-    let mut defines = Vec::new();
-    let mut named_by_mod: Vec<Vec<(String, NamedEntry<'_>)>> = Vec::new();
+    let (mut defines, mut named_by_mod) = (Vec::new(), Vec::new());
     for module in &mods {
         let mut entries = Vec::new();
         for (sig_src, body_val) in module.yaml.get("define").into_iter().flat_map(as_map) {
-            let mut is_override = false;
-            let mut name = String::new();
-            let mut params = Vec::new();
+            let (mut is_override, mut name, mut params) = (false, String::new(), Vec::new());
             for part in ctx.parse_rule(Rule::sig, sig_src)?.into_inner() {
                 match part.as_rule() {
                     Rule::override_kw => is_override = true,
@@ -723,12 +648,12 @@ pub fn load_plan(
                 entries.push((name, NamedEntry::RuleList(body_val)));
             } else {
                 let body = match body_val {
-                    JsonValue::Object(case_map) => ctx.parse_cases(case_map).map(Body::Cases),
+                    JsonValue::Object(cm) => ctx.parse_cases(cm).map(Body::Cases),
                     _ => ctx.parse_value(as_str(body_val)).map(Body::Expr),
                 }
-                .map_err(|err| format!("{}: {name}: {err}", module.name))?;
-                let name_sym = ctx.intern(&name);
+                .map_err(|e| format!("{}: {name}: {e}", module.name))?;
                 let id = defines.len() as u32;
+                let name_sym = ctx.intern(&name);
                 entries.push((name, NamedEntry::Define { id, is_override }));
                 defines.push(Define {
                     name_sym,
@@ -740,138 +665,126 @@ pub fn load_plan(
         named_by_mod.push(entries);
     }
 
-    let mut compiled: FxHashMap<usize, Arc<Vec<Case>>> = FxHashMap::default();
-    let mut prog_scopes = Vec::new();
-    let mut passes = Vec::new();
-    let mut scope_names = Vec::new();
-    let mut sees_of = Vec::new();
-    let mut settings = Vec::new();
-    let mut variants = FxHashMap::default();
-
+    let (
+        mut compiled,
+        mut prog_scopes,
+        mut passes,
+        mut scope_names,
+        mut sees_of,
+        mut settings,
+        mut variants,
+    ) = (
+        FxHashMap::default(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        FxHashMap::default(),
+    );
     let all_scopes: Vec<_> = std::iter::once((String::new(), Vec::new()))
         .chain(scopes.iter().cloned())
         .collect();
-    let mod_applies = |mod_idx: usize, scope_name: &str| {
-        mods[mod_idx]
+    let mod_applies = |mi: usize, sn: &str| {
+        mods[mi]
             .applies
             .as_ref()
-            .is_some_and(|list| !scope_name.is_empty() && list.iter().any(|s| s == scope_name))
+            .is_some_and(|l| !sn.is_empty() && l.iter().any(|s| s == sn))
     };
 
     for (scope_name, sees) in &all_scopes {
         let cond_mods: Vec<usize> = (0..mods.len())
-            .filter(|&idx| mod_applies(idx, scope_name) && !mods[idx].when.is_empty())
+            .filter(|&i| mod_applies(i, scope_name) && !mods[i].when.is_empty())
             .collect();
         if !cond_mods.is_empty() {
             variants.insert(
                 scope_names.len() as u32,
-                cond_mods
-                    .iter()
-                    .map(|&idx| mods[idx].when.clone())
-                    .collect(),
+                cond_mods.iter().map(|&i| mods[i].when.clone()).collect(),
             );
         }
         for mask in 0..(1usize << cond_mods.len()) {
             let order = module_order(&mods, scope_name, &cond_mods, mask, &mod_applies);
-            let mut scope = Scope::default();
-            let mut lists: FxHashMap<&str, &JsonValue> = FxHashMap::default();
-            let mut raw_data: FxHashMap<String, Vec<JsonValue>> = FxHashMap::default();
-
-            for &mod_idx in &order {
-                for (raw_key, val) in mods[mod_idx].yaml.get("data").into_iter().flat_map(as_map) {
-                    let key = raw_key
-                        .strip_prefix("override ")
-                        .unwrap_or(raw_key)
-                        .to_owned();
+            let (mut scope, mut lists, mut raw_data): (
+                Scope,
+                FxHashMap<&str, &JsonValue>,
+                FxHashMap<String, Vec<JsonValue>>,
+            ) = (Scope::default(), FxHashMap::default(), FxHashMap::default());
+            for &mi in &order {
+                for (rk, val) in mods[mi].yaml.get("data").into_iter().flat_map(as_map) {
+                    let key = rk.strip_prefix("override ").unwrap_or(rk).to_owned();
                     let prev = raw_data.get(&key).cloned().unwrap_or_default();
                     let mut vals = Vec::new();
                     for item in as_list(val) {
                         match as_str(item).strip_prefix('%') {
-                            Some(ref_name) if ref_name.starts_with("shared.") => {
-                                vals.extend(prev.iter().cloned());
+                            Some(r) if r.starts_with("shared.") => {
+                                vals.extend(prev.iter().cloned())
                             }
-                            Some(ref_name) => {
-                                vals.extend(raw_data.get(ref_name).cloned().unwrap_or_default());
-                            }
+                            Some(r) => vals.extend(raw_data.get(r).cloned().unwrap_or_default()),
                             None if as_str(item) != "false" => vals.push(item.clone()),
                             None => {}
                         }
                     }
                     raw_data.insert(key, vals);
                 }
-                for (name, entry) in &named_by_mod[mod_idx] {
+                for (name, entry) in &named_by_mod[mi] {
                     match entry {
                         NamedEntry::Define { id, is_override } => {
                             let sym = ctx.intern(name);
                             if let Some(prev) = scope.names.insert(sym, *id)
                                 && *is_override
                             {
-                                let shared_sym = ctx.intern(&format!("shared.{name}"));
-                                scope.names.insert(shared_sym, prev);
+                                let shared = ctx.intern(&format!("shared.{name}"));
+                                scope.names.insert(shared, prev);
                             }
                         }
-                        NamedEntry::RuleList(yaml_val) => {
-                            lists.insert(name.as_str(), yaml_val);
+                        NamedEntry::RuleList(yv) => {
+                            lists.insert(name.as_str(), yv);
                         }
                     }
                 }
             }
-
-            let scope_settings: FxHashMap<String, Vec<Vec<String>>> = raw_data
+            let scope_settings = raw_data
                 .iter()
-                .map(|(key, values)| {
-                    let sym_vals: Vals = values
-                        .iter()
-                        .map(|item| ctx.val_sym(as_str(item)))
-                        .collect();
-                    scope.data.insert(ctx.intern(key), sym_vals);
-                    (key.clone(), values.iter().map(as_strings).collect())
+                .map(|(k, vs)| {
+                    scope.data.insert(
+                        ctx.intern(k),
+                        vs.iter().map(|i| ctx.val_sym(as_str(i))).collect(),
+                    );
+                    (k.clone(), vs.iter().map(as_strings).collect())
                 })
                 .collect();
-
-            let compile_env = CompileEnv {
+            let env = CompileEnv {
                 lists: &lists,
                 scope: &scope,
                 defines: &defines,
             };
             let mut per_phase = Vec::new();
-            for (phase_idx, phase) in phases.iter().enumerate() {
+            for (pi, phase) in phases.iter().enumerate() {
                 let mut scheduled = Vec::new();
-                for &mod_idx in &order {
-                    let Some(phase_passes) = mods[mod_idx]
-                        .yaml
-                        .get("phases")
-                        .and_then(|map| map.get(&phase.name))
+                for &mi in &order {
+                    let Some(pp) = mods[mi].yaml.get("phases").and_then(|m| m.get(&phase.name))
                     else {
                         continue;
                     };
-                    for pass_val in as_list(phase_passes).iter().flat_map(|item| match item {
-                        JsonValue::String(name) => lists
-                            .get(name.as_str())
-                            .map_or_else(Vec::new, |val| as_list(val)),
-                        _ => vec![*item],
+                    for pv in as_list(pp).iter().flat_map(|i| match i {
+                        JsonValue::String(n) => {
+                            lists.get(n.as_str()).map_or_else(Vec::new, |v| as_list(v))
+                        }
+                        _ => vec![*i],
                     }) {
                         let mut groups = Vec::new();
-                        for rule in pass_val.get("rules").map(as_list).unwrap_or_default() {
-                            collect_rules(
-                                rule,
-                                &compile_env,
-                                &mut compiled,
-                                &mut ctx,
-                                &mut groups,
-                                0,
-                            )?;
+                        for rule in pv.get("rules").map(as_list).unwrap_or_default() {
+                            collect_rules(rule, &env, &mut compiled, &mut ctx, &mut groups, 0)?;
                         }
-                        let field = |key: &str| pass_val.get(key).map(|v| as_str(v).to_owned());
+                        let field = |k: &str| pv.get(k).map(|v| as_str(v).to_owned());
                         let (by_kind, any_kind) = build_kind_table(&groups, root, &scope.data);
-                        let kind_mask =
-                            by_kind.keys().fold(0u32, |acc, &kind| acc | kind_bit(kind));
+                        let kind_mask = by_kind.keys().fold(0u32, |a, &k| a | kind_bit(k));
                         scheduled.push((
                             RawPass {
                                 name: field("name").unwrap_or_default(),
                                 repeat: field("repeat").is_some_and(|v| v == "true"),
                                 mounted: field("mounted").is_some_and(|v| v == "true"),
-                                bottom_up: phase_orders[phase_idx],
+                                bottom_up: phase_orders[pi],
                                 groups,
                                 by_kind,
                                 any_kind,
@@ -894,37 +807,35 @@ pub fn load_plan(
 
     for (idx, sees) in sees_of.iter().enumerate() {
         prog_scopes[idx].sees = (0..scope_names.len())
-            .filter(|&other| idx * other == 0 || other == idx || sees.contains(&scope_names[other]))
-            .map(|other| other as u32)
+            .filter(|&o| idx * o == 0 || o == idx || sees.contains(&scope_names[o]))
+            .map(|o| o as u32)
             .collect();
     }
 
     let mut bits: Vec<Sym> = ctx
         .tags
         .iter()
-        .filter_map(|(&sym, &is_bool)| (is_bool && sym != NAMED && sym != LABELLED).then_some(sym))
+        .filter_map(|(&s, &b)| (b && s != NAMED && s != LABELLED).then_some(s))
         .collect();
-    bits.sort_by_key(|&sym| ctx.resolve_owned(sym));
+    bits.sort_by_key(|&s| ctx.resolve_owned(s));
     if bits.len() > 29 {
-        let names: Vec<String> = bits.iter().map(|&sym| ctx.resolve_owned(sym)).collect();
+        let names: Vec<_> = bits.iter().map(|&s| ctx.resolve_owned(s)).collect();
         return Err(format!(
             "too many boolean tags ({} > 29): {}",
             bits.len(),
             names.join(", ")
         ));
     }
-
-    let sets: FxHashMap<String, Sym> = pipeline_yaml
+    let sets = pipeline_yaml
         .get("tree_sets")
         .into_iter()
         .flat_map(as_map)
-        .map(|(name, role)| (as_str(role).to_owned(), ctx.intern(name)))
+        .map(|(n, r)| (as_str(r).to_owned(), ctx.intern(n)))
         .collect();
-
-    let program_hash = compute_program_hash(pipeline, modules, scopes);
     let fe = FrontendPlan {
         long_strings: ctx.long_strings.into_iter().collect(),
         bits: bits.into(),
+        scope_kinds: ctx.scope_kinds,
         defines,
         scopes: prog_scopes,
         root,
@@ -932,10 +843,9 @@ pub fn load_plan(
         passes,
         scope_names,
         variants,
-        program_hash,
+        program_hash: compute_program_hash(pipeline, modules, scopes),
     };
     let (program, compiled_variants) = compile(&fe);
-
     Ok(LoadedPlan {
         program,
         variants: compiled_variants,
@@ -952,29 +862,29 @@ fn module_order(
     applies: &impl Fn(usize, &str) -> bool,
 ) -> Vec<usize> {
     let mut order: Vec<usize> = (0..mods.len())
-        .filter(|&idx| mods[idx].applies.as_ref().is_some_and(Vec::is_empty))
+        .filter(|&i| mods[i].applies.as_ref().is_some_and(Vec::is_empty))
         .collect();
     let lang_mods: Vec<usize> = (0..mods.len())
-        .filter(|&idx| {
-            applies(idx, scope_name)
+        .filter(|&i| {
+            applies(i, scope_name)
                 && cond_mods
                     .iter()
-                    .position(|&cond| cond == idx)
-                    .is_none_or(|bit| (mask >> bit) & 1 == 1)
+                    .position(|&c| c == i)
+                    .is_none_or(|b| (mask >> b) & 1 == 1)
         })
         .collect();
     let mut stack: Vec<String> = lang_mods
         .iter()
-        .flat_map(|&idx| mods[idx].imports.clone())
+        .flat_map(|&i| mods[i].imports.clone())
         .collect();
     let mut shared = Vec::new();
     while let Some(name) = stack.pop() {
-        if let Some(idx) = mods.iter().position(|module| module.name == name)
-            && !shared.contains(&idx)
-            && !lang_mods.contains(&idx)
+        if let Some(i) = mods.iter().position(|m| m.name == name)
+            && !shared.contains(&i)
+            && !lang_mods.contains(&i)
         {
-            shared.push(idx);
-            stack.extend(mods[idx].imports.iter().rev().cloned());
+            shared.push(i);
+            stack.extend(mods[i].imports.iter().rev().cloned());
         }
     }
     shared.sort();
@@ -993,35 +903,28 @@ fn build_kind_table(
     let cases: Vec<_> = groups
         .iter()
         .enumerate()
-        .flat_map(|(group_idx, list)| {
-            list.iter().enumerate().map(move |(case_idx, case)| {
-                (
-                    (group_idx as u16, case_idx as u16),
-                    root_path(&case.term, root, data).1,
-                )
-            })
+        .flat_map(|(gi, list)| {
+            list.iter()
+                .enumerate()
+                .map(move |(ci, c)| ((gi as u16, ci as u16), root_path(&c.term, root, data).1))
         })
         .collect();
-    let pick = |wanted: Option<Sym>| {
+    let pick = |wanted: Option<Sym>| -> Vec<_> {
         cases
             .iter()
-            .filter(|(_, kinds)| {
-                kinds
-                    .as_ref()
-                    .is_none_or(|list| wanted.is_some_and(|k| list.contains(&k)))
+            .filter(|(_, ks)| {
+                ks.as_ref()
+                    .is_none_or(|l| wanted.is_some_and(|k| l.contains(&k)))
             })
-            .map(|entry| entry.0)
+            .map(|e| e.0)
             .collect()
     };
     let all_kinds: FxHashSet<Sym> = cases
         .iter()
-        .flat_map(|entry| entry.1.iter().flatten().copied())
+        .flat_map(|e| e.1.iter().flatten().copied())
         .collect();
     (
-        all_kinds
-            .into_iter()
-            .map(|kind| (kind, pick(Some(kind))))
-            .collect(),
+        all_kinds.into_iter().map(|k| (k, pick(Some(k)))).collect(),
         pick(None),
     )
 }
@@ -1038,32 +941,30 @@ fn collect_rules(
         return Ok(());
     }
     match rule {
-        JsonValue::Object(_) if let Some(inner_rules) = rule.get("rules") => {
+        JsonValue::Object(_) if let Some(inner) = rule.get("rules") => {
             let mut nested = Vec::new();
-            collect_rules(inner_rules, env, compiled, ctx, &mut nested, depth + 1)?;
+            collect_rules(inner, env, compiled, ctx, &mut nested, depth + 1)?;
             out.push(Arc::new(
-                nested
-                    .iter()
-                    .flat_map(|group| group.iter().cloned())
-                    .collect(),
+                nested.iter().flat_map(|g| g.iter().cloned()).collect(),
             ));
         }
         JsonValue::Object(map) => {
             let key = rule as *const JsonValue as usize;
-            let cases = if let Some(existing) = compiled.get(&key) {
-                existing.clone()
-            } else {
-                let parsed = Arc::new(ctx.parse_cases(map)?);
-                compiled.insert(key, parsed.clone());
-                parsed
+            let cases = match compiled.get(&key) {
+                Some(e) => e.clone(),
+                None => {
+                    let p = Arc::new(ctx.parse_cases(map)?);
+                    compiled.insert(key, p.clone());
+                    p
+                }
             };
             out.push(cases);
         }
         JsonValue::String(name) => {
-            if let Some(list_val) = env.lists.get(name.as_str()) {
-                collect_rules(list_val, env, compiled, ctx, out, depth + 1)?;
-            } else if let Some(&def_idx) = env.scope.names.get(&ctx.intern(name))
-                && let Body::Cases(cases) = &env.defines[def_idx as usize].body
+            if let Some(lv) = env.lists.get(name.as_str()) {
+                collect_rules(lv, env, compiled, ctx, out, depth + 1)?;
+            } else if let Some(&di) = env.scope.names.get(&ctx.intern(name))
+                && let Body::Cases(cases) = &env.defines[di as usize].body
             {
                 out.push(Arc::new(cases.clone()));
             }
@@ -1080,51 +981,46 @@ fn collect_rules(
 
 fn arrange_passes(list: Vec<(RawPass, Option<String>, Option<String>)>) -> Vec<RawPass> {
     let n = list.len();
-    let mut adj = vec![Vec::new(); n];
-    let mut indeg = vec![0usize; n];
-    let mut constrained = vec![false; n];
-    let mut add_edge = |from: usize, to: usize| {
-        if from != to && !adj[from].contains(&to) {
-            adj[from].push(to);
-            indeg[to] += 1;
+    let (mut adj, mut indeg, mut constrained) =
+        (vec![Vec::new(); n], vec![0usize; n], vec![false; n]);
+    let mut add = |f: usize, t: usize| {
+        if f != t && !adj[f].contains(&t) {
+            adj[f].push(t);
+            indeg[t] += 1;
         }
     };
-
     for (idx, (_, before, after)) in list.iter().enumerate() {
         for (target, is_after) in [(before.as_deref(), false), (after.as_deref(), true)] {
-            let Some(target_name) = target.filter(|name| !name.is_empty()) else {
+            let Some(tn) = target.filter(|s| !s.is_empty()) else {
                 continue;
             };
             for (other, entry) in list.iter().enumerate() {
-                if other != idx && entry.0.name == target_name {
+                if other != idx && entry.0.name == tn {
                     if is_after {
-                        add_edge(other, idx);
+                        add(other, idx);
                     } else {
-                        add_edge(idx, other);
+                        add(idx, other);
                     }
                     constrained[idx] = true;
                 }
             }
         }
     }
-
     let mut prev = None;
-    for (idx, &is_constrained) in constrained.iter().enumerate() {
-        if !is_constrained {
-            if let Some(prev_idx) = prev {
-                add_edge(prev_idx, idx);
+    for (idx, &c) in constrained.iter().enumerate() {
+        if !c {
+            if let Some(p) = prev {
+                add(p, idx);
             }
             prev = Some(idx);
         }
     }
-
     let mut ready: BinaryHeap<Reverse<usize>> = indeg
         .iter()
         .enumerate()
-        .filter_map(|(idx, &deg)| (deg == 0).then_some(Reverse(idx)))
+        .filter_map(|(i, &d)| (d == 0).then_some(Reverse(i)))
         .collect();
-    let mut order = Vec::with_capacity(n);
-    let mut placed = vec![false; n];
+    let (mut order, mut placed) = (Vec::with_capacity(n), vec![false; n]);
     while let Some(Reverse(idx)) = ready.pop() {
         placed[idx] = true;
         order.push(idx);
@@ -1135,29 +1031,14 @@ fn arrange_passes(list: Vec<(RawPass, Option<String>, Option<String>)>) -> Vec<R
             }
         }
     }
-    for (idx, &is_placed) in placed.iter().enumerate() {
-        if !is_placed {
+    for (idx, &p) in placed.iter().enumerate() {
+        if !p {
             order.push(idx);
         }
     }
-
-    let mut slots: Vec<Option<RawPass>> = list.into_iter().map(|entry| Some(entry.0)).collect();
+    let mut slots: Vec<Option<RawPass>> = list.into_iter().map(|e| Some(e.0)).collect();
     order
         .into_iter()
-        .map(|idx| slots[idx].take().expect("pass"))
+        .map(|i| slots[i].take().expect("pass"))
         .collect()
-}
-
-fn is_cheap_key(expr: &Expr) -> bool {
-    match expr {
-        Expr::Lit(_) | Expr::Var(_) => true,
-        Expr::Call(c) if c.named.is_empty() => {
-            ((c.f == Sym::inline("text") && c.args.len() == 1)
-                || (c.f == Sym::inline("child") && c.args.len() == 2))
-                && c.args
-                    .iter()
-                    .all(|a| matches!(a, Expr::Lit(_) | Expr::Var(_)))
-        }
-        _ => false,
-    }
 }

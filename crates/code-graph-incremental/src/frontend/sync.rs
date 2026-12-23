@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::base::symbols::{ROOT, Sym};
 use tree_vm_next::base::val::TRUE;
 use tree_vm_next::tree::{NONE, Tree};
-use tree_vm_next::vm::run::run_local_tree;
+use tree_vm_next::vm::{any_match, run_local_tree};
 use tree_vm_next::{Fingerprint, Session};
 
 use crate::CompiledPlan;
@@ -389,7 +389,7 @@ pub fn sync(
             let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, pats)| {
                 let matched = proj_ids.iter().any(|&item_id| {
                     pats.iter().any(|&pat_id| {
-                        tree_vm_next::vm::run::any_match(
+                        any_match(
                             &compiled.plan,
                             session,
                             item_id,
@@ -484,7 +484,8 @@ pub fn sync(
                     let (tree, cold, d_bytes) = if can_run_local {
                         run_local_tree(&compiled.plan, session, id, eff_scope, tree)
                     } else {
-                        let cold = tree.freeze(id, true);
+                        tree.rebuild_cache();
+                        let cold = tree.cold.take();
                         (tree, cold, None)
                     };
                     (
@@ -564,7 +565,7 @@ fn resolve_variants(session: &mut Session, compiled: &CompiledPlan, project_set:
         let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, pats)| {
             let matched = items.iter().any(|&item_id| {
                 pats.iter().any(|&pat_id| {
-                    tree_vm_next::vm::run::any_match(
+                    any_match(
                         &compiled.plan,
                         session,
                         item_id,

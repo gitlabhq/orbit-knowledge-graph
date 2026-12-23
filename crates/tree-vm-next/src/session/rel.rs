@@ -1,15 +1,12 @@
 use std::io;
-use std::sync::atomic::{AtomicU16, AtomicUsize};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::base::map_bytes;
 use crate::base::symbols::Sym;
-use crate::base::val::{Loc, Val, Vals};
+use crate::base::val::{Loc, Val};
 use crate::sst::{LsmTable, SstStore, TableProfile, from_bytes, to_bytes};
 
 #[inline]
@@ -29,7 +26,6 @@ pub enum DepKey {
     Tag(u32, Sym),
     Edge(u32, u16, u16, u8, u16),
     Set(Sym, u32),
-    LookupKey(u64, Sym),
 }
 
 impl DepKey {
@@ -63,98 +59,23 @@ impl Edge {
     }
 }
 
-pub(crate) const EDGES_TABLE: &str = "edges";
-pub(crate) const KV_TABLE: &str = "kv";
+pub const EDGES_TABLE: &str = "edges";
+pub const KV_TABLE: &str = "kv";
 pub(crate) const EDGES_PREFIX: usize = 11;
 
 pub(crate) fn kv_u32(tag: u8, id: u32) -> [u8; 5] {
-    let mut key = [0u8; 5];
-    key[0] = tag;
-    key[1..5].copy_from_slice(&id.to_be_bytes());
-    key
+    let mut k = [0u8; 5];
+    k[0] = tag;
+    k[1..5].copy_from_slice(&id.to_be_bytes());
+    k
 }
 
 pub(crate) fn kv_phase_item(tag: u8, phase: u16, id: u32) -> [u8; 7] {
-    let mut key = [0u8; 7];
-    key[0] = tag;
-    key[1..3].copy_from_slice(&phase.to_be_bytes());
-    key[3..7].copy_from_slice(&id.to_be_bytes());
-    key
-}
-
-pub(crate) struct LookupSlice {
-    pub ver: u32,
-    pub keys: Box<[Sym]>,
-    pub deps: Box<[(DepKey, u32)]>,
-}
-
-pub(crate) struct SubtreeSlice {
-    pub ver: u32,
-    pub buckets: FxHashMap<Sym, Box<[Loc]>>,
-    pub deps: Box<[(DepKey, u32)]>,
-}
-
-impl SubtreeSlice {
-    pub fn approx_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + map_bytes(&self.buckets)
-            + self
-                .buckets
-                .values()
-                .map(|locs| std::mem::size_of_val(&**locs))
-                .sum::<usize>()
-            + std::mem::size_of_val(&*self.deps)
-    }
-}
-
-#[derive(Clone, Debug, Hash)]
-pub(crate) struct LookupQuery {
-    pub pat: u32,
-    pub pat_caps: SmallVec<[Vals; 2]>,
-    pub by: Option<(u32, SmallVec<[Vals; 2]>)>,
-    pub stop: Option<(u32, SmallVec<[Vals; 2]>)>,
-    pub stop_kinds: SmallVec<[Sym; 2]>,
-}
-
-pub(crate) type SyncRow = (u32, u32, FxHashMap<Sym, Vec<Loc>>, Box<[(DepKey, u32)]>);
-
-pub(crate) struct SyncBatch {
-    pub todo: Vec<(u32, u32, u32)>,
-    pub dead_trees: Vec<u32>,
-    pub query: LookupQuery,
-    pub keyed: bool,
-    pub rev: u32,
-    pub phase: u16,
-    pub set_ver: u32,
-    pub next: AtomicUsize,
-    pub done: AtomicUsize,
-    pub results: Mutex<Vec<SyncRow>>,
-    pub finished: (Mutex<bool>, Condvar),
-}
-
-impl SyncBatch {
-    pub fn signal_done(&self) {
-        let (lock, cv) = &self.finished;
-        if let Ok(mut done) = lock.lock() {
-            *done = true;
-            cv.notify_all();
-        }
-    }
-}
-
-pub(crate) struct LookupTable {
-    pub set_sym: Sym,
-    pub scope: usize,
-    pub query: LookupQuery,
-    pub verified_at: u32,
-    pub built_phase: Option<u16>,
-    pub last_used_phase: AtomicU16,
-    pub set_ver: u32,
-    pub keyed: bool,
-    pub has_extra: bool,
-    pub per_tree: FxHashMap<u32, LookupSlice>,
-    pub buckets: FxHashMap<Sym, Vec<Loc>>,
-    pub in_flight: Option<Arc<SyncBatch>>,
+    let mut k = [0u8; 7];
+    k[0] = tag;
+    k[1..3].copy_from_slice(&phase.to_be_bytes());
+    k[3..7].copy_from_slice(&id.to_be_bytes());
+    k
 }
 
 fn edge_prefix(kind: u16, slot: u8, at: Loc, phase: u16) -> [u8; 13] {
@@ -165,6 +86,15 @@ fn edge_prefix(kind: u16, slot: u8, at: Loc, phase: u16) -> [u8; 13] {
     out[7..11].copy_from_slice(&at.node.to_be_bytes());
     out[11..13].copy_from_slice(&phase.to_be_bytes());
     out
+}
+
+fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> [u8; 11] {
+    let mut k = [0u8; 11];
+    k[0] = b'B';
+    k[1..5].copy_from_slice(&ref_tree.to_be_bytes());
+    k[5..7].copy_from_slice(&owner_phase.to_be_bytes());
+    k[7..11].copy_from_slice(&owner_tree.to_be_bytes());
+    k
 }
 
 type ExtraKeys = SmallVec<[(Loc, u8, Vec<u8>); 2]>;
@@ -184,15 +114,6 @@ fn encode_edge_keys(edge: &Edge) -> (Vec<u8>, ExtraKeys) {
         .filter_map(|(i, v)| v.loc().map(|at| (at, i as u8 + 1, key(i as u8 + 1, at))))
         .collect();
     (key(0, edge.from), extra)
-}
-
-fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> [u8; 11] {
-    let mut key = [0u8; 11];
-    key[0] = b'B';
-    key[1..5].copy_from_slice(&ref_tree.to_be_bytes());
-    key[5..7].copy_from_slice(&owner_phase.to_be_bytes());
-    key[7..11].copy_from_slice(&owner_tree.to_be_bytes());
-    key
 }
 
 fn ref_trees(owner: u32, edges: &[Edge]) -> SmallVec<[u32; 4]> {
@@ -278,28 +199,29 @@ pub struct Rel {
     pub live_edges: usize,
     pub edge_trees: FxHashSet<u32>,
     pub wild_kind_trees: FxHashSet<u32>,
-    #[serde(skip)]
-    pub(crate) lookup_tables: RwLock<FxHashMap<u64, Arc<RwLock<LookupTable>>>>,
 }
 
 impl Rel {
     #[inline]
+    fn eff_kind(&self, tree: u32, slot: u8, from_kind: u16) -> u16 {
+        if slot == 0 && !self.wild_kind_trees.contains(&tree) {
+            from_kind
+        } else {
+            0
+        }
+    }
+
+    #[inline]
     pub fn version(&self, key: DepKey) -> u32 {
         match key {
-            DepKey::Edge(tree, kind, max_phase, slot, from_kind) => {
-                let fk = if slot == 0 && !self.wild_kind_trees.contains(&tree) {
-                    from_kind
-                } else {
-                    0
-                };
-                self.edge_vers
-                    .get(&(tree, kind, slot, fk))
-                    .map_or(0, |vers| {
-                        vers.iter()
-                            .filter(|&&(phase, _)| phase <= max_phase)
-                            .fold(0u32, |acc, &(_, rev)| acc.max(rev))
-                    })
-            }
+            DepKey::Edge(tree, kind, max_phase, slot, from_kind) => self
+                .edge_vers
+                .get(&(tree, kind, slot, self.eff_kind(tree, slot, from_kind)))
+                .map_or(0, |vers| {
+                    vers.iter()
+                        .filter(|&&(p, _)| p <= max_phase)
+                        .fold(0u32, |a, &(_, r)| a.max(r))
+                }),
             DepKey::Tag(tree_id, _) => self
                 .versions
                 .get(&DepKey::Tree(tree_id))
@@ -332,8 +254,8 @@ impl Rel {
         for ((t, kind, slot, _), vers) in moved {
             let dst = self.edge_vers.entry((t, kind, slot, 0)).or_default();
             for (phase, rev) in vers {
-                if let Some(entry) = dst.iter_mut().find(|(p, _)| *p == phase) {
-                    entry.1 = entry.1.max(rev);
+                if let Some(e) = dst.iter_mut().find(|(p, _)| *p == phase) {
+                    e.1 = e.1.max(rev);
                 } else {
                     dst.push((phase, rev));
                 }
@@ -346,10 +268,7 @@ impl Rel {
             return;
         }
         let before = self.versions.len() + self.edge_vers.len();
-        self.versions.retain(|key, _| match *key {
-            DepKey::Source(t) | DepKey::Tree(t) | DepKey::Tag(t, _) => !removed.contains(&t),
-            _ => true,
-        });
+        self.versions.retain(|key, _| !matches!(*key, DepKey::Source(t) | DepKey::Tree(t) | DepKey::Tag(t, _) if removed.contains(&t)));
         self.edge_vers
             .retain(|&(tree, _, _, _), _| !removed.contains(&tree));
         self.edge_trees.retain(|t| !removed.contains(t));
@@ -357,22 +276,6 @@ impl Rel {
         if self.versions.len() + self.edge_vers.len() != before {
             self.rev = self.rev.wrapping_add(1).max(1);
         }
-    }
-
-    pub(crate) fn lookup_table(
-        &self,
-        id: u64,
-        init: impl FnOnce() -> LookupTable,
-    ) -> Arc<RwLock<LookupTable>> {
-        if let Some(slot) = self.lookup_tables.read().expect("lookup_tables").get(&id) {
-            return slot.clone();
-        }
-        self.lookup_tables
-            .write()
-            .expect("lookup_tables")
-            .entry(id)
-            .or_insert_with(|| Arc::new(RwLock::new(init())))
-            .clone()
     }
 
     pub fn retract_trees(
@@ -388,9 +291,10 @@ impl Rel {
         for &tree_id in trees {
             kv.for_each_prefix(&kv_u32(b'B', tree_id), |key, _| {
                 if key.len() == 11 {
-                    let phase = u16::from_be_bytes(key[5..7].try_into().expect("phase"));
-                    let owner = u32::from_be_bytes(key[7..11].try_into().expect("owner"));
-                    affected.insert((phase, owner));
+                    affected.insert((
+                        u16::from_be_bytes(key[5..7].try_into().expect("phase")),
+                        u32::from_be_bytes(key[7..11].try_into().expect("owner")),
+                    ));
                 }
                 Ok(())
             })?;
@@ -424,8 +328,7 @@ impl Rel {
         mem_only: bool,
     ) -> io::Result<usize> {
         let edges = store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
-        let mut flips = 0;
-        let mut commit_rev = 0u32;
+        let (mut flips, mut commit_rev) = (0, 0u32);
         for chunk in deltas.chunks(8192) {
             let keys: Vec<_> = chunk
                 .par_iter()
@@ -476,8 +379,8 @@ impl Rel {
                         .edge_vers
                         .entry((tree, edge.kind, slot, fk))
                         .or_default();
-                    if let Some(entry) = vers.iter_mut().find(|(p, _)| *p == edge.phase) {
-                        entry.1 = commit_rev;
+                    if let Some(e) = vers.iter_mut().find(|(p, _)| *p == edge.phase) {
+                        e.1 = commit_rev;
                     } else {
                         vers.push((edge.phase, commit_rev));
                     }
@@ -501,24 +404,16 @@ impl Rel {
         from_kind: u16,
         max_phase: u16,
     ) -> SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> {
-        let fk = if slot == 0 && !self.wild_kind_trees.contains(&at.tree) {
-            from_kind
-        } else {
-            0
-        };
+        let fk = self.eff_kind(at.tree, slot as u8, from_kind);
         let phases = self
             .edge_vers
             .get(&(at.tree, kind, slot as u8, fk))
-            .map_or(0, |vers| {
-                vers.iter().filter(|&&(p, _)| p <= max_phase).count()
-            });
+            .map_or(0, |v| v.iter().filter(|&&(p, _)| p <= max_phase).count());
         let Some(tbl) = (phases > 0).then(|| store.get_table(EDGES_TABLE)).flatten() else {
             return SmallVec::new();
         };
-        let dedup = slot > 0 || phases > 1;
-        let start = edge_prefix(kind, slot as u8, at, 0);
-        let mut out: SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> = SmallVec::new();
-        let mut seen: FxHashSet<(Loc, SmallVec<[Val; 1]>)> = FxHashSet::default();
+        let (dedup, start) = (slot > 0 || phases > 1, edge_prefix(kind, slot as u8, at, 0));
+        let (mut out, mut seen) = (SmallVec::new(), FxHashSet::default());
         let mut visit = |key: &[u8], _: &[u8]| -> io::Result<()> {
             if key.len() > 13 {
                 let (_, to, attrs): (Loc, Loc, SmallVec<[Val; 1]>) = from_bytes(&key[13..])?;
@@ -529,8 +424,11 @@ impl Rel {
             Ok(())
         };
         if max_phase < u16::MAX {
-            let end = edge_prefix(kind, slot as u8, at, max_phase + 1);
-            tbl.for_each_range(&start, Some(&end), &mut visit)
+            tbl.for_each_range(
+                &start,
+                Some(&edge_prefix(kind, slot as u8, at, max_phase + 1)),
+                &mut visit,
+            )
         } else {
             tbl.for_each_prefix(&start[..EDGES_PREFIX], &mut visit)
         }

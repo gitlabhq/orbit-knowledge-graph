@@ -6,8 +6,9 @@ use ontology::{DataType, Ontology};
 use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
-use tree_vm_next::vm::run::run_pipeline;
-use tree_vm_next::{Config, Fingerprint, Session, Signals};
+use tree_vm_next::session::for_each_store_output;
+use tree_vm_next::vm::run_pipeline;
+use tree_vm_next::{Config, Fingerprint, Session, Signals, SstStore, TreeMeta};
 
 use crate::error::Error;
 use crate::frontend::{Content, Input, sync};
@@ -473,6 +474,18 @@ impl Tables {
 
 const EXPORT_CHUNK_ROWS: usize = 65_536;
 
+pub fn export_store_each<E: From<Error>>(
+    store: &SstStore,
+    items: &[TreeMeta],
+    tables: &Tables,
+    envelope: &Envelope,
+    scope: &Scope,
+    emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
+) -> Result<(), E> {
+    envelope.check(tables)?;
+    Exporter { tables, envelope }.export_store(scope, store, items, emit)
+}
+
 pub fn export_each<E: From<Error>>(
     session: &Session,
     tables: &Tables,
@@ -480,8 +493,14 @@ pub fn export_each<E: From<Error>>(
     scope: &Scope,
     emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
 ) -> Result<(), E> {
-    envelope.check(tables)?;
-    Exporter { tables, envelope }.export_session(scope, session, emit)
+    export_store_each(
+        &session.store,
+        &session.items,
+        tables,
+        envelope,
+        scope,
+        emit,
+    )
 }
 
 pub fn export(
@@ -578,42 +597,42 @@ fn bad_line(why: String) -> Error {
 impl Exporter<'_> {
     fn lines<E: From<Error>>(
         &self,
-        session: &Session,
+        store: &SstStore,
+        items: &[TreeMeta],
         want_id: bool,
         mut each: impl FnMut(&Line<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut err = None;
-        session
-            .for_each_output(|_, _, chunk| {
-                let (mut values, mut start) = (Vec::new(), 0);
-                while err.is_none() && start < chunk.len() {
-                    let end = memchr::memchr(b'\n', &chunk[start..])
-                        .map_or(chunk.len(), |off| start + off);
-                    let raw = chunk[start..end]
-                        .strip_suffix(b"\r")
-                        .unwrap_or(&chunk[start..end]);
-                    start = end + 1;
-                    match std::str::from_utf8(raw)
-                        .map_err(|e| bad_line(e.to_string()))
-                        .and_then(|t| self.parse(t, want_id, &mut values))
-                    {
-                        Ok(Some((shape, at, tree))) => {
-                            let line = Line {
-                                shape,
-                                at,
-                                tree,
-                                values: &values,
-                            };
-                            err = each(&line).err();
-                        }
-                        Ok(None) => {}
-                        Err(e) => err = Some(e.into()),
+        for_each_store_output(store, items, |_, _, chunk| {
+            let (mut values, mut start) = (Vec::new(), 0);
+            while err.is_none() && start < chunk.len() {
+                let end =
+                    memchr::memchr(b'\n', &chunk[start..]).map_or(chunk.len(), |off| start + off);
+                let raw = chunk[start..end]
+                    .strip_suffix(b"\r")
+                    .unwrap_or(&chunk[start..end]);
+                start = end + 1;
+                match std::str::from_utf8(raw)
+                    .map_err(|e| bad_line(e.to_string()))
+                    .and_then(|t| self.parse(t, want_id, &mut values))
+                {
+                    Ok(Some((shape, at, tree))) => {
+                        let line = Line {
+                            shape,
+                            at,
+                            tree,
+                            values: &values,
+                        };
+                        err = each(&line).err();
                     }
-                    values.clear();
+                    Ok(None) => {}
+                    Err(e) => err = Some(e.into()),
                 }
-                Ok(())
-            })
-            .map_err(Error::from)?;
+                values.clear();
+            }
+            Ok(())
+        })
+        .map_err(Error::from)?;
         err.map_or(Ok(()), Err)
     }
 
@@ -667,10 +686,11 @@ impl Exporter<'_> {
         Ok((!at.is_empty()).then_some((shape, at, tree.unwrap_or(""))))
     }
 
-    fn export_session<E: From<Error>>(
+    fn export_store<E: From<Error>>(
         &self,
         scope: &Scope,
-        session: &Session,
+        store: &SstStore,
+        items: &[TreeMeta],
         mut emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
     ) -> Result<(), E> {
         let tables = &self.tables.tables;
@@ -717,7 +737,7 @@ impl Exporter<'_> {
         let keep_tree = scope.only.is_some();
         let mut ids = Ids::default();
         let mut seen_nodes = FxHashSet::default();
-        self.lines(session, true, |line| -> Result<(), E> {
+        self.lines(store, items, true, |line| -> Result<(), E> {
             let shape = &shapes[line.shape];
             let Some((seed, parts)) = &shape.id else {
                 return Ok(());
@@ -763,7 +783,7 @@ impl Exporter<'_> {
         }
         let mut seen: FxHashSet<u128> = FxHashSet::default();
         let mut hash_buf: Vec<u8> = Vec::with_capacity(128);
-        self.lines(session, false, |line| -> Result<(), E> {
+        self.lines(store, items, false, |line| -> Result<(), E> {
             let shape = &shapes[line.shape];
             let at = shape.table;
             let mut endpoints: SmallVec<[i64; 2]> = SmallVec::with_capacity(shape.int_cols.len());

@@ -10,17 +10,28 @@ use crate::base::val::Vals;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SetOp {
     Union,
+    Extend,
     Intersect,
     Difference,
-    Extend,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StepOp {
+pub enum NavOp {
     Parent,
     Child(u32),
-    File,
+    Children,
+    Root,
     Tag(u32),
+    Scope,
+    Edge { kind: u16, slot: u8, without: u8 },
+    Reach(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmitOp {
+    Edge { kind: u16, argc: u8 },
+    Out,
+    Kv { keys_start: u32, count: u8 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,46 +41,18 @@ pub enum Op {
     Store(u16),
     Dup,
     Pop,
-    Live,
-    Text,
-    Set {
-        op: SetOp,
-        argc: u8,
-    },
-    Step(StepOp),
-    IterPrep(u16),
-    IterNext {
-        iter: u16,
-        elem: u16,
-        done: u32,
-    },
     Jump(u32),
-    JumpIfEmpty(u32),
-    JumpIfNonEmpty(u32),
-    Call {
-        func: u32,
-        argc: u8,
-    },
-    Native {
-        id: u16,
-        pos: u8,
-        named: u8,
-        names: u32,
-    },
-    Closure {
-        func: u32,
-        caps: u8,
-    },
-    BindPat {
-        pat: u32,
-        caps: u8,
-    },
-    Match {
-        pat: u32,
-        fail: u32,
-    },
-    Build(u32),
+    Branch { empty: bool, target: u32 },
+    Iter { iter: u16, elem: u16, done: u32 },
+    Call { func: u32, argc: u8 },
     Ret,
+    Set(SetOp),
+    Match { pat: u32, fail: u32 },
+    Build(u32),
+    Nav(NavOp),
+    Query { index: u16, keyed: bool },
+    Emit(EmitOp),
+    Leaf { id: u16, argc: u8 },
 }
 
 const _: () = assert!(std::mem::size_of::<Op>() <= 12);
@@ -86,7 +69,7 @@ pub enum Outcome {
 pub struct FuncMeta {
     pub name: Sym,
     pub entry: u32,
-    pub arity: u8,
+    pub len: u32,
     pub locals: u16,
     pub const_lit: Option<u32>,
     pub memo: bool,
@@ -102,6 +85,7 @@ pub struct Hole {
 pub enum PatHead {
     Any,
     Kind(Sym),
+    Slot(u16),
     Hole(Hole),
     Not(Vec<PatHead>),
 }
@@ -110,6 +94,7 @@ pub enum PatHead {
 pub enum PatText {
     Lit(Sym),
     Native(u16, Sym, Sym),
+    Slot(u16),
     Hole(Hole),
 }
 
@@ -139,6 +124,7 @@ pub enum PatElem {
         test: Option<(bool, Box<PatElem>)>,
         rekind: Option<Sym>,
     },
+    Slot(u16, Option<Sym>),
     Hole(Hole, Option<Sym>),
     Extend(u16, Vec<PatItem>),
     Tag(Sym, Option<PatText>),
@@ -152,7 +138,26 @@ pub struct Pat {
     pub caps: u8,
     pub root_slot: u16,
     pub up_depth: u8,
+    pub required_kinds: Box<[Sym]>,
     pub expected_kinds: Option<Box<[Sym]>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IndexSpec {
+    pub set: Option<Sym>,
+    pub scope: u32,
+    pub pat: u32,
+    pub by: Option<u32>,
+    pub stop: Option<u32>,
+    pub stop_kinds: SmallVec<[Sym; 2]>,
+    pub keyed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ReachSpec {
+    pub nav: NavOp,
+    pub depth: Option<u16>,
+    pub stop: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -182,8 +187,6 @@ pub struct Phase {
     pub local: bool,
     pub max_stage: u8,
     #[serde(default)]
-    pub budget_label: String,
-    #[serde(default)]
     pub tree_budget: String,
     #[serde(default)]
     pub scope_budget: String,
@@ -197,6 +200,10 @@ pub struct Program {
     pub consts: Vec<Vals>,
     pub syms: Vec<Sym>,
     pub native_names: Vec<Sym>,
+    pub indexes: Vec<IndexSpec>,
+    pub reaches: Vec<ReachSpec>,
+    pub phase_indexes: Vec<Vec<u16>>,
+    pub scope_kinds: Vec<Sym>,
     pub phases: Vec<Phase>,
     pub passes: Vec<Vec<Vec<Pass>>>,
     pub scope_sees: Vec<Vec<u32>>,
