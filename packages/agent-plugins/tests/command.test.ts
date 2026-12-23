@@ -65,6 +65,8 @@ test('orbit as an argument of another program is not an Orbit call', () => {
     'sudo echo glab orbit grep foo',
     'xargs echo glab orbit grep',
     'git grep glab orbit query',
+    'sudo /bin/echo glab orbit grep foo',
+    'xargs /usr/bin/grep glab orbit query',
     'brew install glab orbit',
     'rm -rf ../orbit schema',
     'cd orbit',

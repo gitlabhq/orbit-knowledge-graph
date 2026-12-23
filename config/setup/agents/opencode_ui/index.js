@@ -554,7 +554,7 @@ function orbitCommand(words) {
   const orbit = { words: orbitArguments(words, launcher + 2), prefix: words.slice(start, launcher) };
   if (launcher === start)
     return orbit;
-  return !orbit.prefix.some((word) => PRINTS_ARGUMENTS.has(word)) && subcommandOf(orbit.words, isKnownSubcommand) ? orbit : null;
+  return !orbit.prefix.some((word) => PRINTS_ARGUMENTS.has(word.split("/").pop() ?? word)) && subcommandOf(orbit.words, isKnownSubcommand) ? orbit : null;
 }
 function prefixNames(words, prefix) {
   const assigned = prefix.filter((word) => ASSIGNMENT.test(word)).map((word) => word.slice(0, word.indexOf("=")) + "=\u2026");
