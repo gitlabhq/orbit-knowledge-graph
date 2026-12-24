@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use tempfile::tempdir;
 use tree_vm_next::sst::{
-    FilterKind, HotCache, LsmTable, Manifest, MemoryBudget, PackReader, PackWriter, Store,
-    TableProfile,
+    EDGE_PREFIX_LEN, EDGE_PREFIX_TAG, HotCache, LsmTable, Manifest, MemoryBudget, SstReader,
+    SstWriter, Store,
 };
 
 fn scan_table(tbl: &LsmTable, start: &[u8], end: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -19,28 +19,23 @@ fn scan_table(tbl: &LsmTable, start: &[u8], end: &[u8]) -> Vec<(Vec<u8>, Vec<u8>
 }
 
 #[test]
-fn pack_round_trip_and_block_compression() {
+fn sst_round_trip_and_block_compression() {
     let dir = tempdir().expect("tempdir");
     let count = 12_000usize;
-    let path = dir.path().join("round_trip.pack");
-    let profile = TableProfile {
-        block_bytes: 2048,
-        filter: FilterKind::Xor8,
-    };
-    let mut writer = PackWriter::create(&path).expect("create writer");
-    writer.begin_section("items", profile).expect("section");
+    let path = dir.path().join("round_trip.sst");
+    let mut writer = SstWriter::create_with(&path, 2048).expect("create writer");
     for n in 0..count {
         let key = format!("shared/prefix/bucket_{:02}/item_{:06}", n / 500, n);
         let val = format!("payload_{n:06}_data");
         writer.add(key.as_bytes(), val.as_bytes()).expect("add");
     }
-    writer.finish().expect("finish");
+    let written = writer.finish().expect("finish");
 
     let cache = Arc::new(HotCache::new(1024 * 1024));
-    let (_, sections) = PackReader::open(&path, 1, Arc::clone(&cache)).expect("open");
-    let reader = sections.get("items").expect("section");
+    let reader = SstReader::open(&path, 1, Arc::clone(&cache)).expect("open");
     assert_eq!(cache.bytes(), 0);
     assert_eq!(reader.id(), 1);
+    assert_eq!(reader.file_bytes(), written);
     assert_eq!(reader.min_key(), b"shared/prefix/bucket_00/item_000000");
 
     for n in (0..count).step_by(37) {
@@ -85,86 +80,113 @@ fn pack_round_trip_and_block_compression() {
 }
 
 #[test]
-fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
+fn filters_full_key_skip_and_edge_prefix_range_skip() {
     let dir = tempdir().expect("tempdir");
-    let xor_path = dir.path().join("xor_skip.pack");
-    let mut xw = PackWriter::create(&xor_path).expect("xor writer");
-    xw.begin_section(
-        "xor",
-        TableProfile {
-            block_bytes: 1024,
-            filter: FilterKind::Xor8,
-        },
-    )
-    .expect("section");
-    let mut present = Vec::with_capacity(2000);
-    for n in 0..2000u32 {
-        let key = format!("grp{:04}:key_{n:06}", n / 10).into_bytes();
-        xw.add(&key, b"v").expect("add");
-        present.push(key);
-    }
-    xw.finish().expect("finish");
-    let xcache = Arc::new(HotCache::new(64 * 1024));
-    let (_, xsecs) = PackReader::open(&xor_path, 1, Arc::clone(&xcache)).expect("open xor");
-    let xr = xsecs.get("xor").expect("xor section");
-    let mut xor_skipped = 0usize;
-    for n in 0..1000u32 {
-        let absent = format!("grp{:04}:absent_{n:06}", n / 10);
-        assert!(
-            xr.get_with(absent.as_bytes(), |_| ())
-                .expect("get")
-                .is_none()
-        );
-        if xcache.bytes() == 0 {
-            xor_skipped += 1;
+    let path = dir.path().join("mixed_filter.sst");
+    let mut writer = SstWriter::create_with(&path, 1024).expect("writer");
+
+    let mut edge_keys = Vec::new();
+    for group in (0..100u32).step_by(2) {
+        for phase in 0..10u16 {
+            let mut key = Vec::with_capacity(EDGE_PREFIX_LEN + 2);
+            key.push(EDGE_PREFIX_TAG);
+            key.extend_from_slice(&1u16.to_be_bytes());
+            key.push(0u8);
+            key.extend_from_slice(&7u32.to_be_bytes());
+            key.extend_from_slice(&group.to_be_bytes());
+            assert_eq!(key.len(), EDGE_PREFIX_LEN);
+            key.extend_from_slice(&phase.to_be_bytes());
+            writer.add(&key, b"e").expect("add edge");
+            edge_keys.push(key);
         }
     }
-    assert!(xor_skipped > 0);
-    for key in present.iter().step_by(29) {
-        assert!(xr.get_with(key, |_| ()).expect("hit").is_some());
-    }
 
-    let path = dir.path().join("prefix_skip.pack");
-    let profile = TableProfile {
-        block_bytes: 1024,
-        filter: FilterKind::PrefixBloom(8),
-    };
-    let mut writer = PackWriter::create(&path).expect("writer");
-    writer.begin_section("pfx", profile).expect("section");
-    for n in 0..500u32 {
-        let key = format!("pfx_{:04}_item_{n:04}", (n / 10) * 2);
-        writer.add(key.as_bytes(), b"v").expect("add");
+    let mut kv_keys = Vec::with_capacity(2000);
+    for n in 0..2000u32 {
+        let key = format!("Ogrp{:04}:key_{n:06}", n / 10).into_bytes();
+        writer.add(&key, b"v").expect("add kv");
+        kv_keys.push(key);
     }
     writer.finish().expect("finish");
 
     let cache = Arc::new(HotCache::new(64 * 1024));
-    let (_, secs) = PackReader::open(&path, 1, Arc::clone(&cache)).expect("open");
-    let reader = secs.get("pfx").expect("pfx section");
-    let mut skipped_without_io = 0usize;
+    let reader = SstReader::open(&path, 1, Arc::clone(&cache)).expect("open");
+
+    let mut kv_skipped = 0usize;
+    for n in 0..1000u32 {
+        let absent = format!("Ogrp{:04}:absent_{n:06}", n / 10);
+        assert!(
+            reader
+                .get_with(absent.as_bytes(), |_| ())
+                .expect("get")
+                .is_none()
+        );
+        if cache.bytes() == 0 {
+            kv_skipped += 1;
+        }
+    }
+    assert!(
+        kv_skipped > 0,
+        "full-key bloom should skip absent non-E keys without I/O"
+    );
+
+    let cache_pfx = Arc::new(HotCache::new(64 * 1024));
+    let reader_pfx = SstReader::open(&path, 2, Arc::clone(&cache_pfx)).expect("open pfx");
+    let mut edge_skipped = 0usize;
     for odd in (1..99u32).step_by(2) {
-        let start = format!("pfx_{odd:04}_item_0000");
-        let end = format!("pfx_{odd:04}_item_9999");
-        let rows: Vec<_> = reader
-            .scan(Some(start.as_bytes()), Some(end.as_bytes()))
+        let mut start = Vec::with_capacity(EDGE_PREFIX_LEN + 2);
+        start.push(EDGE_PREFIX_TAG);
+        start.extend_from_slice(&1u16.to_be_bytes());
+        start.push(0u8);
+        start.extend_from_slice(&7u32.to_be_bytes());
+        start.extend_from_slice(&odd.to_be_bytes());
+        let mut end = start.clone();
+        start.extend_from_slice(&0u16.to_be_bytes());
+        end.extend_from_slice(&10u16.to_be_bytes());
+        let rows: Vec<_> = reader_pfx
+            .scan(Some(&start), Some(&end))
             .expect("scan")
             .collect::<Result<Vec<_>, _>>()
             .expect("collect");
         assert!(rows.is_empty());
-        if cache.bytes() == 0 {
-            skipped_without_io += 1;
+        if cache_pfx.bytes() == 0 {
+            edge_skipped += 1;
         }
     }
     assert!(
-        skipped_without_io > 0,
-        "prefix bloom should skip absent prefix ranges without loading blocks"
+        edge_skipped > 0,
+        "12-byte E-prefix bloom should skip absent edge ranges without loading blocks"
     );
 
+    for key in kv_keys.iter().step_by(29) {
+        assert!(reader.get_with(key, |_| ()).expect("kv hit").is_some());
+    }
+    for key in edge_keys.iter().step_by(19) {
+        assert!(reader.get_with(key, |_| ()).expect("edge hit").is_some());
+    }
+
+    let mut present_start = Vec::with_capacity(EDGE_PREFIX_LEN + 2);
+    present_start.push(EDGE_PREFIX_TAG);
+    present_start.extend_from_slice(&1u16.to_be_bytes());
+    present_start.push(0u8);
+    present_start.extend_from_slice(&7u32.to_be_bytes());
+    present_start.extend_from_slice(&4u32.to_be_bytes());
+    let mut present_end = present_start.clone();
+    present_start.extend_from_slice(&0u16.to_be_bytes());
+    present_end.extend_from_slice(&10u16.to_be_bytes());
     let present_rows: Vec<_> = reader
-        .scan(Some(b"pfx_0004"), Some(b"pfx_0005"))
-        .expect("present scan")
+        .scan(Some(&present_start), Some(&present_end))
+        .expect("present edge scan")
         .collect::<Result<Vec<_>, _>>()
         .expect("collect");
     assert_eq!(present_rows.len(), 10);
+
+    let o_rows: Vec<_> = reader
+        .scan(Some(b"Ogrp0004:"), Some(b"Ogrp0005:"))
+        .expect("non-E range scan")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    assert_eq!(o_rows.len(), 10);
 }
 
 #[test]
@@ -201,12 +223,11 @@ fn block_cache_budget_and_eviction() {
 fn lsm_table_shadowing_tombstones_reopen_and_compact() {
     let dir = tempdir().expect("tempdir");
     let budget = MemoryBudget::default();
-    let profile = TableProfile::default();
 
     {
         let mut store = Store::open_or_create(dir.path(), budget).expect("open");
         {
-            let tbl = store.table("edges", profile).expect("table");
+            let tbl = store.table_mut();
             for n in 0..100u32 {
                 tbl.put(
                     format!("k{n:03}").into_bytes(),
@@ -216,10 +237,10 @@ fn lsm_table_shadowing_tombstones_reopen_and_compact() {
             assert!(tbl.mem_bytes() > 0);
         }
         store.flush_all().expect("flush 1");
-        assert_eq!(store.get_table("edges").expect("edges").mem_bytes(), 0);
+        assert_eq!(store.table().mem_bytes(), 0);
 
         {
-            let tbl = store.table("edges", profile).expect("table");
+            let tbl = store.table_mut();
             tbl.put(b"k010".to_vec(), b"v2_10".to_vec());
             tbl.delete(b"k020".to_vec());
             tbl.put(b"k025".to_vec(), b"v2_25".to_vec());
@@ -241,8 +262,18 @@ fn lsm_table_shadowing_tombstones_reopen_and_compact() {
         store.flush_all().expect("flush 2");
     }
 
-    let mut reopened = Store::open_or_create(dir.path(), budget).expect("reopen");
-    let tbl = reopened.table("edges", profile).expect("reopen table");
+    let manifest = Store::read_manifest(dir.path()).expect("manifest");
+    assert_eq!(
+        Store::read_persisted(dir.path(), &manifest, b"k010").expect("persisted"),
+        Some(b"v2_10".to_vec())
+    );
+    assert_eq!(
+        Store::read_persisted(dir.path(), &manifest, b"k020").expect("persisted tomb"),
+        None
+    );
+
+    let reopened = Store::open_or_create(dir.path(), budget).expect("reopen");
+    let tbl = reopened.table();
     assert_eq!(
         tbl.get_with(b"k010", <[u8]>::to_vec).expect("reopen get"),
         Some(b"v2_10".to_vec())
@@ -285,7 +316,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
         store.manifest_mut().completed_phase = 3;
 
         for wave in 0..12u32 {
-            let tbl = store.table("rel", TableProfile::default()).expect("table");
+            let tbl = store.table_mut();
             for n in 0..20u32 {
                 let key = format!("w{wave:02}_k{n:02}").into_bytes();
                 let val = format!("val_{wave}_{n}").into_bytes();
@@ -297,17 +328,15 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
             store.flush_all().expect("flush wave");
         }
 
-        assert!(store.manifest().packs.len() <= 8);
-        let pack_files: Vec<_> = fs::read_dir(dir.path())
+        assert!(store.manifest().segments.len() <= 8);
+        let sst_files: Vec<_> = fs::read_dir(dir.path())
             .expect("read dir")
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("pack"))
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("sst"))
             .collect();
-        assert_eq!(pack_files.len(), store.manifest().packs.len());
+        assert_eq!(sst_files.len(), store.manifest().segments.len());
 
-        let tiered = store
-            .table("tiered", TableProfile::default())
-            .expect("tiered base");
+        let tiered = store.table_mut();
         for n in 0..400u32 {
             tiered.put(
                 format!("base_{n:04}").into_bytes(),
@@ -316,19 +345,15 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
         }
         store.flush_all().expect("flush base");
         for wave in 0..11u32 {
-            let t = store
-                .table("tiered", TableProfile::default())
-                .expect("tiered");
+            let t = store.table_mut();
             t.put(format!("tiny_{wave}").into_bytes(), b"v".to_vec());
             if wave == 3 {
                 t.delete(b"base_0010".to_vec());
             }
             store.flush_all().expect("flush tiny");
         }
-        assert!(store.manifest().packs.len() <= 8);
-        let t = store
-            .table("tiered", TableProfile::default())
-            .expect("tiered");
+        assert!(store.manifest().segments.len() <= 8);
+        let t = store.table();
         assert_eq!(
             t.get_with(b"base_0010", <[u8]>::to_vec)
                 .expect("deleted base"),
@@ -350,7 +375,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
 
     let mut reopened = Store::open_or_create(dir.path(), budget).expect("reopen store");
     {
-        let tbl = reopened.table("rel", TableProfile::default()).expect("rel");
+        let tbl = reopened.table();
         assert_eq!(
             tbl.get_with(b"w00_k05", <[u8]>::to_vec).expect("deleted"),
             None
@@ -363,56 +388,53 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
     }
 
     {
-        let big = reopened.table("big", TableProfile::default()).expect("big");
-        for n in 0..80u32 {
-            big.put(format!("big_{n:04}").into_bytes(), vec![b'x'; 80]);
-        }
-        assert!(big.mem_bytes() > budget.share(10));
+        let tbl = reopened.table_mut();
+        tbl.put(b"small_1".to_vec(), b"v1".to_vec());
+        assert!(tbl.mem_bytes() <= budget.share(10));
     }
-    {
-        let small = reopened
-            .table("small", TableProfile::default())
-            .expect("small");
-        small.put(b"s1".to_vec(), b"v1".to_vec());
-    }
-    reopened
-        .flush_if_over_budget()
-        .expect("flush_if_over_budget");
-    assert_eq!(
-        reopened
-            .table("big", TableProfile::default())
-            .expect("big")
-            .mem_bytes(),
-        0
-    );
     assert!(
         reopened
-            .table("small", TableProfile::default())
-            .expect("small")
-            .mem_bytes()
-            > 0
+            .flush_if_over_budget()
+            .expect("under budget noop")
+            .is_empty()
     );
+    assert!(reopened.table().mem_bytes() > 0);
+
+    {
+        let tbl = reopened.table_mut();
+        for n in 0..80u32 {
+            tbl.put(format!("big_{n:04}").into_bytes(), vec![b'x'; 80]);
+        }
+        assert!(tbl.mem_bytes() > budget.share(10));
+    }
+    assert!(
+        !reopened
+            .flush_if_over_budget()
+            .expect("over budget flush")
+            .is_empty()
+    );
+    assert_eq!(reopened.table().mem_bytes(), 0);
     assert_eq!(
         reopened
-            .table("big", TableProfile::default())
-            .expect("big")
+            .table()
             .get_with(b"big_0042", <[u8]>::to_vec)
             .expect("get big"),
         Some(vec![b'x'; 80])
     );
+    assert_eq!(
+        reopened
+            .table()
+            .get_with(b"small_1", <[u8]>::to_vec)
+            .expect("get small"),
+        Some(b"v1".to_vec())
+    );
 
     let mut mem = Store::in_memory(budget);
-    assert!(mem.get_table("k").is_none());
-    mem.table("k", TableProfile::default())
-        .expect("mem table")
-        .put(b"a".to_vec(), b"1".to_vec());
+    mem.table_mut().put(b"a".to_vec(), b"1".to_vec());
     mem.flush_all().expect("in-memory flush_all noop");
     assert!(mem.flush_if_over_budget().expect("noop").is_empty());
     assert_eq!(
-        mem.get_table("k")
-            .expect("get_table")
-            .get_with(b"a", <[u8]>::to_vec)
-            .expect("get"),
+        mem.table().get_with(b"a", <[u8]>::to_vec).expect("get"),
         Some(b"1".to_vec())
     );
 }

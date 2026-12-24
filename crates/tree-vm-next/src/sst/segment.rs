@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -12,12 +11,25 @@ use xorf::{BinaryFuse8, BinaryFuse8Ref, DmaSerializable, Filter, FilterRef};
 
 use crate::sst::budget::HotCache;
 
-const PACK_MAGIC: [u8; 8] = *b"TVMPK002";
+const SST_MAGIC: [u8; 8] = *b"TVMSST11";
 const FOOTER_LEN: usize = 20;
+const DEFAULT_BLOCK_BYTES: usize = 32 * 1024;
 const HASH_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const WRITER_BUF_BYTES: usize = 1 << 20;
 const BLOCK_BATCH: usize = 64;
 const MAX_BLOCK_BYTES: usize = 128 << 20;
+
+pub const EDGE_PREFIX_TAG: u8 = b'E';
+pub const EDGE_PREFIX_LEN: usize = 12;
+
+#[inline]
+fn filter_slice(key: &[u8]) -> &[u8] {
+    if key.first() == Some(&EDGE_PREFIX_TAG) {
+        &key[..key.len().min(EDGE_PREFIX_LEN)]
+    } else {
+        key
+    }
+}
 
 pub struct PreadIo {
     file: File,
@@ -156,41 +168,8 @@ pub type Block = Arc<FlatBlock>;
 struct BlockEntry(u64, u32, Block);
 
 #[inline]
-fn block_key(cache_id: u64, block_no: u32) -> u64 {
-    cache_id.wrapping_mul(HASH_SEED) ^ u64::from(block_no)
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FilterKind {
-    #[default]
-    Xor8,
-    PrefixBloom(usize),
-    None,
-}
-
-impl FilterKind {
-    fn slice(self, key: &[u8]) -> &[u8] {
-        match self {
-            Self::Xor8 | Self::None => key,
-            Self::PrefixBloom(n) => &key[..key.len().min(n)],
-        }
-    }
-
-    pub fn may_contain(self, filter: &[u8], key: &[u8]) -> bool {
-        match self {
-            Self::None => true,
-            Self::Xor8 | Self::PrefixBloom(_) => fuse8_has(filter, self.slice(key)),
-        }
-    }
-
-    pub fn may_contain_prefix(self, filter: &[u8], prefix: &[u8]) -> bool {
-        match self {
-            Self::PrefixBloom(n) => {
-                !filter.is_empty() && (prefix.len() < n || fuse8_has(filter, &prefix[..n]))
-            }
-            Self::Xor8 | Self::None => true,
-        }
-    }
+fn block_key(sst_id: u64, block_no: u32) -> u64 {
+    sst_id.wrapping_mul(HASH_SEED) ^ u64::from(block_no)
 }
 
 fn build_fuse8(mut hashes: Vec<u64>) -> Vec<u8> {
@@ -222,30 +201,6 @@ fn fuse8_has(filter: &[u8], slice: &[u8]) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TableProfile {
-    pub block_bytes: usize,
-    pub filter: FilterKind,
-}
-
-impl Default for TableProfile {
-    fn default() -> Self {
-        Self {
-            block_bytes: 32 * 1024,
-            filter: FilterKind::Xor8,
-        }
-    }
-}
-
-impl TableProfile {
-    pub fn prefix(bytes: usize) -> Self {
-        Self {
-            filter: FilterKind::PrefixBloom(bytes),
-            ..Self::default()
-        }
-    }
-}
-
 pub(crate) fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
 }
@@ -272,8 +227,8 @@ pub fn prefix_upper_bound(prefix: &[u8]) -> Option<SmallVec<[u8; 32]>> {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Trailer {
-    pub filter_kind: FilterKind,
     pub entry_count: u64,
+    pub tag_mask: [u64; 4],
     pub max_key: Vec<u8>,
     pub filter_bytes: Vec<u8>,
     pub blocks: Vec<(Vec<u8>, u64, u32)>,
@@ -292,19 +247,15 @@ impl Trailer {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct PackFooter {
-    sections: BTreeMap<String, Trailer>,
-}
-
 fn encode_block((first_key, mut raw, count): (Vec<u8>, Vec<u8>, u32)) -> (Vec<u8>, Vec<u8>) {
     raw[0..4].copy_from_slice(&count.to_le_bytes());
     (first_key, lz4_flex::compress_prepend_size(&raw))
 }
 
-struct SectionBuild {
-    name: String,
+pub struct SstWriter {
+    writer: BufWriter<File>,
     block_bytes: usize,
+    offset: u64,
     cur_first: Vec<u8>,
     cur_buf: Vec<u8>,
     cur_count: u32,
@@ -313,21 +264,30 @@ struct SectionBuild {
     trailer: Trailer,
 }
 
-impl SectionBuild {
-    fn new(name: String, profile: TableProfile) -> Self {
-        Self {
-            name,
-            block_bytes: profile.block_bytes,
+impl SstWriter {
+    pub fn create(path: &Path) -> io::Result<Self> {
+        Self::create_with(path, DEFAULT_BLOCK_BYTES)
+    }
+
+    pub fn create_with(path: &Path, block_bytes: usize) -> io::Result<Self> {
+        if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        Ok(Self {
+            writer: BufWriter::with_capacity(WRITER_BUF_BYTES, File::create(path)?),
+            block_bytes,
+            offset: 0,
             cur_first: Vec::new(),
             cur_buf: Vec::new(),
             cur_count: 0,
             pending_blocks: Vec::new(),
             hashes: Vec::new(),
-            trailer: Trailer {
-                filter_kind: profile.filter,
-                ..Default::default()
-            },
-        }
+            trailer: Trailer::default(),
+        })
+    }
+
+    pub fn entry_count(&self) -> u64 {
+        self.trailer.entry_count
     }
 
     fn push_cur_block(&mut self) {
@@ -338,215 +298,156 @@ impl SectionBuild {
         );
         self.pending_blocks.push(blk);
     }
-}
-
-pub struct PackWriter {
-    writer: BufWriter<File>,
-    offset: u64,
-    active: Option<SectionBuild>,
-    sections: BTreeMap<String, Trailer>,
-}
-
-impl PackWriter {
-    pub fn create(path: &Path) -> io::Result<Self> {
-        if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
-        }
-        Ok(Self {
-            writer: BufWriter::with_capacity(WRITER_BUF_BYTES, File::create(path)?),
-            offset: 0,
-            active: None,
-            sections: BTreeMap::new(),
-        })
-    }
-
-    pub fn begin_section(
-        &mut self,
-        name: impl Into<String>,
-        profile: TableProfile,
-    ) -> io::Result<()> {
-        if self.active.is_some() {
-            self.end_section()?;
-        }
-        self.active = Some(SectionBuild::new(name.into(), profile));
-        Ok(())
-    }
 
     pub fn add(&mut self, key: &[u8], val: &[u8]) -> io::Result<()> {
-        let sec = self
-            .active
-            .as_mut()
-            .ok_or_else(|| invalid("no active pack section"))?;
-        if sec.trailer.entry_count > 0 && key <= sec.trailer.max_key.as_slice() {
+        if self.trailer.entry_count > 0 && key <= self.trailer.max_key.as_slice() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "keys must be sorted",
             ));
         }
-        sec.trailer.max_key.clear();
-        sec.trailer.max_key.extend_from_slice(key);
-        sec.trailer.entry_count += 1;
-        if sec.trailer.filter_kind != FilterKind::None {
-            let h = XxHash64::oneshot(HASH_SEED, sec.trailer.filter_kind.slice(key));
-            if sec.hashes.last() != Some(&h) {
-                sec.hashes.push(h);
-            }
+        self.trailer.max_key.clear();
+        self.trailer.max_key.extend_from_slice(key);
+        self.trailer.entry_count += 1;
+        if let Some(&b) = key.first() {
+            self.trailer.tag_mask[(b >> 6) as usize] |= 1u64 << (b & 63);
         }
-        if sec.cur_count == 0 {
-            sec.cur_first.clear();
-            sec.cur_first.extend_from_slice(key);
-            sec.cur_buf.resize(4, 0);
+        let h = XxHash64::oneshot(HASH_SEED, filter_slice(key));
+        if self.hashes.last() != Some(&h) {
+            self.hashes.push(h);
+        }
+        if self.cur_count == 0 {
+            self.cur_first.clear();
+            self.cur_first.extend_from_slice(key);
+            self.cur_buf.resize(4, 0);
         }
         let kl = u32::try_from(key.len()).map_err(|_| invalid("key exceeds u32"))?;
         let vl = u32::try_from(val.len()).map_err(|_| invalid("val exceeds u32"))?;
-        sec.cur_buf.extend_from_slice(&kl.to_le_bytes());
-        sec.cur_buf.extend_from_slice(&vl.to_le_bytes());
-        sec.cur_buf.extend_from_slice(key);
-        sec.cur_buf.extend_from_slice(val);
-        sec.cur_count += 1;
-        if sec.cur_buf.len() >= sec.block_bytes {
-            sec.push_cur_block();
-            if sec.pending_blocks.len() >= BLOCK_BATCH {
-                self.drain_active_blocks()?;
+        self.cur_buf.extend_from_slice(&kl.to_le_bytes());
+        self.cur_buf.extend_from_slice(&vl.to_le_bytes());
+        self.cur_buf.extend_from_slice(key);
+        self.cur_buf.extend_from_slice(val);
+        self.cur_count += 1;
+        if self.cur_buf.len() >= self.block_bytes {
+            self.push_cur_block();
+            if self.pending_blocks.len() >= BLOCK_BATCH {
+                self.drain_blocks()?;
             }
         }
         Ok(())
     }
 
-    fn drain_active_blocks(&mut self) -> io::Result<()> {
-        let sec = self
-            .active
-            .as_mut()
-            .ok_or_else(|| invalid("no active pack section"))?;
-        if sec.pending_blocks.is_empty() {
+    fn drain_blocks(&mut self) -> io::Result<()> {
+        if self.pending_blocks.is_empty() {
             return Ok(());
         }
-        let encoded: Vec<(Vec<u8>, Vec<u8>)> = if sec.pending_blocks.len() == 1 {
-            vec![encode_block(sec.pending_blocks.pop().expect("block"))]
+        let encoded: Vec<(Vec<u8>, Vec<u8>)> = if self.pending_blocks.len() == 1 {
+            vec![encode_block(self.pending_blocks.pop().expect("block"))]
         } else {
-            sec.pending_blocks.par_drain(..).map(encode_block).collect()
+            self.pending_blocks
+                .par_drain(..)
+                .map(encode_block)
+                .collect()
         };
         for (first_key, payload) in encoded {
             let len = u32::try_from(payload.len()).map_err(|_| invalid("block exceeds u32"))?;
             self.writer.write_all(&payload)?;
-            sec.trailer.blocks.push((first_key, self.offset, len));
+            self.trailer.blocks.push((first_key, self.offset, len));
             self.offset += u64::from(len);
         }
         Ok(())
     }
 
-    pub fn end_section(&mut self) -> io::Result<bool> {
-        let Some(mut sec) = self.active.take() else {
-            return Ok(false);
-        };
-        if sec.cur_count > 0 {
-            sec.push_cur_block();
+    pub fn finish(mut self) -> io::Result<u64> {
+        if self.cur_count > 0 {
+            self.push_cur_block();
         }
-        let has_entries = sec.trailer.entry_count > 0;
-        self.active = Some(sec);
-        self.drain_active_blocks()?;
-        let mut sec = self.active.take().expect("active");
-        if has_entries {
-            if sec.trailer.filter_kind != FilterKind::None {
-                sec.trailer.filter_bytes = build_fuse8(sec.hashes);
-            }
-            self.sections.insert(sec.name, sec.trailer);
-        }
-        Ok(has_entries)
-    }
-
-    pub fn finish(mut self) -> io::Result<(u64, Vec<String>)> {
-        if self.active.is_some() {
-            self.end_section()?;
-        }
-        let names: Vec<String> = self.sections.keys().cloned().collect();
-        let footer = PackFooter {
-            sections: self.sections,
-        };
-        let bytes = to_bytes(&footer);
-        let len = u32::try_from(bytes.len()).map_err(|_| invalid("footer exceeds u32"))?;
+        self.drain_blocks()?;
+        self.trailer.filter_bytes = build_fuse8(self.hashes);
+        let bytes = to_bytes(&self.trailer);
+        let len = u32::try_from(bytes.len()).map_err(|_| invalid("trailer exceeds u32"))?;
         let checksum = XxHash64::oneshot(0, &bytes);
         self.writer.write_all(&bytes)?;
         self.writer.write_all(&len.to_le_bytes())?;
         self.writer.write_all(&checksum.to_le_bytes())?;
-        self.writer.write_all(&PACK_MAGIC)?;
+        self.writer.write_all(&SST_MAGIC)?;
         self.writer.flush()?;
-        let total = self.offset + bytes.len() as u64 + FOOTER_LEN as u64;
-        Ok((total, names))
+        Ok(self.offset + bytes.len() as u64 + FOOTER_LEN as u64)
     }
 }
 
 pub struct SstReader {
     id: u64,
-    cache_id: u64,
-    io: Arc<PreadIo>,
+    io: PreadIo,
     file_bytes: u64,
     cache: Arc<HotCache>,
     trailer: Trailer,
 }
 
-fn read_pack_footer(io: &PreadIo) -> io::Result<PackFooter> {
+fn read_trailer(io: &PreadIo) -> io::Result<Trailer> {
     let file_bytes = io.len();
     if file_bytes < FOOTER_LEN as u64 {
-        return Err(invalid("pack shorter than footer"));
+        return Err(invalid("sst shorter than footer"));
     }
     let mut footer = [0u8; FOOTER_LEN];
     io.read_exact_at(file_bytes - FOOTER_LEN as u64, &mut footer)?;
     let len = u32::from_le_bytes(footer[0..4].try_into().expect("len")) as u64;
     let checksum = u64::from_le_bytes(footer[4..12].try_into().expect("checksum"));
-    if footer[12..20] != PACK_MAGIC
+    if footer[12..20] != SST_MAGIC
         || len > MAX_BLOCK_BYTES as u64
         || len + FOOTER_LEN as u64 > file_bytes
     {
-        return Err(invalid("corrupt pack footer"));
+        return Err(invalid("corrupt sst footer"));
     }
     let mut buf = vec![0u8; len as usize];
     io.read_exact_at(file_bytes - FOOTER_LEN as u64 - len, &mut buf)?;
     if XxHash64::oneshot(0, &buf) != checksum {
-        return Err(invalid("corrupt pack footer checksum"));
+        return Err(invalid("corrupt sst footer checksum"));
     }
     from_bytes(&buf)
 }
 
-pub struct PackReader;
+#[inline]
+fn same_tag(start: &[u8], end: &[u8]) -> Option<u8> {
+    let b = *start.first()?;
+    (end.first() == Some(&b) || (end.len() == 1 && b.checked_add(1) == Some(end[0]))).then_some(b)
+}
 
-impl PackReader {
-    pub fn open(
-        path: &Path,
-        pack_id: u64,
-        cache: Arc<HotCache>,
-    ) -> io::Result<(u64, BTreeMap<String, Arc<SstReader>>)> {
-        let io = Arc::new(PreadIo::open(path)?);
-        let file_bytes = io.len();
-        let footer = read_pack_footer(&io)?;
-        let mut out = BTreeMap::new();
-        for (slot, (name, trailer)) in footer.sections.into_iter().enumerate() {
-            let cache_id = (pack_id << 16) | (slot as u64 & 0xffff);
-            out.insert(
-                name,
-                Arc::new(SstReader {
-                    id: pack_id,
-                    cache_id,
-                    io: Arc::clone(&io),
-                    file_bytes,
-                    cache: Arc::clone(&cache),
-                    trailer,
-                }),
-            );
-        }
-        Ok((file_bytes, out))
-    }
+#[inline]
+fn within_edge_prefix(s: &[u8], e: &[u8]) -> bool {
+    s.first() == Some(&EDGE_PREFIX_TAG)
+        && s.len() >= EDGE_PREFIX_LEN
+        && ((e.len() >= EDGE_PREFIX_LEN && e[..EDGE_PREFIX_LEN] == s[..EDGE_PREFIX_LEN])
+            || prefix_upper_bound(&s[..EDGE_PREFIX_LEN]).is_none_or(|succ| e <= succ.as_slice()))
 }
 
 impl SstReader {
+    #[inline]
+    fn has_tag(&self, tag: u8) -> bool {
+        (self.trailer.tag_mask[(tag >> 6) as usize] & (1u64 << (tag & 63))) != 0
+    }
+
+    pub fn open(path: &Path, id: u64, cache: Arc<HotCache>) -> io::Result<Arc<Self>> {
+        let io = PreadIo::open(path)?;
+        let file_bytes = io.len();
+        let trailer = read_trailer(&io)?;
+        Ok(Arc::new(Self {
+            id,
+            io,
+            file_bytes,
+            cache,
+            trailer,
+        }))
+    }
+
     fn read_block(&self, block_no: usize, cache_read: bool) -> io::Result<Block> {
         let idx = block_no as u32;
-        let key = block_key(self.cache_id, idx);
+        let key = block_key(self.id, idx);
         if cache_read
             && let Some(hit) = self
                 .cache
                 .get::<BlockEntry>(0, key)
-                .filter(|e| e.0 == self.cache_id && e.1 == idx)
+                .filter(|e| e.0 == self.id && e.1 == idx)
         {
             return Ok(Arc::clone(&hit.2));
         }
@@ -576,7 +477,7 @@ impl SstReader {
             self.cache.insert(
                 0,
                 key,
-                Arc::new(BlockEntry(self.cache_id, idx, Arc::clone(&block))),
+                Arc::new(BlockEntry(self.id, idx, Arc::clone(&block))),
                 bytes,
             );
         }
@@ -586,9 +487,10 @@ impl SstReader {
     pub fn get_with<R>(&self, key: &[u8], f: impl FnOnce(&[u8]) -> R) -> io::Result<Option<R>> {
         let t = &self.trailer;
         if t.entry_count == 0
+            || key.first().is_some_and(|&b| !self.has_tag(b))
             || key < self.min_key()
             || key > t.max_key.as_slice()
-            || !t.filter_kind.may_contain(&t.filter_bytes, key)
+            || !fuse8_has(&t.filter_bytes, filter_slice(key))
         {
             return Ok(None);
         }
@@ -613,19 +515,22 @@ impl SstReader {
 
     pub fn may_contain_range(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> bool {
         let t = &self.trailer;
-        let skip_prefix = matches!(
-            (start, end, t.filter_kind),
-            (Some(s), Some(e), FilterKind::PrefixBloom(n))
-                if n > 0
-                    && s.len() >= n
-                    && prefix_upper_bound(&s[..n]).is_none_or(|succ| e <= succ.as_slice())
-                    && !t.filter_kind.may_contain_prefix(&t.filter_bytes, &s[..n])
-        );
-        !(t.entry_count == 0
-            || skip_prefix
+        if t.entry_count == 0
             || start.is_some_and(|s| s > t.max_key.as_slice())
             || end.is_some_and(|e| e <= self.min_key())
-            || matches!((start, end), (Some(s), Some(e)) if s >= e))
+            || matches!((start, end), (Some(s), Some(e)) if s >= e)
+        {
+            return false;
+        }
+        if let (Some(s), Some(e)) = (start, end) {
+            if same_tag(s, e).is_some_and(|tag| !self.has_tag(tag)) {
+                return false;
+            }
+            if within_edge_prefix(s, e) && !fuse8_has(&t.filter_bytes, &s[..EDGE_PREFIX_LEN]) {
+                return false;
+            }
+        }
+        true
     }
 
     fn scan_with(
@@ -667,12 +572,8 @@ impl SstReader {
         self.trailer.approx_bytes()
     }
 
-    pub fn section_bytes(&self) -> u64 {
-        self.trailer
-            .blocks
-            .iter()
-            .map(|&(_, _, len)| u64::from(len))
-            .sum()
+    pub fn file_bytes(&self) -> u64 {
+        self.file_bytes
     }
 }
 

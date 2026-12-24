@@ -14,11 +14,9 @@ use smallvec::SmallVec;
 use crate::base::map_bytes;
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::{Loc, TRUE, Val, Vals};
-use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item, kv_u32};
+use crate::session::rel::{kv_phase_item, kv_u32};
 use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
-use crate::sst::{
-    LsmTable, MemoryBudget, SstOp, Store, TableProfile, from_bytes, invalid, to_bytes,
-};
+use crate::sst::{MemoryBudget, SstOp, Store, from_bytes, invalid, to_bytes};
 use crate::tree::{ColdData, TagMap, Tree};
 
 pub use rel::{DepKey, Edge, EdgeFrom, PreparedEdges, Rel, kind_tag};
@@ -176,15 +174,12 @@ pub struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self::from_store(Store::in_memory(MemoryBudget::default()), Arc::default())
-            .expect("in-memory tables")
     }
 }
 
 impl Session {
-    fn from_store(mut store: Store, bits: Arc<[Sym]>) -> io::Result<Self> {
-        store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
-        store.table(KV_TABLE, TableProfile::default())?;
-        Ok(Self {
+    fn from_store(store: Store, bits: Arc<[Sym]>) -> Self {
+        Self {
             items: Vec::new(),
             rel: Rel::default(),
             memo_stats: Vec::new(),
@@ -196,7 +191,7 @@ impl Session {
             name_map: FxHashMap::default(),
             tagged_trees: FxHashSet::default(),
             phase_limit: 0,
-        })
+        }
     }
 
     pub fn into_store(mut self) -> (Vec<TreeMeta>, Store) {
@@ -334,7 +329,8 @@ impl Session {
         }
         if changed {
             let bytes = tag_map_bytes(&map);
-            self.kv()
+            self.store
+                .table_mut()
                 .put(kv_u32(b'G', tree_id).to_vec(), to_bytes(&map));
             self.tagged_trees.insert(tree_id);
             self.store
@@ -390,15 +386,15 @@ impl Session {
         budget: MemoryBudget,
     ) -> io::Result<Self> {
         if dir.join("MANIFEST").exists() {
-            let mut store = Store::open_or_create(dir, budget)?;
+            let store = Store::open_or_create(dir, budget)?;
             if store.manifest().program_hash == program_hash
                 && let Some(loaded) = store
-                    .table(KV_TABLE, TableProfile::default())?
+                    .table()
                     .get_with(META_SESSION_KEY, from_bytes::<StoredMeta>)?
             {
                 let (loaded_bits, mut items, phase_limit, rel, tagged_trees) = loaded?;
                 let completed_phase = store.manifest().completed_phase as usize;
-                let mut session = Self::from_store(store, loaded_bits)?;
+                let mut session = Self::from_store(store, loaded_bits);
                 for (pos, item) in items.iter_mut().enumerate() {
                     if !item.name.is_empty() {
                         item.name_sym = Sym::from_str(&item.name);
@@ -415,7 +411,7 @@ impl Session {
         }
         let mut store = Store::create_fresh(dir, budget)?;
         store.manifest_mut().program_hash = program_hash;
-        let session = Self::from_store(store, bits)?;
+        let session = Self::from_store(store, bits);
         session.register_long_strings(long_strings);
         Ok(session)
     }
@@ -479,12 +475,14 @@ impl Session {
             return SymStr::Shared(self.cache_sym(sym, arc));
         }
         let key = kv_sym(sym);
-        let Some(arc) = self.store.get_table(KV_TABLE).and_then(|tbl| {
-            tbl.get_with(&key, |raw| {
+        let Some(arc) = self
+            .store
+            .table()
+            .get_with(&key, |raw| {
                 Arc::<str>::from(std::str::from_utf8(raw).unwrap_or(""))
             })
             .expect("strings get")
-        }) else {
+        else {
             return SymStr::EMPTY;
         };
         SymStr::Shared(self.cache_sym(sym, arc))
@@ -493,7 +491,7 @@ impl Session {
     fn flush_dirty_strings(&mut self) {
         let dirty = std::mem::take(self.dirty_strings.get_mut());
         if !dirty.is_empty() {
-            let kv = self.kv();
+            let kv = self.store.table_mut();
             for (sym, text) in dirty {
                 kv.put(kv_sym(sym).to_vec(), text.as_bytes().to_vec());
             }
@@ -522,7 +520,7 @@ impl Session {
             .filter(|i| i.alive && !i.name.is_empty())
             .map(|i| (i.name.clone(), i.fingerprint))
             .collect();
-        let kv = self.kv();
+        let kv = self.store.table_mut();
         kv.put(META_SESSION_KEY.to_vec(), meta);
         kv.put(META_FILES_KEY.to_vec(), to_bytes(&files));
         let manifest = self.store.manifest_mut();
@@ -539,7 +537,7 @@ impl Session {
         if manifest.program_hash != program_hash {
             return Err(invalid("snapshot program hash mismatch"));
         }
-        let bytes = Store::read_persisted(dir, &manifest, KV_TABLE, META_FILES_KEY)?
+        let bytes = Store::read_persisted(dir, &manifest, META_FILES_KEY)?
             .ok_or_else(|| invalid("missing snapshot file list"))?;
         from_bytes(&bytes)
     }
@@ -556,8 +554,9 @@ impl Session {
         }
         let mut val: V = self
             .store
-            .get_table(KV_TABLE)
-            .and_then(|t| t.get_with(&kv_u32(tag, id), from_bytes).expect("row get"))
+            .table()
+            .get_with(&kv_u32(tag, id), from_bytes)
+            .expect("row get")
             .map(|r| r.expect("decode row"))
             .unwrap_or_default();
         let bytes = prep(&mut val);
@@ -656,19 +655,25 @@ impl Session {
             }
         }
         let tree_bytes = size_of::<Tree>() + tree.hot_bytes();
-        self.kv().put(kv_u32(b'T', id).to_vec(), tree_encoded);
+        self.store
+            .table_mut()
+            .put(kv_u32(b'T', id).to_vec(), tree_encoded);
         self.store
             .hot()
             .insert(0, u64::from(id), Arc::new(tree), tree_bytes);
         if let Some((cold, cold_encoded)) = cold {
             let cold_bytes = cold.approx_bytes();
-            self.kv().put(kv_u32(b'C', id).to_vec(), cold_encoded);
+            self.store
+                .table_mut()
+                .put(kv_u32(b'C', id).to_vec(), cold_encoded);
             self.store
                 .hot()
                 .insert(0, u64::from(id), Arc::new(cold), cold_bytes);
         }
         if let Some(d_bytes) = local_deps {
-            self.kv().put(kv_phase_item(b'D', 0, id).to_vec(), d_bytes);
+            self.store
+                .table_mut()
+                .put(kv_phase_item(b'D', 0, id).to_vec(), d_bytes);
         }
     }
 
@@ -687,14 +692,8 @@ impl Session {
         self.store_encoded_tree(id, tree, tree_encoded, cold_encoded, local_deps);
     }
 
-    fn kv(&mut self) -> &mut LsmTable {
-        self.store
-            .table(KV_TABLE, TableProfile::default())
-            .expect("kv")
-    }
-
     fn delete_if_present(&mut self, key: &[u8]) {
-        let kv = self.kv();
+        let kv = self.store.table_mut();
         if kv.contains_key(key).expect("contains_key") {
             kv.delete(key.to_vec());
         }
@@ -708,8 +707,8 @@ impl Session {
         deltas: &mut Vec<(Edge, bool)>,
     ) {
         self.phase_limit = self.phase_limit.max(1);
-        let kv = self.kv();
-        rel::diff_prepared(kv, 0, item, edges, cold, deltas).expect("diff edges");
+        rel::diff_prepared(self.store.table_mut(), 0, item, edges, cold, deltas)
+            .expect("diff edges");
     }
 
     pub(crate) fn write_item(
@@ -721,7 +720,7 @@ impl Session {
         deltas: &mut Vec<(Edge, bool)>,
     ) {
         self.phase_limit = self.phase_limit.max(phase.saturating_add(1));
-        let kv = self.kv();
+        let kv = self.store.table_mut();
         kv.put(kv_phase_item(b'D', phase, item).to_vec(), d_bytes);
         let o_key = kv_phase_item(b'O', phase, item);
         if !out.is_empty() || (!cold && kv.contains_key(&o_key).expect("contains_key")) {
@@ -731,17 +730,16 @@ impl Session {
     }
 
     pub fn item_is_stale(&self, phase: u16, item_id: u32) -> bool {
-        let Some(tbl) = self.store.get_table(KV_TABLE) else {
-            return true;
-        };
-        tbl.get_with(&kv_phase_item(b'D', phase, item_id), |bytes| {
-            lz4_flex::decompress_size_prepended(bytes)
-                .ok()
-                .and_then(|raw| from_bytes::<Vec<(DepKey, u32)>>(&raw).ok())
-                .is_none_or(|deps| deps.into_iter().any(|(k, v)| self.rel.version(k) != v))
-        })
-        .expect("deps get")
-        .unwrap_or(true)
+        self.store
+            .table()
+            .get_with(&kv_phase_item(b'D', phase, item_id), |bytes| {
+                lz4_flex::decompress_size_prepended(bytes)
+                    .ok()
+                    .and_then(|raw| from_bytes::<Vec<(DepKey, u32)>>(&raw).ok())
+                    .is_none_or(|deps| deps.into_iter().any(|(k, v)| self.rel.version(k) != v))
+            })
+            .expect("deps get")
+            .unwrap_or(true)
     }
 
     pub fn aborted(&self) -> bool {
@@ -873,10 +871,7 @@ pub fn for_each_store_output(
     items: &[TreeMeta],
     mut f: impl FnMut(u16, u32, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    let Some(tbl) = store.get_table(KV_TABLE) else {
-        return Ok(());
-    };
-    tbl.for_each_prefix(b"O", |key, val| {
+    store.table().for_each_prefix(b"O", |key, val| {
         if key.len() == 7 && !val.is_empty() {
             let phase = u16::from_be_bytes(key[1..3].try_into().expect("phase"));
             let item_id = u32::from_be_bytes(key[3..7].try_into().expect("item"));

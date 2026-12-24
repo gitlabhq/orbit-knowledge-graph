@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
-use crate::sst::{LsmTable, Store, TableProfile, from_bytes, to_bytes};
+use crate::sst::{EDGE_PREFIX_TAG, LsmTable, Store, from_bytes, to_bytes};
 
 #[inline]
 pub fn kind_tag(sym: Sym) -> u16 {
@@ -84,10 +84,6 @@ impl Edge {
     }
 }
 
-pub const EDGES_TABLE: &str = "edges";
-pub const KV_TABLE: &str = "kv";
-pub(crate) const EDGES_PREFIX: usize = 11;
-
 pub(crate) fn kv_u32(tag: u8, id: u32) -> [u8; 5] {
     let mut k = [0u8; 5];
     k[0] = tag;
@@ -103,8 +99,9 @@ pub(crate) fn kv_phase_item(tag: u8, phase: u16, id: u32) -> [u8; 7] {
     k
 }
 
-fn edge_prefix(kind: u16, slot: u8, from: EdgeFrom, phase: u16) -> SmallVec<[u8; 25]> {
+fn edge_prefix(kind: u16, slot: u8, from: EdgeFrom, phase: u16) -> SmallVec<[u8; 26]> {
     let mut out = SmallVec::new();
+    out.push(EDGE_PREFIX_TAG);
     out.extend_from_slice(&kind.to_be_bytes());
     out.push(slot);
     match from {
@@ -337,7 +334,7 @@ impl Rel {
             return Ok(Vec::new());
         }
         let mut affected = FxHashSet::default();
-        let kv = store.table(KV_TABLE, TableProfile::default())?;
+        let kv = store.table_mut();
         for &tree_id in trees {
             kv.for_each_prefix(&kv_u32(b'B', tree_id), |key, _| {
                 if key.len() == 11 {
@@ -377,7 +374,7 @@ impl Rel {
         deltas: &[(Edge, bool)],
         mem_only: bool,
     ) -> io::Result<usize> {
-        let edges = store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
+        let edges = store.table_mut();
         let (mut flips, mut commit_rev) = (0, 0u32);
         let used_slots = &self.used_edge_slots;
         let slot_mask_for = |kind: u16| {
@@ -470,9 +467,10 @@ impl Rel {
             .edge_vers
             .get(&(bucket, kind, slot as u8, fk))
             .map_or(0, |v| v.iter().filter(|&&(p, _)| p <= max_phase).count());
-        let Some(tbl) = (phases > 0).then(|| store.get_table(EDGES_TABLE)).flatten() else {
+        if phases == 0 {
             return SmallVec::new();
-        };
+        }
+        let tbl = store.table();
         let (dedup, start) = (
             slot > 0 || phases > 1,
             edge_prefix(kind, slot as u8, from, 0),

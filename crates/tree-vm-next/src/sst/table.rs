@@ -5,12 +5,12 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use crate::sst::budget::{TableMetrics, TableStats};
-use crate::sst::segment::{PackWriter, SstIter, SstReader, TableProfile, prefix_upper_bound};
+use crate::sst::segment::{SstIter, SstReader, SstWriter, prefix_upper_bound};
 
 const MEM_ENTRY_OVERHEAD: usize = 48;
 
 pub(crate) fn write_entry(
-    writer: &mut PackWriter,
+    writer: &mut SstWriter,
     buf: &mut Vec<u8>,
     key: &[u8],
     val: Option<&[u8]>,
@@ -78,8 +78,6 @@ pub(crate) fn merge_for_each(
 }
 
 pub struct LsmTable {
-    pub(crate) name: String,
-    pub(crate) profile: TableProfile,
     pub(crate) levels: Vec<Arc<SstReader>>,
     pub(crate) mem: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     pub(crate) mem_bytes: usize,
@@ -88,10 +86,8 @@ pub struct LsmTable {
 }
 
 impl LsmTable {
-    pub(crate) fn new(name: String, profile: TableProfile, levels: Vec<Arc<SstReader>>) -> Self {
+    pub(crate) fn new(levels: Vec<Arc<SstReader>>) -> Self {
         Self {
-            name,
-            profile,
             levels,
             mem: BTreeMap::new(),
             mem_bytes: 0,
@@ -154,12 +150,18 @@ impl LsmTable {
         let upper = end.map_or(Bound::Unbounded, Bound::Excluded);
         let start_opt = (!start.is_empty()).then_some(start);
         let mut ssts = Vec::new();
+        let mut skipped = 0u64;
         for level in &self.levels {
             if level.may_contain_range(start_opt, end) {
                 ssts.push(level.scan(start_opt, end)?);
             } else {
-                self.metrics.inc(self.profiling, &self.metrics.bloom_skips);
+                skipped += 1;
             }
+        }
+        if self.profiling && skipped > 0 {
+            self.metrics
+                .bloom_skips
+                .fetch_add(skipped, std::sync::atomic::Ordering::Relaxed);
         }
         if ssts.is_empty() && self.mem.is_empty() {
             return Ok(());
@@ -178,9 +180,9 @@ impl LsmTable {
         self.for_each_range(prefix, end.as_deref(), f)
     }
 
-    pub(crate) fn write_pack_section(
+    pub(crate) fn write_segment(
         &self,
-        writer: &mut PackWriter,
+        writer: &mut SstWriter,
         merge_levels: usize,
         include_mem: bool,
         drop_tombstones: bool,
@@ -193,7 +195,6 @@ impl LsmTable {
             .iter()
             .map(|l| l.scan_uncached())
             .collect::<io::Result<Vec<_>>>()?;
-        writer.begin_section(self.name.clone(), self.profile)?;
         let mut buf = Vec::new();
         let mem = has_mem.then(|| {
             self.mem
@@ -202,7 +203,7 @@ impl LsmTable {
         merge_for_each(mem, ssts, drop_tombstones, |key, val| {
             write_entry(writer, &mut buf, key, val)
         })?;
-        writer.end_section()
+        Ok(writer.entry_count() > 0)
     }
 
     pub fn mem_bytes(&self) -> usize {
@@ -211,9 +212,9 @@ impl LsmTable {
 
     pub fn stats(&self) -> TableStats {
         let trailer: usize = self.levels.iter().map(|l| l.trailer_bytes()).sum();
-        let disk: u64 = self.levels.iter().map(|l| l.section_bytes()).sum();
+        let disk: u64 = self.levels.iter().map(|l| l.file_bytes()).sum();
         self.metrics.snapshot(
-            self.name.clone(),
+            "kv".to_owned(),
             self.mem_bytes + trailer,
             disk,
             self.levels.len(),
