@@ -94,7 +94,6 @@ impl CompiledPlan {
             self.plan.program.bits.clone(),
             &self.plan.program.long_strings,
         );
-        session.set_scope_groups(&self.plan.program);
         session.cfg = cfg;
         session
     }
@@ -112,7 +111,6 @@ impl CompiledPlan {
             self.program_hash(),
             budget,
         )?;
-        session.set_scope_groups(&self.plan.program);
         session.cfg = cfg;
         Ok(session)
     }

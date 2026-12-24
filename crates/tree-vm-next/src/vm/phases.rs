@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -12,15 +13,21 @@ use crate::session::{DepKey, Session};
 use crate::sink::{CacheSnapshot, Event, Signals};
 use crate::sst::to_bytes;
 use crate::tree::{ColdData, NONE, Tree};
+use crate::vm::index::index_subtree;
 use crate::vm::machine::{Vm, eval_detached};
 use crate::vm::pat::match_pat;
-use crate::vm::view::{BoundPlan, DepFrame, LazyIndex, OutcomeCounts, View, Writes};
+use crate::vm::view::{BoundPlan, DepFrame, OutcomeCounts, View, Writes};
 
-fn group_nodes(session: &Session, ids: impl IntoIterator<Item = u32>) -> FxHashMap<u32, u64> {
+fn group_nodes(
+    plan: &BoundPlan,
+    session: &Session,
+    ids: impl IntoIterator<Item = u32>,
+) -> FxHashMap<u32, u64> {
     let mut out: FxHashMap<u32, u64> = FxHashMap::default();
     for id in ids {
         let entry = &session.items[id as usize];
-        *out.entry(session.scope_group(entry.scope)).or_insert(0) += u64::from(entry.nodes);
+        *out.entry(plan.program.scope_group(entry.scope))
+            .or_insert(0) += u64::from(entry.nodes);
     }
     out
 }
@@ -78,7 +85,6 @@ pub fn any_match(
         plan,
         session,
         signals: &noop,
-        indexes: &[],
         phase_idx: 0,
         scope,
         cache_memos: false,
@@ -114,21 +120,21 @@ pub fn run_local_tree(
     item_id: u32,
     scope: u32,
     tree: Tree,
-) -> (Tree, Option<ColdData>, Option<Vec<u8>>) {
+) -> (Tree, Option<ColdData>, Option<Vec<u8>>, PreparedEdges) {
     let noop = Signals::noop();
     let result = run_one(
         plan,
         0,
         session,
         &noop,
-        &[],
         item_id,
         Some((scope as usize, tree)),
+        None,
         None,
     );
     let (tree, cold) = *result.tree.expect("local tree");
     let deps = result.cut_reason.is_empty().then_some(result.payload.0);
-    (tree, cold, deps)
+    (tree, cold, deps, result.payload.2)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,10 +143,10 @@ fn run_one(
     phase_idx: usize,
     session: &Session,
     signals: &Signals,
-    indexes: &[LazyIndex],
     item_id: u32,
     initial: Option<(usize, Tree)>,
     phase_deadline: Option<Instant>,
+    active_scopes: Option<&FxHashSet<u32>>,
 ) -> ItemResult {
     let phase = &plan.program.phases[phase_idx];
     let started = (session.cfg.budget_ms > 0
@@ -172,7 +178,6 @@ fn run_one(
         plan,
         session,
         signals,
-        indexes,
         phase_idx: phase_idx as u16,
         scope: host_scope,
         cache_memos: !phase.exclusive,
@@ -224,15 +229,69 @@ fn run_one(
             }
         }
     }
-    let deps = writes.take_deps(&view, DepFrame::default());
     let cut = writes.is_cut();
-    let tree = (!cut || is_initial)
-        .then(|| writes.local.take().map(|(_, t)| *t))
-        .flatten()
-        .map(|mut tree| {
-            let cold = tree.freeze(item_id, is_initial);
-            Box::new((tree, cold))
-        });
+    if cut && !is_initial {
+        writes.local = None;
+        writes.tags.clear();
+    }
+    let frozen = writes.local.take().map(|(_, mut tree)| {
+        let cold = tree.freeze(item_id, is_initial).map(Arc::new);
+        (Arc::new(*tree), cold)
+    });
+    if !session.aborted()
+        && !phase.emit_indexes.is_empty()
+        && !matches!(writes.cut_reason, "abort" | "phase_timeout")
+    {
+        if let Some((tree_arc, cold_arc)) = &frozen {
+            let slot = (item_id as usize) & 7;
+            writes.last_tree[slot] = Some((item_id, Arc::clone(tree_arc)));
+            if let Some(c) = cold_arc {
+                writes.last_cold[slot] = Some((item_id, Arc::clone(c)));
+            }
+        }
+        let saved_cut = std::mem::take(&mut writes.cut_reason);
+        if !saved_cut.is_empty() {
+            writes.steps = 0;
+            writes.deadline = None;
+        }
+        view.scope = host_scope;
+        view.cache_memos = true;
+        vm.calls.clear_local();
+        let item_set = if is_initial {
+            phase.walks[0]
+        } else {
+            session.items[item_id as usize].set
+        };
+        let root = Loc::new(item_id, view.tree(&mut writes, item_id).root);
+        for &idx in &phase.emit_indexes {
+            let spec = &plan.program.indexes[idx as usize];
+            if spec.set == Some(item_set)
+                && spec.emit_scopes.contains(&(host_scope as u32))
+                && active_scopes.is_none_or(|act| spec.read_scopes.iter().any(|s| act.contains(s)))
+            {
+                for (key_sym, locs) in
+                    index_subtree(&view, &mut writes, spec, root, &[], &mut |w, f, a| {
+                        vm.run_func(&view, w, f, a).unwrap_or_default()
+                    })
+                {
+                    for loc in locs {
+                        writes.link_key(spec.kind, host_scope as u32, key_sym, loc);
+                    }
+                }
+            }
+        }
+        if !saved_cut.is_empty() {
+            writes.cut_reason = saved_cut;
+        }
+        writes.last_tree = Default::default();
+        writes.last_cold = Default::default();
+    }
+    let deps = writes.take_deps(&view, DepFrame::default());
+    let tree = frozen.map(|(t, c)| {
+        let tree = Arc::into_inner(t).expect("unique frozen tree");
+        let cold = c.map(|c| Arc::into_inner(c).expect("unique frozen cold"));
+        Box::new((tree, cold))
+    });
     let (wrote, out, tagged, tags) = if cut {
         let kept = if writes.cut_reason == "abort" {
             Vec::new()
@@ -298,7 +357,6 @@ fn run_phase(
     session: &mut Session,
     signals: &Signals,
     group_filter: Option<&FxHashSet<u32>>,
-    live_indexes: &[LazyIndex],
     base_phase_limit: u16,
     phase_deadline: Option<Instant>,
 ) -> PhaseAcc {
@@ -312,7 +370,8 @@ fn run_phase(
         .filter_map(|(idx, entry)| {
             (entry.alive
                 && phase.walks.contains(&entry.set)
-                && group_filter.is_none_or(|gs| gs.contains(&session.scope_group(entry.scope)))
+                && group_filter
+                    .is_none_or(|gs| gs.contains(&plan.program.scope_group(entry.scope)))
                 && !(skip_local && entry.local_done))
                 .then_some(idx as u32)
         })
@@ -320,6 +379,14 @@ fn run_phase(
     if candidates.is_empty() || session.aborted() {
         return PhaseAcc::default();
     }
+    let active_scopes: Option<FxHashSet<u32>> = (!phase.emit_indexes.is_empty()).then(|| {
+        session
+            .items
+            .iter()
+            .filter(|e| e.alive)
+            .map(|e| e.scope)
+            .collect()
+    });
     session.clear_memo();
     let mut acc = PhaseAcc::default();
     loop {
@@ -340,10 +407,10 @@ fn run_phase(
             return acc;
         }
         acc.laps += 1;
-        let gn = group_nodes(session, stale.iter().copied());
+        let gn = group_nodes(plan, session, stale.iter().copied());
         stale.sort_unstable_by_key(|&id| {
             let entry = &session.items[id as usize];
-            let group = session.scope_group(entry.scope);
+            let group = plan.program.scope_group(entry.scope);
             (Reverse(gn[&group]), group, Reverse(entry.nodes), id)
         });
         acc.total_items += stale.len();
@@ -366,10 +433,10 @@ fn run_phase(
                     phase_idx,
                     session,
                     signals,
-                    live_indexes,
                     id,
                     None,
                     phase_deadline,
+                    active_scopes.as_ref(),
                 )
             };
             let results: Vec<ItemResult> = timed(profiling, &mut acc.eval_ns, || {
@@ -397,13 +464,8 @@ fn run_phase(
                         let (tree, cold) = *boxed;
                         if result.mutated {
                             session.items[id as usize].version += 1;
-                            let (set, scope) = (
-                                session.items[id as usize].set,
-                                session.items[id as usize].scope,
-                            );
                             session.rel.widen_edge_kinds(id);
                             session.rel.bump(DepKey::Tree(id));
-                            session.bump_set(set, scope);
                         }
                         session.store_frozen_tree(id, tree, cold, None);
                     }
@@ -471,6 +533,7 @@ fn plan_batches(
         return vec![None];
     }
     let mut groups_map = group_nodes(
+        plan,
         session,
         session
             .items
@@ -513,9 +576,6 @@ fn plan_batches(
 }
 
 pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, signals: &Signals) {
-    if session.scope_groups.is_empty() && !plan.program.scope_sees.is_empty() {
-        session.set_scope_groups(&plan.program);
-    }
     session.rel.used_edge_slots = plan.program.used_edge_slots.clone();
     session.reset_memo_stats(plan.program.funcs.len());
     let profiling = signals.is_profiling();
@@ -532,9 +592,6 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
         if session.aborted() {
             break;
         }
-        let mut live_indexes: Vec<LazyIndex> = (0..plan.program.indexes.len())
-            .map(|_| LazyIndex::default())
-            .collect();
         for phase_idx in range.start..end {
             if session.aborted() {
                 break;
@@ -559,15 +616,9 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                 session,
                 signals,
                 batch.as_ref(),
-                &live_indexes,
                 base_phase_limit,
                 phase_deadline,
             );
-            for &drop_idx in &phase.drop_indexes {
-                if let Some(slot) = live_indexes.get_mut(drop_idx as usize) {
-                    *slot = LazyIndex::default();
-                }
-            }
             if let Some(before) = caches_before {
                 for (after, prev) in session.cache_snapshots().into_iter().zip(before) {
                     signals.send(Event::Cache {

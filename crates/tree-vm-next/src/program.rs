@@ -24,7 +24,6 @@ pub enum NavOp {
     Tag(u32),
     Scope,
     Edge { kind: u16, slot: u8, without: u8 },
-    Reach(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,13 +170,9 @@ pub struct IndexSpec {
     pub stop: Option<u32>,
     pub stop_kinds: SmallVec<[Sym; 2]>,
     pub keyed: bool,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct ReachSpec {
-    pub nav: NavOp,
-    pub depth: Option<u16>,
-    pub stop: Option<u32>,
+    pub kind: u16,
+    pub emit_scopes: Vec<u32>,
+    pub read_scopes: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -208,7 +203,7 @@ pub struct Phase {
     pub max_stage: u8,
     pub fixpoint: bool,
     pub writes_edges: bool,
-    pub drop_indexes: Vec<u16>,
+    pub emit_indexes: Vec<u16>,
     #[serde(default)]
     pub tree_budget: String,
     #[serde(default)]
@@ -225,7 +220,7 @@ impl Default for Phase {
             max_stage: 0,
             fixpoint: true,
             writes_edges: true,
-            drop_indexes: Vec::new(),
+            emit_indexes: Vec::new(),
             tree_budget: String::new(),
             scope_budget: String::new(),
         }
@@ -241,7 +236,6 @@ pub struct Program {
     pub syms: Vec<Sym>,
     pub native_names: Vec<Sym>,
     pub indexes: Vec<IndexSpec>,
-    pub reaches: Vec<ReachSpec>,
     pub used_edge_slots: Vec<u16>,
     pub scope_kinds: Vec<Sym>,
     pub phases: Vec<Phase>,

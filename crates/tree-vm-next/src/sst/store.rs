@@ -103,7 +103,7 @@ impl Store {
             dir,
             manifest,
             budget,
-            hot: Arc::new(HotCache::new(budget.share(80))),
+            hot: Arc::new(HotCache::new(budget.share(50))),
             cache: Arc::new(BlockCache::new(budget.share(5))),
             tables: BTreeMap::new(),
             opened_packs: BTreeMap::new(),

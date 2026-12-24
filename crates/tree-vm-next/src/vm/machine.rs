@@ -10,7 +10,7 @@ use crate::program::{EmitOp, NavOp, Op, Pass, PatElem, SetOp};
 use crate::session::{DepKey, SubtreeEntry};
 use crate::tree::NONE;
 use crate::vm::call_table::{CallTable, MemoFrame};
-use crate::vm::index::{get_or_build_phase_index, index_subtree};
+use crate::vm::index::index_subtree;
 use crate::vm::pat::{build_pat, match_pat};
 use crate::vm::view::{Args, View, Writes, sample_ns};
 
@@ -555,8 +555,7 @@ impl Vm {
                 }
                 Op::Nav(nav) => {
                     let src = self.pop_val()?;
-                    let out = exec_nav(view, writes, nav, src, &self.stack, bp);
-                    self.stack.push(out);
+                    self.stack.push(exec_nav(view, writes, nav, src));
                 }
                 Op::Query { index, keyed } => {
                     let spec = program
@@ -575,18 +574,19 @@ impl Vm {
                     };
                     let mut out = Vals::new();
                     if spec.set.is_some() {
-                        if let Some(slot) = view.indexes.get(index as usize) {
-                            let pi = get_or_build_phase_index(
-                                slot,
-                                view.plan,
-                                view.phase_idx as usize,
-                                view.session,
-                                index,
-                                eval_detached,
-                            );
-                            writes.read_key(DepKey::Set(pi.set, pi.group));
-                            if !pi.empty {
-                                collect_buckets(&pi.buckets, keys.as_deref(), &mut out);
+                        let empty = [Sym::EMPTY];
+                        for &k in keys.as_deref().unwrap_or(&empty) {
+                            let mark = out.len();
+                            for &s in &program.scope_sees[view.scope] {
+                                out.extend(
+                                    view.key_edges(writes, spec.kind, s, k)
+                                        .iter()
+                                        .copied()
+                                        .map(Val::Node),
+                                );
+                            }
+                            if out.len() - mark > 1 {
+                                out[mark..].sort_unstable();
                             }
                         }
                     } else {
@@ -850,77 +850,9 @@ pub(crate) fn eval_detached(
         .unwrap_or_default()
 }
 
-fn exec_reach(
-    view: &View<'_>,
-    writes: &mut Writes,
-    spec_id: u16,
-    mut level: Vals,
-    stack: &[Vals],
-    bp: usize,
-) -> Vals {
-    let spec = view.plan.program.reaches[spec_id as usize];
-    let (mut seen, mut out, mut scratch) = (FxHashSet::default(), Vals::new(), Vec::new());
-    for hop in 0..spec.depth.map_or(usize::MAX, usize::from) {
-        if level.is_empty() || writes.is_cut() {
-            break;
-        }
-        let mut next = Vals::new();
-        for val in level {
-            if !writes.tick(1) {
-                break;
-            }
-            if hop > 0
-                && let Some(stop_pat) = spec.stop
-                && let Some(loc) = val.loc()
-            {
-                let stop_caps = view.plan.program.pats[stop_pat as usize].caps as usize;
-                scratch.clear();
-                scratch.extend_from_slice(&stack[bp..bp + stop_caps]);
-                if match_pat(
-                    view,
-                    writes,
-                    &mut scratch,
-                    stop_pat,
-                    0,
-                    stop_caps,
-                    loc,
-                    None,
-                    false,
-                    &mut |w, f, a| eval_detached(view, w, f, a),
-                )
-                .is_some()
-                {
-                    continue;
-                }
-            }
-            extend_vals(
-                &mut next,
-                exec_nav(view, writes, spec.nav, val.one(), stack, bp),
-            );
-        }
-        next.retain(|val| seen.insert(*val));
-        if next.is_empty() {
-            break;
-        }
-        out.extend_from_slice(&next);
-        level = next;
-    }
-    out
-}
-
-fn exec_nav(
-    view: &View<'_>,
-    writes: &mut Writes,
-    nav: NavOp,
-    src: Vals,
-    stack: &[Vals],
-    bp: usize,
-) -> Vals {
+fn exec_nav(view: &View<'_>, writes: &mut Writes, nav: NavOp, src: Vals) -> Vals {
     if src.is_empty() {
         return Vals::new();
-    }
-    if let NavOp::Reach(spec_id) = nav {
-        return exec_reach(view, writes, spec_id, src, stack, bp);
     }
     let mut expanded = src.len() > 1;
     let allow_roots = !matches!(nav, NavOp::Root | NavOp::Tag(_));
@@ -966,7 +898,6 @@ fn exec_nav(
                 }
             }
         }
-        NavOp::Reach(_) => unreachable!(),
     };
     'outer: for val in src {
         if let Some(loc) = val.loc() {

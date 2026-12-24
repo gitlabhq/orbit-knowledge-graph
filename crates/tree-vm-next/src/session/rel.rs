@@ -25,7 +25,6 @@ pub enum DepKey {
     Tree(u32),
     Tag(u32, Sym),
     Edge(u32, u16, u16, u8, u16),
-    Set(Sym, u32),
 }
 
 impl DepKey {
@@ -41,20 +40,46 @@ impl DepKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum EdgeFrom {
+    Node(Loc),
+    Key(u32, Sym),
+}
+
+impl EdgeFrom {
+    #[inline]
+    pub fn bucket_id(self) -> u32 {
+        match self {
+            Self::Node(loc) => loc.tree,
+            Self::Key(scope, _) => scope | (1u32 << 31),
+        }
+    }
+
+    #[inline]
+    pub fn tree(self) -> Option<u32> {
+        match self {
+            Self::Node(loc) => Some(loc.tree),
+            Self::Key(..) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Edge {
     pub phase: u16,
     pub kind: u16,
     pub from_kind: u16,
-    pub from: Loc,
+    pub from: EdgeFrom,
     pub to: Loc,
     pub attrs: SmallVec<[Val; 1]>,
 }
 
 impl Edge {
     fn trees(&self) -> impl Iterator<Item = u32> + '_ {
-        [self.from.tree, self.to.tree]
+        self.from
+            .tree()
             .into_iter()
+            .chain([self.to.tree])
             .chain(self.attrs.iter().filter_map(|v| v.loc().map(|l| l.tree)))
     }
 }
@@ -78,13 +103,22 @@ pub(crate) fn kv_phase_item(tag: u8, phase: u16, id: u32) -> [u8; 7] {
     k
 }
 
-fn edge_prefix(kind: u16, slot: u8, at: Loc, phase: u16) -> [u8; 13] {
-    let mut out = [0u8; 13];
-    out[0..2].copy_from_slice(&kind.to_be_bytes());
-    out[2] = slot;
-    out[3..7].copy_from_slice(&at.tree.to_be_bytes());
-    out[7..11].copy_from_slice(&at.node.to_be_bytes());
-    out[11..13].copy_from_slice(&phase.to_be_bytes());
+fn edge_prefix(kind: u16, slot: u8, from: EdgeFrom, phase: u16) -> SmallVec<[u8; 25]> {
+    let mut out = SmallVec::new();
+    out.extend_from_slice(&kind.to_be_bytes());
+    out.push(slot);
+    match from {
+        EdgeFrom::Node(at) => {
+            out.extend_from_slice(&at.tree.to_be_bytes());
+            out.extend_from_slice(&at.node.to_be_bytes());
+        }
+        EdgeFrom::Key(scope, sym) => {
+            out.extend_from_slice(&(scope | (1u32 << 31)).to_be_bytes());
+            out.extend_from_slice(&sym.0[0].to_le_bytes());
+            out.extend_from_slice(&sym.0[1].to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&phase.to_be_bytes());
     out
 }
 
@@ -100,10 +134,19 @@ fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> [u8; 11] {
 type ExtraKeys = SmallVec<[(Loc, u8, Vec<u8>); 2]>;
 
 fn encode_edge_keys(edge: &Edge, slot_mask: u16) -> (Vec<u8>, ExtraKeys) {
+    if matches!(edge.from, EdgeFrom::Key(..)) {
+        let pfx = edge_prefix(edge.kind, 0, edge.from, edge.phase);
+        let mut out = Vec::with_capacity(pfx.len() + 8);
+        out.extend_from_slice(&pfx);
+        out.extend_from_slice(&edge.to.tree.to_be_bytes());
+        out.extend_from_slice(&edge.to.node.to_be_bytes());
+        return (out, ExtraKeys::new());
+    }
     let tail = to_bytes(&(edge.from, edge.to, &edge.attrs));
-    let key = |slot, at| {
-        let mut out = Vec::with_capacity(13 + tail.len());
-        out.extend_from_slice(&edge_prefix(edge.kind, slot, at, edge.phase));
+    let key = |slot, from| {
+        let pfx = edge_prefix(edge.kind, slot, from, edge.phase);
+        let mut out = Vec::with_capacity(pfx.len() + tail.len());
+        out.extend_from_slice(&pfx);
         out.extend_from_slice(&tail);
         out
     };
@@ -114,7 +157,7 @@ fn encode_edge_keys(edge: &Edge, slot_mask: u16) -> (Vec<u8>, ExtraKeys) {
         .filter_map(|(i, v)| {
             let slot = i as u8 + 1;
             let keep = slot >= 16 || (slot_mask & (1u16 << slot)) != 0;
-            keep.then(|| v.loc().map(|at| (at, slot, key(slot, at))))
+            keep.then(|| v.loc().map(|at| (at, slot, key(slot, EdgeFrom::Node(at)))))
                 .flatten()
         })
         .collect();
@@ -142,7 +185,7 @@ fn load_edges(kv: &LsmTable, key: &[u8]) -> io::Result<Vec<Edge>> {
         .unwrap_or_default())
 }
 
-pub(crate) type PreparedEdges = (Vec<Edge>, Option<Vec<u8>>, SmallVec<[u32; 4]>);
+pub type PreparedEdges = (Vec<Edge>, Option<Vec<u8>>, SmallVec<[u32; 4]>);
 
 pub(crate) fn prepare_edges(phase: u16, owner: u32, mut edges: Vec<Edge>) -> PreparedEdges {
     edges.iter_mut().for_each(|e| e.phase = phase);
@@ -378,9 +421,11 @@ impl Rel {
                     self.rev = self.rev.wrapping_add(1).max(1);
                     commit_rev = self.rev;
                 }
-                self.live_edges = self
-                    .live_edges
-                    .wrapping_add(if add { 1 } else { usize::MAX });
+                if matches!(edge.from, EdgeFrom::Node(_)) {
+                    self.live_edges =
+                        self.live_edges
+                            .wrapping_add(if add { 1 } else { usize::MAX });
+                }
                 if add {
                     self.edge_trees.extend(edge.trees());
                 }
@@ -400,7 +445,7 @@ impl Rel {
                         vers.push((edge.phase, commit_rev));
                     }
                 };
-                bump_edge(edge.from.tree, 0, edge.from_kind);
+                bump_edge(edge.from.bucket_id(), 0, edge.from_kind);
                 for (at, slot, key) in extra {
                     edges.write_mem(key, add.then(Vec::new));
                     bump_edge(at.tree, slot, 0);
@@ -414,24 +459,40 @@ impl Rel {
         &self,
         store: &Store,
         kind: u16,
-        at: Loc,
+        from: EdgeFrom,
         slot: usize,
         from_kind: u16,
         max_phase: u16,
     ) -> SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> {
-        let fk = self.eff_kind(at.tree, slot as u8, from_kind);
+        let bucket = from.bucket_id();
+        let fk = self.eff_kind(bucket, slot as u8, from_kind);
         let phases = self
             .edge_vers
-            .get(&(at.tree, kind, slot as u8, fk))
+            .get(&(bucket, kind, slot as u8, fk))
             .map_or(0, |v| v.iter().filter(|&&(p, _)| p <= max_phase).count());
         let Some(tbl) = (phases > 0).then(|| store.get_table(EDGES_TABLE)).flatten() else {
             return SmallVec::new();
         };
-        let (dedup, start) = (slot > 0 || phases > 1, edge_prefix(kind, slot as u8, at, 0));
+        let (dedup, start) = (
+            slot > 0 || phases > 1,
+            edge_prefix(kind, slot as u8, from, 0),
+        );
+        let prefix_len = start.len();
         let (mut out, mut seen) = (SmallVec::new(), FxHashSet::default());
+        let is_key = matches!(from, EdgeFrom::Key(..));
         let mut visit = |key: &[u8], _: &[u8]| -> io::Result<()> {
-            if key.len() > 13 {
-                let (_, to, attrs): (Loc, Loc, SmallVec<[Val; 1]>) = from_bytes(&key[13..])?;
+            if is_key && key.len() == prefix_len + 8 {
+                let tail = &key[prefix_len..];
+                let to = Loc::new(
+                    u32::from_be_bytes(tail[0..4].try_into().expect("tree")),
+                    u32::from_be_bytes(tail[4..8].try_into().expect("node")),
+                );
+                if !dedup || seen.insert((to, SmallVec::new())) {
+                    out.push((to, SmallVec::new()));
+                }
+            } else if !is_key && key.len() > prefix_len {
+                let (_, to, attrs): (EdgeFrom, Loc, SmallVec<[Val; 1]>) =
+                    from_bytes(&key[prefix_len..])?;
                 if !dedup || seen.insert((to, attrs.clone())) {
                     out.push((to, attrs));
                 }
@@ -441,11 +502,11 @@ impl Rel {
         if max_phase < u16::MAX {
             tbl.for_each_range(
                 &start,
-                Some(&edge_prefix(kind, slot as u8, at, max_phase + 1)),
+                Some(&edge_prefix(kind, slot as u8, from, max_phase + 1)),
                 &mut visit,
             )
         } else {
-            tbl.for_each_prefix(&start[..EDGES_PREFIX], &mut visit)
+            tbl.for_each_prefix(&start[..prefix_len - 2], &mut visit)
         }
         .expect("edges scan");
         out

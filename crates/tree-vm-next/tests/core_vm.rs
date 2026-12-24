@@ -187,6 +187,9 @@ fn incremental_update_invalidates_and_reemits_output() {
         stop: None,
         stop_kinds: SmallVec::new(),
         keyed: false,
+        kind: 0,
+        emit_scopes: Vec::new(),
+        read_scopes: Vec::new(),
     });
     prog.funcs.push(FuncMeta {
         name: sym("emit_root"),

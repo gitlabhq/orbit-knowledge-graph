@@ -42,7 +42,6 @@ struct FuncInfo {
     op_count: u32,
     has_iter: bool,
     has_query: bool,
-    has_reach: bool,
 }
 
 fn edge_bit(kind: u16) -> u64 {
@@ -190,15 +189,6 @@ fn func_sig(prog: &Program, fid: u32, memo: &mut FxHashMap<u32, Vec<u8>>) -> Vec
                     out.push(18);
                     out.extend_from_slice(&to_bytes(&prog.syms[idx as usize]));
                 }
-                Op::Nav(NavOp::Reach(spec_id)) => {
-                    out.push(19);
-                    let spec = prog.reaches[spec_id as usize];
-                    out.extend_from_slice(&to_bytes(&spec.nav));
-                    out.extend_from_slice(&to_bytes(&spec.depth));
-                    if let Some(sp) = spec.stop {
-                        out.extend_from_slice(&to_bytes(&prog.pats[sp as usize]));
-                    }
-                }
                 Op::Leaf { id, argc } => {
                     out.push(20);
                     out.push(argc);
@@ -224,7 +214,6 @@ fn dedup_set_indexes(prog: &mut Program) {
         if let Some(set_sym) = spec.set {
             let mut key = Vec::new();
             key.extend_from_slice(&to_bytes(&set_sym));
-            key.extend_from_slice(&to_bytes(&prog.scope_sees[spec.scope as usize]));
             key.extend_from_slice(&to_bytes(&prog.pats[spec.pat as usize]));
             key.push(u8::from(spec.keyed));
             key.extend_from_slice(&to_bytes(&spec.stop_kinds));
@@ -245,12 +234,22 @@ fn dedup_set_indexes(prog: &mut Program) {
                 new_indexes.push(spec.clone());
                 next
             });
+            new_indexes[id as usize]
+                .emit_scopes
+                .extend_from_slice(&prog.scope_sees[spec.scope as usize]);
+            new_indexes[id as usize].read_scopes.push(spec.scope);
             remap.push(id);
         } else {
             let next = new_indexes.len() as u16;
             new_indexes.push(spec.clone());
             remap.push(next);
         }
+    }
+    for spec in &mut new_indexes {
+        spec.emit_scopes.sort_unstable();
+        spec.emit_scopes.dedup();
+        spec.read_scopes.sort_unstable();
+        spec.read_scopes.dedup();
     }
     for op in &mut prog.code {
         if let Op::Query { index, .. } = op {
@@ -333,7 +332,7 @@ pub fn analyze(prog: &mut Program) {
         let meta = &prog.funcs[fid];
         let mut callees = Vec::new();
         let mut eff = Effects::default();
-        let (mut has_iter, mut has_query, mut has_reach) = (false, false, false);
+        let (mut has_iter, mut has_query) = (false, false);
         let ops = if meta.const_lit.is_some() {
             &[][..]
         } else {
@@ -355,28 +354,6 @@ pub fn analyze(prog: &mut Program) {
                 }
                 Op::Nav(NavOp::Tag(idx)) => {
                     eff.reads_tags.insert(prog.syms[idx as usize]);
-                }
-                Op::Nav(NavOp::Reach(spec_id)) => {
-                    has_reach = true;
-                    let spec = prog.reaches[spec_id as usize];
-                    match spec.nav {
-                        NavOp::Edge { kind, slot, .. } => {
-                            eff.reads_edges |= edge_bit(kind);
-                            record_edge_slot(&mut used_edge_slots, kind, slot);
-                        }
-                        NavOp::Tag(idx) => {
-                            eff.reads_tags.insert(prog.syms[idx as usize]);
-                        }
-                        _ => {}
-                    }
-                    if let Some(stop) = spec.stop {
-                        scan_pat_elem(
-                            &prog.pats[stop as usize].elem,
-                            false,
-                            &mut callees,
-                            &mut eff,
-                        );
-                    }
                 }
                 Op::Query { index, .. } => {
                     has_query = true;
@@ -422,7 +399,6 @@ pub fn analyze(prog: &mut Program) {
             op_count: ops.len() as u32,
             has_iter,
             has_query,
-            has_reach,
         });
     }
 
@@ -460,7 +436,6 @@ pub fn analyze(prog: &mut Program) {
         let non_trivial = cyclic
             || info.has_iter
             || info.has_query
-            || info.has_reach
             || eff.reads_edges != 0
             || !info.callees.is_empty()
             || info.op_count > 12;
@@ -551,10 +526,8 @@ pub fn analyze(prog: &mut Program) {
                 }
             }
         }
-        let mut idx_reads_tags = FxHashSet::default();
         for &idx in &used_idx {
             eff.merge(&index_eff[idx as usize]);
-            idx_reads_tags.extend(index_eff[idx as usize].reads_tags.iter().copied());
         }
         let mut ids: Vec<u16> = used_idx.into_iter().collect();
         ids.sort_unstable();
@@ -563,38 +536,52 @@ pub fn analyze(prog: &mut Program) {
         let phase = &mut prog.phases[phase_idx];
         phase.writes_edges = eff.writes_edges != 0;
         let reads_own_set = eff.reads_sets.iter().any(|s| phase.walks.contains(s));
-        let tag_index_conflict = eff.writes_tags.iter().any(|t| idx_reads_tags.contains(t));
-        phase.fixpoint = (eff.writes_edges & eff.reads_edges) != 0
-            || (eff.mutates_tree && reads_own_set)
-            || tag_index_conflict;
+        phase.fixpoint =
+            (eff.writes_edges & eff.reads_edges) != 0 || (eff.mutates_tree && reads_own_set);
         phase_eff[phase_idx] = eff;
     }
 
+    let mut next_kind = prog
+        .code
+        .iter()
+        .filter_map(|&op| match op {
+            Op::Nav(NavOp::Edge { kind, .. }) | Op::Emit(EmitOp::Edge { kind, .. }) => Some(kind),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .max(255)
+        + 1;
     for phase in &mut prog.phases {
-        phase.drop_indexes.clear();
+        phase.emit_indexes.clear();
     }
-    for (idx, spec) in prog.indexes.iter().enumerate() {
+    for (idx, spec) in prog.indexes.iter_mut().enumerate() {
         let Some(set_sym) = spec.set else { continue };
         let idx_u16 = idx as u16;
-        let ie = &index_eff[idx];
-        let mut cur_last: Option<usize> = None;
-        for phase_idx in 0..phase_count {
-            if phase_used_indexes[phase_idx]
-                .binary_search(&idx_u16)
-                .is_ok()
-            {
-                cur_last = Some(phase_idx);
+        let Some(first_reader) =
+            (0..phase_count).find(|&p| phase_used_indexes[p].binary_search(&idx_u16).is_ok())
+        else {
+            continue;
+        };
+        spec.kind = next_kind;
+        next_kind += 1;
+        let prod = (0..first_reader)
+            .rev()
+            .find(|&p| prog.phases[p].walks.contains(&set_sym))
+            .or_else(|| (0..phase_count).find(|&p| prog.phases[p].walks.contains(&set_sym)));
+        if let Some(prod) = prod {
+            prog.phases[prod].emit_indexes.push(idx_u16);
+            prog.phases[prod].writes_edges = true;
+            let ie = &index_eff[idx];
+            for p in (prod + 1)..phase_count {
+                let pe = &phase_eff[p];
+                if prog.phases[p].walks.contains(&set_sym)
+                    && (pe.mutates_tree || pe.writes_tags.iter().any(|t| ie.reads_tags.contains(t)))
+                {
+                    prog.phases[p].emit_indexes.push(idx_u16);
+                    prog.phases[p].writes_edges = true;
+                }
             }
-            let pe = &phase_eff[phase_idx];
-            let killed = (pe.mutates_tree && prog.phases[phase_idx].walks.contains(&set_sym))
-                || (pe.writes_edges & ie.reads_edges) != 0
-                || pe.writes_tags.iter().any(|t| ie.reads_tags.contains(t));
-            if killed && let Some(last) = cur_last.take() {
-                prog.phases[last].drop_indexes.push(idx_u16);
-            }
-        }
-        if let Some(last) = cur_last {
-            prog.phases[last].drop_indexes.push(idx_u16);
         }
     }
 

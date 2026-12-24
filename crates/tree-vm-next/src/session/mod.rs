@@ -14,15 +14,14 @@ use smallvec::SmallVec;
 use crate::base::map_bytes;
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::{Loc, TRUE, Val, Vals};
-use crate::program::Program;
-use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, PreparedEdges, kv_phase_item};
+use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item};
 use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
 use crate::sst::{
     LsmTable, MemoryBudget, SstOp, Store, TableProfile, from_bytes, invalid, to_bytes,
 };
 use crate::tree::{ColdData, TagMap, Tree};
 
-pub use rel::{DepKey, Edge, Rel, kind_tag};
+pub use rel::{DepKey, Edge, EdgeFrom, PreparedEdges, Rel, kind_tag};
 
 const TREES_TABLE: &str = "trees";
 const COLD_TABLE: &str = "cold";
@@ -157,7 +156,7 @@ pub struct Config {
     pub abort: Option<Arc<AtomicBool>>,
 }
 
-type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, Rel, Vec<u32>);
+type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, Rel);
 
 fn load_row<V: for<'de> Deserialize<'de>>(store: &Store, table: &str, key: &[u8]) -> Option<V> {
     store
@@ -177,8 +176,7 @@ pub struct Session {
     pub cfg: Config,
     dirty_strings: Mutex<FxHashMap<Sym, Arc<str>>>,
     pub(crate) name_map: FxHashMap<String, u32>,
-    pub(crate) phase_limit: u16,
-    pub(crate) scope_groups: Vec<u32>,
+    pub phase_limit: u16,
 }
 
 impl Default for Session {
@@ -212,7 +210,6 @@ impl Session {
             dirty_strings: Mutex::new(FxHashMap::default()),
             name_map: FxHashMap::default(),
             phase_limit: 0,
-            scope_groups: Vec::new(),
         })
     }
 
@@ -370,32 +367,6 @@ impl Session {
         self.delete_if_present(TAGS_TABLE, &tree_id.to_be_bytes());
     }
 
-    pub fn set_scope_groups(&mut self, program: &Program) {
-        self.scope_groups = (0..program.scope_sees.len() as u32)
-            .map(|scope| program.scope_group(scope))
-            .collect();
-    }
-
-    #[inline]
-    pub fn scope_group(&self, scope: u32) -> u32 {
-        self.scope_groups.get(scope as usize).copied().unwrap_or(0)
-    }
-
-    pub(crate) fn bump_set(&mut self, set: Sym, scope: u32) {
-        let group = self.scope_group(scope);
-        self.rel.bump(DepKey::Set(set, group));
-        if group != 0 {
-            self.rel.bump(DepKey::Set(set, 0));
-        } else if !self.scope_groups.is_empty() {
-            let mut seen = FxHashSet::default();
-            for &other in &self.scope_groups {
-                if other != 0 && seen.insert(other) {
-                    self.rel.bump(DepKey::Set(set, other));
-                }
-            }
-        }
-    }
-
     pub fn set_profiling(&mut self, on: bool) {
         self.store.set_profiling(on);
     }
@@ -447,7 +418,7 @@ impl Session {
                     .table(META_TABLE, TableProfile::default())?
                     .get_with(META_SESSION_KEY, from_bytes::<StoredMeta>)?
             {
-                let (loaded_bits, mut items, phase_limit, rel, scope_groups) = loaded?;
+                let (loaded_bits, mut items, phase_limit, rel) = loaded?;
                 let completed_phase = store.manifest().completed_phase as usize;
                 let mut session = Self::from_store(store, loaded_bits)?;
                 for (pos, item) in items.iter_mut().enumerate() {
@@ -461,8 +432,7 @@ impl Session {
                     session.rel,
                     session.completed_phase,
                     session.phase_limit,
-                    session.scope_groups,
-                ) = (items, rel, completed_phase, phase_limit, scope_groups);
+                ) = (items, rel, completed_phase, phase_limit);
                 return Ok(session);
             }
         }
@@ -564,13 +534,7 @@ impl Session {
         self.clear_memo();
         self.flush_dirty_strings()?;
         self.store.hot().clear();
-        let meta_bytes = to_bytes(&(
-            &*self.bits,
-            &self.items,
-            self.phase_limit,
-            &self.rel,
-            &self.scope_groups,
-        ));
+        let meta_bytes = to_bytes(&(&*self.bits, &self.items, self.phase_limit, &self.rel));
         let file_list: Vec<_> = self
             .items
             .iter()
@@ -643,17 +607,6 @@ impl Session {
         if !name.is_empty() {
             self.name_map.insert(name.to_owned(), id);
         }
-        let (prev_set, prev_scope, prev_alive) = (
-            self.items[id as usize].set,
-            self.items[id as usize].scope,
-            self.items[id as usize].alive,
-        );
-        if prev_set != set || prev_scope != scope {
-            if prev_alive {
-                self.bump_set(prev_set, prev_scope);
-            }
-            self.bump_set(set, scope);
-        }
         let item = &mut self.items[id as usize];
         *item = TreeMeta {
             name: name.to_owned(),
@@ -685,7 +638,7 @@ impl Session {
             ..Default::default()
         });
         self.init_item_meta(id, name, set, scope, fingerprint);
-        self.bump_tree(id, set);
+        self.bump_tree(id);
         id
     }
 
@@ -696,11 +649,8 @@ impl Session {
         }
         if invalidate {
             self.invalidate_trees(&FxHashSet::from_iter([id]));
-        } else {
-            self.bump_set(prev_set, prev_scope);
         }
         (self.items[id as usize].set, self.items[id as usize].scope) = (set, scope);
-        self.bump_set(set, scope);
     }
 
     pub fn store_encoded_tree(
@@ -767,6 +717,18 @@ impl Session {
         if tbl.contains_key(key).expect("contains_key") {
             tbl.delete(key.to_vec());
         }
+    }
+
+    pub fn write_local_edges(
+        &mut self,
+        item: u32,
+        edges: PreparedEdges,
+        cold: bool,
+        deltas: &mut Vec<(Edge, bool)>,
+    ) {
+        self.phase_limit = self.phase_limit.max(1);
+        let kv = self.table(KV_TABLE);
+        rel::diff_prepared(kv, 0, item, edges, cold, deltas).expect("diff edges");
     }
 
     pub(crate) fn write_item(
@@ -841,13 +803,11 @@ impl Session {
             .map(|(pos, meta)| (pos as u32, meta.root, meta.version))
     }
 
-    fn bump_tree(&mut self, id: u32, set: Sym) {
+    fn bump_tree(&mut self, id: u32) {
         self.completed_phase = 0;
         self.clear_memo();
-        let scope = self.items[id as usize].scope;
         self.rel.bump(DepKey::Source(id));
         self.rel.bump(DepKey::Tree(id));
-        self.bump_set(set, scope);
     }
 
     pub fn put_tree(
@@ -895,8 +855,7 @@ impl Session {
         for &id in trees {
             self.clear_tree_tags(id);
             self.items[id as usize].local_done = false;
-            let set = self.items[id as usize].set;
-            self.bump_tree(id, set);
+            self.bump_tree(id);
         }
     }
 

@@ -1,43 +1,22 @@
 use std::fmt;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
-
-use parking_lot::{Condvar, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::base::hash;
 use crate::base::symbols::{LABELLED, NAMED, ROOT, Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals, dedup_by};
 use crate::program::{Outcome, Program};
-use crate::session::{DepKey, Edge, MemoDeps, Session, kind_tag};
+use crate::session::{DepKey, Edge, EdgeFrom, MemoDeps, Session, kind_tag};
 use crate::sink::{Event, Signals};
 use crate::tree::{ColdData, NONE, SYNTH, TagMap, Tree};
 
-pub struct PhaseIndex {
-    pub set: Sym,
-    pub group: u32,
-    pub buckets: FxHashMap<Sym, Box<[Loc]>>,
-    pub empty: bool,
-}
-
-pub(crate) struct IndexBuild {
-    pub(crate) members: Vec<(u32, u32)>,
-    pub(crate) cursor: AtomicUsize,
-    pub(crate) active: AtomicUsize,
-    pub(crate) merged: Mutex<FxHashMap<Sym, Vec<Loc>>>,
-    pub(crate) done_mu: Mutex<()>,
-    pub(crate) done: Condvar,
-}
-
-#[derive(Default)]
-pub struct LazyIndex {
-    pub(crate) ready: OnceLock<PhaseIndex>,
-    pub(crate) build: Mutex<Option<Arc<IndexBuild>>>,
-}
+struct KeyEdges(u16, u32, Sym, Arc<[Loc]>);
 
 pub struct Args<'a>(pub &'a [Vals]);
 
@@ -165,6 +144,7 @@ pub struct Writes {
     pub(crate) tags: FxHashMap<(u32, Sym), Val>,
     pub(crate) tagged: FxHashSet<Sym>,
     pub(crate) wrote: Vec<Edge>,
+    pub(crate) node_edges: usize,
     pub(crate) out: Vec<u8>,
     pub(crate) counts: OutcomeCounts,
     pub(crate) sample_tick: u64,
@@ -354,7 +334,7 @@ impl Writes {
             .is_some_and(|d| ThreadTime::now().as_duration() >= d)
         {
             "timeout"
-        } else if self.max_edges > 0 && self.wrote.len() > self.max_edges {
+        } else if self.max_edges > 0 && self.node_edges > self.max_edges {
             "edges"
         } else {
             ""
@@ -433,6 +413,7 @@ impl Writes {
 
     pub(crate) fn rollback_memo(&mut self, wrote_mark: usize, out_mark: usize, dep: DepFrame) {
         self.wrote.truncate(wrote_mark);
+        self.node_edges = self.node_edges.min(wrote_mark);
         self.out.truncate(out_mark);
         self.dep_keys.truncate(dep.dep_keys_mark);
         self.dk_tree = None;
@@ -514,7 +495,7 @@ impl Writes {
     }
 
     pub(crate) fn link(&mut self, view: &View<'_>, kind: u16, from: Loc, to: Loc, attrs: &[Val]) {
-        if self.max_edges > 0 && self.wrote.len() >= self.max_edges {
+        if self.max_edges > 0 && self.node_edges >= self.max_edges {
             self.cut_reason = "edges";
             return;
         }
@@ -527,13 +508,25 @@ impl Writes {
         } else {
             kind_tag(view.tree(self, from.tree).kind(from.node))
         };
+        self.node_edges += 1;
         self.wrote.push(Edge {
             phase: self.phase_idx,
             kind,
             from_kind,
-            from,
+            from: EdgeFrom::Node(from),
             to,
             attrs: SmallVec::from_slice(&attrs[..end]),
+        });
+    }
+
+    pub(crate) fn link_key(&mut self, kind: u16, scope: u32, key: Sym, to: Loc) {
+        self.wrote.push(Edge {
+            phase: self.phase_idx,
+            kind,
+            from_kind: kind_tag(key),
+            from: EdgeFrom::Key(scope, key),
+            to,
+            attrs: SmallVec::new(),
         });
     }
 
@@ -591,7 +584,6 @@ pub struct View<'a> {
     pub plan: &'a BoundPlan,
     pub session: &'a Session,
     pub signals: &'a Signals,
-    pub indexes: &'a [LazyIndex],
     pub phase_idx: u16,
     pub scope: usize,
     pub cache_memos: bool,
@@ -795,11 +787,56 @@ impl<'a> View<'a> {
         self.session.rel.edges(
             &self.session.store,
             kind,
-            at,
+            EdgeFrom::Node(at),
             slot,
             from_kind,
             self.phase_idx,
         )
+    }
+
+    pub fn key_edges(&self, writes: &mut Writes, kind: u16, scope: u32, key: Sym) -> Arc<[Loc]> {
+        let bucket = scope | (1u32 << 31);
+        let fk = kind_tag(key);
+        writes.read_key(DepKey::edge(u16::MAX, bucket, kind, 0, fk));
+        if !self
+            .session
+            .rel
+            .edge_vers
+            .contains_key(&(bucket, kind, 0, fk))
+        {
+            return Arc::from([]);
+        }
+        let hot = self.session.store.hot();
+        let epoch = hot.phase_gen();
+        let h = hash(&(kind, scope, key));
+        if let Some(hit) = hot
+            .get::<KeyEdges>(epoch, h)
+            .filter(|e| e.0 == kind && e.1 == scope && e.2 == key)
+        {
+            return Arc::clone(&hit.3);
+        }
+        let locs: Arc<[Loc]> = self
+            .session
+            .rel
+            .edges(
+                &self.session.store,
+                kind,
+                EdgeFrom::Key(scope, key),
+                0,
+                fk,
+                u16::MAX,
+            )
+            .into_iter()
+            .map(|(loc, _)| loc)
+            .collect();
+        let bytes = 64 + locs.len() * std::mem::size_of::<Loc>();
+        hot.insert(
+            epoch,
+            h,
+            Arc::new(KeyEdges(kind, scope, key, Arc::clone(&locs))),
+            bytes,
+        );
+        locs
     }
 
     #[inline]

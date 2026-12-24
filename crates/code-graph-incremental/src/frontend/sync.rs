@@ -280,8 +280,6 @@ pub fn sync(
         session.bits = compiled.plan.program.bits.clone();
         session.register_long_strings(&compiled.plan.program.long_strings);
     }
-    session.set_scope_groups(&compiled.plan.program);
-
     let route_table = routing(enabled);
     let files_set = set_sym(compiled, "per_input", "files");
     let project_set = set_sym(compiled, "whole", "project");
@@ -417,6 +415,7 @@ pub fn sync(
     });
 
     let bits = session.bits.clone();
+    let cold_sync = session.phase_limit == 0;
     let wave_size = session.store.budget().wave_size.max(256);
     for wave in stale.chunks(wave_size) {
         check_cancel(cancel)?;
@@ -478,12 +477,12 @@ pub fn sync(
                         && set == files_set
                         && (!compiled.variants.contains_key(&scope)
                             || early_variant.contains_key(&scope));
-                    let (tree, cold, d_bytes) = if can_run_local {
+                    let (tree, cold, d_bytes, edges) = if can_run_local {
                         run_local_tree(&compiled.plan, session, id, eff_scope, tree)
                     } else {
                         tree.rebuild_cache();
                         let cold = tree.cold.take();
-                        (tree, cold, None)
+                        (tree, cold, None, (Vec::new(), None, Default::default()))
                     };
                     let cold = cold.unwrap_or_default();
                     let tree_encoded = tree_vm_next::sst::to_bytes(&tree);
@@ -496,6 +495,7 @@ pub fn sync(
                         cold,
                         cold_encoded,
                         d_bytes,
+                        edges,
                         set,
                         eff_scope,
                         lang,
@@ -507,6 +507,7 @@ pub fn sync(
             })
             .collect();
         check_cancel(cancel)?;
+        let mut deltas = Vec::new();
         for (
             id,
             idx,
@@ -515,6 +516,7 @@ pub fn sync(
             cold,
             cold_encoded,
             d_bytes,
+            edges,
             set,
             scope,
             lang,
@@ -541,7 +543,16 @@ pub fn sync(
                 });
             }
             session.set_item_meta(id, set, scope, false);
+            if !edges.0.is_empty() || d_bytes.is_some() {
+                session.write_local_edges(id, edges, cold_sync, &mut deltas);
+            }
             session.store_encoded_tree(id, tree, tree_encoded, Some((cold, cold_encoded)), d_bytes);
+        }
+        if !deltas.is_empty() {
+            session
+                .rel
+                .commit_with(&mut session.store, &deltas, cold_sync)
+                .expect("commit local edges");
         }
         let _ = session.flush_if_over_budget();
     }

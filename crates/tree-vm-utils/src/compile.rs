@@ -4,7 +4,7 @@ use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals};
 use tree_vm_next::program::{
     EmitOp, FUNC_LIFT, FuncMeta, Hole, IndexSpec, NavOp, Op, Pass, PassCase, Pat, PatElem, PatHead,
-    PatItem, PatText, Program, Quant, ReachSpec, SetOp,
+    PatItem, PatText, Program, Quant, SetOp,
 };
 
 use crate::ir::{
@@ -226,7 +226,7 @@ impl<'a> Compiler<'a> {
             natives: FxHashMap::default(),
             compiled_defs: FxHashMap::default(),
         };
-        compiler.prog.program_hash[0] ^= 6;
+        compiler.prog.program_hash[0] ^= 7;
         compiler.intern_const(Vals::new());
         compiler
     }
@@ -1012,6 +1012,9 @@ impl<'a> Compiler<'a> {
                 stop: stop_id,
                 stop_kinds,
                 keyed: key_expr.is_some(),
+                kind: 0,
+                emit_scopes: Vec::new(),
+                read_scopes: Vec::new(),
             });
             if set.is_none() {
                 self.emit_expr(scope, &args[0], slots, ops, None);
@@ -1066,18 +1069,8 @@ impl<'a> Compiler<'a> {
             }
             id
         });
-        let Some((params, body)) = lambda else {
-            let spec_id = self.prog.reaches.len() as u16;
-            self.prog.reaches.push(ReachSpec {
-                nav,
-                depth,
-                stop: stop_id,
-            });
-            ops.push(Op::Nav(NavOp::Reach(spec_id)));
-            return;
-        };
-
         let acyclic = matches!(nav, NavOp::Parent | NavOp::Scope | NavOp::Children);
+        let collect = lambda.is_none();
         let level = alloc_slot(slots, Sym::EMPTY);
         let seen = alloc_slot(slots, Sym::EMPTY);
         let first_hop = alloc_slot(slots, Sym::EMPTY);
@@ -1134,7 +1127,7 @@ impl<'a> Compiler<'a> {
         }
         ops.extend([Op::Dup, Op::Store(level)]);
         let j_done2 = emit_branch(ops, true);
-        if !acyclic {
+        if !acyclic || collect {
             ops.extend([
                 Op::Load(seen),
                 Op::Load(level),
@@ -1142,21 +1135,36 @@ impl<'a> Compiler<'a> {
                 Op::Store(seen),
             ]);
         }
-        let param_slot = alloc_slot(slots, params.first().copied().unwrap_or(Sym::EMPTY));
-        ops.extend([Op::Load(level), Op::Store(param_slot)]);
-        self.emit_expr(scope, &body, slots, ops, None);
-        slots[param_slot as usize] = Sym::EMPTY;
-        ops.push(Op::Dup);
-        let j_found = emit_branch(ops, false);
-        ops.extend([Op::Pop, Op::Jump(loop_pc)]);
+        let j_found = if let Some((params, body)) = lambda {
+            let param_slot = alloc_slot(slots, params.first().copied().unwrap_or(Sym::EMPTY));
+            ops.extend([Op::Load(level), Op::Store(param_slot)]);
+            self.emit_expr(scope, &body, slots, ops, None);
+            slots[param_slot as usize] = Sym::EMPTY;
+            ops.push(Op::Dup);
+            let jf = emit_branch(ops, false);
+            ops.extend([Op::Pop, Op::Jump(loop_pc)]);
+            Some(jf)
+        } else {
+            ops.push(Op::Jump(loop_pc));
+            None
+        };
         let done_pc = ops.len() as u32;
         if let Some(pos) = hop_iter_pos {
             patch_to(ops, pos, done_pc);
         }
         patch_to(ops, j_done1, done_pc);
         patch_to(ops, j_done2, done_pc);
-        ops.push(Op::Const(0));
-        patch_here(ops, j_found);
+        if j_found.is_some() {
+            ops.push(Op::Const(0));
+        } else {
+            ops.push(Op::Load(seen));
+            if acyclic {
+                ops.extend([Op::Const(0), Op::Set(SetOp::Union)]);
+            }
+        }
+        if let Some(jf) = j_found {
+            patch_here(ops, jf);
+        }
     }
 
     fn try_emit_builtin(
@@ -1535,11 +1543,6 @@ fn walk_phase(
                     Op::Match { pat, .. } | Op::Build(pat) => {
                         add_pat(pat, &mut seen_pats, &mut pat_work)
                     }
-                    Op::Nav(NavOp::Reach(spec_id)) => {
-                        if let Some(stop) = prog.reaches[spec_id as usize].stop {
-                            add_pat(stop, &mut seen_pats, &mut pat_work);
-                        }
-                    }
                     Op::Query { index, .. } => {
                         let spec = &prog.indexes[index as usize];
                         add_pat(spec.pat, &mut seen_pats, &mut pat_work);
@@ -1592,9 +1595,6 @@ fn merge_local_prefix(prog: &mut Program) {
                         Op::Const(cid) => ok_const(cid),
                         Op::Leaf { id, .. } => !impure(id),
                         Op::Emit(_) | Op::Nav(NavOp::Edge { .. }) => false,
-                        Op::Nav(NavOp::Reach(spec_id)) => {
-                            !matches!(prog.reaches[spec_id as usize].nav, NavOp::Edge { .. })
-                        }
                         Op::Query { index, .. } => prog.indexes[index as usize].set.is_none(),
                         _ => true,
                     },
