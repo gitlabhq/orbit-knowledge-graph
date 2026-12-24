@@ -33,6 +33,13 @@ pub enum EmitOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BranchCond {
+    Empty,
+    NonEmpty,
+    Multi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
     Const(u32),
     Load(u16),
@@ -40,7 +47,7 @@ pub enum Op {
     Dup,
     Pop,
     Jump(u32),
-    Branch { empty: bool, target: u32 },
+    Branch { cond: BranchCond, target: u32 },
     Iter { iter: u16, elem: u16, done: u32 },
     Call { func: u32, argc: u8 },
     Ret,
@@ -63,7 +70,6 @@ pub enum Outcome {
     Gated = 3,
 }
 
-pub const FUNC_LIFT: u8 = 1;
 pub const FUNC_CYCLIC: u8 = 2;
 pub const FUNC_MEMO: u8 = 4;
 
@@ -78,11 +84,6 @@ pub struct FuncMeta {
 }
 
 impl FuncMeta {
-    #[inline]
-    pub fn is_lifted(&self) -> bool {
-        self.flags & FUNC_LIFT != 0
-    }
-
     #[inline]
     pub fn is_cyclic(&self) -> bool {
         self.flags & FUNC_CYCLIC != 0

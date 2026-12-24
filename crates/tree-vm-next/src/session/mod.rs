@@ -372,10 +372,7 @@ impl Session {
     }
 
     pub fn cache_snapshots(&self) -> Vec<CacheSnapshot> {
-        vec![
-            self.store.hot().snapshot(),
-            self.store.block_cache().snapshot("blocks"),
-        ]
+        vec![self.store.hot().snapshot()]
     }
 
     pub fn memory_snapshot(&self) -> MemorySnapshot {

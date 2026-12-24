@@ -3,18 +3,14 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use quick_cache::sync::Cache as QuickCache;
-use quick_cache::{OptionsBuilder, Weighter};
 use rayon::prelude::*;
-use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use smallvec::SmallVec;
 use twox_hash::XxHash64;
 use xorf::{BinaryFuse8, BinaryFuse8Ref, DmaSerializable, Filter, FilterRef};
 
-use crate::sst::budget::CacheSnapshot;
+use crate::sst::budget::HotCache;
 
 const PACK_MAGIC: [u8; 8] = *b"TVMPK002";
 const FOOTER_LEN: usize = 20;
@@ -157,96 +153,11 @@ impl FlatBlock {
 
 pub type Block = Arc<FlatBlock>;
 
-#[derive(Clone, Default)]
-struct BlockWeighter;
+struct BlockEntry(u64, u32, Block);
 
-impl Weighter<(u64, u32), (Block, usize)> for BlockWeighter {
-    #[inline]
-    fn weight(&self, _: &(u64, u32), val: &(Block, usize)) -> u64 {
-        val.1 as u64
-    }
-}
-
-pub struct BlockCache {
-    inner: QuickCache<(u64, u32), (Block, usize), BlockWeighter, FxBuildHasher>,
-    budget: usize,
-    stats: [AtomicU64; 3],
-    profiling: AtomicBool,
-}
-
-impl BlockCache {
-    pub fn new(budget: usize) -> Self {
-        let shards = (budget / (32 * 1024))
-            .clamp(1, 16)
-            .next_power_of_two()
-            .min(16);
-        let cap = (budget - budget % shards).max(budget.min(shards)).max(1) as u64;
-        let opts = OptionsBuilder::new()
-            .shards(shards)
-            .weight_capacity(cap)
-            .estimated_items_capacity(shards * 32)
-            .ghost_allocation(0.25)
-            .build()
-            .expect("block cache options");
-        Self {
-            inner: QuickCache::with_options(opts, BlockWeighter, FxBuildHasher, Default::default()),
-            budget,
-            stats: Default::default(),
-            profiling: AtomicBool::new(false),
-        }
-    }
-
-    #[inline]
-    fn bump(&self, idx: usize) {
-        if self.profiling.load(Ordering::Relaxed) {
-            self.stats[idx].fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    pub fn set_profiling(&self, on: bool) {
-        self.profiling.store(on, Ordering::Relaxed);
-    }
-
-    pub fn snapshot(&self, name: &'static str) -> CacheSnapshot {
-        CacheSnapshot {
-            name,
-            hits: self.stats[0].load(Ordering::Relaxed),
-            misses: self.stats[1].load(Ordering::Relaxed),
-            inserts: self.stats[2].load(Ordering::Relaxed),
-            gated: 0,
-            live_bytes: self.bytes(),
-            budget_bytes: self.budget,
-        }
-    }
-
-    #[inline]
-    pub fn get(&self, key: (u64, u32)) -> Option<Block> {
-        let hit = self.inner.get(&key).map(|(b, _)| b);
-        self.bump(usize::from(hit.is_none()));
-        hit
-    }
-
-    #[inline]
-    pub fn insert_clean(&self, key: (u64, u32), block: Block, bytes: usize) {
-        let bytes = bytes.max(1);
-        if self.budget == 0 || bytes > self.budget {
-            return;
-        }
-        self.inner.insert(key, (block, bytes));
-        self.bump(2);
-    }
-
-    pub fn clear_clean(&self) {
-        self.inner.clear();
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.inner.weight() as usize
-    }
-
-    pub fn count(&self) -> usize {
-        self.inner.len()
-    }
+#[inline]
+fn block_key(cache_id: u64, block_no: u32) -> u64 {
+    cache_id.wrapping_mul(HASH_SEED) ^ u64::from(block_no)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,7 +481,7 @@ pub struct SstReader {
     cache_id: u64,
     io: Arc<PreadIo>,
     file_bytes: u64,
-    cache: Arc<BlockCache>,
+    cache: Arc<HotCache>,
     trailer: Trailer,
 }
 
@@ -603,7 +514,7 @@ impl PackReader {
     pub fn open(
         path: &Path,
         pack_id: u64,
-        cache: Arc<BlockCache>,
+        cache: Arc<HotCache>,
     ) -> io::Result<(u64, BTreeMap<String, Arc<SstReader>>)> {
         let io = Arc::new(PreadIo::open(path)?);
         let file_bytes = io.len();
@@ -629,8 +540,15 @@ impl PackReader {
 
 impl SstReader {
     fn read_block(&self, block_no: usize, cache_read: bool) -> io::Result<Block> {
-        if cache_read && let Some(hit) = self.cache.get((self.cache_id, block_no as u32)) {
-            return Ok(hit);
+        let idx = block_no as u32;
+        let key = block_key(self.cache_id, idx);
+        if cache_read
+            && let Some(hit) = self
+                .cache
+                .get::<BlockEntry>(0, key)
+                .filter(|e| e.0 == self.cache_id && e.1 == idx)
+        {
+            return Ok(Arc::clone(&hit.2));
         }
         let (_, off, len) = self.trailer.blocks[block_no];
         let len_usize = len as usize;
@@ -655,8 +573,12 @@ impl SstReader {
         let block: Block = Arc::new(FlatBlock::decode(decoded)?);
         if cache_read {
             let bytes = block.approx_bytes();
-            self.cache
-                .insert_clean((self.cache_id, block_no as u32), Arc::clone(&block), bytes);
+            self.cache.insert(
+                0,
+                key,
+                Arc::new(BlockEntry(self.cache_id, idx, Arc::clone(&block))),
+                bytes,
+            );
         }
         Ok(block)
     }

@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use tempfile::tempdir;
 use tree_vm_next::sst::{
-    BlockCache, FilterKind, HotCache, LsmTable, Manifest, MemoryBudget, PackReader, PackWriter,
-    Store, TableProfile,
+    FilterKind, HotCache, LsmTable, Manifest, MemoryBudget, PackReader, PackWriter, Store,
+    TableProfile,
 };
 
 fn scan_table(tbl: &LsmTable, start: &[u8], end: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -36,7 +36,7 @@ fn pack_round_trip_and_block_compression() {
     }
     writer.finish().expect("finish");
 
-    let cache = Arc::new(BlockCache::new(1024 * 1024));
+    let cache = Arc::new(HotCache::new(1024 * 1024));
     let (_, sections) = PackReader::open(&path, 1, Arc::clone(&cache)).expect("open");
     let reader = sections.get("items").expect("section");
     assert_eq!(cache.bytes(), 0);
@@ -104,7 +104,7 @@ fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
         present.push(key);
     }
     xw.finish().expect("finish");
-    let xcache = Arc::new(BlockCache::new(64 * 1024));
+    let xcache = Arc::new(HotCache::new(64 * 1024));
     let (_, xsecs) = PackReader::open(&xor_path, 1, Arc::clone(&xcache)).expect("open xor");
     let xr = xsecs.get("xor").expect("xor section");
     let mut xor_skipped = 0usize;
@@ -137,7 +137,7 @@ fn filters_fp_rate_zero_fn_and_prefix_range_skip() {
     }
     writer.finish().expect("finish");
 
-    let cache = Arc::new(BlockCache::new(64 * 1024));
+    let cache = Arc::new(HotCache::new(64 * 1024));
     let (_, secs) = PackReader::open(&path, 1, Arc::clone(&cache)).expect("open");
     let reader = secs.get("pfx").expect("pfx section");
     let mut skipped_without_io = 0usize;

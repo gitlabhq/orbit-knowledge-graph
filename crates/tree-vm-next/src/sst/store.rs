@@ -12,7 +12,7 @@ use twox_hash::XxHash64;
 
 use crate::sst::budget::{HotCache, MemoryBudget, TableStats};
 use crate::sst::segment::{
-    BlockCache, PackReader, PackWriter, SstReader, TableProfile, from_bytes, invalid, to_bytes,
+    PackReader, PackWriter, SstReader, TableProfile, from_bytes, invalid, to_bytes,
 };
 use crate::sst::table::LsmTable;
 
@@ -91,7 +91,6 @@ pub struct Store {
     manifest: Manifest,
     budget: MemoryBudget,
     hot: Arc<HotCache>,
-    cache: Arc<BlockCache>,
     tables: BTreeMap<String, LsmTable>,
     opened_packs: BTreeMap<u64, BTreeMap<String, Arc<SstReader>>>,
     profiling: bool,
@@ -103,8 +102,7 @@ impl Store {
             dir,
             manifest,
             budget,
-            hot: Arc::new(HotCache::new(budget.share(50))),
-            cache: Arc::new(BlockCache::new(budget.share(5))),
+            hot: Arc::new(HotCache::new(budget.share(55))),
             tables: BTreeMap::new(),
             opened_packs: BTreeMap::new(),
             profiling: false,
@@ -161,7 +159,7 @@ impl Store {
         table: &str,
         key: &[u8],
     ) -> io::Result<Option<Vec<u8>>> {
-        let cache = Arc::new(BlockCache::new(64 * 1024));
+        let cache = Arc::new(HotCache::new(64 * 1024));
         for pack in &manifest.packs {
             if !pack.tables.iter().any(|name| name == table) {
                 continue;
@@ -194,14 +192,9 @@ impl Store {
         &self.hot
     }
 
-    pub fn block_cache(&self) -> &BlockCache {
-        &self.cache
-    }
-
     pub fn set_profiling(&mut self, on: bool) {
         self.profiling = on;
         self.hot.set_profiling(on);
-        self.cache.set_profiling(on);
         for tbl in self.tables.values_mut() {
             tbl.profiling = on;
         }
@@ -236,7 +229,7 @@ impl Store {
         };
         if !self.opened_packs.contains_key(&pack_id) {
             let (_, sections) =
-                PackReader::open(&pack_path(&dir, pack_id), pack_id, Arc::clone(&self.cache))?;
+                PackReader::open(&pack_path(&dir, pack_id), pack_id, Arc::clone(&self.hot))?;
             self.opened_packs.insert(pack_id, sections);
         }
         Ok(self
@@ -292,7 +285,7 @@ impl Store {
             return Ok(None);
         }
         let (bytes, table_names) = writer.finish()?;
-        let (_, sections) = PackReader::open(&path, pack_id, Arc::clone(&self.cache))?;
+        let (_, sections) = PackReader::open(&path, pack_id, Arc::clone(&self.hot))?;
         for (name, reader) in &sections {
             if let Some(tbl) = self.tables.get_mut(name) {
                 tbl.levels.insert(0, Arc::clone(reader));
@@ -378,7 +371,7 @@ impl Store {
             }
         }
         let (bytes, table_names) = writer.finish()?;
-        let (_, sections) = PackReader::open(&path, pack_id, Arc::clone(&self.cache))?;
+        let (_, sections) = PackReader::open(&path, pack_id, Arc::clone(&self.hot))?;
         for (name, count) in merged_counts {
             if let Some(tbl) = self.tables.get_mut(&name) {
                 let mut next = Vec::with_capacity(1 + tbl.levels.len() - count);
@@ -484,6 +477,5 @@ impl Store {
         self.tables.retain(|name, _| name == "kv");
         self.opened_packs.clear();
         self.hot.clear();
-        self.cache.clear_clean();
     }
 }

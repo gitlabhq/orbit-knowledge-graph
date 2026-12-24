@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 use crate::base::hash;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val, Vals, dedup, kind_bit};
-use crate::program::{EmitOp, NavOp, Op, Pass, PatElem, SetOp};
+use crate::program::{BranchCond, EmitOp, NavOp, Op, Pass, PatElem, SetOp};
 use crate::session::{DepKey, SubtreeEntry};
 use crate::tree::NONE;
 use crate::vm::call_table::{CallTable, MemoFrame};
@@ -26,20 +26,6 @@ pub(crate) struct CallFrame {
     pub locals: usize,
     pub memo: Option<MemoFrame>,
     pub cursors: SmallVec<[(u16, u32); 2]>,
-}
-
-pub(crate) struct BatchFrame {
-    pub func: u32,
-    pub bp: usize,
-    pub items: Vals,
-    pub next: usize,
-    pub rest: SmallVec<[Vals; 3]>,
-    pub out: Vals,
-}
-
-pub(crate) enum Frame {
-    Call(CallFrame),
-    Batch(BatchFrame),
 }
 
 #[inline]
@@ -79,7 +65,7 @@ fn collect_buckets<S: AsRef<[Loc]>>(
 #[derive(Default)]
 pub struct Vm {
     pub(crate) stack: Vec<Vals>,
-    pub(crate) frames: Vec<Frame>,
+    pub(crate) frames: Vec<CallFrame>,
     pub(crate) calls: CallTable,
 }
 
@@ -88,21 +74,15 @@ impl Vm {
         self.stack.pop().ok_or(VmError("stack underflow"))
     }
 
+    #[inline]
     fn top_call_mut(&mut self) -> &mut CallFrame {
-        match self.frames.last_mut() {
-            Some(Frame::Call(frame)) => frame,
-            _ => unreachable!("expected call frame"),
-        }
+        self.frames.last_mut().expect("frame")
     }
 
     fn unwind(&mut self, writes: &mut Writes) {
-        while let Some(frame) = self.frames.pop() {
-            let (bp, memo) = match frame {
-                Frame::Call(call) => (call.bp, call.memo),
-                Frame::Batch(batch) => (batch.bp, None),
-            };
-            self.stack.truncate(bp);
-            if let Some(mut memo) = memo
+        while let Some(call) = self.frames.pop() {
+            self.stack.truncate(call.bp);
+            if let Some(mut memo) = call.memo
                 && self.calls.exit(writes, &mut memo).is_some()
                 && memo.cyclic
             {
@@ -123,12 +103,8 @@ impl Vm {
                 out.push_str(name);
             }
         };
-        for frame in &self.frames {
-            let fid = match frame {
-                Frame::Call(c) => c.func,
-                Frame::Batch(b) => b.func,
-            };
-            if let Some(meta) = view.plan.program.funcs.get(fid as usize) {
+        for call in &self.frames {
+            if let Some(meta) = view.plan.program.funcs.get(call.func as usize) {
                 push(&mut out, "", view.session.resolve(meta.name).as_str());
             }
         }
@@ -164,7 +140,7 @@ impl Vm {
         self.stack.truncate(bp + arity);
         self.stack.resize_with(bp + locals, Vals::new);
         let entry = meta.entry as usize;
-        self.frames.push(Frame::Call(CallFrame {
+        self.frames.push(CallFrame {
             func,
             bp,
             pc: entry,
@@ -173,7 +149,7 @@ impl Vm {
             locals,
             memo,
             cursors: SmallVec::new(),
-        }));
+        });
         Ok(())
     }
 
@@ -249,65 +225,11 @@ impl Vm {
             self.stack.truncate(bp);
             return Ok(Some(val));
         }
-        if !meta.is_lifted() {
-            self.push_call(view, func, bp, argc, None)?;
-            return Ok(None);
-        }
-        if argc > 0 && self.stack[bp].is_empty() {
-            self.stack.truncate(bp);
-            return Ok(Some(Vals::new()));
-        }
         if argc == 0 || self.stack[bp].len() == 1 {
             return self.start_single(view, writes, func, bp, argc);
         }
-        let mut drained = self.stack.drain(bp..bp + argc);
-        let items = drained.next().unwrap_or_default();
-        let rest: SmallVec<[Vals; 3]> = drained.collect();
-        self.frames.push(Frame::Batch(BatchFrame {
-            func,
-            bp,
-            items,
-            next: 0,
-            rest,
-            out: Vals::new(),
-        }));
+        self.push_call(view, func, bp, argc, None)?;
         Ok(None)
-    }
-
-    fn deliver(&mut self, mut val: Vals) -> Option<Vals> {
-        loop {
-            match self.frames.last_mut() {
-                None => return Some(val),
-                Some(Frame::Call(_)) => {
-                    self.stack.push(val);
-                    return None;
-                }
-                Some(Frame::Batch(batch)) => {
-                    extend_vals(&mut batch.out, val);
-                    if batch.next < batch.items.len() {
-                        return None;
-                    }
-                    let Frame::Batch(batch) = self.frames.pop().expect("batch") else {
-                        unreachable!()
-                    };
-                    self.stack.truncate(batch.bp);
-                    val = dedup(batch.out);
-                }
-            }
-        }
-    }
-
-    fn finish_and_deliver(
-        &mut self,
-        view: &View<'_>,
-        writes: &mut Writes,
-        got: Vals,
-    ) -> Result<Option<Vals>, VmError> {
-        if self.finish_frame(view, writes, got)? {
-            return Ok(None);
-        }
-        let val = self.stack.pop().unwrap_or_default();
-        Ok(self.deliver(val))
     }
 
     fn finish_frame(
@@ -317,7 +239,7 @@ impl Vm {
         got: Vals,
     ) -> Result<bool, VmError> {
         let cut = writes.is_cut();
-        let Some(Frame::Call(top)) = self.frames.last_mut() else {
+        let Some(top) = self.frames.last_mut() else {
             return Err(VmError("stack underflow"));
         };
         if let Some(memo) = top.memo.as_mut()
@@ -339,9 +261,7 @@ impl Vm {
             top.pc = top.entry;
             return Ok(true);
         }
-        let Frame::Call(call) = self.frames.pop().expect("frame") else {
-            unreachable!()
-        };
+        let call = self.frames.pop().expect("frame");
         self.stack.truncate(call.bp);
         if let Some(memo) = call.memo {
             let (func, outcome, ns) = self.calls.complete(view, writes, memo, &got);
@@ -371,43 +291,12 @@ impl Vm {
                 self.unwind(writes);
                 return Ok(Vals::new());
             }
-            match self.frames.last_mut() {
-                None => return Ok(self.stack.pop().unwrap_or_default()),
-                Some(Frame::Batch(batch)) => {
-                    if batch.next < batch.items.len() {
-                        let (func, item, rest) =
-                            (batch.func, batch.items[batch.next], batch.rest.clone());
-                        batch.next += 1;
-                        let bp = self.stack.len();
-                        self.stack.push(item.one());
-                        self.stack.extend_from_slice(&rest);
-                        if let Some(hit) =
-                            self.start_single(view, writes, func, bp, 1 + rest.len())?
-                            && let Some(done) = self.deliver(hit)
-                        {
-                            return Ok(done);
-                        }
-                    } else {
-                        let Frame::Batch(batch) = self.frames.pop().expect("batch") else {
-                            unreachable!()
-                        };
-                        self.stack.truncate(batch.bp);
-                        let out = dedup(batch.out);
-                        if let Some(done) = self.deliver(out) {
-                            return Ok(done);
-                        }
-                    }
-                    continue;
-                }
-                Some(Frame::Call(_)) => {}
-            }
-
-            let (op, bp) = {
-                let frame = self.top_call_mut();
-                let op = *program.code.get(frame.pc).ok_or(VmError("bad pc"))?;
-                frame.pc += 1;
-                (op, frame.bp)
+            let Some(frame) = self.frames.last_mut() else {
+                return Ok(self.stack.pop().unwrap_or_default());
             };
+            let op = *program.code.get(frame.pc).ok_or(VmError("bad pc"))?;
+            frame.pc += 1;
+            let bp = frame.bp;
 
             match op {
                 Op::Const(cid) => {
@@ -449,8 +338,14 @@ impl Vm {
                     self.pop_val()?;
                 }
                 Op::Jump(target) => self.top_call_mut().pc = target as usize,
-                Op::Branch { empty, target } => {
-                    if self.pop_val()?.is_empty() == empty {
+                Op::Branch { cond, target } => {
+                    let val = self.pop_val()?;
+                    let take = match cond {
+                        BranchCond::Empty => val.is_empty(),
+                        BranchCond::NonEmpty => !val.is_empty(),
+                        BranchCond::Multi => val.len() > 1,
+                    };
+                    if take {
                         self.top_call_mut().pc = target as usize;
                     }
                 }
@@ -490,16 +385,14 @@ impl Vm {
                         return Err(VmError("stack underflow"));
                     }
                     let call_bp = self.stack.len() - argc;
-                    if let Some(hit) = self.invoke(view, writes, func, call_bp, argc)?
-                        && let Some(done) = self.deliver(hit)
-                    {
-                        return Ok(done);
+                    if let Some(hit) = self.invoke(view, writes, func, call_bp, argc)? {
+                        self.stack.push(hit);
                     }
                 }
                 Op::Ret => {
                     let got = self.pop_val()?;
-                    if let Some(done) = self.finish_and_deliver(view, writes, got)? {
-                        return Ok(done);
+                    if !self.finish_frame(view, writes, got)? && self.frames.is_empty() {
+                        return Ok(self.stack.pop().unwrap_or_default());
                     }
                 }
                 Op::Set(set_op) => {
