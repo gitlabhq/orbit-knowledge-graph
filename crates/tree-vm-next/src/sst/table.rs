@@ -209,23 +209,13 @@ impl LsmTable {
         self.mem_bytes
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.mem.is_empty() && self.levels.is_empty()
-    }
-
-    pub fn disk_bytes(&self) -> u64 {
-        self.levels.iter().map(|l| l.section_bytes()).sum()
-    }
-
-    pub fn trailer_bytes(&self) -> usize {
-        self.levels.iter().map(|l| l.trailer_bytes()).sum()
-    }
-
     pub fn stats(&self) -> TableStats {
+        let trailer: usize = self.levels.iter().map(|l| l.trailer_bytes()).sum();
+        let disk: u64 = self.levels.iter().map(|l| l.section_bytes()).sum();
         self.metrics.snapshot(
             self.name.clone(),
-            self.mem_bytes + self.trailer_bytes(),
-            self.disk_bytes(),
+            self.mem_bytes + trailer,
+            disk,
             self.levels.len(),
         )
     }

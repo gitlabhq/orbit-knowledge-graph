@@ -16,9 +16,9 @@ use crate::sst::segment::{
 };
 use crate::sst::table::LsmTable;
 
-const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN09";
+const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN10";
 const MANIFEST_FILE: &str = "MANIFEST";
-const MAX_PACKS_BEFORE_COMPACT: usize = 4;
+const MAX_PACKS_BEFORE_COMPACT: usize = 8;
 
 fn pack_path(dir: &Path, pack_id: u64) -> PathBuf {
     dir.join(format!("pack-{pack_id:06}.pack"))

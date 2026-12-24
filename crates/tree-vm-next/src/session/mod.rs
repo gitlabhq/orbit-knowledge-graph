@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use crate::base::map_bytes;
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::{Loc, TRUE, Val, Vals};
-use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item};
+use crate::session::rel::{EDGES_PREFIX, EDGES_TABLE, KV_TABLE, kv_phase_item, kv_u32};
 use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
 use crate::sst::{
     LsmTable, MemoryBudget, SstOp, Store, TableProfile, from_bytes, invalid, to_bytes,
@@ -23,13 +23,14 @@ use crate::tree::{ColdData, TagMap, Tree};
 
 pub use rel::{DepKey, Edge, EdgeFrom, PreparedEdges, Rel, kind_tag};
 
-const TREES_TABLE: &str = "trees";
-const COLD_TABLE: &str = "cold";
-const STRINGS_TABLE: &str = "strings";
-const TAGS_TABLE: &str = "tags";
-const META_TABLE: &str = "meta";
-const META_SESSION_KEY: &[u8] = b"session";
-const META_FILES_KEY: &[u8] = b"files";
+const META_SESSION_KEY: &[u8] = b"Msession";
+const META_FILES_KEY: &[u8] = b"Mfiles";
+
+fn kv_sym(sym: Sym) -> [u8; 17] {
+    let mut k = [b'S'; 17];
+    k[1..].copy_from_slice(&sym.to_be_bytes());
+    k
+}
 
 struct SymEntry(Sym, Arc<str>);
 
@@ -156,15 +157,7 @@ pub struct Config {
     pub abort: Option<Arc<AtomicBool>>,
 }
 
-type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, Rel);
-
-fn load_row<V: for<'de> Deserialize<'de>>(store: &Store, table: &str, key: &[u8]) -> Option<V> {
-    store
-        .get_table(table)?
-        .get_with(key, from_bytes)
-        .expect("row get")
-        .map(|row| row.expect("decode row"))
-}
+type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, Rel, FxHashSet<u32>);
 
 pub struct Session {
     pub items: Vec<TreeMeta>,
@@ -176,6 +169,7 @@ pub struct Session {
     pub cfg: Config,
     dirty_strings: Mutex<FxHashMap<Sym, Arc<str>>>,
     pub(crate) name_map: FxHashMap<String, u32>,
+    tagged_trees: FxHashSet<u32>,
     pub phase_limit: u16,
 }
 
@@ -189,16 +183,7 @@ impl Default for Session {
 impl Session {
     fn from_store(mut store: Store, bits: Arc<[Sym]>) -> io::Result<Self> {
         store.table(EDGES_TABLE, TableProfile::prefix(EDGES_PREFIX))?;
-        for table in [
-            TREES_TABLE,
-            COLD_TABLE,
-            STRINGS_TABLE,
-            TAGS_TABLE,
-            META_TABLE,
-            KV_TABLE,
-        ] {
-            store.table(table, TableProfile::default())?;
-        }
+        store.table(KV_TABLE, TableProfile::default())?;
         Ok(Self {
             items: Vec::new(),
             rel: Rel::default(),
@@ -209,15 +194,12 @@ impl Session {
             cfg: Config::default(),
             dirty_strings: Mutex::new(FxHashMap::default()),
             name_map: FxHashMap::default(),
+            tagged_trees: FxHashSet::default(),
             phase_limit: 0,
         })
     }
 
     pub fn into_store(mut self) -> (Vec<TreeMeta>, Store) {
-        self.memo_stats.clear();
-        self.dirty_strings.get_mut().clear();
-        self.rel = Rel::default();
-        self.name_map = FxHashMap::default();
         self.store.release_for_export();
         (self.items, self.store)
     }
@@ -316,19 +298,17 @@ impl Session {
     }
 
     #[inline]
-    pub fn has_tags(&self) -> bool {
-        self.store
-            .get_table(TAGS_TABLE)
-            .is_some_and(|tbl| !tbl.is_empty())
+    pub fn has_tags(&self, tree_id: u32) -> bool {
+        self.tagged_trees.contains(&tree_id)
     }
 
     pub fn tree_tags(&self, tree_id: u32) -> Arc<TagMap> {
-        self.load_hot(TAGS_TABLE, tree_id, |map: &mut TagMap| tag_map_bytes(map))
+        self.load_hot(b'G', tree_id, |map: &mut TagMap| tag_map_bytes(map))
     }
 
     #[inline]
     pub fn tag(&self, loc: Loc, key: Sym) -> Option<Val> {
-        if !self.has_tags() {
+        if !self.has_tags(loc.tree) {
             return None;
         }
         self.tree_tags(loc.tree).get(&(loc.node, key)).copied()
@@ -343,18 +323,20 @@ impl Session {
         if iter.peek().is_none() {
             return false;
         }
-        let mut map = (*self.tree_tags(tree_id)).clone();
+        let mut map = if self.has_tags(tree_id) {
+            (*self.tree_tags(tree_id)).clone()
+        } else {
+            TagMap::default()
+        };
         let mut changed = false;
         for (node, key, val) in iter {
-            if map.insert((node, key), val) != Some(val) {
-                changed = true;
-            }
+            changed |= map.insert((node, key), val) != Some(val);
         }
         if changed {
-            let encoded = to_bytes(&map);
             let bytes = tag_map_bytes(&map);
-            self.table(TAGS_TABLE)
-                .put(tree_id.to_be_bytes().to_vec(), encoded);
+            self.kv()
+                .put(kv_u32(b'G', tree_id).to_vec(), to_bytes(&map));
+            self.tagged_trees.insert(tree_id);
             self.store
                 .hot()
                 .insert(0, u64::from(tree_id), Arc::new(map), bytes);
@@ -363,8 +345,10 @@ impl Session {
     }
 
     pub fn clear_tree_tags(&mut self, tree_id: u32) {
-        self.store.hot().remove::<TagMap>(0, u64::from(tree_id));
-        self.delete_if_present(TAGS_TABLE, &tree_id.to_be_bytes());
+        if self.tagged_trees.remove(&tree_id) {
+            self.store.hot().remove::<TagMap>(0, u64::from(tree_id));
+            self.delete_if_present(&kv_u32(b'G', tree_id));
+        }
     }
 
     pub fn set_profiling(&mut self, on: bool) {
@@ -376,12 +360,9 @@ impl Session {
     }
 
     pub fn memory_snapshot(&self) -> MemorySnapshot {
+        let snap = self.store.hot().snapshot();
         MemorySnapshot {
-            caches: self
-                .cache_snapshots()
-                .into_iter()
-                .map(|snap| (snap.name, snap.live_bytes))
-                .collect(),
+            caches: [(snap.name, snap.live_bytes)].into_iter().collect(),
             memtable_bytes: self.store.memtable_bytes(),
             sst_levels: self.store.sst_levels(),
             tables: self.store.table_stats(),
@@ -412,10 +393,10 @@ impl Session {
             let mut store = Store::open_or_create(dir, budget)?;
             if store.manifest().program_hash == program_hash
                 && let Some(loaded) = store
-                    .table(META_TABLE, TableProfile::default())?
+                    .table(KV_TABLE, TableProfile::default())?
                     .get_with(META_SESSION_KEY, from_bytes::<StoredMeta>)?
             {
-                let (loaded_bits, mut items, phase_limit, rel) = loaded?;
+                let (loaded_bits, mut items, phase_limit, rel, tagged_trees) = loaded?;
                 let completed_phase = store.manifest().completed_phase as usize;
                 let mut session = Self::from_store(store, loaded_bits)?;
                 for (pos, item) in items.iter_mut().enumerate() {
@@ -424,12 +405,11 @@ impl Session {
                         session.name_map.insert(item.name.clone(), pos as u32);
                     }
                 }
-                (
-                    session.items,
-                    session.rel,
-                    session.completed_phase,
-                    session.phase_limit,
-                ) = (items, rel, completed_phase, phase_limit);
+                session.items = items;
+                session.rel = rel;
+                session.completed_phase = completed_phase;
+                session.phase_limit = phase_limit;
+                session.tagged_trees = tagged_trees;
                 return Ok(session);
             }
         }
@@ -498,8 +478,8 @@ impl Session {
         if let Some(arc) = self.dirty_strings.lock().get(&sym).cloned() {
             return SymStr::Shared(self.cache_sym(sym, arc));
         }
-        let key = sym.to_be_bytes();
-        let Some(arc) = self.store.get_table(STRINGS_TABLE).and_then(|tbl| {
+        let key = kv_sym(sym);
+        let Some(arc) = self.store.get_table(KV_TABLE).and_then(|tbl| {
             tbl.get_with(&key, |raw| {
                 Arc::<str>::from(std::str::from_utf8(raw).unwrap_or(""))
             })
@@ -510,38 +490,41 @@ impl Session {
         SymStr::Shared(self.cache_sym(sym, arc))
     }
 
-    fn flush_dirty_strings(&mut self) -> io::Result<()> {
+    fn flush_dirty_strings(&mut self) {
         let dirty = std::mem::take(self.dirty_strings.get_mut());
-        if dirty.is_empty() {
-            return Ok(());
+        if !dirty.is_empty() {
+            let kv = self.kv();
+            for (sym, text) in dirty {
+                kv.put(kv_sym(sym).to_vec(), text.as_bytes().to_vec());
+            }
         }
-        let tbl = self.store.table(STRINGS_TABLE, TableProfile::default())?;
-        for (sym, text) in dirty {
-            tbl.put(sym.to_be_bytes().to_vec(), text.as_bytes().to_vec());
-        }
-        Ok(())
     }
 
     pub fn flush_if_over_budget(&mut self) -> io::Result<Vec<SstOp>> {
-        self.flush_dirty_strings()?;
+        self.flush_dirty_strings();
         self.store.flush_if_over_budget()
     }
 
     pub fn save(&mut self, program_hash: u64, signals: &Signals) -> io::Result<()> {
         self.clear_memo();
-        self.flush_dirty_strings()?;
+        self.flush_dirty_strings();
         self.store.hot().clear();
-        let meta_bytes = to_bytes(&(&*self.bits, &self.items, self.phase_limit, &self.rel));
-        let file_list: Vec<_> = self
+        let meta = to_bytes(&(
+            &*self.bits,
+            &self.items,
+            self.phase_limit,
+            &self.rel,
+            &self.tagged_trees,
+        ));
+        let files: Vec<_> = self
             .items
             .iter()
-            .filter(|item| item.alive && !item.name.is_empty())
-            .map(|item| (item.name.clone(), item.fingerprint))
+            .filter(|i| i.alive && !i.name.is_empty())
+            .map(|i| (i.name.clone(), i.fingerprint))
             .collect();
-        let files_bytes = to_bytes(&file_list);
-        let meta_tbl = self.store.table(META_TABLE, TableProfile::default())?;
-        meta_tbl.put(META_SESSION_KEY.to_vec(), meta_bytes);
-        meta_tbl.put(META_FILES_KEY.to_vec(), files_bytes);
+        let kv = self.kv();
+        kv.put(META_SESSION_KEY.to_vec(), meta);
+        kv.put(META_FILES_KEY.to_vec(), to_bytes(&files));
         let manifest = self.store.manifest_mut();
         manifest.program_hash = program_hash;
         manifest.completed_phase = self.completed_phase as u32;
@@ -556,14 +539,14 @@ impl Session {
         if manifest.program_hash != program_hash {
             return Err(invalid("snapshot program hash mismatch"));
         }
-        let bytes = Store::read_persisted(dir, &manifest, META_TABLE, META_FILES_KEY)?
+        let bytes = Store::read_persisted(dir, &manifest, KV_TABLE, META_FILES_KEY)?
             .ok_or_else(|| invalid("missing snapshot file list"))?;
         from_bytes(&bytes)
     }
 
     fn load_hot<V: Default + for<'de> Deserialize<'de> + Send + Sync + 'static>(
         &self,
-        table: &str,
+        tag: u8,
         id: u32,
         prep: impl FnOnce(&mut V) -> usize,
     ) -> Arc<V> {
@@ -571,7 +554,12 @@ impl Session {
         if let Some(cached) = self.store.hot().get::<V>(0, key) {
             return cached;
         }
-        let mut val: V = load_row(&self.store, table, &id.to_be_bytes()).unwrap_or_default();
+        let mut val: V = self
+            .store
+            .get_table(KV_TABLE)
+            .and_then(|t| t.get_with(&kv_u32(tag, id), from_bytes).expect("row get"))
+            .map(|r| r.expect("decode row"))
+            .unwrap_or_default();
         let bytes = prep(&mut val);
         let arc = Arc::new(val);
         self.store.hot().insert(0, key, Arc::clone(&arc), bytes);
@@ -579,7 +567,7 @@ impl Session {
     }
 
     pub fn tree(&self, id: u32) -> Arc<Tree> {
-        self.load_hot(TREES_TABLE, id, |tree: &mut Tree| {
+        self.load_hot(b'T', id, |tree: &mut Tree| {
             tree.bits = self.bits.clone();
             tree.rebuild_cache();
             size_of::<Tree>() + tree.hot_bytes()
@@ -587,9 +575,7 @@ impl Session {
     }
 
     pub fn cold(&self, tree_id: u32) -> Arc<ColdData> {
-        self.load_hot(COLD_TABLE, tree_id, |cold: &mut ColdData| {
-            cold.approx_bytes()
-        })
+        self.load_hot(b'C', tree_id, |cold: &mut ColdData| cold.approx_bytes())
     }
 
     fn init_item_meta(
@@ -669,22 +655,20 @@ impl Session {
                 meta.local_done = true;
             }
         }
-        let key_bytes = id.to_be_bytes().to_vec();
         let tree_bytes = size_of::<Tree>() + tree.hot_bytes();
-        self.table(TREES_TABLE).put(key_bytes.clone(), tree_encoded);
+        self.kv().put(kv_u32(b'T', id).to_vec(), tree_encoded);
         self.store
             .hot()
             .insert(0, u64::from(id), Arc::new(tree), tree_bytes);
         if let Some((cold, cold_encoded)) = cold {
             let cold_bytes = cold.approx_bytes();
-            self.table(COLD_TABLE).put(key_bytes, cold_encoded);
+            self.kv().put(kv_u32(b'C', id).to_vec(), cold_encoded);
             self.store
                 .hot()
                 .insert(0, u64::from(id), Arc::new(cold), cold_bytes);
         }
         if let Some(d_bytes) = local_deps {
-            self.table(KV_TABLE)
-                .put(kv_phase_item(b'D', 0, id).to_vec(), d_bytes);
+            self.kv().put(kv_phase_item(b'D', 0, id).to_vec(), d_bytes);
         }
     }
 
@@ -696,23 +680,23 @@ impl Session {
         local_deps: Option<Vec<u8>>,
     ) {
         let tree_encoded = to_bytes(&tree);
-        let cold_encoded = cold.map(|data| {
-            let encoded = to_bytes(&data);
-            (data, encoded)
+        let cold_encoded = cold.map(|d| {
+            let e = to_bytes(&d);
+            (d, e)
         });
         self.store_encoded_tree(id, tree, tree_encoded, cold_encoded, local_deps);
     }
 
-    fn table(&mut self, name: &str) -> &mut LsmTable {
+    fn kv(&mut self) -> &mut LsmTable {
         self.store
-            .table(name, TableProfile::default())
-            .expect("table")
+            .table(KV_TABLE, TableProfile::default())
+            .expect("kv")
     }
 
-    fn delete_if_present(&mut self, table: &str, key: &[u8]) {
-        let tbl = self.table(table);
-        if tbl.contains_key(key).expect("contains_key") {
-            tbl.delete(key.to_vec());
+    fn delete_if_present(&mut self, key: &[u8]) {
+        let kv = self.kv();
+        if kv.contains_key(key).expect("contains_key") {
+            kv.delete(key.to_vec());
         }
     }
 
@@ -724,7 +708,7 @@ impl Session {
         deltas: &mut Vec<(Edge, bool)>,
     ) {
         self.phase_limit = self.phase_limit.max(1);
-        let kv = self.table(KV_TABLE);
+        let kv = self.kv();
         rel::diff_prepared(kv, 0, item, edges, cold, deltas).expect("diff edges");
     }
 
@@ -737,7 +721,7 @@ impl Session {
         deltas: &mut Vec<(Edge, bool)>,
     ) {
         self.phase_limit = self.phase_limit.max(phase.saturating_add(1));
-        let kv = self.table(KV_TABLE);
+        let kv = self.kv();
         kv.put(kv_phase_item(b'D', phase, item).to_vec(), d_bytes);
         let o_key = kv_phase_item(b'O', phase, item);
         if !out.is_empty() || (!cold && kv.contains_key(&o_key).expect("contains_key")) {
@@ -841,12 +825,12 @@ impl Session {
             .retract_trees(&mut self.store, trees)
             .expect("retract trees")
         {
-            self.delete_if_present(KV_TABLE, &kv_phase_item(b'D', phase, owner));
+            self.delete_if_present(&kv_phase_item(b'D', phase, owner));
         }
         for phase in 0..self.phase_limit {
             for &id in trees {
-                self.delete_if_present(KV_TABLE, &kv_phase_item(b'D', phase, id));
-                self.delete_if_present(KV_TABLE, &kv_phase_item(b'O', phase, id));
+                self.delete_if_present(&kv_phase_item(b'D', phase, id));
+                self.delete_if_present(&kv_phase_item(b'O', phase, id));
             }
         }
         for &id in trees {
@@ -872,8 +856,8 @@ impl Session {
             self.clear_tree_tags(id);
             self.store.hot().remove::<Tree>(0, u64::from(id));
             self.store.hot().remove::<ColdData>(0, u64::from(id));
-            self.delete_if_present(TREES_TABLE, &id.to_be_bytes());
-            self.delete_if_present(COLD_TABLE, &id.to_be_bytes());
+            self.delete_if_present(&kv_u32(b'T', id));
+            self.delete_if_present(&kv_u32(b'C', id));
         }
         self.rel.prune_trees(&ids.iter().copied().collect());
     }

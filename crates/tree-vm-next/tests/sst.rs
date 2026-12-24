@@ -284,20 +284,20 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
         store.manifest_mut().program_hash = 0xdead_beef_cafe_1234;
         store.manifest_mut().completed_phase = 3;
 
-        for wave in 0..8u32 {
+        for wave in 0..12u32 {
             let tbl = store.table("rel", TableProfile::default()).expect("table");
             for n in 0..20u32 {
-                let key = format!("w{wave}_k{n:02}").into_bytes();
+                let key = format!("w{wave:02}_k{n:02}").into_bytes();
                 let val = format!("val_{wave}_{n}").into_bytes();
                 tbl.put(key, val);
             }
             if wave == 2 {
-                tbl.delete(b"w0_k05".to_vec());
+                tbl.delete(b"w00_k05".to_vec());
             }
             store.flush_all().expect("flush wave");
         }
 
-        assert!(store.manifest().packs.len() <= 4);
+        assert!(store.manifest().packs.len() <= 8);
         let pack_files: Vec<_> = fs::read_dir(dir.path())
             .expect("read dir")
             .filter_map(|e| e.ok())
@@ -315,7 +315,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
             );
         }
         store.flush_all().expect("flush base");
-        for wave in 0..7u32 {
+        for wave in 0..11u32 {
             let t = store
                 .table("tiered", TableProfile::default())
                 .expect("tiered");
@@ -325,7 +325,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
             }
             store.flush_all().expect("flush tiny");
         }
-        assert!(store.manifest().packs.len() <= 4);
+        assert!(store.manifest().packs.len() <= 8);
         let t = store
             .table("tiered", TableProfile::default())
             .expect("tiered");
@@ -336,7 +336,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
         );
         assert!(t.contains_key(b"base_0011").expect("live base"));
         assert_eq!(
-            t.get_with(b"tiny_6", <[u8]>::to_vec).expect("tiny"),
+            t.get_with(b"tiny_10", <[u8]>::to_vec).expect("tiny"),
             Some(b"v".to_vec())
         );
     }
@@ -352,14 +352,14 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
     {
         let tbl = reopened.table("rel", TableProfile::default()).expect("rel");
         assert_eq!(
-            tbl.get_with(b"w0_k05", <[u8]>::to_vec).expect("deleted"),
+            tbl.get_with(b"w00_k05", <[u8]>::to_vec).expect("deleted"),
             None
         );
         assert_eq!(
-            tbl.get_with(b"w7_k19", <[u8]>::to_vec).expect("live"),
-            Some(b"val_7_19".to_vec())
+            tbl.get_with(b"w11_k19", <[u8]>::to_vec).expect("live"),
+            Some(b"val_11_19".to_vec())
         );
-        assert_eq!(scan_table(tbl, b"w0_", b"w8_").len(), 159);
+        assert_eq!(scan_table(tbl, b"w00_", b"w12_").len(), 239);
     }
 
     {

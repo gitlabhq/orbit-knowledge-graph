@@ -681,7 +681,7 @@ impl<'a> View<'a> {
         {
             return Some(val);
         }
-        if self.session.has_tags()
+        if self.session.has_tags(at.tree)
             && let Some(&val) = cache_slot(&mut writes.last_tags, at.tree, || {
                 self.session.tree_tags(at.tree)
             })
