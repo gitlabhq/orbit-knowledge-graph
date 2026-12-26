@@ -13,8 +13,9 @@ use crate::session::{DepKey, Session};
 use crate::sink::{CacheSnapshot, Event, Signals};
 use crate::sst::to_bytes;
 use crate::tree::{ColdData, NONE, Tree};
+use crate::vm::call_table::CallTable;
 use crate::vm::index::index_subtree;
-use crate::vm::machine::{Vm, eval_detached};
+use crate::vm::machine::{Vm, eval_with_calls};
 use crate::vm::pat::match_pat;
 use crate::vm::view::{BoundPlan, DepFrame, OutcomeCounts, View, Writes};
 
@@ -92,6 +93,7 @@ pub fn any_match(
     let mut writes = Writes::new(plan, session, u32::MAX, 0, false, None, None);
     let tree = view.tree_arc(&mut writes, item_id);
     let mut stack = Vec::new();
+    let mut calls = CallTable::default();
     tree.order(tree.root).into_iter().any(|node_id| {
         stack.clear();
         match_pat(
@@ -104,7 +106,7 @@ pub fn any_match(
             Loc::new(item_id, node_id),
             None,
             false,
-            &mut |w, f, a| eval_detached(&view, w, f, a),
+            &mut |w, f, a| eval_with_calls(&mut calls, &view, w, f, a),
         )
         .is_some()
     })

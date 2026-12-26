@@ -430,7 +430,7 @@ impl Vm {
                             loc,
                             (pat_meta.up_depth > 0).then_some(loc),
                             true,
-                            &mut |w, f, a| eval_detached(view, w, f, a),
+                            &mut |w, f, a| eval_with_calls(&mut self.calls, view, w, f, a),
                         )
                         .is_some(),
                         None => matches!(pat_meta.elem, PatElem::Any),
@@ -513,7 +513,9 @@ impl Vm {
                                             spec,
                                             loc,
                                             caps,
-                                            &mut |w, f, a| eval_detached(view, w, f, a),
+                                            &mut |w, f, a| {
+                                                eval_with_calls(&mut self.calls, view, w, f, a)
+                                            },
                                         );
                                         let buckets: FxHashMap<Sym, Box<[Loc]>> = raw
                                             .into_iter()
@@ -541,7 +543,9 @@ impl Vm {
                                         spec,
                                         loc,
                                         caps,
-                                        &mut |w, f, a| eval_detached(view, w, f, a),
+                                        &mut |w, f, a| {
+                                            eval_with_calls(&mut self.calls, view, w, f, a)
+                                        },
                                     );
                                     collect_buckets(&buckets, keys.as_deref(), &mut out);
                                 }
@@ -682,7 +686,7 @@ impl Vm {
                         loc,
                         Some(loc),
                         true,
-                        &mut |w, f, a| eval_detached(view, w, f, a),
+                        &mut |w, f, a| eval_with_calls(&mut self.calls, view, w, f, a),
                     )
                     .is_some()
                     {
@@ -732,15 +736,22 @@ impl Vm {
     }
 }
 
-pub(crate) fn eval_detached(
+pub(crate) fn eval_with_calls(
+    calls: &mut CallTable,
     view: &View<'_>,
     writes: &mut Writes,
     func: u32,
     args: &[Vals],
 ) -> Vals {
-    Vm::default()
+    let mut nested = Vm {
+        calls: std::mem::take(calls),
+        ..Vm::default()
+    };
+    let out = nested
         .run_func(view, writes, func, args)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    *calls = nested.calls;
+    out
 }
 
 fn exec_nav(view: &View<'_>, writes: &mut Writes, nav: NavOp, src: Vals) -> Vals {
