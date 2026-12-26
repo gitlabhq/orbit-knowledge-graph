@@ -248,30 +248,57 @@ impl Store {
         }))
     }
 
-    fn compact_segments(&mut self, dir: &Path) -> io::Result<(Vec<PathBuf>, Option<SstOp>)> {
+    fn compact_segments(
+        &mut self,
+        dir: &Path,
+        max_levels: usize,
+        tiered: bool,
+    ) -> io::Result<(Vec<PathBuf>, Option<SstOp>)> {
         let seg_count = self.manifest.segments.len();
-        if seg_count <= MAX_SEGMENTS_BEFORE_COMPACT {
+        if seg_count <= max_levels {
             return Ok((Vec::new(), None));
         }
         let t0 = Instant::now();
-        let max_keep = (MAX_SEGMENTS_BEFORE_COMPACT - 1).min(seg_count - 2);
-        let keep = (1..=max_keep)
-            .rev()
-            .find(|&k| {
-                let merge = seg_count - k;
-                let merge_bytes: u64 = self.manifest.segments[..merge]
-                    .iter()
-                    .map(|s| s.bytes)
-                    .sum();
-                let min_kept = self.manifest.segments[merge..]
-                    .iter()
-                    .map(|s| s.bytes)
-                    .min()
-                    .unwrap_or(0);
-                min_kept >= 64 * 1024 * 1024 || min_kept.saturating_mul(2) > merge_bytes
-            })
-            .unwrap_or(0);
-        let (merge_count, drop_tombstones) = (seg_count - keep, keep == 0);
+        let merge_count = if tiered {
+            let mut merge_bytes = 0u64;
+            let mut chosen = seg_count;
+            for m in 1..=seg_count {
+                merge_bytes += self.manifest.segments[m - 1].bytes;
+                if m >= 4
+                    && (m == seg_count
+                        || self.manifest.segments[m].bytes.saturating_mul(2) > merge_bytes)
+                {
+                    chosen = m;
+                    break;
+                }
+            }
+            chosen
+        } else {
+            let min_keep_bytes =
+                (self.budget.share(10) as u64 / 3).clamp(16 * 1024 * 1024, 64 * 1024 * 1024);
+            let max_keep = (max_levels - 1).min(seg_count - 2);
+            let keep = (1..=max_keep)
+                .rev()
+                .find(|&k| {
+                    let merge = seg_count - k;
+                    let merge_bytes: u64 = self.manifest.segments[..merge]
+                        .iter()
+                        .map(|s| s.bytes)
+                        .sum();
+                    let next = self.manifest.segments[merge].bytes;
+                    let min_kept = self.manifest.segments[merge..]
+                        .iter()
+                        .map(|s| s.bytes)
+                        .min()
+                        .unwrap_or(0);
+                    next.saturating_mul(2) > merge_bytes
+                        || min_kept >= min_keep_bytes
+                        || min_kept.saturating_mul(2) > merge_bytes
+                })
+                .unwrap_or(0);
+            seg_count - keep
+        };
+        let drop_tombstones = merge_count == seg_count;
         let old_ids: Vec<u64> = self.manifest.segments[..merge_count]
             .iter()
             .map(|s| s.id)
@@ -317,7 +344,8 @@ impl Store {
             return Ok(Vec::new());
         };
         let mut ops: Vec<SstOp> = self.flush_mem(&dir)?.into_iter().collect();
-        let (obsolete, compact_op) = self.compact_segments(&dir)?;
+        let (obsolete, compact_op) =
+            self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT, false)?;
         if let Some(op) = compact_op {
             ops.push(op);
         }
@@ -343,7 +371,21 @@ impl Store {
         if self.table.mem_bytes() <= self.budget.share(10) {
             return Ok(Vec::new());
         }
-        Ok(self.flush_mem(&dir)?.into_iter().collect())
+        let mut ops: Vec<SstOp> = self.flush_mem(&dir)?.into_iter().collect();
+        if self.manifest.segments.len() > MAX_SEGMENTS_BEFORE_COMPACT * 2 {
+            let (obsolete, compact_op) =
+                self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT * 2, true)?;
+            if let Some(op) = compact_op {
+                ops.push(op);
+            }
+            if !obsolete.is_empty() {
+                self.manifest.write_atomic(&dir)?;
+                for path in obsolete {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        Ok(ops)
     }
 
     pub fn release_for_export(&mut self) {

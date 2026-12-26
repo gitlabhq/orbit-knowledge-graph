@@ -17,16 +17,18 @@ pub struct MemoryBudget {
 
 impl Default for MemoryBudget {
     fn default() -> Self {
-        Self::from_total_bytes(2 * 1024 * 1024 * 1024)
+        Self::from_total_bytes(1024 * 1024 * 1024)
     }
 }
 
 impl MemoryBudget {
     pub fn from_total_bytes(total_bytes: usize) -> Self {
         let wave_size = match total_bytes {
-            n if n >= 1024 * 1024 * 1024 => 1024,
+            n if n >= 2048 * 1024 * 1024 => 1024,
+            n if n >= 1024 * 1024 * 1024 => 512,
             n if n >= 512 * 1024 * 1024 => 256,
-            _ => 128,
+            n if n >= 256 * 1024 * 1024 => 128,
+            _ => 64,
         };
         Self {
             total_bytes,

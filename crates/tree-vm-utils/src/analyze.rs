@@ -3,7 +3,7 @@ use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::Val;
 use tree_vm_next::program::{
     BranchCond, EmitOp, FUNC_CYCLIC, FUNC_MEMO, IndexSpec, NavOp, Op, PassCase, PatElem, PatHead,
-    PatText, Program,
+    PatText, Program, edge_bit,
 };
 use tree_vm_next::sst::to_bytes;
 
@@ -65,10 +65,6 @@ struct FuncInfo {
     op_count: u32,
     has_iter: bool,
     has_query: bool,
-}
-
-fn edge_bit(kind: u16) -> u64 {
-    if kind < 64 { 1u64 << kind } else { u64::MAX }
 }
 
 fn record_edge_slot(slots: &mut Vec<u16>, kind: u16, slot: u8) {
@@ -583,8 +579,8 @@ pub fn analyze(prog: &mut Program) {
     for (phase, eff) in prog.phases.iter_mut().zip(&phase_eff) {
         phase.writes_edges = eff.writes_edges != 0;
         let reads_own_set = eff.reads_sets.iter().any(|s| phase.walks.contains(s));
-        phase.fixpoint =
-            (eff.writes_edges & eff.reads_edges) != 0 || (eff.mutates_tree && reads_own_set);
+        phase.self_edge_mask = eff.writes_edges & eff.reads_edges;
+        phase.fixpoint = phase.self_edge_mask != 0 || (eff.mutates_tree && reads_own_set);
         phase.emit_indexes.clear();
     }
 

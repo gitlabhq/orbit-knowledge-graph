@@ -56,7 +56,7 @@ impl<'a> Exporter<'a> {
         let env = envelope(self.git);
         let (tables, writer) = (&self.tables, self.writer);
         super::state::timed(profile, None, "export", files, || {
-            let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(8);
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(2);
             std::thread::scope(|scope| {
                 let producer = scope.spawn(move || {
                     code_graph_incremental::backend::tables::export_store_each(

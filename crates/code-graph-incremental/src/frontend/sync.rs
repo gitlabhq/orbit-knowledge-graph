@@ -416,7 +416,7 @@ pub fn sync(
 
     let bits = session.bits.clone();
     let cold_sync = session.phase_limit == 0;
-    let wave_size = session.store.budget().wave_size.max(256);
+    let wave_size = session.store.budget().wave_size.max(32);
     for wave in stale.chunks(wave_size) {
         check_cancel(cancel)?;
         let reserved: Vec<_> = wave

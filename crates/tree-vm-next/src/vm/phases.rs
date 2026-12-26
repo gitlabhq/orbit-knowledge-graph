@@ -8,6 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
+use crate::program::edge_bit;
 use crate::session::rel::{PreparedEdges, prepare_edges};
 use crate::session::{DepKey, Session};
 use crate::sink::{CacheSnapshot, Event, Signals};
@@ -33,12 +34,15 @@ fn group_nodes(
     out
 }
 
-fn flush_budget(session: &mut Session, signals: &Signals) {
-    if let Ok(ops) = session.flush_if_over_budget() {
-        for op in ops {
-            signals.send(Event::SstOp(op));
-        }
+fn flush_budget(session: &mut Session, signals: &Signals) -> bool {
+    let Ok(ops) = session.flush_if_over_budget() else {
+        return false;
+    };
+    let flushed = !ops.is_empty();
+    for op in ops {
+        signals.send(Event::SstOp(op));
     }
+    flushed
 }
 
 fn timed<R>(profiling: bool, acc: &mut u64, f: impl FnOnce() -> R) -> R {
@@ -433,11 +437,12 @@ fn run_phase(
             (Reverse(gn[&group]), group, Reverse(entry.nodes), id)
         });
         acc.total_items += stale.len();
-        let mut deltas = Vec::new();
-        let wave = session.store.budget().wave_size.max(256);
-        let chunk_size = if phase.exclusive { wave } else { wave * 4 };
+        let mut deferred_deltas: Vec<(crate::session::Edge, bool)> = Vec::new();
+        let mut self_dirty = false;
+        let mut flushed_edges = false;
+        let wave = session.store.budget().wave_size.max(32);
         let parallel = stale.len() >= 16;
-        let mut chunks = stale.chunks(chunk_size).peekable();
+        let mut chunks = stale.chunks(wave).peekable();
         while let Some(chunk) = chunks.next() {
             if session.aborted() {
                 break;
@@ -477,10 +482,10 @@ fn run_phase(
             }
             if profiling {
                 let res_bytes: usize = results.iter().map(ItemResult::approx_bytes).sum();
-                let delta_bytes =
-                    deltas.capacity() * std::mem::size_of::<(crate::session::Edge, bool)>();
-                acc.peak_wave_bytes = acc.peak_wave_bytes.max(res_bytes + delta_bytes);
+                acc.peak_wave_bytes = acc.peak_wave_bytes.max(res_bytes);
             }
+            let mut wave_deltas = Vec::new();
+            let mut wave_dirty = false;
             timed(profiling, &mut acc.apply_ns, || {
                 let rev_before = session.rel.rev;
                 for result in results {
@@ -521,33 +526,73 @@ fn run_phase(
                         id,
                         cold_phase,
                         result.payload,
-                        &mut deltas,
+                        &mut wave_deltas,
                     );
                 }
-                if chunks.peek().is_some() && session.rel.rev != rev_before {
+                wave_dirty = session.rel.rev != rev_before;
+            });
+            if !wave_deltas.is_empty() && phase.writes_edges {
+                if phase.self_edge_mask != 0 {
+                    let mut immediate = Vec::new();
+                    for entry in wave_deltas {
+                        if (phase.self_edge_mask & edge_bit(entry.0.kind)) != 0 {
+                            deferred_deltas.push(entry);
+                        } else {
+                            immediate.push(entry);
+                        }
+                    }
+                    wave_deltas = immediate;
+                }
+                if !wave_deltas.is_empty() {
+                    timed(profiling, &mut acc.commit_ns, || {
+                        session
+                            .rel
+                            .commit_with(
+                                &mut session.store,
+                                &wave_deltas,
+                                cold_phase && !flushed_edges,
+                            )
+                            .expect("commit edges");
+                    });
+                }
+            }
+            drop(wave_deltas);
+            if wave_dirty {
+                self_dirty = true;
+                if chunks.peek().is_some() {
                     session.clear_memo();
                 }
-            });
-            timed(profiling, &mut acc.flush_ns, || {
+            }
+            if timed(profiling, &mut acc.flush_ns, || {
                 flush_budget(session, signals)
-            });
+            }) {
+                flushed_edges = true;
+            }
         }
-        let flips = if phase.writes_edges && !deltas.is_empty() {
-            timed(profiling, &mut acc.commit_ns, || {
-                if profiling {
-                    let delta_bytes =
-                        deltas.capacity() * std::mem::size_of::<(crate::session::Edge, bool)>();
-                    acc.peak_wave_bytes = acc.peak_wave_bytes.max(delta_bytes);
+        if !deferred_deltas.is_empty() {
+            if profiling {
+                let def_bytes = deferred_deltas.capacity()
+                    * std::mem::size_of::<(crate::session::Edge, bool)>();
+                acc.peak_wave_bytes = acc.peak_wave_bytes.max(def_bytes);
+            }
+            let flips = timed(profiling, &mut acc.commit_ns, || {
+                let mut total = 0;
+                for chunk in deferred_deltas.chunks(65536) {
+                    total += session
+                        .rel
+                        .commit_with(&mut session.store, chunk, cold_phase && !flushed_edges)
+                        .expect("commit edges");
+                    if flush_budget(session, signals) {
+                        flushed_edges = true;
+                    }
                 }
-                session
-                    .rel
-                    .commit_with(&mut session.store, &deltas, cold_phase)
-                    .expect("commit edges")
-            })
-        } else {
-            0
-        };
-        if flips == 0 || !phase.fixpoint {
+                total
+            });
+            if flips > 0 {
+                self_dirty = true;
+            }
+        }
+        if !self_dirty || !phase.fixpoint {
             return acc;
         }
         session.clear_memo();

@@ -195,6 +195,10 @@ pub struct Pass {
     pub kind_mask: u32,
 }
 
+pub fn edge_bit(kind: u16) -> u64 {
+    if kind < 64 { 1u64 << kind } else { u64::MAX }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Phase {
     pub name: String,
@@ -204,6 +208,8 @@ pub struct Phase {
     pub max_stage: u8,
     pub fixpoint: bool,
     pub writes_edges: bool,
+    #[serde(default)]
+    pub self_edge_mask: u64,
     pub emit_indexes: Vec<u16>,
     #[serde(default)]
     pub tree_budget: String,
@@ -221,6 +227,7 @@ impl Default for Phase {
             max_stage: 0,
             fixpoint: true,
             writes_edges: true,
+            self_edge_mask: u64::MAX,
             emit_indexes: Vec::new(),
             tree_budget: String::new(),
             scope_budget: String::new(),
