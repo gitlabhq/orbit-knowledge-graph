@@ -261,12 +261,12 @@ impl Store {
         let t0 = Instant::now();
         let merge_count = if tiered {
             let mut merge_bytes = 0u64;
-            let mut chosen = seg_count;
-            for m in 1..=seg_count {
+            let cap = seg_count.min(MAX_SEGMENTS_BEFORE_COMPACT);
+            let mut chosen = cap;
+            for m in 1..=cap {
                 merge_bytes += self.manifest.segments[m - 1].bytes;
                 if m >= 4
-                    && (m == seg_count
-                        || self.manifest.segments[m].bytes.saturating_mul(2) > merge_bytes)
+                    && (m == cap || self.manifest.segments[m].bytes.saturating_mul(2) > merge_bytes)
                 {
                     chosen = m;
                     break;

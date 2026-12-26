@@ -139,6 +139,7 @@ pub struct Writes {
     pub(crate) last_tree: [Option<(u32, Arc<Tree>)>; 8],
     pub(crate) last_cold: [Option<(u32, Arc<ColdData>)>; 8],
     pub(crate) last_tags: [Option<(u32, Arc<TagMap>)>; 8],
+    pub(crate) scope_cache: Vec<u32>,
     pub(crate) anchor: Loc,
     pub(crate) mutated: bool,
     pub(crate) tags: FxHashMap<(u32, Sym), Val>,
@@ -726,6 +727,45 @@ impl<'a> View<'a> {
     pub fn scope_owner(&self, writes: &mut Writes, at: Loc) -> Option<Loc> {
         let parent = self.up(writes, at, 1)?;
         let scope_kinds = &self.plan.program.scope_kinds;
+        if parent.tree == writes.cur_item && writes.local_clean() {
+            const UNSET: u32 = u32::MAX - 1;
+            let pnode = parent.node as usize;
+            if let Some(&cached) = writes.scope_cache.get(pnode)
+                && cached != UNSET
+            {
+                return Some(Loc::new(parent.tree, cached));
+            }
+            let tree = Arc::clone(cache_slot(&mut writes.last_tree, parent.tree, || {
+                self.session.tree(parent.tree)
+            }));
+            let n = tree.nodes.len();
+            if writes.scope_cache.len() != n {
+                writes.scope_cache.clear();
+                writes.scope_cache.resize(n, UNSET);
+            }
+            if pnode < n {
+                let mut cur = parent.node;
+                let mut trail: SmallVec<[u32; 16]> = SmallVec::new();
+                let found = loop {
+                    let c = writes.scope_cache[cur as usize];
+                    if c != UNSET {
+                        break c;
+                    }
+                    if scope_kinds.contains(&tree.kind(cur))
+                        || tree.nodes[cur as usize].parent == NONE
+                    {
+                        writes.scope_cache[cur as usize] = cur;
+                        break cur;
+                    }
+                    trail.push(cur);
+                    cur = tree.nodes[cur as usize].parent;
+                };
+                for node in trail {
+                    writes.scope_cache[node as usize] = found;
+                }
+                return Some(Loc::new(parent.tree, found));
+            }
+        }
         let tree = self.tree(writes, parent.tree);
         tree.ancestors(parent.node)
             .find(|&anc| {

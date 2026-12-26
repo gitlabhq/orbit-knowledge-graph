@@ -31,6 +31,7 @@ syms!(
     S_SCOPE = "scope",
     S_MAP = "map",
     S_FIND = "find",
+    S_ONLY = "only",
     S_MIN_BY = "min_by",
     S_MAX_BY = "max_by",
     S_GROUP = "group",
@@ -1317,6 +1318,20 @@ impl<'a> Compiler<'a> {
                         }
                     }
                 }
+            }
+            S_ONLY if named.is_empty() && args.len() == 1 => {
+                self.emit_expr(scope, &args[0], slots, ops, None);
+                ops.push(Op::Dup);
+                let j_multi = emit_branch(ops, BranchCond::Multi);
+                let j_done1 = emit_jump(ops);
+                patch_here(ops, j_multi);
+                ops.extend([Op::Const(0), Op::Set(SetOp::Union), Op::Dup]);
+                let j_still_multi = emit_branch(ops, BranchCond::Multi);
+                let j_done2 = emit_jump(ops);
+                patch_here(ops, j_still_multi);
+                ops.extend([Op::Pop, Op::Const(0)]);
+                patch_here(ops, j_done1);
+                patch_here(ops, j_done2);
             }
             S_MAP | S_FIND
                 if named.is_empty()

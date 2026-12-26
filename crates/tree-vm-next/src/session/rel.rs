@@ -408,13 +408,23 @@ impl Rel {
                 .collect();
             for ((edge, add), (key0, extra)) in chunk.iter().zip(keys) {
                 let add = *add;
-                let old_refs = if mem_only {
-                    edges.get_mem_with(&key0, from_bytes::<u32>)
-                } else {
-                    edges.get_with(&key0, from_bytes::<u32>)?
-                }
-                .transpose()?
-                .unwrap_or(0);
+                let bucket = edge.from.bucket_id();
+                let fk = self.eff_kind(bucket, 0, edge.from_kind);
+                let prev_rev = self
+                    .edge_vers
+                    .get(&(bucket, edge.kind, 0, fk))
+                    .and_then(|v| v.iter().find(|&&(p, _)| p == edge.phase).map(|&(_, r)| r));
+                let old_refs = match prev_rev {
+                    None => 0,
+                    Some(r) if mem_only || (commit_rev != 0 && r == commit_rev) => edges
+                        .get_mem_with(&key0, from_bytes::<u32>)
+                        .transpose()?
+                        .unwrap_or(0),
+                    Some(_) => edges
+                        .get_with(&key0, from_bytes::<u32>)?
+                        .transpose()?
+                        .unwrap_or(0),
+                };
                 let new_refs = match (add, old_refs) {
                     (true, n) => n.saturating_add(1),
                     (false, 0) => continue,

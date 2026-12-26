@@ -41,6 +41,7 @@ pub(crate) struct MemoFrame {
 pub(crate) struct CallTable {
     pub busy: Vec<ActiveCall>,
     pub busy_counts: Vec<u32>,
+    pub busy_index: FxHashMap<u64, SmallVec<[u32; 2]>>,
     pub cycle_memo: FxHashMap<u64, CycleEntry>,
     pub local_memo: FxHashMap<u64, Arc<MemoEntry>>,
     pub cycle_floor: usize,
@@ -52,6 +53,7 @@ impl Default for CallTable {
         Self {
             busy: Vec::new(),
             busy_counts: Vec::new(),
+            busy_index: FxHashMap::default(),
             cycle_memo: FxHashMap::default(),
             local_memo: FxHashMap::default(),
             cycle_floor: usize::MAX,
@@ -184,10 +186,13 @@ impl CallTable {
         let key = memo_key(func, view.scope, view.phase_idx, args);
         let call_hash = hash(&key);
         if active > 0
-            && let Some(pos) = self
-                .busy
-                .iter()
-                .rposition(|a| a.hash == call_hash && a.key == key)
+            && let Some(pos) = self.busy_index.get(&call_hash).and_then(|ps| {
+                ps.iter()
+                    .rev()
+                    .copied()
+                    .map(|p| p as usize)
+                    .find(|&p| self.busy[p].key == key)
+            })
         {
             view.session.note_memo_cycle(func);
             self.busy[pos].reentered = true;
@@ -209,6 +214,10 @@ impl CallTable {
         let dep = writes.push_dep_frame();
         self.inc_busy(func as usize);
         let depth = self.busy.len();
+        self.busy_index
+            .entry(call_hash)
+            .or_default()
+            .push(depth as u32);
         self.busy.push(ActiveCall {
             hash: call_hash,
             key,
@@ -241,6 +250,12 @@ impl CallTable {
             None
         } else {
             let active = self.busy.pop().expect("active");
+            if let Some(ps) = self.busy_index.get_mut(&active.hash) {
+                ps.pop();
+                if ps.is_empty() {
+                    self.busy_index.remove(&active.hash);
+                }
+            }
             self.busy_counts[active.key.func as usize] -= 1;
             writes.restore_dep_frame(m.dep);
             Some(active.key)

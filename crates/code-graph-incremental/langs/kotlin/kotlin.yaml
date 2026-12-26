@@ -137,8 +137,8 @@ define:
     _: 'with(shared.read($ROOT), $r => find($r, $c => scope_own_call($c)) or $r)'
   'override ivar_in($ROOT, $owner)': 'shared.ivar_in($ROOT, $owner) or find(reach($owner, (__def $N:(__defname) (__property)), (__def (__class|__struct|__interface|__trait|__enum|__function|__method|__lambda)), key: $ROOT) | belongs($owner), $d => $d | prop_binding | prop_value)'
   'override member($ROOT, $name, $role)':
-    '(__binding #apply_receiver $T:(__ssa_typed))': 'member_all($T | type | returns, $name, $role) or none'
-    '(__def (__property) !(__binding))': 'members(nodes($ROOT), $name, $role) or member_all($ROOT | prop_binding | prop_value, $name, $role) or none'
+    '(__binding #apply_receiver $T:(__ssa_typed))': 'member_all($name, $role, $T | type | returns) or none'
+    '(__def (__property) !(__binding))': 'members(nodes($ROOT), $name, $role) or member_all($name, $role, $ROOT | prop_binding | prop_value) or none'
     _: 'shared.member($ROOT, $name, $role)'
   'override returns($ROOT)':
     '(__def (__property) !(__binding))': 'shared.returns($ROOT) or $ROOT | prop_binding | prop_value | producing or none'
