@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
+use crate::base::{cap_bytes, map_bytes};
 use crate::sst::{EDGE_PREFIX_TAG, LsmTable, Store, from_bytes, to_bytes};
 
 #[inline]
@@ -249,6 +250,21 @@ pub struct Rel {
 }
 
 impl Rel {
+    pub fn approx_bytes(&self) -> usize {
+        let spill: usize = self
+            .edge_vers
+            .values()
+            .filter(|v| v.spilled())
+            .map(|v| v.capacity() * std::mem::size_of::<(u16, u32)>())
+            .sum();
+        map_bytes(&self.versions)
+            + map_bytes(&self.edge_vers)
+            + spill
+            + self.edge_trees.capacity() * std::mem::size_of::<u32>()
+            + self.wild_kind_trees.capacity() * std::mem::size_of::<u32>()
+            + cap_bytes(&self.used_edge_slots)
+    }
+
     #[inline]
     fn eff_kind(&self, tree: u32, slot: u8, from_kind: u16) -> u16 {
         if slot == 0 && !self.wild_kind_trees.contains(&tree) {

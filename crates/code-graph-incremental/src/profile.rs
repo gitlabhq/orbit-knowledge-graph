@@ -10,6 +10,19 @@ use tree_vm_next::{Event, MemorySnapshot, Receiver};
 
 const OUTCOMES: [&str; 4] = ["hit", "miss", "cycle", "gated"];
 
+pub fn os_rss_bytes() -> u64 {
+    let Ok(pid) = sysinfo::get_current_pid() else {
+        return 0;
+    };
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[pid]),
+        false,
+        sysinfo::ProcessRefreshKind::nothing().with_memory(),
+    );
+    sys.process(pid).map_or(0, sysinfo::Process::memory)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DrainSummary {
     pub completed_phase: usize,
@@ -93,11 +106,32 @@ impl ProfileWriter {
         files: usize,
         skipped: usize,
     ) {
-        self.write("stages", &json!({"family": family, "stage": stage, "ns": ns, "files": files, "skipped": skipped}));
+        let os_rss_bytes = os_rss_bytes();
+        self.write(
+            "stages",
+            &json!({"family": family, "stage": stage, "ns": ns, "files": files, "skipped": skipped, "os_rss_bytes": os_rss_bytes}),
+        );
     }
 
     pub fn write_memory(&self, family: &str, snap: &MemorySnapshot) {
-        self.tag("memory", family, None, snap);
+        self.write_memory_at(family, "end", Some(snap));
+    }
+
+    pub fn write_memory_at(&self, family: &str, stage: &str, snap: Option<&MemorySnapshot>) {
+        let rss = os_rss_bytes();
+        let accounted = snap.map_or(0, MemorySnapshot::accounted_bytes) as u64;
+        let unattributed = rss.saturating_sub(accounted);
+        self.write(
+            "memory",
+            &json!({
+                "family": family,
+                "stage": stage,
+                "os_rss_bytes": rss,
+                "accounted_bytes": accounted,
+                "unattributed_bytes": unattributed,
+                "snapshot": snap,
+            }),
+        );
     }
 
     pub fn drain(&self, family: &str, rx: Receiver<Event>) -> DrainSummary {
@@ -147,6 +181,7 @@ impl ProfileWriter {
                 }
                 Event::Cache { phase, snap } => self.tag("caches", family, Some(&phase), snap),
                 Event::Table { phase, stats } => self.tag("tables", family, Some(&phase), stats),
+                Event::Memory { phase, snap } => self.write_memory_at(family, &phase, Some(&snap)),
                 Event::Item {
                     phase,
                     item,

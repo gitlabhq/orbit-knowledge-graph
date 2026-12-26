@@ -62,6 +62,22 @@ struct ItemResult {
     ns: u64,
 }
 
+impl ItemResult {
+    fn approx_bytes(&self) -> usize {
+        let tree_bytes = self.tree.as_deref().map_or(0, |(t, c)| {
+            t.hot_bytes() + c.as_ref().map_or(0, ColdData::approx_bytes)
+        });
+        let (deps, out, (edges, w_bytes, _)) = &self.payload;
+        std::mem::size_of::<Self>()
+            + tree_bytes
+            + self.tags.capacity() * std::mem::size_of::<(u32, Sym, Val)>()
+            + deps.capacity()
+            + out.capacity()
+            + edges.capacity() * std::mem::size_of::<crate::session::Edge>()
+            + w_bytes.as_ref().map_or(0, Vec::capacity)
+    }
+}
+
 #[derive(Default)]
 struct PhaseAcc {
     laps: usize,
@@ -70,6 +86,7 @@ struct PhaseAcc {
     apply_ns: u64,
     flush_ns: u64,
     commit_ns: u64,
+    peak_wave_bytes: usize,
     counts: OutcomeCounts,
     timed_out: bool,
 }
@@ -458,6 +475,12 @@ fn run_phase(
             if phase_deadline.is_some_and(|d| Instant::now() >= d) {
                 acc.timed_out = true;
             }
+            if profiling {
+                let res_bytes: usize = results.iter().map(ItemResult::approx_bytes).sum();
+                let delta_bytes =
+                    deltas.capacity() * std::mem::size_of::<(crate::session::Edge, bool)>();
+                acc.peak_wave_bytes = acc.peak_wave_bytes.max(res_bytes + delta_bytes);
+            }
             timed(profiling, &mut acc.apply_ns, || {
                 let rev_before = session.rel.rev;
                 for result in results {
@@ -511,6 +534,11 @@ fn run_phase(
         }
         let flips = if phase.writes_edges && !deltas.is_empty() {
             timed(profiling, &mut acc.commit_ns, || {
+                if profiling {
+                    let delta_bytes =
+                        deltas.capacity() * std::mem::size_of::<(crate::session::Edge, bool)>();
+                    acc.peak_wave_bytes = acc.peak_wave_bytes.max(delta_bytes);
+                }
                 session
                     .rel
                     .commit_with(&mut session.store, &deltas, cold_phase)
@@ -634,6 +662,10 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                         stats,
                     });
                 }
+                signals.send(Event::Memory {
+                    phase: phase.name.clone(),
+                    snap: session.memory_snapshot_with(acc.peak_wave_bytes),
+                });
             }
             let memos = session.store.hot().ephemeral_count();
             session.store.hot().bump_phase_gen();

@@ -56,16 +56,17 @@ fn with_signals<T>(
     family: &str,
     f: impl FnOnce(&Signals) -> T,
 ) -> T {
-    let (signals, rx) = profile.map_or((Signals::noop(), None), |_| {
-        let (s, r) = Signals::profiling();
-        (s, Some(r))
-    });
-    let out = f(&signals);
-    drop(signals);
-    if let (Some(p), Some(r)) = (profile, rx) {
-        p.drain(family, r);
-    }
-    out
+    let Some(p) = profile else {
+        return f(&Signals::noop());
+    };
+    let (signals, rx) = Signals::profiling();
+    std::thread::scope(|scope| {
+        let drainer = scope.spawn(move || p.drain(family, rx));
+        let out = f(&signals);
+        drop(signals);
+        let _ = drainer.join();
+        out
+    })
 }
 
 impl Project<'_> {
@@ -129,6 +130,7 @@ impl Project<'_> {
         }
         if let (Some(p), Some(t)) = (self.profile, t_scan) {
             p.write_stage(None, "vfs_scan", t.elapsed().as_nanos() as u64, total, 0);
+            p.write_memory_at("all", "vfs_scan", None);
         }
         self.begin_progress(counts.iter().map(|(&group, &n)| (group, Some(n))));
         if self.cancelled() {
@@ -398,7 +400,7 @@ impl Staged {
         })
         .with_context(|| format!("failed to stage the snapshot at {}", self.staging.display()))?;
         if let Some(p) = profile {
-            p.write_memory("all", &session.memory_snapshot());
+            p.write_memory_at("all", "sst_save", Some(&session.memory_snapshot()));
         }
         Ok(())
     }
@@ -527,6 +529,7 @@ impl Indexing<'_> {
                     alive,
                     skipped,
                 );
+                p.write_memory_at("all", "parse_sync", Some(&session.memory_snapshot()));
             }
             if (self.cancel)() || session.aborted() {
                 return Err(code_graph_incremental::Error::Killed(

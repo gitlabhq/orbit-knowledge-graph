@@ -11,9 +11,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::base::map_bytes;
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::{Loc, TRUE, Val, Vals};
+use crate::base::{cap_bytes, map_bytes};
 use crate::session::rel::{kv_phase_item, kv_u32};
 use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
 use crate::sst::{MemoryBudget, SstOp, Store, from_bytes, invalid, to_bytes};
@@ -356,12 +356,40 @@ impl Session {
     }
 
     pub fn memory_snapshot(&self) -> MemorySnapshot {
+        self.memory_snapshot_with(0)
+    }
+
+    pub fn memory_snapshot_with(&self, peak_wave_bytes: usize) -> MemorySnapshot {
         let snap = self.store.hot().snapshot();
+        let tables = self.store.table_stats();
+        let memtable_bytes = self.store.memtable_bytes();
+        let sst_trailer_bytes: usize = tables
+            .iter()
+            .map(|t| t.live_ram_bytes)
+            .sum::<usize>()
+            .saturating_sub(memtable_bytes);
+        let item_names: usize = self.items.iter().map(|i| i.name.capacity()).sum();
+        let dirty_bytes: usize = {
+            let guard = self.dirty_strings.lock();
+            map_bytes(&guard) + guard.values().map(|s| s.len() + 32).sum::<usize>()
+        };
+        let session_meta_bytes = cap_bytes(&self.items)
+            + item_names
+            + map_bytes(&self.name_map)
+            + self.name_map.keys().map(String::capacity).sum::<usize>()
+            + self.tagged_trees.capacity() * size_of::<u32>()
+            + cap_bytes(&self.memo_stats)
+            + dirty_bytes;
         MemorySnapshot {
             caches: [(snap.name, snap.live_bytes)].into_iter().collect(),
-            memtable_bytes: self.store.memtable_bytes(),
+            hot_by_type: self.store.hot().bytes_by_type(),
+            memtable_bytes,
+            sst_trailer_bytes,
+            rel_bytes: self.rel.approx_bytes(),
+            session_meta_bytes,
+            peak_wave_bytes,
             sst_levels: self.store.sst_levels(),
-            tables: self.store.table_stats(),
+            tables,
             rel_versions: self.rel.versions.len(),
             rel_edge_vers: self.rel.edge_vers.len(),
             live_edges: self.rel.live_edges,

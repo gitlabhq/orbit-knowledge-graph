@@ -1,4 +1,5 @@
-use std::any::{Any, TypeId};
+use std::any::{Any, TypeId, type_name};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -122,7 +123,7 @@ impl TableMetrics {
 }
 
 type HotKey = (TypeId, u64);
-type HotVal = (Arc<dyn Any + Send + Sync>, usize);
+type HotVal = (Arc<dyn Any + Send + Sync>, usize, &'static str);
 
 #[derive(Clone, Default)]
 struct HotWeighter;
@@ -262,7 +263,9 @@ impl HotCache {
             &self.ephemeral
         };
         let key = (TypeId::of::<V>(), mix_epoch(epoch, key_hash));
-        let hit = tier.get(&key).and_then(|(val, _)| val.downcast::<V>().ok());
+        let hit = tier
+            .get(&key)
+            .and_then(|(val, _, _)| val.downcast::<V>().ok());
         if self.profiling.load(Ordering::Relaxed) {
             let shard = &self.stats[(key_hash as usize) & 7];
             if hit.is_some() {
@@ -294,9 +297,16 @@ impl HotCache {
         if epoch != 0 && !self.has_ephemeral.load(Ordering::Relaxed) {
             self.has_ephemeral.store(true, Ordering::Relaxed);
         }
+        let tag = type_name::<V>()
+            .split('<')
+            .next()
+            .unwrap_or("")
+            .rsplit("::")
+            .next()
+            .unwrap_or("other");
         tier.insert(
             (TypeId::of::<V>(), mix_epoch(epoch, key_hash)),
-            (val, bytes),
+            (val, bytes, tag),
         );
         if self.profiling.load(Ordering::Relaxed) {
             self.stats[(key_hash as usize) & 7]
@@ -328,6 +338,14 @@ impl HotCache {
         self.ephemeral_inserts.store(0, Ordering::Relaxed);
         self.over_half.store(false, Ordering::Relaxed);
         self.has_ephemeral.store(false, Ordering::Relaxed);
+    }
+
+    pub fn bytes_by_type(&self) -> BTreeMap<&'static str, usize> {
+        let mut out = BTreeMap::new();
+        for (_, val) in self.persistent.iter().chain(self.ephemeral.iter()) {
+            *out.entry(val.2).or_default() += val.1;
+        }
+        out
     }
 
     pub fn snapshot(&self) -> CacheSnapshot {

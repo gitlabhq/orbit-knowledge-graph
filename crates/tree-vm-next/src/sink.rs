@@ -10,13 +10,29 @@ use crate::sst::{SstOp, TableStats};
 #[derive(Clone, Debug, Serialize)]
 pub struct MemorySnapshot {
     pub caches: BTreeMap<&'static str, usize>,
+    pub hot_by_type: BTreeMap<&'static str, usize>,
     pub memtable_bytes: usize,
+    pub sst_trailer_bytes: usize,
+    pub rel_bytes: usize,
+    pub session_meta_bytes: usize,
+    pub peak_wave_bytes: usize,
     pub sst_levels: BTreeMap<String, usize>,
     pub tables: Vec<TableStats>,
     pub rel_versions: usize,
     pub rel_edge_vers: usize,
     pub live_edges: usize,
     pub trees: usize,
+}
+
+impl MemorySnapshot {
+    pub fn accounted_bytes(&self) -> usize {
+        self.caches.values().sum::<usize>()
+            + self.memtable_bytes
+            + self.sst_trailer_bytes
+            + self.rel_bytes
+            + self.session_meta_bytes
+            + self.peak_wave_bytes
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,6 +82,10 @@ pub enum Event {
     Table {
         phase: String,
         stats: TableStats,
+    },
+    Memory {
+        phase: String,
+        snap: MemorySnapshot,
     },
     SstOp(SstOp),
     Halted {
