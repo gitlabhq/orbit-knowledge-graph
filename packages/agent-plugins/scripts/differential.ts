@@ -16,7 +16,7 @@ const FRAGMENTS = [
   '</dev/null prog', '>out.txt prog', '> out.txt', '2>&1', '&>out.txt',
   '<<EOF; prog', '<<< text; prog', 'cat <<EOF\n$(inner)\nEOF', "cat <<'EOF'\n$(inner)\nEOF", 'cat <<EOF\nit\'s\nEOF\nprog',
   '# it\'s a comment\nprog', "echo $'\\'' ; prog", '((x=1<<2)); prog', 'echo $((1<<2)); prog',
-  'if ((x<<2)); then prog; fi', 'while ((i<1)); do prog; done', 'for i in 1 2; do prog; done',
+  'if ((x<<2)); then prog; fi', 'while ((i++<1)); do prog; done', 'for i in 1 2; do prog; done',
   'for ((i=0;i<1;i++)); do prog; done', 'for ((i=0;i<1;i++)) do prog; done', 'for ((i=0;i<1;i++)) { prog; }', 'for i do prog; done',
   'pro\\\ng', ': a\\\n#; prog', '"pro\\\ng"', 'cat <(true)#; prog', ': ${x:- #}; prog', 'FOO+=1 prog', 'time -p prog',
   ': "${x:-"a #"}"; prog', ': "$(echo "a #")"; prog', ': "$(echo # (\n)"; prog; "x)"', 'case x in x) prog;; esac', 'f() { prog; }; f',
@@ -62,20 +62,31 @@ function setup(): { dir: string; bin: string } {
   return { dir, bin }
 }
 
+function killGroup(leader: number): void {
+  try {
+    process.kill(-leader, 'SIGKILL')
+  } catch {
+    return
+  }
+}
+
 let runs = 0
 
 function ranStubs(command: string, dir: string, bin: string): string[] {
   const log = join(dir, `stub-${runs++}.log`)
   writeFileSync(log, '')
-  Bun.spawnSync(['bash', '-c', `${command}\nwait`], {
+  const { pid } = Bun.spawnSync(['bash', '-c', `${command}\nwait`], {
     cwd: dir,
     env: { PATH: `${bin}:/usr/bin:/bin`, STUB_LOG: log, HOME: dir },
     stdin: 'ignore',
     stdout: 'ignore',
     stderr: 'ignore',
     timeout: 5000,
+    detached: true,
   })
-  return [...new Set(readFileSync(log, 'utf8').split('\n').filter(Boolean))]
+  const ran = [...new Set(readFileSync(log, 'utf8').split('\n').filter(Boolean))]
+  killGroup(pid)
+  return ran
 }
 
 function unnamed(command: string, ran: readonly string[]): string[] {
