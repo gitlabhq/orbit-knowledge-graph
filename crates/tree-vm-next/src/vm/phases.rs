@@ -12,7 +12,7 @@ use crate::program::edge_bit;
 use crate::session::rel::{PreparedEdges, prepare_edges};
 use crate::session::{DepKey, Session};
 use crate::sink::{CacheSnapshot, Event, Signals};
-use crate::sst::to_bytes;
+use crate::sst::{from_bytes, to_bytes};
 use crate::tree::{ColdData, NONE, Tree};
 use crate::vm::call_table::CallTable;
 use crate::vm::index::index_subtree;
@@ -437,7 +437,7 @@ fn run_phase(
             (Reverse(gn[&group]), group, Reverse(entry.nodes), id)
         });
         acc.total_items += stale.len();
-        let mut deferred_deltas: Vec<(crate::session::Edge, bool)> = Vec::new();
+        let mut deferred_chunks: Vec<Vec<u8>> = Vec::new();
         let mut self_dirty = false;
         let mut flushed_edges = false;
         let wave = session.store.budget().wave_size.max(32);
@@ -534,12 +534,16 @@ fn run_phase(
             if !wave_deltas.is_empty() && phase.writes_edges {
                 if phase.self_edge_mask != 0 {
                     let mut immediate = Vec::new();
+                    let mut deferred = Vec::new();
                     for entry in wave_deltas {
                         if (phase.self_edge_mask & edge_bit(entry.0.kind)) != 0 {
-                            deferred_deltas.push(entry);
+                            deferred.push(entry);
                         } else {
                             immediate.push(entry);
                         }
+                    }
+                    if !deferred.is_empty() {
+                        deferred_chunks.push(lz4_flex::compress_prepend_size(&to_bytes(&deferred)));
                     }
                     wave_deltas = immediate;
                 }
@@ -569,19 +573,25 @@ fn run_phase(
                 flushed_edges = true;
             }
         }
-        if !deferred_deltas.is_empty() {
+        if !deferred_chunks.is_empty() {
             if profiling {
-                let def_bytes = deferred_deltas.capacity()
-                    * std::mem::size_of::<(crate::session::Edge, bool)>();
+                let def_bytes: usize = deferred_chunks.iter().map(Vec::capacity).sum();
                 acc.peak_wave_bytes = acc.peak_wave_bytes.max(def_bytes);
             }
             let flips = timed(profiling, &mut acc.commit_ns, || {
                 let mut total = 0;
-                for chunk in deferred_deltas.chunks(65536) {
+                for blob in deferred_chunks.drain(..) {
+                    let raw =
+                        lz4_flex::decompress_size_prepended(&blob).expect("decompress deltas");
+                    let chunk: Vec<(crate::session::Edge, bool)> =
+                        from_bytes(&raw).expect("decode deltas");
+                    drop(blob);
+                    drop(raw);
                     total += session
                         .rel
-                        .commit_with(&mut session.store, chunk, cold_phase && !flushed_edges)
+                        .commit_with(&mut session.store, &chunk, cold_phase && !flushed_edges)
                         .expect("commit edges");
+                    drop(chunk);
                     if flush_budget(session, signals) {
                         flushed_edges = true;
                     }
