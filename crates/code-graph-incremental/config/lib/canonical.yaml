@@ -4,15 +4,12 @@ module:
   imports:
   - shapes
 define:
-  tag_file_dir:
-  - name: tag-file-dir
-    rules:
-    - '$M:(__source_file)': '$ROOT{#file_dir={text($M) | text(regex, "[^/]*$", "") | text(regex, "/$", "")}}'
+  tag_file_dir: []
   resolve_paths:
   - name: resolve-paths
     rules:
-    - (__import): '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
-    - (__import (__source_path /^\./)): '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or "", $ROOT | child("__source_path"))}}'
+    - '(__import $SP:(__source_path /^\./))': '$ROOT{#resolved_source={join_path(source_file_dir(file($ROOT)) or "", $SP)}}'
+      '(__import $SP:(__source_path))': '$ROOT{#resolved_source=$SP}'
   ssa_cleanup:
   - name: ssa-cleanup
     rules:

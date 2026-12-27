@@ -250,8 +250,8 @@ phases:
     - (__import): '$ROOT{#source_rel={$ROOT | child("__source_path") | text(regex, "^\.([^.]|$)", "~/$1") | text(regex, "^\.", "") | text(regex, "([^.])\.", "$1/") | text(regex, "\.", "../") | text(regex, "^~/", "./")}}'
   - name: resolve-paths
     rules:
-    - (__import): '$ROOT{#resolved_source={$ROOT | attr(tag: source_rel)}}'
-    - (__import (__source_path /^\./)): '$ROOT{#resolved_source={join_path($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or "", $ROOT | attr(tag: source_rel))}}'
+    - (__import (__source_path /^\./)): '$ROOT{#resolved_source={join_path(source_file_dir(file($ROOT)) or "", $ROOT | attr(tag: source_rel))}}'
+      (__import): '$ROOT{#resolved_source={$ROOT | attr(tag: source_rel)}}'
   project:
   - name: packages
     before: source_roots

@@ -642,6 +642,14 @@ impl Vm {
                 return false;
             }
             let start = if at.node == NONE { tree.root } else { at.node };
+            if top_down
+                && pass.any_kind.is_empty()
+                && pass.kind_mask != 0
+                && !tree.subtree_mask.is_empty()
+                && !tree.might_match_id(start, pass.kind_mask)
+            {
+                return false;
+            }
             (start, tree.begin(start, top_down), tree.nodes.len() as u32)
         };
         let mut changed = false;
@@ -662,8 +670,14 @@ impl Vm {
             } else {
                 pass.any_kind.as_slice()
             };
+            let use_mask = top_down && pass.any_kind.is_empty() && pass.kind_mask != 0;
             if candidates.is_empty() {
-                node_id = view.tree(writes, item_id).step(node_id, start, top_down);
+                let tree = view.tree(writes, item_id);
+                node_id = if use_mask && !tree.has_links() && !tree.subtree_mask.is_empty() {
+                    tree.step_masked(node_id, start, pass.kind_mask)
+                } else {
+                    tree.step(node_id, start, top_down)
+                };
                 continue;
             }
             let mut next_override = None;
@@ -729,6 +743,9 @@ impl Vm {
             node_id = match next_override {
                 Some(first_new) if pass.bottom_up => tree.step(first_new, start, false),
                 Some(first_new) => first_new,
+                None if use_mask && !tree.has_links() && !tree.subtree_mask.is_empty() => {
+                    tree.step_masked(node_id, start, pass.kind_mask)
+                }
                 None => tree.step(node_id, start, top_down),
             };
         }

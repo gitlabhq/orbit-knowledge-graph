@@ -81,7 +81,7 @@ define:
     (__def (__impl)): 'same_parts($ROOT) or none'
     _: 'intersect(same_parts($ROOT), (__def (__impl)))'
   'override same_parts($ROOT)': 'difference(union(reach(file($ROOT), (__def $N:(__defname)), key: $ROOT | child("__defname")), reach(files, (__def $N:(__defname)), by: $ROOT | package_name, key: $ROOT | package_name)), $ROOT)'
-  'package_name($ROOT)': '$ROOT | child("__defname") | union($ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) or ".") | text(join, "@")'
+  'package_name($ROOT)': '$ROOT | child("__defname") | union(source_file_dir(file($ROOT)) or ".") | text(join, "@")'
   'override same_scope_key($f)': 'if($f | child("__package"), $f | text(regex, "[^/]*$", "."))'
 phases:
   canonicalize:

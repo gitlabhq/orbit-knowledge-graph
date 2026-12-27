@@ -183,15 +183,15 @@ impl LsmTable {
     pub(crate) fn write_segment(
         &self,
         writer: &mut SstWriter,
-        merge_levels: usize,
+        merge_levels: std::ops::Range<usize>,
         include_mem: bool,
         drop_tombstones: bool,
     ) -> io::Result<bool> {
         let has_mem = include_mem && !self.mem.is_empty();
-        if !has_mem && merge_levels == 0 {
+        if !has_mem && merge_levels.is_empty() {
             return Ok(false);
         }
-        let ssts = self.levels[..merge_levels]
+        let ssts = self.levels[merge_levels]
             .iter()
             .map(|l| l.scan_uncached())
             .collect::<io::Result<Vec<_>>>()?;

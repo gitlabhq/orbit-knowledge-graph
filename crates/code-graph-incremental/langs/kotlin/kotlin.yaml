@@ -127,6 +127,7 @@ define:
   'override callable($ROOT)':
     (__def (__property)): 'plain($ROOT) or none'
     _: 'shared.callable($ROOT)'
+  'override callable_in($k, $ts)': 'union(difference($ts, instances($ts)) | intersect((__def #callable)|(__def (__property))), instances($ts) | callable)'
   'prop_binding($ROOT)':
     '(__def $N:(__defname) (__property))': 'find(reach(parent($ROOT), child, 1) | intersect((__binding (__declaration))), $b => if(intersect(text($b), text($N)), $b))'
   'prop_value($ROOT)':

@@ -186,14 +186,18 @@ define:
     '(__def (__variable) $B:(__binding))': 'reach($B, (__field), by: $ROOT, key: $M) | child("__binding") | child("__rhs") | resolved'
   'override modules($ROOT)':
     (_ (__source_path /^\./)): 'file_at($ROOT | attr(tag: resolved_source)) or none'
-    _: 'if(ts_alias($ROOT), find(ts_targets($ROOT), $p => locate("roots", $p)) or none) or locate("external", $ROOT | attr(tag: resolved_source)) or locate("stdlib", $ROOT | attr(tag: resolved_source))'
-  'exact_file($path)': 'union(reach(files, (__source_file), by: $ROOT, key: $path), reach(failures, (__source_file), by: $ROOT, key: $path))'
+    _: 'ts_resolve_nonrel(text($ROOT | child("__source_path")), governing($ROOT) or "__none__", $ROOT | attr(tag: alias_scope) or "__none__", $ROOT | attr(tag: resolved_source))'
+  'ts_resolve_nonrel($src, $cfg, $scope, $res)': 'with(ts_aliases_for($src, $cfg), $als => with(group(map($als, $a => ts_matched_for($a, $src, $scope)), $x => "k", max_by($y => text($y, length))), $best => find($als | ts_same_key($best) | alias_target_path($src, $scope), $p => locate("roots", $p)) or none)) or locate("external", $res) or locate("stdlib", $res)'
+  'ts_aliases_for($src, $cfg)': 'union(if(intersect($cfg, "__none__"), none, $cfg | config_aliases), if(project_has_aliases("a"), reach(project, (__alias), by: $ROOT, key: $src | prefix_patterns)))'
+  'ts_matched_for($ROOT, $src, $scope)':
+    _: 'if(alias_target_path($ROOT, $src, $scope), $ROOT or none)'
+  'exact_file($path)': 'union(reach(files, (__source_file), by: $ROOT, key: $path), if(has_failures("f"), reach(failures, (__source_file), by: $ROOT, key: $path)))'
   'ts_ext($path, $ext)': 'exact_file($path | text(regex, "$", $ext))'
-  'ts_stem($path)': 'ts_ext($path, ".ts") or ts_ext($path, ".mts") or ts_ext($path, ".cts") or ts_ext($path, ".tsx") or ts_ext($path, ".js") or ts_ext($path, ".jsx") or ts_ext($path, ".mjs") or ts_ext($path, ".cjs")'
+  'ts_stem($path)': 'if(union(reach(files, (__source_file), by: $ROOT | stem, key: $path), if(has_failures("f"), reach(failures, (__source_file), by: $ROOT | stem, key: $path))), ts_ext($path, ".ts") or ts_ext($path, ".mts") or ts_ext($path, ".cts") or ts_ext($path, ".tsx") or ts_ext($path, ".js") or ts_ext($path, ".jsx") or ts_ext($path, ".mjs") or ts_ext($path, ".cjs"))'
   'ts_emitted($path)':
     _: 'if($path | text(match, "\.js$"), exact_file($path | text(regex, "\.js$", ".ts")) or exact_file($path | text(regex, "\.js$", ".tsx")) or exact_file($path) or none) or if($path | text(match, "\.jsx$"), exact_file($path | text(regex, "\.jsx$", ".tsx")) or exact_file($path) or none) or if($path | text(match, "\.mjs$"), exact_file($path | text(regex, "\.mjs$", ".mts")) or exact_file($path) or none) or if($path | text(match, "\.cjs$"), exact_file($path | text(regex, "\.cjs$", ".cts")) or exact_file($path) or none)'
   'override file_at($path)':
-    _: 'ts_emitted($path) or exact_file($path) or ts_stem($path) or ts_stem(join_path($path, "index")) or shared.file_at($path)'
+    _: 'ts_emitted($path) or exact_file($path) or ts_stem($path) or ts_stem(if($path | text(match, "(^|/)[.][.]?(/|$)|/$"), join_path($path, "index"), text(union($path, "index"), join, "/"))) or shared.file_at($path)'
   'override producing($ROOT)':
     '(__binding $T:(__ssa_typed) $R:(__rhs))': 'if($T | type | is_class, $T | type or none) or union($R | tail | producing, ssa_phi($ROOT) | producing) or none'
     _: 'shared.producing($ROOT)'
@@ -293,8 +297,6 @@ phases:
     - '(export_statement (namespace_export $N:(identifier)) source: (string $S:(string_fragment)))': '(__module_export (__import (__source @$S) (__source_path @$S) (__name "*" (__alias @$N))))'
     - '(export_statement source: (string $S:(string_fragment)))': '(__module_export {wildcard_import($S)})'
     - '(export_statement (export_clause $SPECS:(export_specifier)*))': '(__module_export $SPECS->__name)'
-  - name: binding-owners
-    rules:
     - '(lexical_declaration $V*)': '(variable_owner "block" $V)'
     - '(variable_declaration $V*)': '(variable_owner "function" $V)'
   - name: classify
@@ -357,19 +359,13 @@ phases:
   - name: interface-methods
     rules:
     - '(ts_method_sig #keep)': '(__def #flavor="abstract" (__defname @$ROOT) (__method))'
-  - name: lexical-scopes
-    rules:
-    - '(statement_block $V*)': '(__scope #hoisted "block" $V)'
-  - name: cjs-entries
-    rules:
-    - '(cjs_entry key: $K value: $V)': '(__name #import_type="CjsRequire" @$K (__alias @$V))'
-    - (cjs_entry): '(__name #import_type="CjsRequire" @$ROOT)'
+      '(statement_block $V*)': '(__scope #hoisted "block" $V)'
+      '(cjs_entry key: $K value: $V)': '(__name #import_type="CjsRequire" @$K (__alias @$V))'
+      (cjs_entry): '(__name #import_type="CjsRequire" @$ROOT)'
   - name: exports
     rules:
     - '(export_statement (default) $ROOT:(__def))': '$ROOT{(__default_export "default")}'
-    - '(export_statement (variable_owner $B:(__binding)))': '(export_statement (__def (__defname @$B $B) (__variable) $B))'
-  - name: esm-exports
-    rules:
+    - '(export_statement (variable_owner $B:(__binding)))': '(export_statement #esm (__def (__defname @$B $B) (__variable) $B))'
     - (export_statement): '$ROOT{#esm}'
   - ssa_cleanup
   - name: tag-defs
@@ -385,9 +381,9 @@ phases:
   - tag_file_dir
   - name: resolve-paths
     rules:
-    - '(%import_kinds (__source_path /^[^.\/:][^:]*$/))': '$ROOT{#alias_scope="bare_import"}'
-    - '(%import_kinds)': '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
-    - '(%import_kinds (__source_path /^\./))': '$ROOT{#resolved_source={$ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")}}'
+    - '(%import_kinds (__source_path /^\./))': '$ROOT{#resolved_source={source_file_dir(file($ROOT)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")}}'
+      '(%import_kinds $SP:(__source_path /^[^.\/:][^:]*$/))': '$ROOT{#alias_scope="bare_import" #resolved_source=$SP}'
+      '(%import_kinds $SP:(__source_path))': '$ROOT{#resolved_source=$SP}'
   project:
   - name: manifests
     before: source_roots
@@ -428,11 +424,11 @@ phases:
     - (__def (__impl)): '$ROOT{#def_type="Namespace"}'
   - name: module_exports
     rules:
-    - (__module_export): '$ROOT{#file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
-    - '(__def #module_default)': '$ROOT{#fqn={$ROOT | reach(parent, $ta => attr($ta, tag: file_path)) | union("default") | text(join, "::")}}'
+    - (__module_export): '$ROOT{#file_path={file($ROOT) | attr(tag: file_path)}}'
+    - '(__def #module_default)': '$ROOT{#fqn={file($ROOT) | attr(tag: file_path) | union("default") | text(join, "::")}}'
   - name: imports
     rules:
-    - '(%import_kinds)': '$ROOT{#entity="ImportedSymbol" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))} #source_path={$ROOT | child("__source")}}'
+    - '(%import_kinds)': '$ROOT{#entity="ImportedSymbol" #file_path={file($ROOT) | attr(tag: file_path)} #source_path={$ROOT | child("__source")}}'
     - (__name): '$ROOT{#import_type={$ROOT | attr(tag: import_type) or "NamedImport"}}'
     - '(__name "default")': '$ROOT{#import_type={$ROOT | attr(tag: import_type) or "DefaultImport"}}'
     - '(__name "*")': '$ROOT{#import_type={$ROOT | attr(tag: import_type) or "WildcardImport"}}'

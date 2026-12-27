@@ -228,7 +228,7 @@ impl Store {
         let id = take_id(&mut self.manifest.next_sst_id);
         let path = sst_path(dir, id);
         let mut writer = SstWriter::create(&path)?;
-        self.table.write_segment(&mut writer, 0, true, false)?;
+        self.table.write_segment(&mut writer, 0..0, true, false)?;
         let bytes = writer.finish()?;
         let reader = SstReader::open(&path, id, Arc::clone(&self.hot))?;
         self.table.levels.insert(0, reader);
@@ -259,7 +259,7 @@ impl Store {
             return Ok((Vec::new(), None));
         }
         let t0 = Instant::now();
-        let merge_count = if tiered {
+        let (start, end) = if tiered {
             let mut merge_bytes = 0u64;
             let cap = seg_count.min(MAX_SEGMENTS_BEFORE_COMPACT);
             let mut chosen = cap;
@@ -272,34 +272,25 @@ impl Store {
                     break;
                 }
             }
-            chosen
+            (0, chosen)
         } else {
-            let min_keep_bytes =
-                (self.budget.share(10) as u64 / 3).clamp(16 * 1024 * 1024, 64 * 1024 * 1024);
-            let max_keep = (max_levels - 1).min(seg_count - 2);
-            let keep = (1..=max_keep)
-                .rev()
-                .find(|&k| {
-                    let merge = seg_count - k;
-                    let merge_bytes: u64 = self.manifest.segments[..merge]
-                        .iter()
-                        .map(|s| s.bytes)
-                        .sum();
-                    let next = self.manifest.segments[merge].bytes;
-                    let min_kept = self.manifest.segments[merge..]
-                        .iter()
-                        .map(|s| s.bytes)
-                        .min()
-                        .unwrap_or(0);
-                    next.saturating_mul(2) > merge_bytes
-                        || min_kept >= min_keep_bytes
-                        || min_kept.saturating_mul(2) > merge_bytes
-                })
-                .unwrap_or(0);
-            seg_count - keep
+            let need = seg_count - max_levels + 1;
+            let mut best_start = 0usize;
+            let mut best_bytes = u64::MAX;
+            for s in 0..=seg_count - need {
+                let bytes: u64 = self.manifest.segments[s..s + need]
+                    .iter()
+                    .map(|seg| seg.bytes)
+                    .sum();
+                if bytes < best_bytes {
+                    best_bytes = bytes;
+                    best_start = s;
+                }
+            }
+            (best_start, best_start + need)
         };
-        let drop_tombstones = merge_count == seg_count;
-        let old_ids: Vec<u64> = self.manifest.segments[..merge_count]
+        let drop_tombstones = end == seg_count;
+        let old_ids: Vec<u64> = self.manifest.segments[start..end]
             .iter()
             .map(|s| s.id)
             .collect();
@@ -308,20 +299,20 @@ impl Store {
         let mut writer = SstWriter::create(&path)?;
         let has_entries =
             self.table
-                .write_segment(&mut writer, merge_count, false, drop_tombstones)?;
+                .write_segment(&mut writer, start..end, false, drop_tombstones)?;
         let bytes = if has_entries {
             let bytes = writer.finish()?;
             let reader = SstReader::open(&path, id, Arc::clone(&self.hot))?;
-            self.table.levels.splice(..merge_count, [reader]);
+            self.table.levels.splice(start..end, [reader]);
             self.manifest
                 .segments
-                .splice(..merge_count, [SstRef { id, bytes }]);
+                .splice(start..end, [SstRef { id, bytes }]);
             bytes
         } else {
             drop(writer);
             let _ = fs::remove_file(&path);
-            self.table.levels.drain(..merge_count);
-            self.manifest.segments.drain(..merge_count);
+            self.table.levels.drain(start..end);
+            self.manifest.segments.drain(start..end);
             0
         };
         self.table

@@ -554,6 +554,24 @@ impl Tree {
     }
 
     #[inline]
+    pub fn step_masked(&self, node: u32, start: u32, mask: u32) -> u32 {
+        let limit = self.nodes[start as usize].end;
+        let mut cur = if self.might_match_id(node, mask) {
+            node + 1
+        } else {
+            self.nodes[node as usize].end
+        };
+        while cur < limit {
+            if self.mounted(cur) || !self.might_match_id(cur, mask) {
+                cur = self.nodes[cur as usize].end;
+            } else {
+                return cur;
+            }
+        }
+        NONE
+    }
+
+    #[inline]
     pub fn step(&self, mut node: u32, start: u32, down: bool) -> u32 {
         if self.links.is_empty() {
             if !down && self.mounts.is_empty() {

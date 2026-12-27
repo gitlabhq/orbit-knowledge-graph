@@ -1,10 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
 use orbit_utils::vfs::{Limits, Options, Vfs, sources::Diff};
 use orbit_utils::vfs_policies::CodePolicy;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::Fingerprint;
 
 use crate::workspace;
@@ -16,16 +16,28 @@ pub(super) type Repository = Arc<Vfs<()>>;
 
 pub(super) fn directory(root: &Path) -> Result<Repository> {
     let mut paths = workspace::git_index_files(root)?;
-    paths.retain(|path| under_real_directories(root, path));
+    let mut dirs = FxHashMap::default();
+    paths.retain(|path| {
+        Path::new(path)
+            .parent()
+            .is_none_or(|dir| is_real_dir(root, dir, &mut dirs))
+    });
     load(Diff { root, paths })
 }
 
-fn under_real_directories(root: &Path, path: &str) -> bool {
-    Path::new(path)
-        .ancestors()
-        .skip(1)
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .all(|parent| std::fs::symlink_metadata(root.join(parent)).is_ok_and(|meta| meta.is_dir()))
+fn is_real_dir(root: &Path, dir: &Path, cache: &mut FxHashMap<PathBuf, bool>) -> bool {
+    if dir.as_os_str().is_empty() {
+        return true;
+    }
+    if let Some(&ok) = cache.get(dir) {
+        return ok;
+    }
+    let ok = dir
+        .parent()
+        .is_none_or(|parent| is_real_dir(root, parent, cache))
+        && std::fs::symlink_metadata(root.join(dir)).is_ok_and(|meta| meta.is_dir());
+    cache.insert(dir.to_path_buf(), ok);
+    ok
 }
 
 pub(super) fn print(
