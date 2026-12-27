@@ -300,6 +300,15 @@ impl SstWriter {
     }
 
     pub fn add(&mut self, key: &[u8], val: &[u8]) -> io::Result<()> {
+        self.add_parts(key, &[], val)
+    }
+
+    pub fn add_entry(&mut self, key: &[u8], val: Option<&[u8]>) -> io::Result<()> {
+        let (p, v): (&[u8], &[u8]) = val.map_or((&[], &[]), |b| (&[1], b));
+        self.add_parts(key, p, v)
+    }
+
+    fn add_parts(&mut self, key: &[u8], prefix: &[u8], val: &[u8]) -> io::Result<()> {
         if self.trailer.entry_count > 0 && key <= self.trailer.max_key.as_slice() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -322,10 +331,11 @@ impl SstWriter {
             self.cur_buf.resize(4, 0);
         }
         let kl = u32::try_from(key.len()).map_err(|_| invalid("key exceeds u32"))?;
-        let vl = u32::try_from(val.len()).map_err(|_| invalid("val exceeds u32"))?;
+        let vl = u32::try_from(prefix.len() + val.len()).map_err(|_| invalid("val exceeds u32"))?;
         self.cur_buf.extend_from_slice(&kl.to_le_bytes());
         self.cur_buf.extend_from_slice(&vl.to_le_bytes());
         self.cur_buf.extend_from_slice(key);
+        self.cur_buf.extend_from_slice(prefix);
         self.cur_buf.extend_from_slice(val);
         self.cur_count += 1;
         if self.cur_buf.len() >= self.block_bytes {
@@ -549,7 +559,7 @@ impl SstReader {
                     .saturating_sub(1)
             })
         };
-        Ok(SstIter {
+        let mut iter = SstIter {
             reader: Arc::clone(self),
             start: start.map(<[u8]>::to_vec),
             end: end.map(<[u8]>::to_vec),
@@ -557,7 +567,9 @@ impl SstReader {
             cur_block: Arc::new(FlatBlock::default()),
             pos: 0,
             cache_reads,
-        })
+        };
+        iter.load_next()?;
+        Ok(iter)
     }
 
     pub fn id(&self) -> u64 {
@@ -587,10 +599,8 @@ pub struct SstIter {
     cache_reads: bool,
 }
 
-impl Iterator for SstIter {
-    type Item = io::Result<(Vec<u8>, Vec<u8>)>;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl SstIter {
+    fn load_next(&mut self) -> io::Result<()> {
         while self.pos >= self.cur_block.len() {
             let blocks = &self.reader.trailer.blocks;
             if self.next_block >= blocks.len()
@@ -599,27 +609,41 @@ impl Iterator for SstIter {
                     .as_deref()
                     .is_some_and(|e| blocks[self.next_block].0.as_slice() >= e)
             {
-                return None;
+                return Ok(());
             }
-            let block = match self.reader.read_block(self.next_block, self.cache_reads) {
-                Ok(block) => block,
-                Err(err) => {
-                    self.next_block = blocks.len();
-                    return Some(Err(err));
-                }
-            };
+            let block = self.reader.read_block(self.next_block, self.cache_reads)?;
             self.next_block += 1;
             self.pos = self.start.take().map_or(0, |s| block.partition_point(&s));
             self.cur_block = block;
         }
-        let key = self.cur_block.key(self.pos);
-        let val = self.cur_block.val(self.pos);
-        self.pos += 1;
-        if self.end.as_deref().is_some_and(|e| key >= e) {
+        if self
+            .end
+            .as_deref()
+            .is_some_and(|e| self.cur_block.key(self.pos) >= e)
+        {
             self.next_block = self.reader.trailer.blocks.len();
             self.pos = self.cur_block.len();
-            return None;
         }
-        Some(Ok((key.to_vec(), val.to_vec())))
+        Ok(())
+    }
+
+    pub fn peek(&self) -> Option<(&[u8], &[u8])> {
+        (self.pos < self.cur_block.len())
+            .then(|| (self.cur_block.key(self.pos), self.cur_block.val(self.pos)))
+    }
+
+    pub fn advance(&mut self) -> io::Result<()> {
+        self.pos += 1;
+        self.load_next()
+    }
+}
+
+impl Iterator for SstIter {
+    type Item = io::Result<(Vec<u8>, Vec<u8>)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (k, v) = self.peek()?;
+        let item = (k.to_vec(), v.to_vec());
+        Some(self.advance().map(|()| item))
     }
 }

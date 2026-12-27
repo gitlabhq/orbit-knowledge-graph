@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
@@ -32,7 +32,7 @@ pub(super) struct Project<'a> {
     pub budget_ms: u64,
     pub cancel: &'a Arc<AtomicBool>,
     pub progress: Option<&'a Arc<RepositoryBars>>,
-    pub working: workspace::GitChanges,
+    pub working: OnceLock<workspace::GitChanges>,
     pub profile: Option<&'a ProfileWriter>,
 }
 
@@ -67,6 +67,17 @@ fn with_signals<T>(
         let _ = drainer.join();
         out
     })
+}
+
+fn load_working<'a>(
+    cell: &'a OnceLock<workspace::GitChanges>,
+    repo: &Path,
+) -> Result<&'a workspace::GitChanges> {
+    if let Some(working) = cell.get() {
+        return Ok(working);
+    }
+    let working = workspace::git_working_changes(repo)?;
+    Ok(cell.get_or_init(|| working))
 }
 
 impl Project<'_> {
@@ -108,19 +119,31 @@ impl Project<'_> {
         Ok(outputs)
     }
 
+    fn working(&self) -> Result<&workspace::GitChanges> {
+        load_working(&self.working, &self.git.repo_path)
+    }
+
     fn index_all(&self) -> Result<Vec<FamilyOutput>> {
         let t_scan = self.profile.map(|_| Instant::now());
-        let (repo_path, working) = (&self.git.repo_path, &self.working);
-        let (repository, print) = std::thread::scope(|scope| {
-            let print = scope.spawn(|| input::print(repo_path, working));
+        let (repo_path, working_cell) = (&self.git.repo_path, &self.working);
+        let (repository, print, compiled) = std::thread::scope(|scope| {
+            let print =
+                scope.spawn(|| input::print(repo_path, load_working(working_cell, repo_path)?));
+            let compiled = scope.spawn(code_graph_incremental::plan);
             let repository = input::directory(repo_path);
             let print = print
                 .join()
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("git_index_blobs panicked")));
-            (repository, print)
+            let compiled = compiled.join().unwrap_or_else(|_| {
+                Err(code_graph_incremental::Error::Killed(
+                    "plan panicked".to_owned(),
+                ))
+            });
+            (repository, print, compiled)
         });
         let repository = repository?;
         let print = print?;
+        let compiled = compiled?;
         let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
         let mut total = 0usize;
         for file in repository.files() {
@@ -136,7 +159,6 @@ impl Project<'_> {
         if self.cancelled() {
             return Err(tui::cancelled("Indexing cancelled."));
         }
-        let compiled = code_graph_incremental::plan()?;
         std::fs::create_dir_all(&self.state_dir)?;
         let read_at = SystemTime::now();
         let staged = Staged::prepare(snapshot_dir(&self.state_dir), false, read_at)?;
@@ -202,7 +224,7 @@ impl Project<'_> {
             self.git,
             self.ontology,
             &self.state_dir,
-            &self.working,
+            self.working()?,
             changes.changed,
             changes.removed,
             self.indexing(work_files),
@@ -241,7 +263,7 @@ impl Project<'_> {
         let repo = &self.git.repo_path;
         let mut changes = workspace::git_committed_changes(repo, &saved.commit_sha)?;
         let indexed: FxHashSet<&str> = saved_files.iter().map(String::as_str).collect();
-        for path in self.working.paths().chain(&saved.dirty_paths) {
+        for path in self.working()?.paths().chain(&saved.dirty_paths) {
             match repo.join(path).is_file() {
                 true if !indexed.contains(path.as_str()) || self.edited_since_read(path) => {
                     changes.changed.push(path.clone())
@@ -276,13 +298,14 @@ impl Project<'_> {
     }
 
     fn save_state(&self) -> Result<()> {
+        let working = self.working()?;
         manifest::save_incremental_state(
             self.manifest_path,
             self.git.project_id,
             &manifest::IncrementalState {
                 commit_sha: self.git.commit_sha.clone(),
-                dirty_paths: self.working.paths().cloned().collect(),
-                dirty_removed: self.working.removed.clone(),
+                dirty_paths: working.paths().cloned().collect(),
+                dirty_removed: working.removed.clone(),
             },
         )
     }
@@ -727,7 +750,7 @@ mod tests {
             budget_ms: u64::MAX,
             cancel: &Arc::new(AtomicBool::new(false)),
             progress: None,
-            working: workspace::GitChanges::default(),
+            working: OnceLock::from(workspace::GitChanges::default()),
             profile: None,
         };
 
@@ -775,7 +798,7 @@ mod tests {
             budget_ms: u64::MAX,
             cancel: &cancel,
             progress: None,
-            working: workspace::GitChanges::default(),
+            working: OnceLock::from(workspace::GitChanges::default()),
             profile: None,
         };
         project.run(false).unwrap();

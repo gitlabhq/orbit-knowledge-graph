@@ -1,5 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, btree_map::Range};
+use std::collections::{BTreeMap, btree_map::Range};
 use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -9,72 +8,52 @@ use crate::sst::segment::{SstIter, SstReader, SstWriter, prefix_upper_bound};
 
 const MEM_ENTRY_OVERHEAD: usize = 48;
 
-pub(crate) fn write_entry(
-    writer: &mut SstWriter,
-    buf: &mut Vec<u8>,
-    key: &[u8],
-    val: Option<&[u8]>,
-) -> io::Result<()> {
-    let Some(bytes) = val else {
-        return writer.add(key, &[]);
-    };
-    buf.clear();
-    buf.push(1);
-    buf.extend_from_slice(bytes);
-    writer.add(key, buf)
-}
-
-type MergeHeap = BinaryHeap<Reverse<(Vec<u8>, usize, Option<Vec<u8>>)>>;
-
 pub(crate) fn merge_for_each(
     mut mem: Option<Range<'_, Vec<u8>, Option<Vec<u8>>>>,
     mut ssts: Vec<SstIter>,
     drop_tombstones: bool,
     mut visit: impl FnMut(&[u8], Option<&[u8]>) -> io::Result<()>,
 ) -> io::Result<()> {
-    if ssts.is_empty() {
-        for (key, val) in mem.into_iter().flatten() {
+    let mut mem_cur = mem.as_mut().and_then(Iterator::next);
+    loop {
+        let mut best: Option<(usize, &[u8])> = mem_cur.map(|(k, _)| (0, k.as_slice()));
+        for (i, iter) in ssts.iter().enumerate() {
+            if let Some((k, _)) = iter.peek()
+                && best.is_none_or(|(_, bk)| k < bk)
+            {
+                best = Some((i + 1, k));
+            }
+        }
+        let Some((winner, _)) = best else {
+            return Ok(());
+        };
+        if winner == 0 {
+            let (key, val) = mem_cur.expect("winner");
             if !drop_tombstones || val.is_some() {
                 visit(key, val.as_deref())?;
             }
-        }
-        return Ok(());
-    }
-    let sst_count = ssts.len();
-    let mut heap: MergeHeap = BinaryHeap::with_capacity(1 + sst_count);
-    let mut push = |rank: usize, heap: &mut MergeHeap| -> io::Result<()> {
-        let next = if rank == 0 {
-            mem.as_mut()
-                .and_then(Iterator::next)
-                .map(|(k, v)| (k.clone(), v.clone()))
-        } else {
-            match ssts[rank - 1].next() {
-                Some(res) => {
-                    let (key, raw) = res?;
-                    Some((key, raw.strip_prefix(&[1]).map(<[u8]>::to_vec)))
+            for iter in &mut ssts {
+                if iter.peek().is_some_and(|(k, _)| k == key.as_slice()) {
+                    iter.advance()?;
                 }
-                None => None,
             }
-        };
-        if let Some((key, val)) = next {
-            heap.push(Reverse((key, rank, val)));
-        }
-        Ok(())
-    };
-    for rank in 0..=sst_count {
-        push(rank, &mut heap)?;
-    }
-    while let Some(Reverse((key, rank, val))) = heap.pop() {
-        push(rank, &mut heap)?;
-        while heap.peek().is_some_and(|next| next.0.0 == key) {
-            let Reverse((_, dup, _)) = heap.pop().expect("peeked");
-            push(dup, &mut heap)?;
-        }
-        if !drop_tombstones || val.is_some() {
-            visit(&key, val.as_deref())?;
+            mem_cur = mem.as_mut().and_then(Iterator::next);
+        } else {
+            let (left, right) = ssts.split_at_mut(winner);
+            let cur = &mut left[winner - 1];
+            let (key, raw) = cur.peek().expect("winner");
+            let val = raw.strip_prefix(&[1]);
+            if !drop_tombstones || val.is_some() {
+                visit(key, val)?;
+            }
+            for iter in right {
+                if iter.peek().is_some_and(|(k, _)| k == key) {
+                    iter.advance()?;
+                }
+            }
+            cur.advance()?;
         }
     }
-    Ok(())
 }
 
 pub struct LsmTable {
@@ -195,13 +174,12 @@ impl LsmTable {
             .iter()
             .map(|l| l.scan_uncached())
             .collect::<io::Result<Vec<_>>>()?;
-        let mut buf = Vec::new();
         let mem = has_mem.then(|| {
             self.mem
                 .range::<[u8], _>((Bound::Unbounded, Bound::Unbounded))
         });
         merge_for_each(mem, ssts, drop_tombstones, |key, val| {
-            write_entry(writer, &mut buf, key, val)
+            writer.add_entry(key, val)
         })?;
         Ok(writer.entry_count() > 0)
     }

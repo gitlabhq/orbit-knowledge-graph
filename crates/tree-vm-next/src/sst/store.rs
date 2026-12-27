@@ -96,7 +96,7 @@ impl Store {
         manifest: Manifest,
         budget: MemoryBudget,
     ) -> io::Result<Self> {
-        let hot = Arc::new(HotCache::new(budget.share(55)));
+        let hot = Arc::new(HotCache::new(budget.share(50)));
         let mut levels = Vec::with_capacity(manifest.segments.len());
         if let Some(dir) = &dir {
             for seg in &manifest.segments {
@@ -121,7 +121,7 @@ impl Store {
             dir: None,
             manifest: Manifest::default(),
             budget,
-            hot: Arc::new(HotCache::new(budget.share(55))),
+            hot: Arc::new(HotCache::new(budget.share(50))),
             table: LsmTable::new(Vec::new()),
         }
     }
@@ -252,43 +252,26 @@ impl Store {
         &mut self,
         dir: &Path,
         max_levels: usize,
-        tiered: bool,
     ) -> io::Result<(Vec<PathBuf>, Option<SstOp>)> {
         let seg_count = self.manifest.segments.len();
         if seg_count <= max_levels {
             return Ok((Vec::new(), None));
         }
         let t0 = Instant::now();
-        let (start, end) = if tiered {
-            let mut merge_bytes = 0u64;
-            let cap = seg_count.min(MAX_SEGMENTS_BEFORE_COMPACT);
-            let mut chosen = cap;
-            for m in 1..=cap {
-                merge_bytes += self.manifest.segments[m - 1].bytes;
-                if m >= 4
-                    && (m == cap || self.manifest.segments[m].bytes.saturating_mul(2) > merge_bytes)
-                {
-                    chosen = m;
-                    break;
-                }
+        let need = seg_count - max_levels + 1;
+        let mut start = 0usize;
+        let mut best_bytes = u64::MAX;
+        for s in 0..=seg_count - need {
+            let bytes: u64 = self.manifest.segments[s..s + need]
+                .iter()
+                .map(|seg| seg.bytes)
+                .sum();
+            if bytes < best_bytes {
+                best_bytes = bytes;
+                start = s;
             }
-            (0, chosen)
-        } else {
-            let need = seg_count - max_levels + 1;
-            let mut best_start = 0usize;
-            let mut best_bytes = u64::MAX;
-            for s in 0..=seg_count - need {
-                let bytes: u64 = self.manifest.segments[s..s + need]
-                    .iter()
-                    .map(|seg| seg.bytes)
-                    .sum();
-                if bytes < best_bytes {
-                    best_bytes = bytes;
-                    best_start = s;
-                }
-            }
-            (best_start, best_start + need)
-        };
+        }
+        let end = start + need;
         let drop_tombstones = end == seg_count;
         let old_ids: Vec<u64> = self.manifest.segments[start..end]
             .iter()
@@ -335,8 +318,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let mut ops: Vec<SstOp> = self.flush_mem(&dir)?.into_iter().collect();
-        let (obsolete, compact_op) =
-            self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT, false)?;
+        let (obsolete, compact_op) = self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT)?;
         if let Some(op) = compact_op {
             ops.push(op);
         }
@@ -359,13 +341,13 @@ impl Store {
         let Some(dir) = self.dir.clone() else {
             return Ok(Vec::new());
         };
-        if self.table.mem_bytes() <= self.budget.share(10) {
+        if self.table.mem_bytes() <= self.budget.share(15) {
             return Ok(Vec::new());
         }
         let mut ops: Vec<SstOp> = self.flush_mem(&dir)?.into_iter().collect();
         if self.manifest.segments.len() > MAX_SEGMENTS_BEFORE_COMPACT * 2 {
             let (obsolete, compact_op) =
-                self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT * 2, true)?;
+                self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT + 4)?;
             if let Some(op) = compact_op {
                 ops.push(op);
             }

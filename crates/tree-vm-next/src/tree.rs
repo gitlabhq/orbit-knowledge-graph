@@ -546,7 +546,14 @@ impl Tree {
         (cur != NONE).then_some(cur)
     }
 
+    #[inline]
     pub fn begin(&self, mut node: u32, down: bool) -> u32 {
+        if !down && !self.links.is_empty() && self.mounts.is_empty() {
+            while self.links[node as usize].first != NONE {
+                node = self.links[self.links[node as usize].first as usize].prev;
+            }
+            return node;
+        }
         while !down && let Some(kid) = self.kid(node, false) {
             node = kid;
         }
@@ -573,17 +580,25 @@ impl Tree {
 
     #[inline]
     pub fn step(&self, mut node: u32, start: u32, down: bool) -> u32 {
-        if self.links.is_empty() {
-            if !down && self.mounts.is_empty() {
+        if !down && self.mounts.is_empty() {
+            if self.links.is_empty() {
                 return if node == start { NONE } else { node - 1 };
             }
-            if down {
-                let (limit, mut cur) = (self.nodes[start as usize].end, node + 1);
-                while cur < limit && self.mounted(cur) {
-                    cur = self.nodes[cur as usize].end;
-                }
-                return if cur < limit { cur } else { NONE };
+            let parent = self.nodes[node as usize].parent;
+            return if node == start || parent == NONE {
+                NONE
+            } else if node == self.links[parent as usize].first {
+                parent
+            } else {
+                self.begin(self.links[node as usize].prev, false)
+            };
+        }
+        if self.links.is_empty() && down {
+            let (limit, mut cur) = (self.nodes[start as usize].end, node + 1);
+            while cur < limit && self.mounted(cur) {
+                cur = self.nodes[cur as usize].end;
             }
+            return if cur < limit { cur } else { NONE };
         }
         if down && let Some(kid) = self.kid(node, true) {
             return kid;

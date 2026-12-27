@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 
 use crate::base::hash;
 use crate::base::symbols::Sym;
-use crate::base::val::{Loc, Val, Vals, dedup, kind_bit};
+use crate::base::val::{Loc, Val, Vals, dedup};
 use crate::program::{BranchCond, EmitOp, NavOp, Op, Pass, PatElem, SetOp};
 use crate::session::{DepKey, SubtreeEntry};
 use crate::tree::NONE;
@@ -282,7 +282,18 @@ impl Vm {
     ) -> Result<Vals, VmError> {
         let bp = self.stack.len();
         self.stack.extend_from_slice(args);
-        if let Some(hit) = self.invoke(view, writes, func, bp, args.len())? {
+        self.run_stack(view, writes, func, bp, args.len())
+    }
+
+    fn run_stack(
+        &mut self,
+        view: &View<'_>,
+        writes: &mut Writes,
+        func: u32,
+        bp: usize,
+        argc: usize,
+    ) -> Result<Vals, VmError> {
+        if let Some(hit) = self.invoke(view, writes, func, bp, argc)? {
             return Ok(hit);
         }
         let program = &view.plan.program;
@@ -633,12 +644,19 @@ impl Vm {
         pass: &Pass,
     ) -> bool {
         let (item_id, top_down) = (at.tree, !pass.bottom_up);
+        let lookup = |k| {
+            pass.by_kind
+                .get(&k)
+                .map_or(pass.any_kind.as_slice(), Vec::as_slice)
+        };
+        let mut vocab_hits: SmallVec<[&[(u16, u16)]; 128]> = SmallVec::new();
         let (start, mut node_id, born_cutoff) = {
             let tree = view.tree(writes, item_id);
-            if pass.any_kind.is_empty()
-                && ((tree.kind_mask & pass.kind_mask) == 0
-                    || !tree.vocab.iter().any(|k| pass.by_kind.contains_key(k)))
-            {
+            if pass.any_kind.is_empty() && (tree.kind_mask & pass.kind_mask) == 0 {
+                return false;
+            }
+            vocab_hits.extend(tree.vocab.iter().copied().map(lookup));
+            if vocab_hits.iter().all(|s| s.is_empty()) {
                 return false;
             }
             let start = if at.node == NONE { tree.root } else { at.node };
@@ -652,25 +670,27 @@ impl Vm {
             }
             (start, tree.begin(start, top_down), tree.nodes.len() as u32)
         };
+        let use_mask = top_down && pass.any_kind.is_empty() && pass.kind_mask != 0;
         let mut changed = false;
         while node_id != NONE && !writes.is_cut() {
-            let (kind, skip) = {
+            let (kind_slot, skip) = {
                 let tree = view.tree(writes, item_id);
+                if tree.vocab.len() > vocab_hits.len() {
+                    vocab_hits.extend(tree.vocab[vocab_hits.len()..].iter().copied().map(lookup));
+                }
                 (
-                    tree.kind(node_id),
+                    tree.nodes[node_id as usize].kind as usize,
                     node_id >= born_cutoff || tree.mounted(node_id),
                 )
             };
             let candidates = if skip {
                 &[][..]
-            } else if (pass.kind_mask & kind_bit(kind)) != 0 {
-                pass.by_kind
-                    .get(&kind)
-                    .map_or(pass.any_kind.as_slice(), Vec::as_slice)
             } else {
-                pass.any_kind.as_slice()
+                vocab_hits
+                    .get(kind_slot)
+                    .copied()
+                    .unwrap_or(pass.any_kind.as_slice())
             };
-            let use_mask = top_down && pass.any_kind.is_empty() && pass.kind_mask != 0;
             if candidates.is_empty() {
                 let tree = view.tree(writes, item_id);
                 node_id = if use_mask && !tree.has_links() && !tree.subtree_mask.is_empty() {
@@ -689,7 +709,6 @@ impl Vm {
                 for &(_, case_idx) in group_run {
                     let case = &group[case_idx as usize];
                     let locals = view.plan.program.pats[case.pat as usize].locals as usize;
-                    self.stack.clear();
                     if match_pat(
                         view,
                         writes,
@@ -704,10 +723,9 @@ impl Vm {
                     )
                     .is_some()
                     {
-                        let args: SmallVec<[Vals; 4]> = self.stack[..locals].into();
-                        self.stack.clear();
+                        self.stack.truncate(locals);
                         vals = self
-                            .run_func(view, writes, case.body, &args)
+                            .run_stack(view, writes, case.body, 0, locals)
                             .unwrap_or_default();
                         if !vals.is_empty() {
                             break;

@@ -79,15 +79,7 @@ impl Source for Directory<'_> {
     }
 }
 
-pub(super) fn put<T: Tag>(
-    on_disk: PathBuf,
-    path: &str,
-    into: &Loading<T>,
-) -> Result<(), SourceError> {
-    put_cached(&mut safe_fs::DirCache::default(), on_disk, path, into)
-}
-
-fn put_cached<T: Tag>(
+pub(super) fn put_cached<T: Tag>(
     cache: &mut safe_fs::DirCache,
     on_disk: PathBuf,
     path: &str,
