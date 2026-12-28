@@ -239,7 +239,7 @@ impl<'a> Compiler<'a> {
             natives: FxHashMap::default(),
             compiled_defs: FxHashMap::default(),
         };
-        compiler.prog.program_hash[0] ^= 8;
+        compiler.prog.program_hash[0] ^= 9;
         compiler.intern_const(Vals::new());
         compiler
     }
@@ -402,7 +402,7 @@ impl<'a> Compiler<'a> {
             let acc = alloc_slot(&mut slots, Sym::EMPTY);
             full.extend([Op::Const(0), Op::Store(acc), Op::Load(0)]);
             self.emit_iter_loop(&mut slots, &mut full, Sym::EMPTY, |_, _, ops, elem, _| {
-                ops.extend([Op::Load(acc), Op::Load(elem)]);
+                ops.push(Op::Load(elem));
                 for i in 1..arity {
                     ops.push(Op::Load(i as u16));
                 }
@@ -411,8 +411,7 @@ impl<'a> Compiler<'a> {
                         func: fid,
                         argc: arity as u8,
                     },
-                    Op::Set(SetOp::Extend),
-                    Op::Store(acc),
+                    Op::Append(acc),
                 ]);
             });
             full.extend([Op::Load(acc), Op::Const(0), Op::Set(SetOp::Union), Op::Ret]);
@@ -662,12 +661,7 @@ impl<'a> Compiler<'a> {
             Op::Store(keys_acc),
         ]);
         self.emit_iter_loop(slots, ops, param, |this, slots, ops, elem, _| {
-            ops.extend([
-                Op::Load(vals_acc),
-                Op::Load(elem),
-                Op::Set(SetOp::Extend),
-                Op::Store(vals_acc),
-            ]);
+            ops.extend([Op::Load(elem), Op::Append(vals_acc)]);
             match key_arg {
                 Expr::Lambda(_, body) => this.emit_expr(scope, body, slots, ops, None),
                 other => this.emit_expr(scope, other, slots, ops, None),
@@ -683,12 +677,7 @@ impl<'a> Compiler<'a> {
             let first_key = alloc_slot(slots, Sym::EMPTY);
             ops.push(Op::Store(key_iter));
             let k_pos = emit_iter(ops, key_iter, first_key);
-            ops.extend([
-                Op::Load(keys_acc),
-                Op::Load(first_key),
-                Op::Set(SetOp::Extend),
-                Op::Store(keys_acc),
-            ]);
+            ops.extend([Op::Load(first_key), Op::Append(keys_acc)]);
             patch_here(ops, k_pos);
         });
         (vals_acc, keys_acc)
@@ -864,12 +853,7 @@ impl<'a> Compiler<'a> {
                 ops.push(Op::Jump(loop_pc));
                 patch_here(ops, mpos);
             }
-            ops.extend([
-                Op::Load(acc),
-                Op::Load(cand),
-                Op::Set(SetOp::Extend),
-                Op::Store(acc),
-            ]);
+            ops.extend([Op::Load(cand), Op::Append(acc)]);
             if keep {
                 patch_here(ops, mpos);
             }
@@ -928,11 +912,7 @@ impl<'a> Compiler<'a> {
                 },
             ]);
             emit_red(this, slots, ops);
-            ops.extend([
-                Op::Load(out_slot),
-                Op::Set(SetOp::Extend),
-                Op::Store(out_slot),
-            ]);
+            ops.push(Op::Append(out_slot));
         });
         ops.extend([Op::Load(out_slot), Op::Const(0), Op::Set(SetOp::Union)]);
     }
@@ -1146,13 +1126,7 @@ impl<'a> Compiler<'a> {
                 let step_pc = ops.len() as u32;
                 patch_to(ops, j_step, step_pc);
                 patch_to(ops, mpos, step_pc);
-                ops.extend([
-                    Op::Load(next),
-                    Op::Load(loc),
-                    Op::Nav(nav),
-                    Op::Set(SetOp::Extend),
-                    Op::Store(next),
-                ]);
+                ops.extend([Op::Load(loc), Op::Nav(nav), Op::Append(next)]);
             });
             ops.extend([
                 Op::Const(0),
@@ -1170,12 +1144,7 @@ impl<'a> Compiler<'a> {
         ops.extend([Op::Dup, Op::Store(level)]);
         let j_done2 = emit_branch(ops, BranchCond::Empty);
         if !acyclic || collect {
-            ops.extend([
-                Op::Load(seen),
-                Op::Load(level),
-                Op::Set(SetOp::Extend),
-                Op::Store(seen),
-            ]);
+            ops.extend([Op::Load(level), Op::Append(seen)]);
         }
         let j_found = if let Some((params, body)) = lambda {
             let param_slot = alloc_slot(slots, params.first().copied().unwrap_or(Sym::EMPTY));
@@ -1345,9 +1314,8 @@ impl<'a> Compiler<'a> {
                     let acc = alloc_slot(slots, Sym::EMPTY);
                     ops.extend([Op::Const(0), Op::Store(acc)]);
                     self.emit_iter_loop(slots, ops, param, |this, slots, ops, _, _| {
-                        ops.push(Op::Load(acc));
                         this.emit_expr(scope, body, slots, ops, None);
-                        ops.extend([Op::Set(SetOp::Extend), Op::Store(acc)]);
+                        ops.push(Op::Append(acc));
                     });
                     ops.extend([Op::Load(acc), Op::Const(0), Op::Set(SetOp::Union)]);
                 } else {

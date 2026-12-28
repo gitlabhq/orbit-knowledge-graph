@@ -176,7 +176,11 @@ fn build_fuse8(mut hashes: Vec<u64>) -> Vec<u8> {
     if hashes.is_empty() {
         return Vec::new();
     }
-    hashes.sort_unstable();
+    if hashes.len() >= 16_384 {
+        hashes.par_sort_unstable();
+    } else {
+        hashes.sort_unstable();
+    }
     hashes.dedup();
     let Ok(fuse) = BinaryFuse8::try_from(hashes.as_slice()) else {
         return vec![2];
@@ -252,55 +256,37 @@ fn encode_block((first_key, mut raw, count): (Vec<u8>, Vec<u8>, u32)) -> (Vec<u8
     (first_key, lz4_flex::compress_prepend_size(&raw))
 }
 
-pub struct SstWriter {
-    writer: BufWriter<File>,
+pub struct PartWriter {
     block_bytes: usize,
-    offset: u64,
     cur_first: Vec<u8>,
     cur_buf: Vec<u8>,
     cur_count: u32,
-    pending_blocks: Vec<(Vec<u8>, Vec<u8>, u32)>,
+    blocks: Vec<(Vec<u8>, Vec<u8>)>,
     hashes: Vec<u64>,
-    trailer: Trailer,
+    tag_mask: [u64; 4],
+    entry_count: u64,
+    max_key: Vec<u8>,
 }
 
-impl SstWriter {
-    pub fn create(path: &Path) -> io::Result<Self> {
-        Self::create_with(path, DEFAULT_BLOCK_BYTES)
+impl Default for PartWriter {
+    fn default() -> Self {
+        Self::new(DEFAULT_BLOCK_BYTES)
     }
+}
 
-    pub fn create_with(path: &Path, block_bytes: usize) -> io::Result<Self> {
-        if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
-        }
-        Ok(Self {
-            writer: BufWriter::with_capacity(WRITER_BUF_BYTES, File::create(path)?),
+impl PartWriter {
+    fn new(block_bytes: usize) -> Self {
+        Self {
             block_bytes,
-            offset: 0,
             cur_first: Vec::new(),
             cur_buf: Vec::new(),
             cur_count: 0,
-            pending_blocks: Vec::new(),
+            blocks: Vec::new(),
             hashes: Vec::new(),
-            trailer: Trailer::default(),
-        })
-    }
-
-    pub fn entry_count(&self) -> u64 {
-        self.trailer.entry_count
-    }
-
-    fn push_cur_block(&mut self) {
-        let blk = (
-            std::mem::take(&mut self.cur_first),
-            std::mem::take(&mut self.cur_buf),
-            std::mem::replace(&mut self.cur_count, 0),
-        );
-        self.pending_blocks.push(blk);
-    }
-
-    pub fn add(&mut self, key: &[u8], val: &[u8]) -> io::Result<()> {
-        self.add_parts(key, &[], val)
+            tag_mask: [0; 4],
+            entry_count: 0,
+            max_key: Vec::new(),
+        }
     }
 
     pub fn add_entry(&mut self, key: &[u8], val: Option<&[u8]>) -> io::Result<()> {
@@ -309,17 +295,17 @@ impl SstWriter {
     }
 
     fn add_parts(&mut self, key: &[u8], prefix: &[u8], val: &[u8]) -> io::Result<()> {
-        if self.trailer.entry_count > 0 && key <= self.trailer.max_key.as_slice() {
+        if self.entry_count > 0 && key <= self.max_key.as_slice() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "keys must be sorted",
             ));
         }
-        self.trailer.max_key.clear();
-        self.trailer.max_key.extend_from_slice(key);
-        self.trailer.entry_count += 1;
+        self.max_key.clear();
+        self.max_key.extend_from_slice(key);
+        self.entry_count += 1;
         if let Some(&b) = key.first() {
-            self.trailer.tag_mask[(b >> 6) as usize] |= 1u64 << (b & 63);
+            self.tag_mask[(b >> 6) as usize] |= 1u64 << (b & 63);
         }
         let h = XxHash64::oneshot(HASH_SEED, filter_slice(key));
         if self.hashes.last() != Some(&h) {
@@ -339,27 +325,103 @@ impl SstWriter {
         self.cur_buf.extend_from_slice(val);
         self.cur_count += 1;
         if self.cur_buf.len() >= self.block_bytes {
-            self.push_cur_block();
-            if self.pending_blocks.len() >= BLOCK_BATCH {
-                self.drain_blocks()?;
-            }
+            self.flush_cur();
         }
         Ok(())
     }
 
-    fn drain_blocks(&mut self) -> io::Result<()> {
-        if self.pending_blocks.is_empty() {
+    fn flush_cur(&mut self) {
+        let first = std::mem::take(&mut self.cur_first);
+        let raw = std::mem::take(&mut self.cur_buf);
+        let count = std::mem::replace(&mut self.cur_count, 0);
+        self.blocks.push(encode_block((first, raw, count)));
+    }
+
+    pub fn finish(mut self) -> Self {
+        if self.cur_count > 0 {
+            self.flush_cur();
+        }
+        self
+    }
+}
+
+pub struct SstWriter {
+    writer: BufWriter<File>,
+    offset: u64,
+    part: PartWriter,
+    hashes: Vec<u64>,
+    trailer: Trailer,
+}
+
+impl SstWriter {
+    pub fn create(path: &Path) -> io::Result<Self> {
+        Self::create_with(path, DEFAULT_BLOCK_BYTES)
+    }
+
+    pub fn create_with(path: &Path, block_bytes: usize) -> io::Result<Self> {
+        if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        Ok(Self {
+            writer: BufWriter::with_capacity(WRITER_BUF_BYTES, File::create(path)?),
+            offset: 0,
+            part: PartWriter::new(block_bytes),
+            hashes: Vec::new(),
+            trailer: Trailer::default(),
+        })
+    }
+
+    pub fn entry_count(&self) -> u64 {
+        self.trailer.entry_count + self.part.entry_count
+    }
+
+    pub fn add(&mut self, key: &[u8], val: &[u8]) -> io::Result<()> {
+        self.add_parts(key, &[], val)
+    }
+
+    pub fn add_entry(&mut self, key: &[u8], val: Option<&[u8]>) -> io::Result<()> {
+        let (p, v): (&[u8], &[u8]) = val.map_or((&[], &[]), |b| (&[1], b));
+        self.add_parts(key, p, v)
+    }
+
+    fn add_parts(&mut self, key: &[u8], prefix: &[u8], val: &[u8]) -> io::Result<()> {
+        if self.part.entry_count == 0
+            && self.trailer.entry_count > 0
+            && key <= self.trailer.max_key.as_slice()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "keys must be sorted",
+            ));
+        }
+        self.part.add_parts(key, prefix, val)?;
+        if self.part.blocks.len() >= BLOCK_BATCH {
+            let block_bytes = self.part.block_bytes;
+            let done = std::mem::replace(&mut self.part, PartWriter::new(block_bytes)).finish();
+            self.append_part(done)?;
+        }
+        Ok(())
+    }
+
+    pub fn append_part(&mut self, part: PartWriter) -> io::Result<()> {
+        if part.entry_count == 0 {
             return Ok(());
         }
-        let encoded: Vec<(Vec<u8>, Vec<u8>)> = if self.pending_blocks.len() == 1 {
-            vec![encode_block(self.pending_blocks.pop().expect("block"))]
-        } else {
-            self.pending_blocks
-                .par_drain(..)
-                .map(encode_block)
-                .collect()
-        };
-        for (first_key, payload) in encoded {
+        if self.trailer.entry_count > 0
+            && part.blocks[0].0.as_slice() <= self.trailer.max_key.as_slice()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "keys must be sorted",
+            ));
+        }
+        self.trailer.entry_count += part.entry_count;
+        for (dst, src) in self.trailer.tag_mask.iter_mut().zip(part.tag_mask) {
+            *dst |= src;
+        }
+        self.trailer.max_key = part.max_key;
+        self.hashes.extend(part.hashes);
+        for (first_key, payload) in part.blocks {
             let len = u32::try_from(payload.len()).map_err(|_| invalid("block exceeds u32"))?;
             self.writer.write_all(&payload)?;
             self.trailer.blocks.push((first_key, self.offset, len));
@@ -369,10 +431,8 @@ impl SstWriter {
     }
 
     pub fn finish(mut self) -> io::Result<u64> {
-        if self.cur_count > 0 {
-            self.push_cur_block();
-        }
-        self.drain_blocks()?;
+        let tail = std::mem::take(&mut self.part).finish();
+        self.append_part(tail)?;
         self.trailer.filter_bytes = build_fuse8(self.hashes);
         let bytes = to_bytes(&self.trailer);
         let len = u32::try_from(bytes.len()).map_err(|_| invalid("trailer exceeds u32"))?;
@@ -481,7 +541,7 @@ impl SstReader {
         }
         let decoded =
             lz4_flex::decompress_size_prepended(&raw).map_err(|e| invalid(e.to_string()))?;
-        let block: Block = Arc::new(FlatBlock::decode(decoded)?);
+        let block = Arc::new(FlatBlock::decode(decoded)?);
         if cache_read {
             let bytes = block.approx_bytes();
             self.cache.insert(
@@ -521,6 +581,18 @@ impl SstReader {
 
     pub fn scan_uncached(self: &Arc<Self>) -> io::Result<SstIter> {
         self.scan_with(None, None, false)
+    }
+
+    pub fn scan_uncached_range(
+        self: &Arc<Self>,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+    ) -> io::Result<SstIter> {
+        self.scan_with(start, end, false)
+    }
+
+    pub fn block_keys(&self) -> impl Iterator<Item = &[u8]> {
+        self.trailer.blocks.iter().map(|(k, _, _)| k.as_slice())
     }
 
     pub fn may_contain_range(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> bool {

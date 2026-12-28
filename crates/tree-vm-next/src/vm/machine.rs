@@ -342,6 +342,16 @@ impl Vm {
                         entry.1 = 0;
                     }
                 }
+                Op::Append(slot) => {
+                    let rhs = self.pop_val()?;
+                    if !rhs.is_empty() {
+                        let dst = self
+                            .stack
+                            .get_mut(bp + slot as usize)
+                            .ok_or(VmError("bad local"))?;
+                        extend_vals(dst, rhs);
+                    }
+                }
                 Op::Dup => self
                     .stack
                     .push(self.stack.last().ok_or(VmError("stack underflow"))?.clone()),
@@ -571,7 +581,7 @@ impl Vm {
                         return Err(VmError("stack underflow"));
                     }
                     let start = self.stack.len() - argc;
-                    let raw: SmallVec<[Vals; 4]> = self.stack.drain(start..).collect();
+                    let raw = &self.stack[start..];
                     if !raw[0].is_empty() && !raw[1].is_empty() {
                         let mut rows: SmallVec<[SmallVec<[Val; 4]>; 2]> =
                             smallvec::smallvec![SmallVec::new()];
@@ -600,6 +610,7 @@ impl Vm {
                             }
                         }
                     }
+                    self.stack.truncate(start);
                 }
                 Op::Emit(EmitOp::Kv { keys_start, count }) => {
                     let count = count as usize;
@@ -607,9 +618,9 @@ impl Vm {
                         return Err(VmError("stack underflow"));
                     }
                     let start = self.stack.len() - count;
-                    let raw: SmallVec<[Vals; 8]> = self.stack.drain(start..).collect();
                     let ks = keys_start as usize;
-                    writes.write_kv(view, &program.syms[ks..ks + count], &raw);
+                    writes.write_kv(view, &program.syms[ks..ks + count], &self.stack[start..]);
+                    self.stack.truncate(start);
                 }
                 Op::Leaf { id, argc } => {
                     let argc = argc as usize;
@@ -622,14 +633,14 @@ impl Vm {
                         return Err(VmError("stack underflow"));
                     }
                     let start = self.stack.len() - argc;
-                    let raw: SmallVec<[Vals; 4]> = self.stack.drain(start..).collect();
                     let started = writes.sample_now(view);
-                    let result = native(view, writes, &Args(&raw));
+                    let result = native(view, writes, &Args(&self.stack[start..]));
                     if let Some(started) = started {
                         writes.note_leaf(view, id, sample_ns(started), || {
                             self.stack_label(view, None, Some(id))
                         });
                     }
+                    self.stack.truncate(start);
                     self.stack.push(result);
                 }
             }

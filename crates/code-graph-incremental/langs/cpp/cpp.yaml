@@ -131,12 +131,11 @@ define:
     '$P:(struct_specifier name: $ROOT)': '$P or none'
     '$P:(class_specifier name: $ROOT)': '$P or none'
     '$P:(qualified_identifier scope: $ROOT)': '$P'
-  'seen_from($ROOT, $at)':
-    _: 'if(intersect(file($ROOT), translation_unit(file($at))) or intersect(file($at), translation_unit(file($ROOT))), $ROOT or none)'
+  'seen_files($source)': 'union(translation_unit($source), reach(files, (__source_file), by: $ROOT | included, key: $source), reach(files, (__source_file), by: $ROOT | included | stem, key: $source | stem))'
   'translation_unit($source)': 'union($source, included($source), reach(files, (__source_file), by: $ROOT | stem, key: included($source) | stem))'
-  'included($source)': 'reach($source, (__import $ROOT:(__name)), by: $ROOT | written, key: "*") | namespace_module'
+  'included($source)': 'reach($source, stars, 1)'
   'override other_parts($ROOT)':
-    _: 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), same_parts($ROOT) | same_arity($ROOT) | seen_from($ROOT) or none) or type_parts($ROOT)'
+    _: 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), in_files(same_parts($ROOT), seen_files(file($ROOT))) | same_arity($ROOT) or none) or type_parts($ROOT)'
   'strip_template_args($Q)': '$Q | text(regex, "(\boperator\s*(?:->|>>|>))$", "${1}#") | regex_loop("<[^<>]*>([^<]*>)$", "${1}") | text(regex, "\s*<([^<>=][^<>]*)?>$", "") | text(regex, "#$", "")'
 phases:
   canonicalize:

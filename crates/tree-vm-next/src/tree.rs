@@ -61,7 +61,7 @@ struct Links {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ColdData {
-    pub source: Arc<[u8]>,
+    pub source: Arc<str>,
     pub spans: Vec<(u32, u32)>,
     #[serde(skip)]
     lines: OnceLock<Box<[u32]>>,
@@ -87,19 +87,19 @@ impl ColdData {
     #[inline]
     pub fn source_text(&self, id: u32) -> &str {
         let (s, e) = self.span(id);
-        std::str::from_utf8(self.source.get(s as usize..e as usize).unwrap_or_default())
-            .unwrap_or("")
+        self.source.get(s as usize..e as usize).unwrap_or("")
     }
 
     pub fn position(&self, trim: bool, offset: u32, is_end: bool) -> [i64; 2] {
-        let at = match self.source.get(..offset as usize).unwrap_or_default() {
+        let bytes = self.source.as_bytes();
+        let at = match bytes.get(..offset as usize).unwrap_or_default() {
             _ if !(is_end && trim) => offset,
             [.., b'\r', b'\n'] => offset - 2,
             [.., b'\n' | b'\r'] => offset - 1,
             _ => offset,
         };
         let lines = self.lines.get_or_init(|| {
-            self.source
+            bytes
                 .iter()
                 .enumerate()
                 .filter_map(|(p, &b)| (b == b'\n').then_some(p as u32 + 1))
@@ -219,7 +219,7 @@ impl Tree {
                 .get(id as usize)
                 .is_none_or(|&m| m & mask != 0)
     }
-    pub fn set_source(&mut self, source: Arc<[u8]>) {
+    pub fn set_source(&mut self, source: Arc<str>) {
         self.cold.get_or_insert_with(ColdData::default).source = source;
     }
 

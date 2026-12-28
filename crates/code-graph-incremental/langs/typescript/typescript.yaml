@@ -388,10 +388,7 @@ phases:
   - name: manifests
     before: source_roots
     rules:
-    - '(__file /^(ts|js)config(\..+)?\.json$/ (__obj (__field "compilerOptions" (__obj (__field "baseUrl" $V:(__str))))))': '$ROOT{#paths_base={$ROOT | tree_dir | join_path(text($V))}}'
-    - '(__file /^(ts|js)config(\..+)?\.json$/ !(__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '$ROOT{#paths_base={$ROOT | tree_dir}}'
     - '(__file /^(ts|js)config(\..+)?\.json$/)': '$ROOT{#config_dir={$ROOT | tree_dir}}'
-    - '(__file /^(ts|js)config(\..+)?\.json$/ (__obj (__field "extends" $E:(__str))))': '$ROOT{(__extends @{$ROOT | tree_dir | join_path(text($E)) | text(regex, "^(.*?)(\.json)?$", "$1.json")})}'
     - '(__field "references" (__arr $R:(__obj)*))': '(__field "references" (__arr $R->config_reference))'
     - '(_ $F:(__file "tsconfig.json"))': '$ROOT{#ts_config={$F | tree_path}}'
     - '(_ $F:(__file "jsconfig.json"))': '$ROOT{#ts_config={$F | tree_path}}'
@@ -400,13 +397,16 @@ phases:
     - '(__field "paths" (__obj $E:(__field)*))': '(__field "paths" (__obj $E->path_alias))'
   - name: aliases
     rules:
+    - '(__file #config_dir (__obj (__field "compilerOptions" (__obj (__field "baseUrl" $V:(__str))))))': '$ROOT{#paths_base={$ROOT | tree_dir | join_path(text($V))}}'
+    - '(__file #config_dir !(__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '$ROOT{#paths_base={$ROOT | tree_dir}}'
+    - '(__file #config_dir (__obj (__field "extends" $E:(__str))))': '$ROOT{(__extends @{$ROOT | tree_dir | join_path(text($E)) | text(regex, "^(.*?)(\.json)?$", "$1.json")})}'
     - '(path_alias (__arr $T:(__str)*))': '(path_alias @$ROOT {map($T, $x => (path_target @$x))})'
     - '(config_reference (__field "path" $P:(__str /\.json$/)))': '(__reference @{$ROOT | reach(parent, $ta => attr($ta, tag: config_dir)) | join_path(text($P))})'
     - '(config_reference (__field "path" $P:(__str)))': '(__reference @{$ROOT | reach(parent, $ta => attr($ta, tag: config_dir)) | join_path(text($P)) | join_path("tsconfig.json")})'
-    - '(__file #paths_base (__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '$ROOT{(__config_alias "*" (__str @{$ROOT | attr(tag: paths_base) | join_path("*")}) (__scope "bare_import"))}'
     - '(__file #package (__obj (__field "main" $M:(__str))))': 'if(join_inside(tree_dir($ROOT), text($M)), $ROOT{(__alias @{$ROOT | attr(tag: package)} (__str @{$ROOT | tree_dir | join_inside(text($M))}))})'
   - name: targets
     rules:
+    - '(__file #paths_base (__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '$ROOT{(__config_alias "*" (__str @{$ROOT | attr(tag: paths_base) | join_path("*")}) (__scope "bare_import"))}'
     - (path_target): '(__config_alias @{$ROOT | parent} (__str @{$ROOT | reach(parent, $ta => attr($ta, tag: paths_base)) | join_path(text($ROOT))}))'
     - '(__file #package)': '$ROOT{(__alias @{$ROOT | attr(tag: package)} (__str @{$ROOT | tree_dir})) (__alias @{$ROOT | attr(tag: package) | union("*") | text(join, "/")} (__str @{$ROOT | tree_dir | join_path("*")}))}'
   display:

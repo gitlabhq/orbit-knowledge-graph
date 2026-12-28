@@ -1,7 +1,7 @@
 use std::fmt;
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
@@ -17,6 +17,9 @@ use crate::sink::{Event, Signals};
 use crate::tree::{ColdData, NONE, SYNTH, TagMap, Tree};
 
 struct KeyEdges(u16, u32, Sym, Arc<[Loc]>);
+
+static EMPTY_DEPS: LazyLock<Arc<MemoDeps>> =
+    LazyLock::new(|| MemoDeps::new(Box::new([]), Box::new([])));
 
 pub struct Args<'a>(pub &'a [Vals]);
 
@@ -370,6 +373,7 @@ impl Writes {
 
     pub(crate) fn push_dep_memo(&mut self, entry: Arc<MemoDeps>) {
         if self.track_deps
+            && !Arc::ptr_eq(&entry, &EMPTY_DEPS)
             && (self.dep_memos.len() == self.dm_floor
                 || self
                     .dep_memos
@@ -377,7 +381,35 @@ impl Writes {
                     .is_none_or(|last| !Arc::ptr_eq(last, &entry)))
         {
             self.dep_memos.push(entry);
+            if self.dep_memos.len() - self.dm_floor >= 64 {
+                let mut set = FxHashSet::default();
+                Self::drain_memos_into(&mut self.dep_memos, self.dm_floor, &mut set);
+                if !set.is_empty() {
+                    self.dep_memos
+                        .push(MemoDeps::new(set.into_iter().collect(), Box::new([])));
+                }
+            }
         }
+    }
+
+    fn drain_memos_into(memos: &mut Vec<Arc<MemoDeps>>, mark: usize, out: &mut FxHashSet<DepKey>) {
+        if memos.len() <= mark {
+            return;
+        }
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<&MemoDeps> = memos[mark..].iter().map(Arc::as_ref).collect();
+        while let Some(entry) = stack.pop() {
+            if !visited.insert(entry as *const MemoDeps as usize) {
+                continue;
+            }
+            out.extend(entry.deps.iter().copied());
+            for child in &entry.children {
+                if !visited.contains(&(Arc::as_ptr(child) as usize)) {
+                    stack.push(child);
+                }
+            }
+        }
+        memos.truncate(mark);
     }
 
     #[inline]
@@ -388,26 +420,61 @@ impl Writes {
     }
 
     pub(crate) fn finish_dep_frame(&mut self, dep: DepFrame) -> Arc<MemoDeps> {
-        let deps: Box<[DepKey]> =
-            dedup_by::<[DepKey; 8], _>(&self.dep_keys[dep.dep_keys_mark..], |&dk| dk)
+        let raw_keys = &self.dep_keys[dep.dep_keys_mark..];
+        let raw_memos = &self.dep_memos[dep.dep_memos_mark..];
+        if raw_keys.is_empty() && raw_memos.is_empty() {
+            self.restore_dep_frame(dep);
+            return Arc::clone(&EMPTY_DEPS);
+        }
+        if raw_keys.is_empty() && raw_memos.len() == 1 {
+            let single = self.dep_memos.pop().expect("single memo");
+            self.restore_dep_frame(dep);
+            self.push_dep_memo(Arc::clone(&single));
+            return single;
+        }
+        let child_weight: u32 = raw_memos
+            .iter()
+            .fold(0u32, |acc, c| acc.saturating_add(c.weight));
+        let memo_deps = if raw_memos.len() > 1 && child_weight > 32768 {
+            let mut set: FxHashSet<DepKey> = FxHashSet::with_capacity_and_hasher(
+                raw_keys.len() + (child_weight as usize / 16).min(16384),
+                Default::default(),
+            );
+            set.extend(raw_keys.iter().copied());
+            Self::drain_memos_into(&mut self.dep_memos, dep.dep_memos_mark, &mut set);
+            self.dep_keys.truncate(dep.dep_keys_mark);
+            MemoDeps::new(set.into_iter().collect(), Box::new([]))
+        } else {
+            let deps: Box<[DepKey]> = dedup_by::<[DepKey; 8], _>(raw_keys, |&dk| dk)
                 .as_slice()
                 .into();
-        let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
-        let children: Box<[Arc<MemoDeps>]> = self.dep_memos[dep.dep_memos_mark..]
-            .iter()
-            .filter(|c| {
-                let p = Arc::as_ptr(c) as usize;
-                !seen.contains(&p) && {
-                    seen.push(p);
-                    true
-                }
-            })
-            .cloned()
-            .collect();
-        self.dep_keys.truncate(dep.dep_keys_mark);
-        self.dep_memos.truncate(dep.dep_memos_mark);
+            let children: Box<[Arc<MemoDeps>]> = if raw_memos.len() <= 16 {
+                let mut seen: SmallVec<[usize; 16]> = SmallVec::new();
+                raw_memos
+                    .iter()
+                    .filter(|c| {
+                        let p = Arc::as_ptr(c) as usize;
+                        !seen.contains(&p) && {
+                            seen.push(p);
+                            true
+                        }
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                let mut seen =
+                    FxHashSet::with_capacity_and_hasher(raw_memos.len(), Default::default());
+                raw_memos
+                    .iter()
+                    .filter(|c| seen.insert(Arc::as_ptr(c) as usize))
+                    .cloned()
+                    .collect()
+            };
+            self.dep_keys.truncate(dep.dep_keys_mark);
+            self.dep_memos.truncate(dep.dep_memos_mark);
+            MemoDeps::new(deps, children)
+        };
         self.restore_dep_frame(dep);
-        let memo_deps = Arc::new(MemoDeps { deps, children });
         self.push_dep_memo(Arc::clone(&memo_deps));
         memo_deps
     }
@@ -421,36 +488,17 @@ impl Writes {
         self.dep_memos.truncate(dep.dep_memos_mark);
     }
 
-    pub(crate) fn take_deps(&mut self, view: &View<'_>, frame: DepFrame) -> FxHashMap<DepKey, u32> {
-        let mut map = FxHashMap::default();
-        for idx in frame.dep_keys_mark..self.dep_keys.len() {
-            let key = self.dep_keys[idx];
-            map.entry(key)
-                .or_insert_with(|| view.dep_version(self, key));
-        }
-        self.dep_keys.truncate(frame.dep_keys_mark);
+    pub(crate) fn take_deps(&mut self, frame: DepFrame) -> Vec<DepKey> {
+        let mut keys = self.dep_keys.split_off(frame.dep_keys_mark);
         if self.dep_memos.len() > frame.dep_memos_mark {
-            let mut visited = FxHashSet::default();
-            let mut stack: Vec<_> = self.dep_memos.drain(frame.dep_memos_mark..).collect();
-            while let Some(entry) = stack.pop() {
-                if !visited.insert(Arc::as_ptr(&entry) as usize) {
-                    continue;
-                }
-                for &key in &entry.deps {
-                    map.entry(key)
-                        .or_insert_with(|| view.dep_version(self, key));
-                }
-                stack.extend(
-                    entry
-                        .children
-                        .iter()
-                        .filter(|child| !visited.contains(&(Arc::as_ptr(child) as usize)))
-                        .cloned(),
-                );
-            }
+            let mut set: FxHashSet<DepKey> = keys.into_iter().collect();
+            Self::drain_memos_into(&mut self.dep_memos, frame.dep_memos_mark, &mut set);
+            keys = set.into_iter().collect();
         }
         self.restore_dep_frame(frame);
-        map
+        keys.sort_unstable();
+        keys.dedup();
+        keys
     }
 
     pub(crate) fn local_tree_mut(&mut self, session: &Session, id: u32) -> &mut Tree {
@@ -694,13 +742,13 @@ impl<'a> View<'a> {
     }
 
     pub fn root_of(&self, writes: &mut Writes, loc: Loc) -> Loc {
-        writes.read_key(DepKey::Tree(loc.tree));
         if (loc.tree != writes.cur_item || writes.local.is_none())
             && let Some(meta) = self.session.items.get(loc.tree as usize)
             && !meta.has_mounts
         {
             return Loc::new(loc.tree, meta.root);
         }
+        writes.read_key(DepKey::Tree(loc.tree));
         let tree = self.tree(writes, loc.tree);
         let root = if tree.mounts.is_empty() {
             tree.root

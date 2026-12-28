@@ -479,7 +479,7 @@ pub fn analyze(prog: &mut Program) {
         scc_eff[scc_id] = combined;
     }
 
-    let index_reads_tags: Vec<FxHashSet<Sym>> = prog
+    let index_reads: Vec<(FxHashSet<Sym>, u64)> = prog
         .indexes
         .iter()
         .map(|spec| {
@@ -488,7 +488,7 @@ pub fn analyze(prog: &mut Program) {
             for callee in callees {
                 eff.merge(&scc_eff[scc_of[callee as usize]]);
             }
-            eff.reads_tags
+            (eff.reads_tags, eff.reads_edges)
         })
         .collect();
 
@@ -605,14 +605,23 @@ pub fn analyze(prog: &mut Program) {
         };
         spec.kind = next_kind;
         next_kind += 1;
-        let prod = (0..first_reader)
-            .rev()
-            .find(|&p| prog.phases[p].walks.contains(&set_sym))
-            .or_else(|| (0..phase_count).find(|&p| prog.phases[p].walks.contains(&set_sym)));
+        let (reads_tags, reads_edges) = &index_reads[idx];
+        let prod = if *reads_edges != 0 {
+            (0..phase_count)
+                .rev()
+                .find(|&p| phase_eff[p].writes_edges & *reads_edges != 0)
+                .and_then(|w| {
+                    ((w + 1)..phase_count).find(|&p| prog.phases[p].walks.contains(&set_sym))
+                })
+        } else {
+            (0..first_reader)
+                .rev()
+                .find(|&p| prog.phases[p].walks.contains(&set_sym))
+                .or_else(|| (0..phase_count).find(|&p| prog.phases[p].walks.contains(&set_sym)))
+        };
         if let Some(prod) = prod {
             prog.phases[prod].emit_indexes.push(idx_u16);
             prog.phases[prod].writes_edges = true;
-            let reads_tags = &index_reads_tags[idx];
             for p in (prod + 1)..phase_count {
                 let pe = &phase_eff[p];
                 if prog.phases[p].walks.contains(&set_sym)

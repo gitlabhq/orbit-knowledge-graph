@@ -162,7 +162,6 @@ pub struct HotCache {
     ephemeral_budget: usize,
     ephemeral_inserts: AtomicU64,
     over_half: AtomicBool,
-    has_ephemeral: AtomicBool,
     phase_gen: AtomicU32,
     stats: [StatShard; 8],
     profiling: AtomicBool,
@@ -200,7 +199,6 @@ impl HotCache {
             ephemeral_budget,
             ephemeral_inserts: AtomicU64::new(0),
             over_half: AtomicBool::new(false),
-            has_ephemeral: AtomicBool::new(false),
             phase_gen: AtomicU32::new(1),
             stats: Default::default(),
             profiling: AtomicBool::new(false),
@@ -213,13 +211,9 @@ impl HotCache {
     }
 
     pub fn bump_phase_gen(&self) -> u32 {
-        let next = self.phase_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        if self.has_ephemeral.swap(false, Ordering::AcqRel) {
-            self.ephemeral.clear();
-            self.ephemeral_inserts.store(0, Ordering::Relaxed);
-            self.over_half.store(false, Ordering::Relaxed);
-        }
-        next
+        self.ephemeral_inserts.store(0, Ordering::Relaxed);
+        self.over_half.store(false, Ordering::Relaxed);
+        self.phase_gen.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     #[inline]
@@ -296,9 +290,6 @@ impl HotCache {
         if cap == 0 || bytes > cap {
             return;
         }
-        if epoch != 0 && !self.has_ephemeral.load(Ordering::Relaxed) {
-            self.has_ephemeral.store(true, Ordering::Relaxed);
-        }
         let tag = type_name::<V>()
             .split('<')
             .next()
@@ -339,7 +330,6 @@ impl HotCache {
         self.ephemeral.clear();
         self.ephemeral_inserts.store(0, Ordering::Relaxed);
         self.over_half.store(false, Ordering::Relaxed);
-        self.has_ephemeral.store(false, Ordering::Relaxed);
     }
 
     pub fn bytes_by_type(&self) -> BTreeMap<&'static str, usize> {

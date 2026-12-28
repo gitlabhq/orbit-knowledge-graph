@@ -1,5 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
+use rustc_hash::FxHashMap;
+
 use crate::frontend::PreparedGrammar;
 
 #[derive(serde::Deserialize)]
@@ -169,37 +171,39 @@ pub struct Routing {
 
 pub fn routing(enabled: &[&str]) -> Routing {
     let project_name = |lang: Language| format!("project.{}", lang.group());
-    let by_extension = Language::all().map(|lang| Rule {
-        route: lang.name(),
-        any: lang
-            .extensions()
-            .iter()
-            .cloned()
-            .map(Pattern::Tail)
-            .collect(),
-        except: Vec::new(),
-    });
-    let by_name = Language::all().filter_map(|lang| {
-        let names = lang.0.files.file_names.as_ref()?;
-        let any = names
-            .exact
-            .iter()
-            .cloned()
-            .map(Pattern::Is)
-            .chain(names.prefixes.iter().cloned().map(Pattern::Starts))
-            .chain(names.suffixes.iter().cloned().map(Pattern::Ends))
-            .collect();
-        let except = names
-            .ignored_extensions
-            .iter()
-            .map(|ext| Pattern::Ends(format!(".{ext}")))
-            .collect();
-        Some(Rule {
-            route: lang.name(),
-            any,
-            except,
+    let is_on = |name: &str| enabled.is_empty() || enabled.contains(&name);
+    let mut by_ext: FxHashMap<String, &'static str> = FxHashMap::default();
+    for lang in Language::all().filter(|l| is_on(l.name())) {
+        for ext in lang.extensions() {
+            by_ext
+                .entry(ext.to_ascii_lowercase())
+                .or_insert(lang.name());
+        }
+    }
+    let by_name: Vec<Rule> = Language::all()
+        .filter(|l| is_on(l.name()))
+        .filter_map(|lang| {
+            let names = lang.0.files.file_names.as_ref()?;
+            let any = names
+                .exact
+                .iter()
+                .cloned()
+                .map(Pattern::Is)
+                .chain(names.prefixes.iter().cloned().map(Pattern::Starts))
+                .chain(names.suffixes.iter().cloned().map(Pattern::Ends))
+                .collect();
+            let except = names
+                .ignored_extensions
+                .iter()
+                .map(|ext| Pattern::Ends(format!(".{ext}")))
+                .collect();
+            Some(Rule {
+                route: lang.name(),
+                any,
+                except,
+            })
         })
-    });
+        .collect();
     let mut sets: Vec<WholeSet> = Vec::new();
     for lang in Language::all() {
         let name = project_name(lang);
@@ -212,13 +216,22 @@ pub fn routing(enabled: &[&str]) -> Routing {
         }
     }
     sets.sort_by(|a, b| a.name.cmp(&b.name));
-    let rules: Vec<Rule> = by_extension.chain(by_name).collect();
-    let enabled: Vec<String> = enabled.iter().map(|&name| name.into()).collect();
     let route = move |path: &str| {
-        let hit = |pat: &Pattern| pat.hit(path);
-        rules
+        let base = path.rsplit('/').next().unwrap_or(path);
+        if let Some((_, ext)) = base.rsplit_once('.') {
+            if let Some(&lang) = by_ext.get(ext) {
+                return Some(lang);
+            }
+            if ext.bytes().any(|b| b.is_ascii_uppercase())
+                && let Some(&lang) = by_ext.get(&ext.to_ascii_lowercase())
+            {
+                return Some(lang);
+            }
+        }
+        let lower = base.to_ascii_lowercase();
+        let hit = |pat: &Pattern| pat.hit(&lower);
+        by_name
             .iter()
-            .filter(|rule| enabled.is_empty() || enabled.iter().any(|name| name == rule.route))
             .find(|rule| rule.any.iter().any(hit) && !rule.except.iter().any(hit))
             .map(|rule| rule.route)
     };
@@ -229,7 +242,6 @@ pub fn routing(enabled: &[&str]) -> Routing {
 }
 
 enum Pattern {
-    Tail(String),
     Is(String),
     Starts(String),
     Ends(String),
@@ -242,10 +254,8 @@ struct Rule {
 }
 
 impl Pattern {
-    fn hit(&self, path: &str) -> bool {
-        let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    fn hit(&self, base: &str) -> bool {
         match self {
-            Pattern::Tail(ext) => base.rsplit_once('.').is_some_and(|(_, tail)| tail == ext),
             Pattern::Is(exact) => base == *exact,
             Pattern::Starts(prefix) => base.starts_with(prefix.as_str()),
             Pattern::Ends(suffix) => base.ends_with(suffix.as_str()),

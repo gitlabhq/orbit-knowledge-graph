@@ -309,7 +309,7 @@ fn run_one(
         writes.last_tree = Default::default();
         writes.last_cold = Default::default();
     }
-    let deps = writes.take_deps(&view, DepFrame::default());
+    let dep_keys = writes.take_deps(DepFrame::default());
     let tree = frozen.map(|(t, c)| {
         let tree = Arc::into_inner(t).expect("unique frozen tree");
         let cold = c.map(|c| Arc::into_inner(c).expect("unique frozen cold"));
@@ -339,17 +339,17 @@ fn run_one(
     } else {
         (Vec::new(), None, Default::default())
     };
-    let mut deps: Vec<_> = deps
+    let deps: Vec<_> = dep_keys
         .into_iter()
-        .filter(|&(key, _)| match key {
+        .filter(|&key| match key {
             DepKey::Tree(tree) if tree == item_id => !phase.exclusive,
             DepKey::Tag(tree, tag) if tree == item_id => {
                 !phase.exclusive && (cut || !writes.tagged.contains(&tag))
             }
             _ => true,
         })
+        .map(|key| (key, view.dep_version(&writes, key)))
         .collect();
-    deps.sort_unstable_by_key(|&(key, _)| key);
     let d_bytes = lz4_flex::compress_prepend_size(&to_bytes(&deps));
     let ns = started.map_or(0, |t| t.elapsed().as_nanos() as u64);
     if signals.is_profiling() && !is_initial {
@@ -441,7 +441,7 @@ fn run_phase(
         let mut self_dirty = false;
         let mut flushed_edges = false;
         let wave = session.store.budget().wave_size.max(32);
-        let parallel = stale.len() >= 16;
+        let parallel = stale.len() > 1;
         let mut chunks = stale.chunks(wave).peekable();
         while let Some(chunk) = chunks.next() {
             if session.aborted() {
@@ -673,7 +673,7 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
     let batched = batches.len() > 1;
     let mut scope_deadlines: FxHashMap<String, Instant> = FxHashMap::default();
     let mut scope_timed_out: FxHashSet<String> = FxHashSet::default();
-    for batch in &batches {
+    for (batch_idx, batch) in batches.iter().enumerate() {
         if session.aborted() {
             break;
         }
@@ -682,6 +682,20 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                 break;
             }
             let phase = &plan.program.phases[phase_idx];
+            let whole_exclusive = batched
+                && phase.exclusive
+                && !phase.local
+                && phase.walks.iter().all(|w| {
+                    session
+                        .items
+                        .iter()
+                        .filter(|e| e.alive && e.set == *w)
+                        .count()
+                        <= 32
+                });
+            if whole_exclusive && batch_idx > 0 {
+                continue;
+            }
             let scope_key = &phase.scope_budget;
             let phase_deadline = (!scope_key.is_empty())
                 .then(|| session.cfg.budgets.get(scope_key).copied())
@@ -700,7 +714,11 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                 phase_idx,
                 session,
                 signals,
-                batch.as_ref(),
+                if whole_exclusive {
+                    None
+                } else {
+                    batch.as_ref()
+                },
                 base_phase_limit,
                 phase_deadline,
             );

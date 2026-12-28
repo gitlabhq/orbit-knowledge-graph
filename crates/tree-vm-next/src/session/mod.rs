@@ -53,6 +53,23 @@ pub struct MemoKey {
 pub struct MemoDeps {
     pub deps: Box<[DepKey]>,
     pub children: Box<[Arc<MemoDeps>]>,
+    pub weight: u32,
+}
+
+impl MemoDeps {
+    pub fn new(deps: Box<[DepKey]>, children: Box<[Arc<MemoDeps>]>) -> Arc<Self> {
+        let own = size_of::<Self>()
+            + deps.len() * size_of::<DepKey>()
+            + children.len() * size_of::<Arc<MemoDeps>>();
+        let weight = children
+            .iter()
+            .fold(own as u32, |acc, c| acc.saturating_add(c.weight));
+        Arc::new(Self {
+            deps,
+            children,
+            weight,
+        })
+    }
 }
 
 impl Drop for MemoDeps {
@@ -80,12 +97,10 @@ impl MemoEntry {
         let spill =
             usize::from(self.key.args.spilled()) * self.key.args.capacity() * size_of::<Val>();
         size_of::<Self>()
-            + size_of::<MemoDeps>()
             + 32
             + spill
             + self.vals.len() * size_of::<Val>()
-            + self.deps.deps.len() * size_of::<DepKey>()
-            + self.deps.children.len() * size_of::<Arc<MemoDeps>>()
+            + self.deps.weight as usize
     }
 }
 
@@ -104,12 +119,7 @@ impl SubtreeEntry {
             .values()
             .map(|locs| locs.len() * size_of::<Loc>() + 48)
             .sum();
-        size_of::<Self>()
-            + size_of::<MemoDeps>()
-            + bucket_bytes
-            + self.deps.deps.len() * size_of::<DepKey>()
-            + self.deps.children.len() * size_of::<Arc<MemoDeps>>()
-            + 64
+        size_of::<Self>() + bucket_bytes + self.deps.weight as usize + 64
     }
 }
 
@@ -668,7 +678,7 @@ impl Session {
         id: u32,
         mut tree: Tree,
         tree_encoded: Vec<u8>,
-        cold: Option<(ColdData, Vec<u8>)>,
+        cold_encoded: Option<Vec<u8>>,
         local_deps: Option<Vec<u8>>,
     ) {
         if !tree.long_strings.is_empty() {
@@ -689,14 +699,11 @@ impl Session {
         self.store
             .hot()
             .insert(0, u64::from(id), Arc::new(tree), tree_bytes);
-        if let Some((cold, cold_encoded)) = cold {
-            let cold_bytes = cold.approx_bytes();
+        if let Some(cold_encoded) = cold_encoded {
             self.store
                 .table_mut()
                 .put(kv_u32(b'C', id).to_vec(), cold_encoded);
-            self.store
-                .hot()
-                .insert(0, u64::from(id), Arc::new(cold), cold_bytes);
+            self.store.hot().remove::<ColdData>(0, u64::from(id));
         }
         if let Some(d_bytes) = local_deps {
             self.store
@@ -713,10 +720,7 @@ impl Session {
         local_deps: Option<Vec<u8>>,
     ) {
         let tree_encoded = to_bytes(&tree);
-        let cold_encoded = cold.map(|d| {
-            let e = to_bytes(&d);
-            (d, e)
-        });
+        let cold_encoded = cold.as_ref().map(to_bytes);
         self.store_encoded_tree(id, tree, tree_encoded, cold_encoded, local_deps);
     }
 

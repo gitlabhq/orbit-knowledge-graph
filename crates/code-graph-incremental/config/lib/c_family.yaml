@@ -51,10 +51,10 @@ define:
   'include_suffix($path)': 'group(union(reach(files, (__source_file), by: $ROOT | path_suffixes, key: $path), reach(failures, (__source_file), by: $ROOT | path_suffixes, key: $path)), $x => "k", only)'
   'path_suffixes($ROOT)':
     _: 'if($ROOT | text(match, "/"), union($ROOT, $ROOT | text(regex, "^[^/]*/", "") | path_suffixes) or none) or $ROOT'
-  'override star_lookup($f, $name)': 'if(export_files($name), with(file_star_modules($f), $ms => starred($ms, $name)))'
+  'override star_export_files($name)': 'union(export_files($name), reach(files, (__defname), by: $ROOT, key: $name) | file)'
   'override own_export($name, $module)':
     _: 'if($module | text(match, "[.](h|hh|hpp|hxx)$"), shared.own_export($name, $module) or paired($name, $module) or none) or shared.own_export($name, $module)'
   'paired($name, $header)':
     _: 'if(reach($header, (__defname), by: $ROOT, key: $name), map(reach(files, (__def $N:(__defname)), key: $name), $d => implemented($d, $header)) or none)'
   'implemented($ROOT, $header)':
-    _: 'if(intersect(reach(file($ROOT), (__import), by: "x", key: "x") | modules, $header), $ROOT or none)'
+    _: 'if(intersect(file_star_modules(file($ROOT)), $header), $ROOT or none)'

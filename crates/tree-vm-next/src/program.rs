@@ -44,6 +44,7 @@ pub enum Op {
     Const(u32),
     Load(u16),
     Store(u16),
+    Append(u16),
     Dup,
     Pop,
     Jump(u32),

@@ -414,14 +414,18 @@ impl Rel {
                     .edge_vers
                     .get(&(bucket, edge.kind, 0, fk))
                     .and_then(|v| v.iter().find(|&&(p, _)| p == edge.phase).map(|&(_, r)| r));
+                let decode_refs = |raw: &[u8]| match raw {
+                    [b] if *b < 128 => Ok(u32::from(*b)),
+                    bytes => from_bytes::<u32>(bytes),
+                };
                 let old_refs = match prev_rev {
                     None => 0,
                     Some(r) if mem_only || (commit_rev != 0 && r == commit_rev) => edges
-                        .get_mem_with(&key0, from_bytes::<u32>)
+                        .get_mem_with(&key0, decode_refs)
                         .transpose()?
                         .unwrap_or(0),
                     Some(_) => edges
-                        .get_with(&key0, from_bytes::<u32>)?
+                        .get_with(&key0, decode_refs)?
                         .transpose()?
                         .unwrap_or(0),
                 };

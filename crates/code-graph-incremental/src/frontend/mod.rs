@@ -53,7 +53,7 @@ impl PreparedGrammar {
         let root = tree.root;
         let lang_sym = tree.intern_str(language_name);
         tree.set_tag(root, GRAMMAR_TAG_SYM, Val::Str(lang_sym));
-        tree.set_source(source);
+        tree.set_source(Arc::from(text));
         Some((tree, truncated))
     }
 }

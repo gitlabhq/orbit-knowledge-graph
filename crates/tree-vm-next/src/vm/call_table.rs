@@ -113,7 +113,7 @@ impl CallTable {
             return Some(Arc::clone(entry));
         }
         let entry = view.session.memo_get(call_hash).filter(|e| e.key == *key)?;
-        if self.local_memo.len() < 1024 {
+        if self.local_memo.len() < 1024 && entry.approx_bytes() <= 4096 {
             self.local_memo.insert(call_hash, Arc::clone(&entry));
         }
         Some(entry)
@@ -299,7 +299,7 @@ impl CallTable {
                         vals: vals.as_slice().into(),
                         deps: memo_deps,
                     });
-                    if self.local_memo.len() < 1024 {
+                    if self.local_memo.len() < 1024 && entry.approx_bytes() <= 4096 {
                         self.local_memo.insert(m.call_hash, Arc::clone(&entry));
                     }
                     view.session.memo_put(m.call_hash, entry);

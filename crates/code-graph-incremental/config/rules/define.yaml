@@ -168,7 +168,7 @@ define:
   'labelled($ROOT)':
     '(_ #labelled)': '$ROOT'
   'targets($ROOT, $s)':
-    '(__call $K:(__callee /./))': 'with(read($K), $rk => if(only($rk), resolve_target($rk, $ROOT, $K), if(has_named_value("nv", $rk), site_members($ROOT, $rk), if(declared_member($K), declared_member($K) | member_for($ROOT), site_members($ROOT, $rk)))) or none) or with(intersect($s, (_ !(__source_file))), $sc => with(target_class($sc), $cls => with(text($K), $kn => if(def_files($kn), members($cls, $kn, cursor_role($ROOT))))))'
+    '(__call $K:(__callee /./))': 'with(read($K), $rk => if(only($rk), resolve_target($rk, $ROOT, $K), if(has_named_value("nv", $rk), site_members($ROOT, $rk), if(declared_member($K), declared_member($K) | member_for($ROOT), site_members($ROOT, $rk)))) or none) or with(target_class($s), $cls => with(text($K), $kn => if(def_files($kn), members($cls, $kn, cursor_role($ROOT)))))'
   'has_named_value($k, $rk)': 'with(def_or_name("dn", $rk), $dn => difference($dn, instances($dn)))'
   'resolve_target($ROOT, $site, $K)':
     '(__def #callable !#value)': 'if(instances($ROOT), if(declared_member($K), declared_member($K) | member_for($site), $ROOT), if(intersect(cursor_role($site), "callable"), $ROOT, $ROOT | member_for($site))) or none'
@@ -176,7 +176,7 @@ define:
     (__def): 'if(instances($ROOT), if(declared_member($K), declared_member($K) | member_for($site), $ROOT), $ROOT | member_for($site)) or none'
     (__name): '$ROOT or none'
     _: 'if(declared_member($K), declared_member($K) | member_for($site), $ROOT | member_for($site))'
-  'target_class($ROOT)': 'class($ROOT) | intersect((_ !#members_only))'
+  'target_class($ROOT)': 'if(intersect($ROOT, (_ !(__source_file))), class($ROOT) | intersect((_ !#members_only)))'
   'declared_member($ROOT)':
     _: 'with(text($ROOT), $n => if(def_files($n), with(declared_in($n, $ROOT) | class_owned, $dm => if(bound_as($ROOT) | class_owned, $dm or none))))'
   'class_owned($ROOT)':
@@ -430,7 +430,7 @@ define:
   'file_has_cross_file($ROOT)': 'if(file_import_edges($ROOT) or same_scope_key($ROOT), "1")'
   'file_star_modules($ROOT)': 'reach($ROOT, (__import $ROOT:(__name)), by: $ROOT | written, key: "*") | reach(imports, 1)'
   'file_star_extra($ROOT)': 'with(file_star_modules($ROOT), $ms => difference(reach($ms, stars), union($ms, $ROOT)))'
-  'star_lookup($f, $name)': 'with(file_star_modules($f), $ms => with(export_files($name), $ef => with(intersect($ms, $ef), $hit => own_export_in($hit, $name)) or if(intersect(file_star_extra($f), $ef), starred($ms, $name))))'
+  'star_lookup($f, $name)': 'with(file_star_modules($f), $ms => with(star_export_files($name), $ef => with(intersect($ms, $ef), $hit => own_export_in($hit, $name)) or if(intersect(file_star_extra($f), $ef), starred($ms, $name))))'
   'imported_name_in($name, $f)': 'if(file_has_named_imports($f), reach($f, (__import $ROOT:(__name !#type_only)), by: local_name($ROOT), key: $name) | target_of) or same_scope_lookup($f, $name) or if(file_has_imports($f), star_lookup($f, $name))'
   'imported_name($name, $at)': 'imported_name_in($name, file($at))'
   'local_name($ROOT)': '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'

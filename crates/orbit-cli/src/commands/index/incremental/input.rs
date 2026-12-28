@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use orbit_utils::vfs::{Limits, Options, Vfs, sources::Diff};
+use orbit_utils::vfs::{Decision, File, Limits, Options, Pass, Vfs, sources::Diff};
 use orbit_utils::vfs_policies::CodePolicy;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::Fingerprint;
@@ -58,10 +58,27 @@ pub(super) fn paths(root: &Path, paths: Vec<String>) -> Result<Repository> {
     load(Diff { root, paths })
 }
 
+struct LazyCode;
+
+impl Pass for LazyCode {
+    type Tag = ();
+
+    fn metadata(&self, file: &File<'_, ()>) -> Decision<()> {
+        match CodePolicy.metadata(file) {
+            Decision::Pending => Decision::KeepLazy(()),
+            other => other,
+        }
+    }
+
+    fn content(&self, file: &File<'_, ()>) -> Decision<()> {
+        CodePolicy.content(file)
+    }
+}
+
 fn load(source: impl orbit_utils::vfs::Source) -> Result<Repository> {
     Ok(Arc::new(Vfs::load(
         source,
-        CodePolicy,
+        LazyCode,
         Limits {
             file_bytes: Some(MAX_FILE_BYTES),
             resident_bytes: Some(MEMORY_BUDGET_BYTES),

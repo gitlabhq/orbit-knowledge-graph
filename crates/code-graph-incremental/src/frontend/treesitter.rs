@@ -1,9 +1,12 @@
+use std::num::NonZeroU16;
+
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::tree::{Node, Tree};
 
 pub struct TsSymbols {
     pub kinds: Vec<(Sym, &'static str)>,
     pub fields: Vec<(Sym, &'static str)>,
+    pub left_field: Option<NonZeroU16>,
     pub error_root: Sym,
 }
 
@@ -26,6 +29,7 @@ impl TsSymbols {
         Self {
             kinds,
             fields,
+            left_field: ts_lang.field_id_for_name("left"),
             error_root: Sym::inline("__source_file"),
         }
     }
@@ -106,57 +110,58 @@ pub fn parse(
     }
 
     let mut cursor = ts_root.walk();
-    let mut stack: Vec<(Option<u32>, u16, usize)> = vec![(Some(tree.root), ts_root.kind_id(), 1)];
+    let mut stack: Vec<(u32, u16, usize)> = vec![(tree.root, ts_root.kind_id(), 1)];
     let mut truncated = false;
     if cursor.goto_first_child() {
         'walk: loop {
             let node = cursor.node();
-            let (parent, parent_kind, parent_depth) = *stack.last().expect("parent");
-            let id = parent.map(|parent_id| {
-                let kind_id = node.kind_id() as usize;
-                let kind = match kind_slots.get(kind_id).copied() {
+            let (parent_id, parent_kind, parent_depth) = *stack.last().expect("parent");
+            let field_id = cursor.field_id();
+            let kind_id = node.kind_id() as usize;
+            let kind = match kind_slots.get(kind_id).copied() {
+                Some(u16::MAX) => {
+                    let (sym, name) = kinds[kind_id];
+                    let slot = tree.intern_vocab_named(sym, name);
+                    kind_slots[kind_id] = slot;
+                    slot
+                }
+                Some(slot) => slot,
+                None => 0,
+            };
+            let field = field_id.map_or(0, |f| {
+                let fid = f.get() as usize;
+                match field_slots.get(fid).copied() {
                     Some(u16::MAX) => {
-                        let (sym, name) = kinds[kind_id];
+                        let (sym, name) = fields[fid];
                         let slot = tree.intern_vocab_named(sym, name);
-                        kind_slots[kind_id] = slot;
+                        field_slots[fid] = slot;
                         slot
                     }
                     Some(slot) => slot,
                     None => 0,
-                };
-                let field = cursor.field_id().map_or(0, |f| {
-                    let field_id = f.get() as usize;
-                    match field_slots.get(field_id).copied() {
-                        Some(u16::MAX) => {
-                            let (sym, name) = fields[field_id];
-                            let slot = tree.intern_vocab_named(sym, name);
-                            field_slots[field_id] = slot;
-                            slot
-                        }
-                        Some(slot) => slot,
-                        None => 0,
-                    }
-                });
-                tree.add_raw(
-                    parent_id,
-                    Node {
-                        kind,
-                        field,
-                        sym: 0,
-                        flags: node.is_named() as u32,
-                        ..Default::default()
-                    },
-                    (node.start_byte() as u32, node.end_byte() as u32),
-                )
-            });
-            let chained = node.kind_id() == parent_kind && cursor.field_name() == Some("left");
-            if cursor.goto_first_child() {
-                let depth = parent_depth + usize::from(!chained);
-                let kept = max_depth == 0 || depth <= max_depth;
-                if !kept {
-                    truncated = true;
                 }
-                stack.push((id.filter(|_| kept), node.kind_id(), depth));
+            });
+            let id = tree.add_raw(
+                parent_id,
+                Node {
+                    kind,
+                    field,
+                    sym: 0,
+                    flags: node.is_named() as u32,
+                    ..Default::default()
+                },
+                (node.start_byte() as u32, node.end_byte() as u32),
+            );
+            let depth = if max_depth == 0 {
+                0
+            } else {
+                let chained = node.kind_id() == parent_kind && field_id == ts_syms.left_field;
+                parent_depth + usize::from(!chained)
+            };
+            if max_depth > 0 && depth > max_depth {
+                truncated |= node.child_count() > 0;
+            } else if cursor.goto_first_child() {
+                stack.push((id, node.kind_id(), depth));
                 continue;
             }
             while !cursor.goto_next_sibling() {

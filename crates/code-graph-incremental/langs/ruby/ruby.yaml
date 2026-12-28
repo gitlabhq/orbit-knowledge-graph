@@ -128,9 +128,8 @@ define:
     _: 'shared.resolved_free($ROOT) or with(text($ROOT), $n => if(is_ruby_const($n), if(declared_in($n, $ROOT), none, constant_ref($ROOT) | elsewhere(file($ROOT)) or none)))'
   'override resolved($ROOT)': 'shared.resolved($ROOT) or if(is_ruby_const(text($ROOT)), constant_ref($ROOT) or none)'
   'class_has_properties($c)': 'if(reach(lineage($c), (__def (__property))), "1")'
-  'override named_value_of($ROOT)':
-    '(_ /./)': 'shared.named_value_of($ROOT) or with(intersect(reach($ROOT, scope, 1), (_ !(__source_file))), $s => with(class($s), $c => if(class_has_properties($c), if(members($c, text($ROOT), "value") | intersect((__def (__property))), $ROOT | ivar | meaning($ROOT) or none)))) or none'
-    _: 'shared.named_value_of($ROOT)'
+  'prop_class($s)': 'if(intersect($s, (_ !(__source_file))), with(class($s), $c => if(class_has_properties($c), $c)))'
+  'override named_value_of($ROOT)': 'shared.named_value_of($ROOT) or with(reach($ROOT, scope, 1), $s => with(prop_class($s), $c => if(members($c, text($ROOT), "value") | intersect((__def (__property))), $ROOT | ivar | meaning($ROOT) or none))) or none'
   'constant_ref($ROOT)':
     _: 'with(text($ROOT), $n => if($n | text(match, "^::"), with($n | text(regex, "^::", ""), $top => if(is_external_const($top), required($ROOT, declared_constant($top)) or none) or declared_constant($top) or none)) or if(is_external_const($n), required($ROOT, declared_constant($n)) or none) or $ROOT | outer_namespace | constant_def($n) or declared_constant($n) or none)'
   'file_required_modules($f)': 'reach($f, (__import), by: "x", key: "x") | modules'

@@ -1,11 +1,13 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::io::Write;
-use std::sync::{Arc, LazyLock};
+use std::rc::Rc;
+use std::sync::LazyLock;
 
 use quick_cache::sync::Cache as QuickCache;
 use quick_cache::{OptionsBuilder, Weighter};
 use regex::{Regex, RegexBuilder};
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals, dedup};
 use tree_vm_next::modules::Module;
@@ -64,14 +66,14 @@ syms! {
 #[derive(Clone, Default)]
 struct RegexWeighter;
 
-impl Weighter<Sym, Arc<Regex>> for RegexWeighter {
+impl Weighter<Sym, Regex> for RegexWeighter {
     #[inline]
-    fn weight(&self, _: &Sym, re: &Arc<Regex>) -> u64 {
+    fn weight(&self, _: &Sym, re: &Regex) -> u64 {
         (re.as_str().len() * 128 + 16 * 1024) as u64
     }
 }
 
-static REGEX_CACHE: LazyLock<QuickCache<Sym, Arc<Regex>, RegexWeighter, FxBuildHasher>> =
+static REGEX_CACHE: LazyLock<QuickCache<Sym, Regex, RegexWeighter, FxBuildHasher>> =
     LazyLock::new(|| {
         let opts = OptionsBuilder::new()
             .shards(8)
@@ -82,21 +84,34 @@ static REGEX_CACHE: LazyLock<QuickCache<Sym, Arc<Regex>, RegexWeighter, FxBuildH
         QuickCache::with_options(opts, RegexWeighter, FxBuildHasher, Default::default())
     });
 
-fn cached_regex(view: &View<'_>, pat_sym: Sym) -> Arc<Regex> {
-    REGEX_CACHE
-        .get_or_insert_with(
-            &pat_sym,
-            || -> Result<Arc<Regex>, std::convert::Infallible> {
+thread_local! {
+    static TLS_REGEX: RefCell<FxHashMap<Sym, Rc<Regex>>> = RefCell::new(FxHashMap::default());
+}
+
+fn cached_regex(view: &View<'_>, pat_sym: Sym) -> Rc<Regex> {
+    TLS_REGEX.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(re) = map.get(&pat_sym) {
+            return Rc::clone(re);
+        }
+        let re = REGEX_CACHE
+            .get_or_insert_with(&pat_sym, || -> Result<Regex, std::convert::Infallible> {
                 let raw = view.resolve(pat_sym);
                 let trimmed = raw.trim_matches('"');
                 let re = RegexBuilder::new(trimmed)
                     .size_limit(1 << 20)
                     .build()
                     .unwrap_or_else(|_| Regex::new("$^").expect("fallback regex"));
-                Ok(Arc::new(re))
-            },
-        )
-        .expect("infallible")
+                Ok(re)
+            })
+            .expect("infallible");
+        if map.len() >= 256 {
+            map.clear();
+        }
+        let rc = Rc::new(re);
+        map.insert(pat_sym, Rc::clone(&rc));
+        rc
+    })
 }
 
 #[inline]

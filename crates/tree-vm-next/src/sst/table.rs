@@ -3,10 +3,33 @@ use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use crate::sst::budget::{TableMetrics, TableStats};
-use crate::sst::segment::{SstIter, SstReader, SstWriter, prefix_upper_bound};
+use crate::sst::segment::{PartWriter, SstIter, SstReader, SstWriter, prefix_upper_bound};
 
 const MEM_ENTRY_OVERHEAD: usize = 48;
+
+fn write_parts<T: Sync>(
+    writer: &mut SstWriter,
+    items: &[T],
+    build: impl Fn(&T, &mut PartWriter) -> io::Result<()> + Sync,
+) -> io::Result<bool> {
+    for batch in items.chunks(16) {
+        let built: io::Result<Vec<PartWriter>> = batch
+            .par_iter()
+            .map(|item| {
+                let mut pw = PartWriter::default();
+                build(item, &mut pw)?;
+                Ok(pw.finish())
+            })
+            .collect();
+        for part in built? {
+            writer.append_part(part)?;
+        }
+    }
+    Ok(writer.entry_count() > 0)
+}
 
 pub(crate) fn merge_for_each(
     mut mem: Option<Range<'_, Vec<u8>, Option<Vec<u8>>>>,
@@ -169,6 +192,60 @@ impl LsmTable {
         let has_mem = include_mem && !self.mem.is_empty();
         if !has_mem && merge_levels.is_empty() {
             return Ok(false);
+        }
+        if has_mem && merge_levels.is_empty() && self.mem.len() >= 1024 {
+            let entries: Vec<(&[u8], Option<&[u8]>)> = self
+                .mem
+                .iter()
+                .filter(|(_, v)| !drop_tombstones || v.is_some())
+                .map(|(k, v)| (k.as_slice(), v.as_deref()))
+                .collect();
+            if entries.is_empty() {
+                return Ok(false);
+            }
+            let total_w: usize = entries
+                .iter()
+                .map(|(k, v)| k.len() + v.map_or(0, <[u8]>::len) + 32)
+                .sum();
+            let target = (total_w / 32).max(1);
+            let mut slices = Vec::with_capacity(32);
+            let (mut start, mut acc) = (0usize, 0usize);
+            for (i, (k, v)) in entries.iter().enumerate() {
+                acc += k.len() + v.map_or(0, <[u8]>::len) + 32;
+                if acc >= target && i + 1 < entries.len() && slices.len() < 31 {
+                    slices.push(&entries[start..=i]);
+                    start = i + 1;
+                    acc = 0;
+                }
+            }
+            slices.push(&entries[start..]);
+            return write_parts(writer, &slices, |slice, pw| {
+                for &(key, val) in *slice {
+                    pw.add_entry(key, val)?;
+                }
+                Ok(())
+            });
+        }
+        if !has_mem && merge_levels.len() >= 2 {
+            let levels = &self.levels[merge_levels.clone()];
+            let mut keys: Vec<&[u8]> = levels.iter().flat_map(|l| l.block_keys()).collect();
+            if keys.len() >= 64 {
+                keys.sort_unstable();
+                keys.dedup();
+                let parts = (keys.len() / 8).clamp(2, 64);
+                let splits: Vec<&[u8]> = (1..parts).map(|i| keys[i * keys.len() / parts]).collect();
+                let ranges: Vec<_> = (0..parts)
+                    .map(|i| (i.checked_sub(1).map(|p| splits[p]), splits.get(i).copied()))
+                    .collect();
+                return write_parts(writer, &ranges, |&(lo, hi), pw| {
+                    let ssts = levels
+                        .iter()
+                        .filter(|l| l.may_contain_range(lo, hi))
+                        .map(|l| l.scan_uncached_range(lo, hi))
+                        .collect::<io::Result<Vec<_>>>()?;
+                    merge_for_each(None, ssts, drop_tombstones, |k, v| pw.add_entry(k, v))
+                });
+            }
         }
         let ssts = self.levels[merge_levels]
             .iter()
