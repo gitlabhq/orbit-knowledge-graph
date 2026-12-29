@@ -656,6 +656,9 @@ fn plan_batches(
     if !cur.is_empty() {
         out.push(Some(cur));
     }
+    if out.len() <= usize::from(has_root) + 1 {
+        return vec![None];
+    }
     out
 }
 
@@ -684,6 +687,11 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
             let whole_exclusive = batched
                 && phase.exclusive
                 && !phase.local
+                && !phase.walks.iter().any(|w| {
+                    plan.program.phases[..phase_idx]
+                        .iter()
+                        .any(|prev| prev.local && prev.walks.contains(w))
+                })
                 && phase.walks.iter().all(|w| {
                     session
                         .items
