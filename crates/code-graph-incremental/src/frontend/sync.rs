@@ -447,7 +447,10 @@ fn sync_with(
         let mut acc_bytes = 0u64;
         while wave_end < stale.len() && wave_end - wave_start < wave_size {
             let b = inputs[stale[wave_end].0].bytes;
-            if wave_end - wave_start >= 16 && acc_bytes.saturating_add(b) > wave_bytes {
+            if wave_end > wave_start
+                && acc_bytes.saturating_add(b) > wave_bytes
+                && (wave_end - wave_start >= 16 || b > (1 << 20))
+            {
                 break;
             }
             acc_bytes = acc_bytes.saturating_add(b);
