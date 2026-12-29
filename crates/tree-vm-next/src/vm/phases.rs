@@ -112,7 +112,7 @@ pub fn any_match(
         cache_memos: false,
     };
     let mut writes = Writes::new(plan, session, u32::MAX, 0, false, None, None);
-    let tree = view.tree_arc(&mut writes, item_id);
+    let tree = session.tree(item_id);
     let mut stack = Vec::new();
     let mut calls = CallTable::default();
     tree.order(tree.root).into_iter().any(|node_id| {
@@ -266,11 +266,8 @@ fn run_one(
         && !matches!(writes.cut_reason, "abort" | "phase_timeout")
     {
         if let Some((tree_arc, cold_arc)) = &frozen {
-            let slot = (item_id as usize) & 7;
-            writes.last_tree[slot] = Some((item_id, Arc::clone(tree_arc)));
-            if let Some(c) = cold_arc {
-                writes.last_cold[slot] = Some((item_id, Arc::clone(c)));
-            }
+            writes.cur_tree = Some(Arc::clone(tree_arc));
+            writes.cur_cold = cold_arc.clone();
         }
         let saved_cut = std::mem::take(&mut writes.cut_reason);
         if !saved_cut.is_empty() {
@@ -306,6 +303,8 @@ fn run_one(
         if !saved_cut.is_empty() {
             writes.cut_reason = saved_cut;
         }
+        writes.cur_tree = None;
+        writes.cur_cold = None;
         writes.last_tree = Default::default();
         writes.last_cold = Default::default();
     }
@@ -441,9 +440,22 @@ fn run_phase(
         let mut self_dirty = false;
         let mut flushed_edges = false;
         let wave = session.store.budget().wave_size.max(32);
+        let wave_nodes = (session.store.budget().total_bytes / 512).clamp(262_144, 4_194_304);
         let parallel = stale.len() > 1;
-        let mut chunks = stale.chunks(wave).peekable();
-        while let Some(chunk) = chunks.next() {
+        let mut pos = 0;
+        while pos < stale.len() {
+            let start = pos;
+            let mut nodes = 0usize;
+            while pos < stale.len() && pos - start < wave {
+                let n = session.items[stale[pos] as usize].nodes.max(1) as usize;
+                if pos > start && nodes + n > wave_nodes {
+                    break;
+                }
+                nodes += n;
+                pos += 1;
+            }
+            let chunk = &stale[start..pos];
+            let has_more = pos < stale.len();
             if session.aborted() {
                 break;
             }
@@ -467,14 +479,7 @@ fn run_phase(
                 if parallel {
                     chunk.par_iter().map(eval_id).collect()
                 } else {
-                    chunk
-                        .iter()
-                        .take_while(|_| {
-                            !session.aborted()
-                                && !phase_deadline.is_some_and(|d| Instant::now() >= d)
-                        })
-                        .map(eval_id)
-                        .collect()
+                    vec![eval_id(&chunk[0])]
                 }
             });
             if phase_deadline.is_some_and(|d| Instant::now() >= d) {
@@ -533,15 +538,9 @@ fn run_phase(
             });
             if !wave_deltas.is_empty() && phase.writes_edges {
                 if phase.self_edge_mask != 0 {
-                    let mut immediate = Vec::new();
-                    let mut deferred = Vec::new();
-                    for entry in wave_deltas {
-                        if (phase.self_edge_mask & edge_bit(entry.0.kind)) != 0 {
-                            deferred.push(entry);
-                        } else {
-                            immediate.push(entry);
-                        }
-                    }
+                    let (deferred, immediate): (Vec<_>, Vec<_>) = wave_deltas
+                        .into_iter()
+                        .partition(|e| (phase.self_edge_mask & edge_bit(e.0.kind)) != 0);
                     if !deferred.is_empty() {
                         deferred_chunks.push(lz4_flex::compress_prepend_size(&to_bytes(&deferred)));
                     }
@@ -563,7 +562,7 @@ fn run_phase(
             drop(wave_deltas);
             if wave_dirty {
                 self_dirty = true;
-                if chunks.peek().is_some() {
+                if has_more {
                     session.clear_memo();
                 }
             }
@@ -741,10 +740,7 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                 });
             }
             let memos = session.store.hot().ephemeral_count();
-            session.store.hot().bump_phase_gen();
-            for slot in &mut session.memo_stats {
-                *slot.get_mut() = 0;
-            }
+            session.clear_memo();
             signals.send(Event::PhaseEnd {
                 phase: phase.name.clone(),
                 mode: if phase.exclusive {

@@ -165,7 +165,6 @@ struct Shape {
     fields: Vec<String>,
     field_map: FxHashMap<String, usize>,
     table: usize,
-    columns: Vec<(usize, String)>,
     id: Option<(String, Vec<usize>)>,
     int_cols: Vec<(usize, Option<usize>)>,
     dedup_cols: Vec<(usize, Option<usize>)>,
@@ -179,6 +178,7 @@ impl Shape {
         values: &[String],
         spec: &ShapeSpec,
         table: usize,
+        table_name: &str,
         table_specs: &[ColumnSpec],
         table_pos: &impl Fn(&str) -> Result<usize, Error>,
     ) -> Result<Self, Error> {
@@ -200,11 +200,19 @@ impl Shape {
                 id.parts.iter().map(|p| find(p)).collect::<Result<_, _>>()?,
             )),
         };
-        let columns: Vec<(usize, String)> = values
+        let has_id = table_specs.iter().any(|s| s.name == "id");
+        if has_id != id.is_some() {
+            let need = if has_id { "need" } else { "take no" };
+            return Err(Error::load(
+                "export_needs_id",
+                format!("export rows of '{table_name}' {need} an id"),
+            ));
+        }
+        let columns: Vec<(usize, &str)> = values
             .iter()
             .enumerate()
             .filter(|(_, v)| !spec.keys.contains(v))
-            .map(|(i, v)| (i, v.clone()))
+            .map(|(i, v)| (i, v.as_str()))
             .collect();
         let expect: Vec<(usize, usize)> = spec
             .expect
@@ -214,11 +222,17 @@ impl Shape {
         let follows = spec.follows.as_deref().map(find).transpose()?;
         let mut int_cols = Vec::new();
         let mut dedup_cols = Vec::with_capacity(columns.len());
-        for &(i, ref col_name) in &columns {
-            let is_int = table_specs
+        for &(i, col_name) in &columns {
+            let col_spec = table_specs
                 .iter()
-                .any(|s| s.name == *col_name && s.col_type == ColumnType::Int);
-            if is_int {
+                .find(|s| s.name == col_name)
+                .ok_or_else(|| {
+                    Error::load(
+                        "unknown_export_column",
+                        format!("export rows of '{table_name}' set unknown column '{col_name}'"),
+                    )
+                })?;
+            if col_spec.col_type == ColumnType::Int {
                 let pos = int_cols.len();
                 let want = expect.iter().find(|&&(c, _)| c == i).map(|&(_, t)| t);
                 int_cols.push((i, want));
@@ -230,7 +244,7 @@ impl Shape {
         let spec_plan = table_specs
             .iter()
             .map(
-                |s| match columns.iter().find(|(_, c)| *c == s.name).map(|&(i, _)| i) {
+                |s| match columns.iter().find(|&&(_, c)| c == s.name).map(|&(i, _)| i) {
                     Some(i) if id.is_none() && s.col_type == ColumnType::Int => {
                         let k = int_cols.iter().position(|&(c, _)| c == i).expect("int_col");
                         SpecPlan::Endpoint(k)
@@ -251,20 +265,12 @@ impl Shape {
                 .collect(),
             fields: values.to_vec(),
             table,
-            columns,
             id,
             int_cols,
             dedup_cols,
             spec_plan,
             follows_int,
         })
-    }
-
-    fn column(&self, name: &str) -> Option<usize> {
-        self.columns
-            .iter()
-            .find(|(_, c)| c == name)
-            .map(|&(i, _)| i)
     }
 }
 
@@ -278,7 +284,6 @@ struct Table {
 pub struct Tables {
     tables: Vec<Table>,
     shapes: Vec<Shape>,
-    shape_map: FxHashMap<String, usize>,
     id_prefix: Vec<String>,
     envelope: Vec<String>,
     pub batch_bytes: usize,
@@ -324,31 +329,6 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), Erro
                 format!("incompatible export schema column '{}'", column.name),
             ));
         }
-    }
-    Ok(())
-}
-
-fn check_shape(table: &Table, shape: &Shape) -> Result<(), Error> {
-    let has_id = table.specs.iter().any(|s| s.name == "id");
-    if has_id != shape.id.is_some() {
-        let need = if has_id { "need" } else { "take no" };
-        return Err(Error::load(
-            "export_needs_id",
-            format!("export rows of '{}' {need} an id", table.name),
-        ));
-    }
-    if let Some((_, name)) = shape
-        .columns
-        .iter()
-        .find(|(_, c)| !table.specs.iter().any(|s| s.name == *c))
-    {
-        return Err(Error::load(
-            "unknown_export_column",
-            format!(
-                "export rows of '{}' set unknown column '{name}'",
-                table.name
-            ),
-        ));
     }
     Ok(())
 }
@@ -429,16 +409,17 @@ impl Tables {
                     )
                 })?;
                 let tbl = table_pos(&spec.table)?;
-                let shape = Shape::new(name, values, spec, tbl, &tables[tbl].specs, &table_pos)?;
-                check_shape(&tables[shape.table], &shape)?;
-                Ok(shape)
+                Shape::new(
+                    name,
+                    values,
+                    spec,
+                    tbl,
+                    &tables[tbl].name,
+                    &tables[tbl].specs,
+                    &table_pos,
+                )
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        let shape_map: FxHashMap<String, usize> = shapes
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.name.clone(), i))
-            .collect();
         let mut envelope: Vec<String> = Vec::new();
         for (at, table) in tables.iter().enumerate() {
             let rows: Vec<&Shape> = shapes.iter().filter(|s| s.table == at).collect();
@@ -448,8 +429,10 @@ impl Tables {
                     format!("no export rule writes table '{}'", table.name),
                 ));
             }
-            for spec in &table.specs {
-                let set = rows.iter().any(|r| r.column(&spec.name).is_some());
+            for (col_idx, spec) in table.specs.iter().enumerate() {
+                let set = rows
+                    .iter()
+                    .any(|r| !matches!(r.spec_plan[col_idx], SpecPlan::Id | SpecPlan::Missing));
                 if !set && spec.name != "id" && !envelope.contains(&spec.name) {
                     envelope.push(spec.name.clone());
                 }
@@ -464,7 +447,6 @@ impl Tables {
         Ok(Self {
             tables,
             shapes,
-            shape_map,
             id_prefix,
             envelope,
             batch_bytes: orbit_arrow::BATCH_BYTES,
@@ -486,23 +468,6 @@ pub fn export_store_each<E: From<Error>>(
     Exporter { tables, envelope }.export_store(scope, store, items, emit)
 }
 
-pub fn export_each<E: From<Error>>(
-    session: &Session,
-    tables: &Tables,
-    envelope: &Envelope,
-    scope: &Scope,
-    emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
-) -> Result<(), E> {
-    export_store_each(
-        &session.store,
-        &session.items,
-        tables,
-        envelope,
-        scope,
-        emit,
-    )
-}
-
 pub fn export(
     session: &Session,
     tables: &Tables,
@@ -510,10 +475,17 @@ pub fn export(
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     let mut out = Vec::new();
-    export_each(session, tables, envelope, scope, |name, batch| {
-        out.push((name.to_owned(), batch));
-        Ok::<_, Error>(())
-    })?;
+    export_store_each(
+        &session.store,
+        &session.items,
+        tables,
+        envelope,
+        scope,
+        |name, batch| {
+            out.push((name.to_owned(), batch));
+            Ok::<_, Error>(())
+        },
+    )?;
     Ok(out)
 }
 
@@ -603,7 +575,8 @@ impl Exporter<'_> {
         mut each: impl FnMut(&Line<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut err = None;
-        for_each_store_output(store, items, |_, _, chunk| {
+        for_each_store_output(store, items, |_, item_id, chunk| {
+            let item_tree = items[item_id as usize].name.as_str();
             let (mut values, mut start) = (Vec::new(), 0);
             while err.is_none() && start < chunk.len() {
                 let end =
@@ -612,11 +585,42 @@ impl Exporter<'_> {
                     .strip_suffix(b"\r")
                     .unwrap_or(&chunk[start..end]);
                 start = end + 1;
-                match std::str::from_utf8(raw)
-                    .map_err(|e| bad_line(e.to_string()))
-                    .and_then(|t| self.parse(t, want_id, &mut values))
+                let (shape_bytes, rest_bytes) = if let Some(after) = raw.strip_prefix(b"shape=")
+                    && let Some(tab) = memchr::memchr(b'\t', after)
                 {
-                    Ok(Some((shape, at, tree))) => {
+                    (&after[..tab], &after[tab + 1..])
+                } else {
+                    let name = raw
+                        .split(|&b| b == b'\t')
+                        .find_map(|f| f.strip_prefix(b"shape="))
+                        .unwrap_or(b"");
+                    (name, raw)
+                };
+                let Some(shape) = self
+                    .tables
+                    .shapes
+                    .iter()
+                    .position(|s| s.name.as_bytes() == shape_bytes)
+                else {
+                    err = Some(
+                        bad_line(format!(
+                            "no line format {}: {:?}",
+                            String::from_utf8_lossy(shape_bytes),
+                            String::from_utf8_lossy(raw)
+                        ))
+                        .into(),
+                    );
+                    continue;
+                };
+                if self.tables.shapes[shape].id.is_some() != want_id {
+                    continue;
+                }
+                match std::str::from_utf8(rest_bytes)
+                    .map_err(|e| bad_line(e.to_string()))
+                    .and_then(|rest| {
+                        self.parse_fields(shape, rest, item_tree, want_id, &mut values)
+                    }) {
+                    Ok(Some((at, tree))) => {
                         let line = Line {
                             shape,
                             at,
@@ -636,30 +640,15 @@ impl Exporter<'_> {
         err.map_or(Ok(()), Err)
     }
 
-    fn parse<'l>(
+    fn parse_fields<'l>(
         &self,
-        line: &'l str,
+        shape: usize,
+        rest: &'l str,
+        item_tree: &'l str,
         want_id: bool,
         values: &mut Vec<Option<Cow<'l, str>>>,
-    ) -> Result<Option<(usize, &'l str, &'l str)>, Error> {
-        let (name, rest) = match line.split_once('\t') {
-            Some((first, rest)) if first.starts_with("shape=") => (&first[6..], rest),
-            _ => (
-                line.split('\t')
-                    .find_map(|f| f.strip_prefix("shape="))
-                    .unwrap_or(""),
-                line,
-            ),
-        };
-        let &shape = self
-            .tables
-            .shape_map
-            .get(name)
-            .ok_or_else(|| bad_line(format!("no line format {name}: {line:?}")))?;
+    ) -> Result<Option<(&'l str, &'l str)>, Error> {
         let format = &self.tables.shapes[shape];
-        if format.id.is_some() != want_id {
-            return Ok(None);
-        }
         values.clear();
         values.resize(format.fields.len(), None);
         let (mut at, mut tree, mut hint) = (None, None, 0);
@@ -674,7 +663,7 @@ impl Exporter<'_> {
                         hint
                     } else {
                         *format.field_map.get(key).ok_or_else(|| {
-                            bad_line(format!("line format {name} has no field {key}"))
+                            bad_line(format!("line format {} has no field {key}", format.name))
                         })?
                     };
                     hint = slot + 1;
@@ -682,8 +671,10 @@ impl Exporter<'_> {
                 }
             }
         }
-        let at = at.unwrap_or("");
-        Ok((!at.is_empty()).then_some((shape, at, tree.unwrap_or(""))))
+        if want_id && at.is_none_or(str::is_empty) {
+            return Ok(None);
+        }
+        Ok(Some((at.unwrap_or(""), tree.unwrap_or(item_tree))))
     }
 
     fn export_store<E: From<Error>>(

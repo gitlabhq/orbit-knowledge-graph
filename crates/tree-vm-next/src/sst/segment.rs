@@ -31,25 +31,14 @@ fn filter_slice(key: &[u8]) -> &[u8] {
     }
 }
 
-pub struct PreadIo {
-    file: File,
-    len: u64,
-}
-
-impl PreadIo {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
-        Ok(Self { file, len })
+fn check_sorted(has_prev: bool, prev: &[u8], key: &[u8]) -> io::Result<()> {
+    if has_prev && key <= prev {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "keys must be sorted",
+        ));
     }
-
-    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        file_read_exact_at(&self.file, buf, offset)
-    }
-
-    fn len(&self) -> u64 {
-        self.len
-    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -295,12 +284,7 @@ impl PartWriter {
     }
 
     fn add_parts(&mut self, key: &[u8], prefix: &[u8], val: &[u8]) -> io::Result<()> {
-        if self.entry_count > 0 && key <= self.max_key.as_slice() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "keys must be sorted",
-            ));
-        }
+        check_sorted(self.entry_count > 0, &self.max_key, key)?;
         self.max_key.clear();
         self.max_key.extend_from_slice(key);
         self.entry_count += 1;
@@ -385,15 +369,11 @@ impl SstWriter {
     }
 
     fn add_parts(&mut self, key: &[u8], prefix: &[u8], val: &[u8]) -> io::Result<()> {
-        if self.part.entry_count == 0
-            && self.trailer.entry_count > 0
-            && key <= self.trailer.max_key.as_slice()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "keys must be sorted",
-            ));
-        }
+        check_sorted(
+            self.part.entry_count == 0 && self.trailer.entry_count > 0,
+            &self.trailer.max_key,
+            key,
+        )?;
         self.part.add_parts(key, prefix, val)?;
         if self.part.blocks.len() >= BLOCK_BATCH {
             let block_bytes = self.part.block_bytes;
@@ -407,14 +387,11 @@ impl SstWriter {
         if part.entry_count == 0 {
             return Ok(());
         }
-        if self.trailer.entry_count > 0
-            && part.blocks[0].0.as_slice() <= self.trailer.max_key.as_slice()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "keys must be sorted",
-            ));
-        }
+        check_sorted(
+            self.trailer.entry_count > 0,
+            &self.trailer.max_key,
+            &part.blocks[0].0,
+        )?;
         self.trailer.entry_count += part.entry_count;
         for (dst, src) in self.trailer.tag_mask.iter_mut().zip(part.tag_mask) {
             *dst |= src;
@@ -448,19 +425,18 @@ impl SstWriter {
 
 pub struct SstReader {
     id: u64,
-    io: PreadIo,
+    file: File,
     file_bytes: u64,
     cache: Arc<HotCache>,
     trailer: Trailer,
 }
 
-fn read_trailer(io: &PreadIo) -> io::Result<Trailer> {
-    let file_bytes = io.len();
+fn read_trailer(file: &File, file_bytes: u64) -> io::Result<Trailer> {
     if file_bytes < FOOTER_LEN as u64 {
         return Err(invalid("sst shorter than footer"));
     }
     let mut footer = [0u8; FOOTER_LEN];
-    io.read_exact_at(file_bytes - FOOTER_LEN as u64, &mut footer)?;
+    file_read_exact_at(file, &mut footer, file_bytes - FOOTER_LEN as u64)?;
     let len = u32::from_le_bytes(footer[0..4].try_into().expect("len")) as u64;
     let checksum = u64::from_le_bytes(footer[4..12].try_into().expect("checksum"));
     if footer[12..20] != SST_MAGIC
@@ -470,7 +446,7 @@ fn read_trailer(io: &PreadIo) -> io::Result<Trailer> {
         return Err(invalid("corrupt sst footer"));
     }
     let mut buf = vec![0u8; len as usize];
-    io.read_exact_at(file_bytes - FOOTER_LEN as u64 - len, &mut buf)?;
+    file_read_exact_at(file, &mut buf, file_bytes - FOOTER_LEN as u64 - len)?;
     if XxHash64::oneshot(0, &buf) != checksum {
         return Err(invalid("corrupt sst footer checksum"));
     }
@@ -498,12 +474,12 @@ impl SstReader {
     }
 
     pub fn open(path: &Path, id: u64, cache: Arc<HotCache>) -> io::Result<Arc<Self>> {
-        let io = PreadIo::open(path)?;
-        let file_bytes = io.len();
-        let trailer = read_trailer(&io)?;
+        let file = File::open(path)?;
+        let file_bytes = file.metadata()?.len();
+        let trailer = read_trailer(&file, file_bytes)?;
         Ok(Arc::new(Self {
             id,
-            io,
+            file,
             file_bytes,
             cache,
             trailer,
@@ -531,7 +507,7 @@ impl SstReader {
             return Err(invalid("corrupt sst block bounds"));
         }
         let mut raw = vec![0u8; len_usize];
-        self.io.read_exact_at(off, &mut raw)?;
+        file_read_exact_at(&self.file, &mut raw, off)?;
         if raw.len() < 4 {
             return Err(invalid("short compressed block"));
         }
@@ -579,18 +555,6 @@ impl SstReader {
         self.scan_with(start, end, true)
     }
 
-    pub fn scan_uncached(self: &Arc<Self>) -> io::Result<SstIter> {
-        self.scan_with(None, None, false)
-    }
-
-    pub fn scan_uncached_range(
-        self: &Arc<Self>,
-        start: Option<&[u8]>,
-        end: Option<&[u8]>,
-    ) -> io::Result<SstIter> {
-        self.scan_with(start, end, false)
-    }
-
     pub fn block_keys(&self) -> impl Iterator<Item = &[u8]> {
         self.trailer.blocks.iter().map(|(k, _, _)| k.as_slice())
     }
@@ -615,7 +579,7 @@ impl SstReader {
         true
     }
 
-    fn scan_with(
+    pub(crate) fn scan_with(
         self: &Arc<Self>,
         start: Option<&[u8]>,
         end: Option<&[u8]>,

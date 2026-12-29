@@ -37,7 +37,9 @@ data:
   - do_statement
   - '%shared.loops'
 define:
-  'override named_value_of($ROOT)': 'if(intersect(ssa_lookup($ROOT), "__ssa_free"), $ROOT | ivar | meaning($ROOT) or implicit_field_value($ROOT), implicit_field_value($ROOT))'
+  'override named_value_of($ROOT)':
+    '(__defname|__supertype|__ssa_typed|__ssa_return_type)': 'with($ROOT | resolved, $r => site_stored($ROOT, $r)) or none'
+    _: 'with(ssa_lookup($ROOT), $v => if(intersect($v, "__ssa_free"), $ROOT | ivar | meaning($ROOT) or with(resolved_free($ROOT), $rf => site_stored($ROOT, $rf)), with(if(intersect($v, "__ssa_phi"), difference($v, "__ssa_phi"), $v | value_at) | difference(opaque), $n => site_stored($ROOT, $n)) or $ROOT | ivar | meaning($ROOT))) or if(ssa_lookup($ROOT), none, $ROOT | ivar | meaning($ROOT))'
   'override same_scope_key($f)': 'shared.same_scope_key($f) or $f | text(regex, "[^/]*$", ".")'
 phases:
   canonicalize:

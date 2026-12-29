@@ -154,25 +154,14 @@ fn mix_epoch(epoch: u32, key_hash: u64) -> u64 {
     }
 }
 
-pub struct HotCache {
-    persistent: QuickCache<HotKey, HotVal, HotWeighter, FxBuildHasher>,
-    ephemeral: QuickCache<HotKey, HotVal, HotWeighter, FxBuildHasher>,
+struct Tier {
+    cache: QuickCache<HotKey, HotVal, HotWeighter, FxBuildHasher>,
     budget: usize,
-    persistent_budget: usize,
-    ephemeral_budget: usize,
-    ephemeral_inserts: AtomicU64,
-    over_half: AtomicBool,
-    phase_gen: AtomicU32,
-    stats: [StatShard; 8],
-    profiling: AtomicBool,
+    shard_cap: usize,
 }
 
-impl HotCache {
-    fn build_tier(
-        budget: usize,
-        min_per_shard: usize,
-        max_shards: usize,
-    ) -> QuickCache<HotKey, HotVal, HotWeighter, FxBuildHasher> {
+impl Tier {
+    fn new(budget: usize, min_per_shard: usize, max_shards: usize) -> Self {
         let shards = (budget / min_per_shard)
             .clamp(1, max_shards)
             .next_power_of_two()
@@ -185,24 +174,45 @@ impl HotCache {
             .ghost_allocation(0.25)
             .build()
             .expect("hot cache options");
-        QuickCache::with_options(opts, HotWeighter, FxBuildHasher, Default::default())
+        Self {
+            cache: QuickCache::with_options(opts, HotWeighter, FxBuildHasher, Default::default()),
+            budget,
+            shard_cap: (cap as usize / shards).max(1),
+        }
     }
+}
 
+pub struct HotCache {
+    tiers: [Tier; 2],
+    budget: usize,
+    ephemeral_inserts: AtomicU64,
+    over_half: AtomicBool,
+    phase_gen: AtomicU32,
+    stats: [StatShard; 8],
+    profiling: AtomicBool,
+}
+
+impl HotCache {
     pub fn new(budget: usize) -> Self {
         let persistent_budget = budget * 70 / 100;
         let ephemeral_budget = budget - persistent_budget;
         Self {
-            persistent: Self::build_tier(persistent_budget, 64 * 1024, 32),
-            ephemeral: Self::build_tier(ephemeral_budget, 16 * 1024, 128),
+            tiers: [
+                Tier::new(persistent_budget, 64 * 1024, 32),
+                Tier::new(ephemeral_budget, 16 * 1024, 128),
+            ],
             budget,
-            persistent_budget,
-            ephemeral_budget,
             ephemeral_inserts: AtomicU64::new(0),
             over_half: AtomicBool::new(false),
             phase_gen: AtomicU32::new(1),
             stats: Default::default(),
             profiling: AtomicBool::new(false),
         }
+    }
+
+    #[inline]
+    fn tier(&self, epoch: u32) -> &Tier {
+        &self.tiers[usize::from(epoch != 0)]
     }
 
     #[inline]
@@ -222,11 +232,6 @@ impl HotCache {
     }
 
     #[inline]
-    pub fn is_profiling(&self) -> bool {
-        self.profiling.load(Ordering::Relaxed)
-    }
-
-    #[inline]
     pub fn over_half_budget(&self) -> bool {
         self.over_half.load(Ordering::Relaxed)
     }
@@ -238,28 +243,20 @@ impl HotCache {
 
     #[inline]
     pub fn bytes(&self) -> usize {
-        (self.persistent.weight() + self.ephemeral.weight()) as usize
-    }
-
-    #[inline]
-    pub fn count(&self) -> usize {
-        self.persistent.len() + self.ephemeral.len()
+        self.tiers.iter().map(|t| t.cache.weight() as usize).sum()
     }
 
     #[inline]
     pub fn ephemeral_count(&self) -> usize {
-        self.ephemeral.len()
+        self.tiers[1].cache.len()
     }
 
     #[inline]
     pub fn get<V: Any + Send + Sync>(&self, epoch: u32, key_hash: u64) -> Option<Arc<V>> {
-        let tier = if epoch == 0 {
-            &self.persistent
-        } else {
-            &self.ephemeral
-        };
         let key = (TypeId::of::<V>(), mix_epoch(epoch, key_hash));
-        let hit = tier
+        let hit = self
+            .tier(epoch)
+            .cache
             .get(&key)
             .and_then(|(val, _, _)| val.downcast::<V>().ok());
         if self.profiling.load(Ordering::Relaxed) {
@@ -282,14 +279,11 @@ impl HotCache {
         bytes: usize,
     ) {
         let bytes = bytes.max(1);
-        let (tier, cap) = if epoch == 0 {
-            (&self.persistent, self.persistent_budget)
-        } else {
-            (&self.ephemeral, self.ephemeral_budget)
-        };
-        if cap == 0 || bytes > cap {
+        let tier = self.tier(epoch);
+        if tier.budget == 0 || bytes > tier.budget {
             return;
         }
+        let weight = bytes.min(tier.shard_cap);
         let tag = type_name::<V>()
             .split('<')
             .next()
@@ -297,9 +291,9 @@ impl HotCache {
             .rsplit("::")
             .next()
             .unwrap_or("other");
-        tier.insert(
+        tier.cache.insert(
             (TypeId::of::<V>(), mix_epoch(epoch, key_hash)),
-            (val, bytes, tag),
+            (val, weight, tag),
         );
         if self.profiling.load(Ordering::Relaxed) {
             self.stats[(key_hash as usize) & 7]
@@ -309,7 +303,7 @@ impl HotCache {
         if epoch != 0
             && !self.over_half.load(Ordering::Relaxed)
             && self.ephemeral_inserts.fetch_add(1, Ordering::Relaxed) & 4095 == 4095
-            && (self.ephemeral.weight() as usize) >= self.ephemeral_budget * 35 / 100
+            && (self.tiers[1].cache.weight() as usize) >= self.tiers[1].budget / 2
         {
             self.over_half.store(true, Ordering::Relaxed);
         }
@@ -317,25 +311,25 @@ impl HotCache {
 
     #[inline]
     pub fn remove<V: Any + Send + Sync>(&self, epoch: u32, key_hash: u64) {
-        let tier = if epoch == 0 {
-            &self.persistent
-        } else {
-            &self.ephemeral
-        };
-        tier.remove(&(TypeId::of::<V>(), mix_epoch(epoch, key_hash)));
+        self.tier(epoch)
+            .cache
+            .remove(&(TypeId::of::<V>(), mix_epoch(epoch, key_hash)));
     }
 
     pub fn clear(&self) {
-        self.persistent.clear();
-        self.ephemeral.clear();
+        for tier in &self.tiers {
+            tier.cache.clear();
+        }
         self.ephemeral_inserts.store(0, Ordering::Relaxed);
         self.over_half.store(false, Ordering::Relaxed);
     }
 
     pub fn bytes_by_type(&self) -> BTreeMap<&'static str, usize> {
         let mut out = BTreeMap::new();
-        for (_, val) in self.persistent.iter().chain(self.ephemeral.iter()) {
-            *out.entry(val.2).or_default() += val.1;
+        for tier in &self.tiers {
+            for (_, val) in tier.cache.iter() {
+                *out.entry(val.2).or_default() += val.1;
+            }
         }
         out
     }

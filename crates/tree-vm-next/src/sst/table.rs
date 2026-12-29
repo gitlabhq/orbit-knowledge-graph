@@ -241,7 +241,7 @@ impl LsmTable {
                     let ssts = levels
                         .iter()
                         .filter(|l| l.may_contain_range(lo, hi))
-                        .map(|l| l.scan_uncached_range(lo, hi))
+                        .map(|l| l.scan_with(lo, hi, false))
                         .collect::<io::Result<Vec<_>>>()?;
                     merge_for_each(None, ssts, drop_tombstones, |k, v| pw.add_entry(k, v))
                 });
@@ -249,7 +249,7 @@ impl LsmTable {
         }
         let ssts = self.levels[merge_levels]
             .iter()
-            .map(|l| l.scan_uncached())
+            .map(|l| l.scan_with(None, None, false))
             .collect::<io::Result<Vec<_>>>()?;
         let mem = has_mem.then(|| {
             self.mem

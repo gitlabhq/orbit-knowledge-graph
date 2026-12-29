@@ -17,6 +17,7 @@ use crate::sink::{Event, Signals};
 use crate::tree::{ColdData, NONE, SYNTH, TagMap, Tree};
 
 struct KeyEdges(u16, u32, Sym, Arc<[Loc]>);
+struct NodeEdges(u16, Loc, u8, u16, Arc<[(Loc, SmallVec<[Val; 1]>)]>);
 
 static EMPTY_DEPS: LazyLock<Arc<MemoDeps>> =
     LazyLock::new(|| MemoDeps::new(Box::new([]), Box::new([])));
@@ -114,12 +115,12 @@ pub(crate) enum Stage {
 }
 
 #[inline]
-fn cache_slot<T>(
-    slots: &mut [Option<(u32, Arc<T>)>; 8],
+fn cache_slot<T, const N: usize>(
+    slots: &mut [Option<(u32, Arc<T>)>; N],
     id: u32,
     load: impl FnOnce() -> Arc<T>,
 ) -> &Arc<T> {
-    let slot = &mut slots[(id as usize) & 7];
+    let slot = &mut slots[(id as usize) & (N - 1)];
     if !slot.as_ref().is_some_and(|&(k, _)| k == id) {
         *slot = Some((id, load()));
     }
@@ -139,9 +140,11 @@ pub struct Writes {
     pub(crate) phase_idx: u16,
     pub(crate) track_deps: bool,
     pub(crate) local: Option<(u32, Box<Tree>)>,
-    pub(crate) last_tree: [Option<(u32, Arc<Tree>)>; 8],
-    pub(crate) last_cold: [Option<(u32, Arc<ColdData>)>; 8],
-    pub(crate) last_tags: [Option<(u32, Arc<TagMap>)>; 8],
+    pub(crate) cur_tree: Option<Arc<Tree>>,
+    pub(crate) cur_cold: Option<Arc<ColdData>>,
+    pub(crate) last_tree: [Option<(u32, Arc<Tree>)>; 32],
+    pub(crate) last_cold: [Option<(u32, Arc<ColdData>)>; 32],
+    pub(crate) last_tags: [Option<(u32, Arc<TagMap>)>; 16],
     pub(crate) scope_cache: Vec<u32>,
     pub(crate) anchor: Loc,
     pub(crate) mutated: bool,
@@ -187,15 +190,9 @@ impl Writes {
                     .flatten()
             })
             .unwrap_or(session.cfg.budget_ms);
-        let mut last_tree: [Option<(u32, Arc<Tree>)>; 8] = Default::default();
-        let local = match initial {
-            Some(tree) => Some((cur_item, Box::new(tree))),
-            None => {
-                if cur_item != u32::MAX {
-                    last_tree[(cur_item as usize) & 7] = Some((cur_item, session.tree(cur_item)));
-                }
-                None
-            }
+        let (local, cur_tree) = match initial {
+            Some(tree) => (Some((cur_item, Box::new(tree))), None),
+            None => (None, (cur_item != u32::MAX).then(|| session.tree(cur_item))),
         };
         Self {
             cur_item,
@@ -207,7 +204,7 @@ impl Writes {
             phase_idx,
             track_deps,
             local,
-            last_tree,
+            cur_tree,
             max_steps: session.cfg.max_steps,
             max_edges: session.cfg.max_edges,
             deadline: (phase_budget > 0)
@@ -448,28 +445,10 @@ impl Writes {
             let deps: Box<[DepKey]> = dedup_by::<[DepKey; 8], _>(raw_keys, |&dk| dk)
                 .as_slice()
                 .into();
-            let children: Box<[Arc<MemoDeps>]> = if raw_memos.len() <= 16 {
-                let mut seen: SmallVec<[usize; 16]> = SmallVec::new();
-                raw_memos
-                    .iter()
-                    .filter(|c| {
-                        let p = Arc::as_ptr(c) as usize;
-                        !seen.contains(&p) && {
-                            seen.push(p);
-                            true
-                        }
-                    })
-                    .cloned()
-                    .collect()
-            } else {
-                let mut seen =
-                    FxHashSet::with_capacity_and_hasher(raw_memos.len(), Default::default());
-                raw_memos
-                    .iter()
-                    .filter(|c| seen.insert(Arc::as_ptr(c) as usize))
-                    .cloned()
-                    .collect()
-            };
+            let children: Box<[Arc<MemoDeps>]> =
+                dedup_by::<[Arc<MemoDeps>; 8], _>(raw_memos, |c| Arc::as_ptr(c) as usize)
+                    .into_vec()
+                    .into_boxed_slice();
             self.dep_keys.truncate(dep.dep_keys_mark);
             self.dep_memos.truncate(dep.dep_memos_mark);
             MemoDeps::new(deps, children)
@@ -503,12 +482,16 @@ impl Writes {
 
     pub(crate) fn local_tree_mut(&mut self, session: &Session, id: u32) -> &mut Tree {
         if !self.local.as_ref().is_some_and(|&(k, _)| k == id) {
-            let slot = &mut self.last_tree[(id as usize) & 7];
-            let arc = match slot.take() {
-                Some((k, arc)) if k == id => arc,
-                other => {
-                    *slot = other;
-                    session.tree(id)
+            let arc = if id == self.cur_item {
+                self.cur_tree.take().unwrap_or_else(|| session.tree(id))
+            } else {
+                let slot = &mut self.last_tree[(id as usize) & 31];
+                match slot.take() {
+                    Some((k, arc)) if k == id => arc,
+                    other => {
+                        *slot = other;
+                        session.tree(id)
+                    }
                 }
             };
             let mut owned = Arc::unwrap_or_clone(arc);
@@ -692,14 +675,10 @@ impl<'a> View<'a> {
         {
             return tree;
         }
+        if id == writes.cur_item {
+            return writes.cur_tree.get_or_insert_with(|| self.session.tree(id));
+        }
         cache_slot(&mut writes.last_tree, id, || self.session.tree(id))
-    }
-
-    #[inline]
-    pub fn tree_arc(&self, writes: &mut Writes, id: u32) -> Arc<Tree> {
-        Arc::clone(cache_slot(&mut writes.last_tree, id, || {
-            self.session.tree(id)
-        }))
     }
 
     #[inline]
@@ -709,6 +688,9 @@ impl<'a> View<'a> {
             && let Some(cold) = tree.cold.as_ref()
         {
             return cold;
+        }
+        if id == writes.cur_item {
+            return writes.cur_cold.get_or_insert_with(|| self.session.cold(id));
         }
         cache_slot(&mut writes.last_cold, id, || self.session.cold(id))
     }
@@ -783,9 +765,11 @@ impl<'a> View<'a> {
             {
                 return Some(Loc::new(parent.tree, cached));
             }
-            let tree = Arc::clone(cache_slot(&mut writes.last_tree, parent.tree, || {
-                self.session.tree(parent.tree)
-            }));
+            let tree = Arc::clone(
+                writes
+                    .cur_tree
+                    .get_or_insert_with(|| self.session.tree(parent.tree)),
+            );
             let n = tree.nodes.len();
             if writes.scope_cache.len() != n {
                 writes.scope_cache.clear();
@@ -853,13 +837,44 @@ impl<'a> View<'a> {
         self.cold(writes, at.tree).position(trim, offset, is_end)
     }
 
-    pub fn edges(
+    pub fn push_edges(
         &self,
         writes: &mut Writes,
         kind: u16,
         at: Loc,
         slot: usize,
-    ) -> SmallVec<[(Loc, SmallVec<[Val; 1]>); 4]> {
+        without: u8,
+        out: &mut Vals,
+    ) {
+        let slot_u8 = slot as u8;
+        let emit = |list: &[(Loc, SmallVec<[Val; 1]>)], out: &mut Vals| {
+            for (to, attrs) in list {
+                if without == u8::MAX
+                    || attrs
+                        .get(without as usize)
+                        .is_none_or(|v| *v == Val::Str(Sym::EMPTY))
+                {
+                    out.push(Val::Node(*to));
+                }
+            }
+        };
+        let cacheable = at.tree != writes.cur_item && self.cache_memos && writes.local_clean();
+        let (hot, epoch, h) = if cacheable {
+            let hot = self.session.store.hot();
+            let epoch = hot.phase_gen();
+            let h = hash(&(kind, at, slot_u8));
+            if let Some(hit) = hot
+                .get::<NodeEdges>(epoch, h)
+                .filter(|e| e.0 == kind && e.1 == at && e.2 == slot_u8)
+            {
+                writes.read_key(DepKey::edge(self.phase_idx, at.tree, kind, slot_u8, hit.3));
+                emit(&hit.4, out);
+                return;
+            }
+            (Some(hot), epoch, h)
+        } else {
+            (None, 0, 0)
+        };
         let from_kind = if slot == 0 && !self.session.rel.wild_kind_trees.contains(&at.tree) {
             kind_tag(self.tree(writes, at.tree).kind(at.node))
         } else {
@@ -869,17 +884,28 @@ impl<'a> View<'a> {
             self.phase_idx,
             at.tree,
             kind,
-            slot as u8,
+            slot_u8,
             from_kind,
         ));
-        self.session.rel.edges(
+        let res = self.session.rel.edges(
             &self.session.store,
             kind,
             EdgeFrom::Node(at),
             slot,
             from_kind,
             self.phase_idx,
-        )
+        );
+        emit(&res, out);
+        if let Some(hot) = hot {
+            let shared: Arc<[(Loc, SmallVec<[Val; 1]>)]> = res.into_iter().collect();
+            let bytes = 64 + shared.len() * std::mem::size_of::<(Loc, SmallVec<[Val; 1]>)>();
+            hot.insert(
+                epoch,
+                h,
+                Arc::new(NodeEdges(kind, at, slot_u8, from_kind, shared)),
+                bytes,
+            );
+        }
     }
 
     pub fn key_edges(&self, writes: &mut Writes, kind: u16, scope: u32, key: Sym) -> Arc<[Loc]> {

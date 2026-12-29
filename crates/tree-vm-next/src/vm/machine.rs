@@ -838,15 +838,7 @@ fn exec_nav(view: &View<'_>, writes: &mut Writes, nav: NavOp, src: Vals) -> Vals
             slot,
             without,
         } => {
-            for (to, attrs) in view.edges(writes, kind, loc, slot as usize) {
-                if without == u8::MAX
-                    || attrs
-                        .get(without as usize)
-                        .is_none_or(|v| *v == Val::Str(Sym::EMPTY))
-                {
-                    out.push(Val::Node(to));
-                }
-            }
+            view.push_edges(writes, kind, loc, slot as usize, without, &mut out);
         }
     };
     'outer: for val in src {

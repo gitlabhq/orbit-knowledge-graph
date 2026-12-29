@@ -68,22 +68,22 @@ pub fn dedup_by<A: smallvec::Array, K: Eq + Hash>(
     key: impl Fn(&A::Item) -> K,
 ) -> SmallVec<A>
 where
-    A::Item: Copy,
+    A::Item: Clone,
 {
     if raw.len() <= 16 {
         let mut out = SmallVec::new();
-        for &item in raw {
-            let item_key = key(&item);
+        for item in raw {
+            let item_key = key(item);
             if !out.iter().any(|existing| key(existing) == item_key) {
-                out.push(item);
+                out.push(item.clone());
             }
         }
         return out;
     }
     let mut seen = FxHashSet::with_capacity_and_hasher(raw.len(), Default::default());
     raw.iter()
-        .copied()
         .filter(|item| seen.insert(key(item)))
+        .cloned()
         .collect()
 }
 

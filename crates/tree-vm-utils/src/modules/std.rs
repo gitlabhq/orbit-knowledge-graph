@@ -26,8 +26,16 @@ impl Module for Std {
         vec![
             ("count", |_, _, a| Val::Int(a.arg(0).len() as i64).one()),
             ("only", |_, _, a| {
-                let v = dedup(a.arg(0).iter().copied().collect());
-                if v.len() == 1 { v } else { Vals::new() }
+                let xs = a.arg(0);
+                let max = match a.arg(1).first() {
+                    Some(Val::Int(n)) if *n > 0 => *n as usize,
+                    _ => 1,
+                };
+                if xs.len() <= 1 {
+                    return xs.iter().copied().collect();
+                }
+                let v = dedup(xs.iter().copied().collect());
+                if v.len() <= max { v } else { Vals::new() }
             }),
             ("text", text),
             ("attr", attr),

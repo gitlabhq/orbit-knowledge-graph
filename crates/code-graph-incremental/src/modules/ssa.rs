@@ -185,7 +185,8 @@ struct FileSsa {
     read_sites: Box<[(u32, u32)]>,
     read_vals: Box<[u32]>,
     phi_prev: Box<[(u32, u32)]>,
-    wildcards: Box<[(u32, SmallVec<[u32; 2]>)]>,
+    wildcard_runs: Box<[(u32, u32, u32)]>,
+    wildcard_sets: Box<[Box<[u32]>]>,
 }
 
 impl FileSsa {
@@ -194,7 +195,12 @@ impl FileSsa {
             + std::mem::size_of_val(&*self.read_sites)
             + std::mem::size_of_val(&*self.read_vals)
             + std::mem::size_of_val(&*self.phi_prev)
-            + std::mem::size_of_val(&*self.wildcards)
+            + std::mem::size_of_val(&*self.wildcard_runs)
+            + self
+                .wildcard_sets
+                .iter()
+                .map(|s| 16 + s.len() * 4)
+                .sum::<usize>()
             + 64
     }
 }
@@ -259,9 +265,15 @@ fn ssa_phi_prev(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
 fn ssa_before(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
     load_file(view, writes, args)
         .and_then(|(site, ssa)| {
-            let stars = &ssa.wildcards[sorted_find(&ssa.wildcards, site.node)?].1;
+            let idx = ssa
+                .wildcard_runs
+                .partition_point(|&(start, _, _)| start <= site.node);
+            let &(_, end, set) = ssa.wildcard_runs.get(idx.checked_sub(1)?)?;
+            if site.node >= end {
+                return None;
+            }
             Some(
-                stars
+                ssa.wildcard_sets[(set - 1) as usize]
                     .iter()
                     .map(|&id| Val::Node(Loc::new(site.tree, id)))
                     .collect(),
@@ -380,7 +392,7 @@ impl BraunGraph {
                     }
                 }
             };
-            for b in trail.drain(mark..) {
+            for b in trail.drain(mark..).step_by(16) {
                 self.defs.insert((var, b), resolved);
             }
 
@@ -457,6 +469,12 @@ impl BraunGraph {
 
     fn leaves(&mut self, value: Value, kept: &impl Fn(PhiId) -> bool) -> SmallVec<[Value; 4]> {
         let start = self.resolve(value);
+        match start {
+            Value::Undefined => return SmallVec::new(),
+            Value::Of(_) | Value::Opaque(_) => return smallvec![start],
+            Value::Phi(phi) if kept(phi) => return smallvec![start],
+            Value::Phi(_) => {}
+        }
         let mut pending = SmallVec::<[Value; 8]>::from_slice(&[start]);
         let mut visited = FxHashSet::default();
         let mut out = SmallVec::new();
@@ -484,6 +502,13 @@ enum Key {
     Field(u32, Sym),
 }
 
+#[derive(Clone, Copy)]
+enum VarDef {
+    None,
+    One(BlockId, Value),
+    Many,
+}
+
 enum Frame {
     Scope {
         wildcards: usize,
@@ -493,9 +518,11 @@ enum Frame {
         pre: BlockId,
         sink: Option<u32>,
         exits: SmallVec<[BlockId; 4]>,
+        writes: u32,
     },
     Loop {
         header: BlockId,
+        writes: u32,
     },
 }
 
@@ -530,6 +557,7 @@ struct Builder<'t> {
     graph: BraunGraph,
     cur: BlockId,
     open_loops: usize,
+    writes: u32,
     frames: Vec<Frame>,
     scopes: Vec<(Sym, Undo)>,
     member_scopes: Vec<usize>,
@@ -537,10 +565,12 @@ struct Builder<'t> {
     visible: FxHashMap<Sym, (u32, usize)>,
     statics: FxHashMap<u32, Value>,
     keys: FxHashMap<Key, u32>,
-    defined_keys: FxHashSet<u32>,
+    var_defs: Vec<VarDef>,
     fields: FxHashMap<u32, Fields>,
     wildcards: Vec<u32>,
-    site_wildcards: FxHashMap<u32, SmallVec<[u32; 2]>>,
+    wildcard_runs: Vec<(u32, u32, u32)>,
+    wildcard_sets: Vec<Box<[u32]>>,
+    wildcard_dirty: bool,
     bound: FxHashSet<u32>,
     read_outside: FxHashSet<u32>,
     unbound: FxHashSet<u32>,
@@ -562,6 +592,7 @@ impl<'t> Builder<'t> {
             graph,
             cur,
             open_loops: 0,
+            writes: 0,
             frames: Vec::new(),
             scopes: vec![(root.sym(), Vec::new())],
             member_scopes: Vec::new(),
@@ -569,10 +600,12 @@ impl<'t> Builder<'t> {
             visible: FxHashMap::default(),
             statics: FxHashMap::default(),
             keys: FxHashMap::default(),
-            defined_keys: FxHashSet::default(),
+            var_defs: Vec::new(),
             fields: FxHashMap::default(),
             wildcards: Vec::new(),
-            site_wildcards: FxHashMap::default(),
+            wildcard_runs: Vec::new(),
+            wildcard_sets: Vec::new(),
+            wildcard_dirty: false,
             bound: FxHashSet::default(),
             read_outside: FxHashSet::default(),
             unbound: FxHashSet::default(),
@@ -587,14 +620,35 @@ impl<'t> Builder<'t> {
 
     #[inline]
     fn write_def(&mut self, var: u32, block: BlockId, val: Value) {
-        self.defined_keys.insert(var);
+        let idx = var as usize;
+        if idx >= self.var_defs.len() {
+            self.var_defs.resize(idx + 1, VarDef::None);
+        }
+        self.var_defs[idx] = match self.var_defs[idx] {
+            VarDef::None => VarDef::One(block, val),
+            VarDef::One(b, _) if b == block => VarDef::One(block, val),
+            _ => VarDef::Many,
+        };
+        self.writes = self.writes.wrapping_add(1);
         self.graph.defs.insert((var, block), val);
     }
 
     #[inline]
     fn read_def(&mut self, var: u32, block: BlockId) -> Value {
-        if self.open_loops == 0 && !self.defined_keys.contains(&var) {
-            return Value::Undefined;
+        if self.open_loops == 0 {
+            match self
+                .var_defs
+                .get(var as usize)
+                .copied()
+                .unwrap_or(VarDef::None)
+            {
+                VarDef::None => return Value::Undefined,
+                VarDef::One(b, val) if b == BlockId(0) || b == block => {
+                    return self.graph.resolve(val);
+                }
+                VarDef::One(_, _) if block == BlockId(0) => return Value::Undefined,
+                _ => {}
+            }
         }
         self.graph.read(var, block)
     }
@@ -701,14 +755,22 @@ impl<'t> Builder<'t> {
         }
         let mut phi_prev: Vec<_> = phi_prev.into_iter().collect();
         phi_prev.sort_unstable_by_key(|&(k, _)| k);
-        let mut wildcards: Vec<_> = self.site_wildcards.into_iter().collect();
-        wildcards.sort_unstable_by_key(|&(k, _)| k);
+        self.wildcard_runs
+            .sort_unstable_by_key(|&(start, _, _)| start);
+        let mut wildcard_runs: Vec<(u32, u32, u32)> = Vec::with_capacity(self.wildcard_runs.len());
+        for run in self.wildcard_runs {
+            match wildcard_runs.last_mut() {
+                Some(last) if last.1 == run.0 && last.2 == run.2 => last.1 = run.1,
+                _ => wildcard_runs.push(run),
+            }
+        }
 
         FileSsa {
             read_sites: read_sites.into_boxed_slice(),
             read_vals: read_vals.into_boxed_slice(),
             phi_prev: phi_prev.into_boxed_slice(),
-            wildcards: wildcards.into_boxed_slice(),
+            wildcard_runs: wildcard_runs.into_boxed_slice(),
+            wildcard_sets: self.wildcard_sets.into_boxed_slice(),
         }
     }
 
@@ -739,7 +801,10 @@ impl<'t> Builder<'t> {
                 let header = self.graph.block([self.cur], false);
                 self.cur = self.graph.block([header], true);
                 self.open_loops += 1;
-                self.frames.push(Frame::Loop { header });
+                self.frames.push(Frame::Loop {
+                    header,
+                    writes: self.writes,
+                });
             }
             Act::Bind { target, rhs } => {
                 let target = self.root.at(target);
@@ -799,7 +864,7 @@ impl<'t> Builder<'t> {
         while let Some((n, ann)) = work.pop() {
             let cur = self.annotation_at(n, ann);
             self.in_annotation = cur;
-            self.record(n);
+            self.record(n, !outside);
             if outside {
                 self.read_outside.insert(n.id);
             }
@@ -814,7 +879,7 @@ impl<'t> Builder<'t> {
         self.in_annotation = saved;
     }
 
-    fn record(&mut self, node: NodeRef<'t>) {
+    fn record(&mut self, node: NodeRef<'t>, track_wildcards: bool) {
         let r = self.r;
         let spec = node.data();
         let kind = node.kind();
@@ -854,9 +919,17 @@ impl<'t> Builder<'t> {
             let found = self.read(node);
             self.reads.push((node.id, found));
         }
-        if !self.wildcards.is_empty() {
-            self.site_wildcards
-                .insert(node.id, self.wildcards.iter().copied().collect());
+        if track_wildcards && !self.wildcards.is_empty() {
+            if self.wildcard_dirty {
+                self.wildcard_sets
+                    .push(self.wildcards.clone().into_boxed_slice());
+                self.wildcard_dirty = false;
+            }
+            let set = self.wildcard_sets.len() as u32;
+            match self.wildcard_runs.last_mut() {
+                Some(last) if last.1 == node.id && last.2 == set => last.1 = node.id + 1,
+                _ => self.wildcard_runs.push((node.id, node.id + 1, set)),
+            }
         }
     }
 
@@ -874,7 +947,7 @@ impl<'t> Builder<'t> {
         let r = self.r;
         let prev_ann = self.in_annotation;
         self.in_annotation = self.annotation_at(node, prev_ann);
-        self.record(node);
+        self.record(node, true);
 
         if node.is(r.import) || node.is(r.import_type) {
             self.bind_import(node, !node.has_tag(r.weak));
@@ -886,9 +959,7 @@ impl<'t> Builder<'t> {
         if self.in_annotation != prev_ann {
             exits.push(Act::SetAnnotation(prev_ann));
         }
-        let mut children: Option<Vec<Vec<u32>>> = None;
         let mut custom_steps: Option<Vec<Step>> = None;
-        let mut between: Option<Act> = None;
 
         if node.is(r.call) {
             self.bind_child_imports(node);
@@ -912,35 +983,18 @@ impl<'t> Builder<'t> {
             }
             let parent = self.cur;
             self.cur = self.graph.block([parent], true);
-            let label = node.has_tag(r.scoped).then(|| {
-                node.tag(r.scoped).map(|v| match v {
-                    Val::Str(s) => s,
-                    _ => Sym::EMPTY,
-                })
-            });
-            self.enter_scope(
-                node,
-                label.unwrap_or(None),
-                node.has_tag(r.hoisted),
-                Some(parent),
-            );
+            self.enter_scope(node, Some(parent));
             exits.push(Act::Leave);
         } else if node.is(r.binding) {
-            if let Some(steer) = self.binding_order(node, &mut exits) {
-                custom_steps = Some(steer);
-            }
+            custom_steps = self.binding_order(node, &mut exits);
         } else if node.is(r.scope) {
-            let label = node.tag(r.scoped).map(|v| match v {
-                Val::Str(s) => s,
-                _ => Sym::EMPTY,
-            });
-            self.enter_scope(node, label, node.has_tag(r.hoisted), None);
+            self.enter_scope(node, None);
             exits.push(Act::Leave);
         } else if node.is(r.lambda) {
             self.fork(None);
             exits.push(Act::Leave);
         } else if node.is(r.ssa_branch) {
-            let arms: Vec<u32> = node.children_of(r.ssa_arm).map(|a| a.id).collect();
+            let arms: SmallVec<[u32; 4]> = node.children_of(r.ssa_arm).map(|a| a.id).collect();
             if !arms.is_empty() {
                 let sink = match node.parent() {
                     Some(p) if p.is(r.rhs) => p.parent().filter(|b| b.is(r.binding)).map(|b| b.id),
@@ -949,13 +1003,14 @@ impl<'t> Builder<'t> {
                     }
                     _ => None,
                 };
-                let conds: Vec<u32> = node
+                let mut steps: Vec<Step> = node
                     .children()
                     .filter(|n| !n.is(r.ssa_arm))
-                    .map(|n| n.id)
+                    .map(|n| Step::Visit(n.id))
                     .collect();
-                children = Some(vec![conds, vec![arms[0]], arms[1..].to_vec()]);
-                between = Some(Act::Fork(sink));
+                steps.push(Step::Do(Act::Fork(sink)));
+                steps.extend(arms.into_iter().map(Step::Visit));
+                custom_steps = Some(steps);
                 exits.push(Act::Leave);
             }
         } else if node.is(r.ssa_arm) && node.parent().is_some_and(|p| p.is(r.ssa_branch)) {
@@ -966,37 +1021,28 @@ impl<'t> Builder<'t> {
             });
             match lifted {
                 Some(b) => {
-                    let head = node
-                        .children()
-                        .take_while(|n| n.id != b.id)
-                        .map(|n| n.id)
-                        .collect();
-                    let rest = node
-                        .children()
-                        .skip_while(|n| n.id != b.id)
-                        .skip(1)
-                        .map(|n| n.id)
-                        .collect();
-                    children = Some(vec![head, vec![b.id], rest]);
-                    between = Some(Act::LoopHeader);
+                    let mut steps = Vec::new();
+                    for child in node.children() {
+                        if child.id == b.id {
+                            steps.push(Step::Do(Act::LoopHeader));
+                        }
+                        steps.push(Step::Visit(child.id));
+                    }
+                    custom_steps = Some(steps);
                 }
                 None => self.act(Act::LoopHeader),
             }
             exits.push(Act::Leave);
         }
 
-        if custom_steps.is_some() || children.is_some() {
-            let planned: FxHashSet<u32> = match (&custom_steps, &children) {
-                (Some(steps), _) => steps
-                    .iter()
-                    .filter_map(|s| match *s {
-                        Step::Visit(id) => Some(id),
-                        Step::Do(_) => None,
-                    })
-                    .collect(),
-                (_, Some(groups)) => groups.iter().flatten().copied().collect(),
-                _ => FxHashSet::default(),
-            };
+        if let Some(steps) = &custom_steps {
+            let planned: FxHashSet<u32> = steps
+                .iter()
+                .filter_map(|s| match *s {
+                    Step::Visit(id) => Some(id),
+                    Step::Do(_) => None,
+                })
+                .collect();
             let skipped: SmallVec<[NodeRef<'t>; 4]> = node
                 .children()
                 .filter(|n| !planned.contains(&n.id))
@@ -1005,24 +1051,12 @@ impl<'t> Builder<'t> {
         }
 
         stack.extend(exits.into_iter().rev().map(Step::Do));
-        match (custom_steps, children) {
-            (Some(steps), _) => {
-                stack.extend(steps.into_iter().rev());
-            }
-            (None, None) => {
+        match custom_steps {
+            Some(steps) => stack.extend(steps.into_iter().rev()),
+            None => {
                 let at = stack.len();
                 stack.extend(node.children().map(|n| Step::Visit(n.id)));
                 stack[at..].reverse();
-            }
-            (None, Some(groups)) => {
-                for (i, group) in groups.iter().enumerate().rev() {
-                    stack.extend(group.iter().rev().map(|&id| Step::Visit(id)));
-                    if i == 1
-                        && let Some(act) = between.take()
-                    {
-                        stack.push(Step::Do(act));
-                    }
-                }
             }
         }
     }
@@ -1123,6 +1157,7 @@ impl<'t> Builder<'t> {
             pre,
             sink,
             exits: SmallVec::new(),
+            writes: self.writes,
         });
     }
 
@@ -1139,8 +1174,13 @@ impl<'t> Builder<'t> {
 
     fn leave(&mut self) {
         match self.frames.pop() {
-            Some(Frame::Branch { pre, sink, exits }) => {
-                if exits.is_empty() {
+            Some(Frame::Branch {
+                pre,
+                sink,
+                exits,
+                writes,
+            }) => {
+                if exits.is_empty() || self.writes == writes {
                     self.cur = pre;
                     return;
                 }
@@ -1159,16 +1199,24 @@ impl<'t> Builder<'t> {
                         None => self.visible.remove(&name),
                     };
                 }
-                self.wildcards.truncate(wildcards);
+                if self.wildcards.len() != wildcards {
+                    self.wildcards.truncate(wildcards);
+                    self.wildcard_dirty = true;
+                }
                 if let Some(block) = resume {
                     self.cur = block;
                 }
             }
-            Some(Frame::Loop { header }) => {
+            Some(Frame::Loop { header, writes }) => {
+                let loop_pre = self.graph.preds[header.0 as usize][0];
                 self.graph.preds[header.0 as usize].push(self.cur);
                 self.graph.seal_block(header);
                 self.open_loops -= 1;
-                self.cur = self.graph.block([header], true);
+                self.cur = if self.writes == writes {
+                    loop_pre
+                } else {
+                    self.graph.block([header], true)
+                };
             }
             None => {}
         }
@@ -1253,15 +1301,15 @@ impl<'t> Builder<'t> {
             .map(|(binding, _)| binding)
     }
 
-    fn enter_scope(
-        &mut self,
-        scope: NodeRef<'t>,
-        label: Option<Sym>,
-        hoisted: bool,
-        resume: Option<BlockId>,
-    ) {
+    fn enter_scope(&mut self, scope: NodeRef<'t>, resume: Option<BlockId>) {
         let r = self.r;
-        let label = label.unwrap_or_else(|| scope.sym());
+        let label = scope
+            .tag(r.scoped)
+            .map(|v| match v {
+                Val::Str(s) => s,
+                _ => Sym::EMPTY,
+            })
+            .unwrap_or_else(|| scope.sym());
         self.frames.push(Frame::Scope {
             wildcards: self.wildcards.len(),
             resume,
@@ -1270,7 +1318,7 @@ impl<'t> Builder<'t> {
             self.member_scopes.push(self.scopes.len());
         }
         self.scopes.push((label, Vec::new()));
-        if hoisted {
+        if scope.has_tag(r.hoisted) {
             self.predeclare(scope);
         }
         if label.is_empty()
@@ -1362,6 +1410,7 @@ impl<'t> Builder<'t> {
             }
             if local == r.star {
                 self.wildcards.push(name.id);
+                self.wildcard_dirty = true;
             }
             let value = self.joined_import(local, Value::Of(name.id));
             self.define(name, local, value);
@@ -1438,16 +1487,12 @@ impl<'t> Builder<'t> {
         !targets.is_empty()
     }
 
-    fn name_read(&mut self, name: Sym) -> Read {
-        let binding = self.binding(name);
-        smallvec![
-            self.read_def(binding, self.cur),
-            self.read_def(binding, BlockId(0))
-        ]
-    }
-
     fn lookup(&mut self, name: Sym) -> SmallVec<[u32; 4]> {
-        let read = self.name_read(name);
+        let binding = self.binding(name);
+        let read = [
+            self.read_def(binding, self.cur),
+            self.read_def(binding, BlockId(0)),
+        ];
         let found = read
             .into_iter()
             .map(|v| self.graph.leaves(v, &|_| false))
@@ -1480,24 +1525,23 @@ impl<'t> Builder<'t> {
         if node.is(r.member) || callee.is_some() {
             return Read::new();
         }
-        if self.in_annotation {
-            if !self.visible.contains_key(&node.sym()) {
+        let sym = node.sym();
+        let hit = if self.in_annotation {
+            self.visible.get(&sym).copied()
+        } else {
+            self.visible_binding(sym)
+        };
+        let binding = match hit {
+            Some((b, _)) => b,
+            None => {
                 self.unbound.insert(node.id);
+                self.key(Key::Name(sym))
             }
-            let binding = self
-                .visible
-                .get(&node.sym())
-                .map(|&(b, _)| b)
-                .unwrap_or_else(|| self.binding(node.sym()));
-            return smallvec![
-                self.read_def(binding, self.cur),
-                self.read_def(binding, BlockId(0))
-            ];
-        }
-        if self.visible_binding(node.sym()).is_none() {
-            self.unbound.insert(node.id);
-        }
-        self.name_read(node.sym())
+        };
+        smallvec![
+            self.read_def(binding, self.cur),
+            self.read_def(binding, BlockId(0))
+        ]
     }
 
     fn member_of(&self, node: NodeRef<'t>) -> Option<NodeRef<'t>> {
@@ -1579,7 +1623,10 @@ impl<'t> Builder<'t> {
         let Some(lhs) = self.target(target) else {
             return;
         };
-        if !values.is_empty() && self.graph.defs.contains_key(&(lhs, self.cur)) {
+        if !values.is_empty()
+            && self.cur == BlockId(0)
+            && self.graph.defs.contains_key(&(lhs, self.cur))
+        {
             self.cur = self.graph.block([self.cur], true);
         }
         match values {
