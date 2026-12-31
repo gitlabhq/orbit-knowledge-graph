@@ -532,6 +532,7 @@ var HARMLESS_PREFIX = new RegExp(String.raw`^(?:${ORBIT_SETTING}=[^\0]*\0)*(?:` 
   String.raw`nice\0(?:-n\0?-?\d+\0)?`
 ].join("|") + ")*");
 var PRINTS_ARGUMENTS = new Set(["echo", "printf", "grep", "rg"]);
+var OPTION_VALUE = /^[\d{}%@]+$/;
 function afterHarmlessPrefix(words) {
   const [prefix = ""] = words.map((word) => word + "\x00").join("").match(HARMLESS_PREFIX) ?? [];
   return prefix.split("\x00").length - 1;
@@ -545,23 +546,27 @@ function orbitArguments(words, from) {
 function isKnownSubcommand(key) {
   return Object.hasOwn(labels_default.commands, key);
 }
+function programName(word = "") {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
 function orbitCommand(words) {
   const start = afterHarmlessPrefix(words);
-  if (words[start]?.split("/").pop() === "orbit")
+  if (programName(words[start]) === "orbit")
     return { words: orbitArguments(words, start + 1), prefix: [] };
-  const launcher = words.findIndex((word, at) => at >= start && word === "glab" && words[at + 1] === "orbit");
+  const launcher = words.findIndex((word, at) => at >= start && programName(word) === "glab" && words[at + 1] === "orbit");
   if (launcher < 0)
     return null;
   const orbit = { words: orbitArguments(words, launcher + 2), prefix: words.slice(start, launcher) };
   if (launcher === start)
     return orbit;
-  return !orbit.prefix.some((word) => PRINTS_ARGUMENTS.has(word.split("/").pop() ?? word)) && subcommandOf(orbit.words, isKnownSubcommand) ? orbit : null;
+  return !orbit.prefix.some((word) => PRINTS_ARGUMENTS.has(programName(word))) && subcommandOf(orbit.words, isKnownSubcommand) ? orbit : null;
 }
 function prefixNames(words, prefix) {
   const assigned = prefix.filter((word) => ASSIGNMENT.test(word)).map((word) => word.slice(0, word.indexOf("=")) + "=\u2026");
-  const program = prefix.find((word) => !ASSIGNMENT.test(word));
-  const named = program?.startsWith("-") ? words.find((word) => !ASSIGNMENT.test(word)) : program;
-  return [...assigned, ...named === undefined ? [] : [named]].map(displayName);
+  const others = prefix.filter((word) => !ASSIGNMENT.test(word));
+  const wrapper = others[0]?.startsWith("-") ? words.filter((word) => !ASSIGNMENT.test(word)).slice(0, 1) : [];
+  const named = others.filter((word) => !word.startsWith("-") && !OPTION_VALUE.test(word));
+  return [...assigned, ...wrapper, ...named].map(displayName);
 }
 var LOOP_HEADERS = new Set(["for", "select"]);
 function withoutKeywords(words) {
