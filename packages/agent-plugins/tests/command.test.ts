@@ -11,7 +11,15 @@ test('a command splits at unquoted separators, and quotes and escapes come off',
 })
 
 test('glab orbit and the standalone binary are launchers, with env and flags skipped', () => {
-  for (const command of ['glab orbit grep foo', 'orbit grep foo', '~/bin/orbit grep foo', 'ORBIT_DATA_DIR=/tmp orbit --yes grep foo']) {
+  for (const command of [
+    'glab orbit grep foo',
+    'orbit grep foo',
+    '~/bin/orbit grep foo',
+    '/opt/homebrew/bin/glab orbit grep foo',
+    'timeout 60 ~/bin/glab orbit grep foo',
+    'xargs /usr/bin/glab orbit grep foo',
+    'ORBIT_DATA_DIR=/tmp orbit --yes grep foo',
+  ]) {
     expect(orbitInvocations(command)).toEqual([['grep', 'foo']])
   }
 })
@@ -40,16 +48,23 @@ test('anything else in front of the launcher keeps the Orbit call and is named',
   for (const [prefix, names] of [
     ['xargs -n 1', ['xargs']],
     ['sudo -E', ['sudo']],
-    ['mise exec --', ['mise']],
+    ['mise exec --', ['mise', 'exec']],
     ['timeout 60 xargs', ['xargs']],
     ['PATH=/tmp/bin', ['PATH=…']],
     ['env PATH=/tmp/bin', ['PATH=…']],
-    ['env PATH=/tmp/bin bash run.sh', ['PATH=…', 'bash']],
-    ['env -u PATH', ['env']],
+    ['env PATH=/tmp/bin bash run.sh', ['PATH=…', 'bash', 'run.sh']],
+    ['env -u PATH', ['env', 'PATH']],
     ['env -uPATH', ['env']],
     ['env --unset=PATH', ['env']],
     ['env -i', ['env']],
     ['timeout', ['timeout']],
+    ['xargs -I {}', ['xargs']],
+    ['sudo ./prog', ['sudo', './prog']],
+    ['sudo ./prog --flag value', ['sudo', './prog', 'value']],
+    ['sudo -E ./prog', ['sudo', './prog']],
+    ['xargs -n 1 prog', ['xargs', 'prog']],
+    ['env -u PATH ./prog', ['env', 'PATH', './prog']],
+    ['timeout 5 prog', ['prog']],
     ['timeout 60 GITLAB_TOKEN=x', ['GITLAB_TOKEN=…']],
   ] as const) {
     expect(orbitInvocations(prefix + ' glab orbit grep foo')).toEqual([['grep', 'foo']])

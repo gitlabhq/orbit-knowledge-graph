@@ -531,6 +531,7 @@ var HARMLESS_PREFIX = new RegExp(String.raw`^(?:${ORBIT_SETTING}=[^\0]*\0)*(?:` 
   String.raw`nice\0(?:-n\0?-?\d+\0)?`
 ].join("|") + ")*");
 var PRINTS_ARGUMENTS = new Set(["echo", "printf", "grep", "rg"]);
+var OPTION_VALUE = /^[\d{}%@]+$/;
 function afterHarmlessPrefix(words) {
   const [prefix = ""] = words.map((word) => word + "\x00").join("").match(HARMLESS_PREFIX) ?? [];
   return prefix.split("\x00").length - 1;

@@ -25,6 +25,7 @@ const FRAGMENTS = [
   'jq .', 'jq . file.txt', 'jq -n env', 'cd .', 'true', ': noop',
   'echo "unclosed', "echo 'unclosed", 'cat <<EOF\nno terminator',
   'glab orbit workspace reset', 'orbit config set a b',
+  'timeout 5 prog glab orbit status', 'env -u FOO ./prog glab orbit status', 'env -i "$PWD/prog" glab orbit status', 'echo x | xargs ./prog glab orbit status',
 ]
 
 function prng(seed: number): () => number {
