@@ -136,6 +136,33 @@ test('a truncated result is counted from the full output OpenCode saved', async 
   expect(sent[0]).toMatchObject({ nodes: 21, edges: 20, apiCalls: 1 })
 })
 
+test('OpenCode 2.6 results are read from exitCode and fullOutputPath', async () => {
+  const { sent, hooks } = await load()
+  const path = join(mkdtempSync(join(tmpdir(), 'orbit opencode-')), 'sh_2.out')
+  writeFileSync(path, TRAVERSAL)
+  const query = call('glab orbit query "MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project) RETURN mr"')
+  const cut = `query_type: traversal\n[lines 2-8 of 9 cut (79 KB); full output saved to ${path}]\n  has_more: false`
+  const error = "Orbit API error (HTTP 400): unknown entity 'Nope'\n\nedges[110]: a,b"
+  const results: [ToolExecuteBefore, string, Record<string, unknown>][] = [
+    [query, cut, { exitCode: 0, truncated: true, fullOutputPath: path }],
+    [query, error, { exitCode: 1, truncated: false }],
+    [call('glab orbit grep nothing'), '(no output)', { exitCode: 1, truncated: false }],
+    [call('glab orbit grep issue:zz'), 'orbit: no work items match "zz" in gitlab-org', { exitCode: 1, truncated: false }],
+    [call('glab orbit grep x nope'), 'orbit: no such path nope under /repo', { exitCode: 1, truncated: false }],
+  ]
+  for (const [event, text, output] of results) {
+    const metadata = { status: 'completed', truncated: output['truncated'], exit: output['exitCode'] }
+    await hooks.after({ ...event, status: 'completed', result: { output, metadata, content: [{ type: 'text', text }] } })
+  }
+  expect(sent.map(({ failed, nodes, edges }) => ({ failed, nodes, edges }))).toEqual([
+    { failed: undefined, nodes: 21, edges: 20 },
+    { failed: true, nodes: undefined, edges: undefined },
+    { failed: undefined, nodes: undefined, edges: undefined },
+    { failed: undefined, nodes: undefined, edges: undefined },
+    { failed: true, nodes: undefined, edges: undefined },
+  ])
+})
+
 test('a command that exits with an error is failed and counts nothing, even when OpenCode completes the call', async () => {
   const { sent, hooks } = await load()
   const text = "Orbit API error (HTTP 400): unknown entity 'Nope'\n\nedges[110]: a,b"

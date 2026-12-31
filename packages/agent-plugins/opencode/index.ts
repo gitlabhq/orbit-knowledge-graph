@@ -16,14 +16,19 @@ function resultText(result: ToolResult): string {
   return typeof result.output === 'string' ? result.output : ''
 }
 
-type ShellOutput = { output?: unknown; exit?: unknown; truncated?: unknown }
+type ShellOutput = { output?: unknown; exit?: unknown; exitCode?: unknown; truncated?: unknown; fullOutputPath?: unknown }
 
 function shellOutput(result: ToolResult): ShellOutput {
   return typeof result.output === 'object' && result.output !== null ? result.output : {}
 }
 
+function exitOf(result: ToolResult): unknown {
+  const { exit, exitCode } = shellOutput(result)
+  return exit ?? exitCode ?? result.metadata?.['exit']
+}
+
 function exitedWithError(result: ToolResult): boolean {
-  const { exit } = shellOutput(result)
+  const exit = exitOf(result)
   return typeof exit === 'number' && exit !== 0
 }
 
@@ -33,9 +38,8 @@ const NO_MATCH_REASON = /^orbit: no [^\n]* match(?:ed)?\b/m
 const SEARCH_ERROR = /^(?:Error:|orbit: GitLab search (?:failed|skipped):|orbit: no such path )/m
 
 function foundNothing(label: string, result: ToolResult): boolean {
-  const { exit, output } = shellOutput(result)
-  if (label !== COMMAND_LABELS.grep?.done || exit !== NO_MATCH_EXIT) return false
-  const text = String(output ?? '').trim()
+  if (label !== COMMAND_LABELS.grep?.done || exitOf(result) !== NO_MATCH_EXIT) return false
+  const text = String(shellOutput(result).output ?? resultText(result)).trim()
   return EMPTY_OUTPUT.has(text) || (NO_MATCH_REASON.test(text) && !SEARCH_ERROR.test(text))
 }
 
@@ -43,8 +47,9 @@ const SAVED_OUTPUT = /full output saved to ([^\]]+)\]\s*$/
 
 function responseText(result: ToolResult): string | null {
   const shown = resultText(result)
-  if (shellOutput(result).truncated !== true) return shown
-  const path = shown.match(SAVED_OUTPUT)?.[1]
+  const { truncated, fullOutputPath } = shellOutput(result)
+  if (truncated !== true) return shown
+  const path = typeof fullOutputPath === 'string' ? fullOutputPath : shown.match(SAVED_OUTPUT)?.[1]
   if (!path) return null
   try {
     return readFileSync(path.trim(), 'utf8')

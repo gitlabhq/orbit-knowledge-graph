@@ -28,7 +28,9 @@ declare module '@opencode/plugin' {
   }
 
   /** The tool's structured output. The shell tool returns an object; OpenCode 1 style callers a string. */
-  export type ToolOutput = string | { output?: string; exit?: number; truncated?: boolean; [key: string]: unknown }
+  export type ToolOutput =
+    | string
+    | { output?: string; exit?: number; exitCode?: number; truncated?: boolean; fullOutputPath?: string; [key: string]: unknown }
 
   export type ToolResult = {
     output?: ToolOutput

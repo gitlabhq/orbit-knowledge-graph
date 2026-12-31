@@ -1162,8 +1162,12 @@ function resultText(result) {
 function shellOutput(result) {
   return typeof result.output === "object" && result.output !== null ? result.output : {};
 }
+function exitOf(result) {
+  const { exit, exitCode } = shellOutput(result);
+  return exit ?? exitCode ?? result.metadata?.["exit"];
+}
 function exitedWithError(result) {
-  const { exit } = shellOutput(result);
+  const exit = exitOf(result);
   return typeof exit === "number" && exit !== 0;
 }
 var NO_MATCH_EXIT = 1;
@@ -1171,18 +1175,18 @@ var EMPTY_OUTPUT = new Set(["", "(no output)"]);
 var NO_MATCH_REASON = /^orbit: no [^\n]* match(?:ed)?\b/m;
 var SEARCH_ERROR = /^(?:Error:|orbit: GitLab search (?:failed|skipped):|orbit: no such path )/m;
 function foundNothing(label, result) {
-  const { exit, output } = shellOutput(result);
-  if (label !== COMMAND_LABELS.grep?.done || exit !== NO_MATCH_EXIT)
+  if (label !== COMMAND_LABELS.grep?.done || exitOf(result) !== NO_MATCH_EXIT)
     return false;
-  const text = String(output ?? "").trim();
+  const text = String(shellOutput(result).output ?? resultText(result)).trim();
   return EMPTY_OUTPUT.has(text) || NO_MATCH_REASON.test(text) && !SEARCH_ERROR.test(text);
 }
 var SAVED_OUTPUT = /full output saved to ([^\]]+)\]\s*$/;
 function responseText(result) {
   const shown = resultText(result);
-  if (shellOutput(result).truncated !== true)
+  const { truncated, fullOutputPath } = shellOutput(result);
+  if (truncated !== true)
     return shown;
-  const path = shown.match(SAVED_OUTPUT)?.[1];
+  const path = typeof fullOutputPath === "string" ? fullOutputPath : shown.match(SAVED_OUTPUT)?.[1];
   if (!path)
     return null;
   try {
