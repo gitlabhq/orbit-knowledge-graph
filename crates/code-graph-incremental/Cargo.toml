@@ -14,6 +14,7 @@ memchr = { workspace = true }
 ontology = { workspace = true }
 orbit-arrow = { workspace = true }
 orbit-utils = { workspace = true, features = ["markdown"] }
+quick_cache = { workspace = true }
 rayon = { workspace = true }
 regex = { workspace = true }
 rustc-hash = { workspace = true }
@@ -46,6 +47,7 @@ tree-sitter-vue-next = { workspace = true }
 tree-sitter-zig = { workspace = true }
 tree-vm-next = { workspace = true }
 tree-vm-utils = { workspace = true }
+twox-hash = { workspace = true, features = ["xxhash3_128"] }
 
 [dev-dependencies]
 integration-tests-codegraph = { workspace = true }

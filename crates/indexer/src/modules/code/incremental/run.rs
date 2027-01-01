@@ -10,7 +10,7 @@ use code_graph_incremental::frontend::{SyncLimits, content_print, sync_vfs};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::vm::run::run_pipeline;
+use tree_vm_next::vm::run_pipeline;
 use tree_vm_next::{Config, Event, Signals, Sym};
 
 use super::super::pipeline::IndexingReport;
@@ -278,13 +278,15 @@ fn run_inner(
     let mut cut_files = FxHashSet::default();
     let mut seen_cuts = FxHashSet::default();
     for event in rx {
-        if let Event::ItemCut {
+        if let Event::Item {
             phase,
             item,
             reason,
-            ms,
+            ns,
         } = event
+            && reason != "slow"
         {
+            let ms = ns / 1_000_000;
             let label = match (reason, phase.as_str()) {
                 ("timeout", "canonicalize" | "normalize" | "dissolve") => "rewrite",
                 ("timeout", "inherit" | "link") => "link",

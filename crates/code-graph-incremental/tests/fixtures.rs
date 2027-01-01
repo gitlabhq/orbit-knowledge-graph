@@ -12,7 +12,7 @@ use integration_tests_codegraph::assertions::{FixtureFile, Severity, TestSuite};
 use integration_tests_codegraph::{create_test_db, run_suite};
 use ontology::Ontology;
 use rayon::prelude::*;
-use tree_vm_next::vm::run::run_pipeline;
+use tree_vm_next::vm::run_pipeline;
 use tree_vm_next::{Config, Event, Signals};
 
 static ONTOLOGY: LazyLock<Arc<Ontology>> =

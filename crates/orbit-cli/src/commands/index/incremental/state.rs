@@ -13,7 +13,7 @@ use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
 use orbit_utils::vfs::Vfs;
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::vm::run::run_phases;
+use tree_vm_next::vm::run_phases;
 use tree_vm_next::{Config, Fingerprint, MemoryBudget, Session, Signals};
 
 use super::input;

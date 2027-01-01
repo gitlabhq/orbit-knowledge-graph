@@ -6,7 +6,7 @@ use code_graph_incremental::frontend::{Content, Input, sync};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Fingerprint, Scalar, Session};
 use ontology::Ontology;
-use tree_vm_next::vm::run::run_pipeline;
+use tree_vm_next::vm::run_pipeline;
 use tree_vm_next::{Config, Signals};
 
 use super::assertions::{FixtureFile, Severity, TestSuite};

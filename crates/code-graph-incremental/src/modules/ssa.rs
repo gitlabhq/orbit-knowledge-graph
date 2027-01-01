@@ -1,15 +1,17 @@
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use quick_cache::sync::Cache as QuickCache;
+use quick_cache::{OptionsBuilder, Weighter};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, preorder};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::{DepKey, Session};
 use tree_vm_next::tree::{ColdData, NAMED_FLAG, NONE, Node, SYNTH, Tree};
-use tree_vm_next::vm::{Args, Cx, Native};
+use tree_vm_next::vm::{Args, Native, View, Writes};
 
 #[derive(Clone, Copy)]
 struct NodeRef<'a> {
@@ -192,40 +194,67 @@ fn sorted_find<T>(slice: &[(u32, T)], key: u32) -> Option<usize> {
     slice.binary_search_by_key(&key, |&(k, _)| k).ok()
 }
 
-fn load_file(cx: &mut Cx<'_>, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
-    if !cx.tick(1) {
+#[derive(Clone, Default)]
+struct SsaWeighter;
+
+impl Weighter<(u64, u32, u32), Arc<FileSsa>> for SsaWeighter {
+    #[inline]
+    fn weight(&self, _: &(u64, u32, u32), f: &Arc<FileSsa>) -> u64 {
+        (std::mem::size_of::<FileSsa>()
+            + std::mem::size_of_val(&*f.read_sites)
+            + std::mem::size_of_val(&*f.read_vals)
+            + std::mem::size_of_val(&*f.phi_prev)
+            + std::mem::size_of_val(&*f.wildcards)
+            + 64) as u64
+    }
+}
+
+type SsaCache = QuickCache<(u64, u32, u32), Arc<FileSsa>, SsaWeighter, FxBuildHasher>;
+
+static SSA_CACHE: LazyLock<SsaCache> = LazyLock::new(|| {
+    let opts = OptionsBuilder::new()
+        .shards(8)
+        .weight_capacity(256 * 1024 * 1024)
+        .estimated_items_capacity(4096)
+        .ghost_allocation(0.25)
+        .build()
+        .expect("ssa cache options");
+    QuickCache::with_options(opts, SsaWeighter, FxBuildHasher, Default::default())
+});
+
+fn load_file(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Option<(Loc, Arc<FileSsa>)> {
+    if !writes.tick(1) {
         return None;
     }
-    let site = args.live(0).next().and_then(Val::loc)?;
-    cx.read_key(DepKey::Tree(site.tree));
-    let key = ((site.tree as u64) << 32) | (cx.dep_version(DepKey::Tree(site.tree)) as u64);
-    let ssa = cx.cached(
-        key,
-        |f: &FileSsa| {
-            std::mem::size_of::<FileSsa>()
-                + std::mem::size_of_val(&*f.read_sites)
-                + std::mem::size_of_val(&*f.read_vals)
-                + std::mem::size_of_val(&*f.phi_prev)
-                + std::mem::size_of_val(&*f.wildcards)
-        },
-        |cx| {
-            let session = cx.session;
-            let (tree, cold) = (cx.tree(site.tree), OnceCell::new());
-            let root = NodeRef {
-                tree,
-                session,
-                cold: &cold,
-                ti: site.tree,
-                id: tree.root,
-            };
-            Builder::new(root, session).run()
-        },
+    let site = args.arg(0).first().copied().and_then(Val::loc)?;
+    writes.read_key(DepKey::Tree(site.tree));
+    let key = (
+        view.session_id(),
+        site.tree,
+        view.dep_version(writes, DepKey::Tree(site.tree)),
     );
+    let ssa = if let Some(hit) = SSA_CACHE.get(&key) {
+        hit
+    } else {
+        let session = view.session;
+        let tree = view.tree(writes, site.tree);
+        let cold = OnceCell::new();
+        let root = NodeRef {
+            tree,
+            session,
+            cold: &cold,
+            ti: site.tree,
+            id: tree.root,
+        };
+        let built = Arc::new(Builder::new(root, session).run());
+        SSA_CACHE.insert(key, Arc::clone(&built));
+        built
+    };
     Some((site, ssa))
 }
 
-fn ssa_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    load_file(cx, args)
+fn ssa_lookup(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    load_file(view, writes, args)
         .and_then(|(site, ssa)| {
             let pos = sorted_find(&ssa.read_sites, site.node)?;
             let start = pos.checked_sub(1).map_or(0, |p| ssa.read_sites[p].1) as usize;
@@ -239,8 +268,8 @@ fn ssa_lookup(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .unwrap_or_default()
 }
 
-fn ssa_phi_prev(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    load_file(cx, args)
+fn ssa_phi_prev(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    load_file(view, writes, args)
         .and_then(|(site, ssa)| {
             let prev = ssa.phi_prev[sorted_find(&ssa.phi_prev, site.node)?].1;
             Some(Val::Node(Loc::new(site.tree, prev)).one())
@@ -248,8 +277,8 @@ fn ssa_phi_prev(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .unwrap_or_default()
 }
 
-fn ssa_before(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    load_file(cx, args)
+fn ssa_before(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    load_file(view, writes, args)
         .and_then(|(site, ssa)| {
             let stars = &ssa.wildcards[sorted_find(&ssa.wildcards, site.node)?].1;
             Some(
@@ -501,6 +530,7 @@ enum Act {
     CaptureBinding(u32),
     HideBinding(u32),
     RestoreBinding(u32),
+    SetAnnotation(bool),
 }
 
 enum Step {
@@ -517,6 +547,7 @@ struct Builder<'t> {
     session: &'t Session,
     r: Roles,
     ssa_return_type: Sym,
+    in_annotation: bool,
     graph: BraunGraph,
     cur: BlockId,
     open_loops: usize,
@@ -548,6 +579,7 @@ impl<'t> Builder<'t> {
             session,
             r,
             ssa_return_type: session.intern("__ssa_return_type"),
+            in_annotation: false,
             graph,
             cur,
             open_loops: 0,
@@ -768,7 +800,39 @@ impl<'t> Builder<'t> {
                     self.write_def(lhs, self.cur, assigned);
                 }
             }
+            Act::SetAnnotation(flag) => self.in_annotation = flag,
         }
+    }
+
+    #[inline]
+    fn annotation_at(&self, node: NodeRef<'t>, cur: bool) -> bool {
+        !node.is(self.r.def) && (node.is(self.r.ssa_typed) || node.is(self.ssa_return_type) || cur)
+    }
+
+    fn record_subtree(
+        &mut self,
+        roots: impl Iterator<Item = NodeRef<'t>>,
+        skip: Option<&FxHashSet<u32>>,
+        outside: bool,
+    ) {
+        let saved = self.in_annotation;
+        let mut work: Vec<_> = roots.map(|n| (n, saved)).collect();
+        while let Some((n, ann)) = work.pop() {
+            let cur = self.annotation_at(n, ann);
+            self.in_annotation = cur;
+            self.record(n);
+            if outside {
+                self.read_outside.insert(n.id);
+            }
+            let at = work.len();
+            work.extend(
+                n.children()
+                    .filter(|ch| skip.is_none_or(|s| !s.contains(&ch.id)))
+                    .map(|ch| (ch, cur)),
+            );
+            work[at..].reverse();
+        }
+        self.in_annotation = saved;
     }
 
     fn record(&mut self, node: NodeRef<'t>) {
@@ -829,14 +893,20 @@ impl<'t> Builder<'t> {
 
     fn visit(&mut self, node: NodeRef<'t>, stack: &mut Vec<Step>) {
         let r = self.r;
+        let prev_ann = self.in_annotation;
+        self.in_annotation = self.annotation_at(node, prev_ann);
         self.record(node);
 
         if node.is(r.import) || node.is(r.import_type) {
             self.bind_import(node, !node.has_tag(r.weak));
+            self.in_annotation = prev_ann;
             return;
         }
 
         let mut exits: SmallVec<[Act; 2]> = SmallVec::new();
+        if self.in_annotation != prev_ann {
+            exits.push(Act::SetAnnotation(prev_ann));
+        }
         let mut children: Option<Vec<Vec<u32>>> = None;
         let mut custom_steps: Option<Vec<Step>> = None;
         let mut between: Option<Act> = None;
@@ -852,14 +922,13 @@ impl<'t> Builder<'t> {
                     self.bind_child_imports(st);
                 }
                 let scoped = node.has_tag(r.scoped);
-                for outer in node.children().filter(|o| {
-                    o.is(r.supertype) || o.has_tag(r.outer) || (!scoped && o.is(r.decorator))
-                }) {
-                    for n in outer.preorder(|_| true) {
-                        self.record(n);
-                        self.read_outside.insert(n.id);
-                    }
-                }
+                let outers: SmallVec<[NodeRef<'t>; 4]> = node
+                    .children()
+                    .filter(|o| {
+                        o.is(r.supertype) || o.has_tag(r.outer) || (!scoped && o.is(r.decorator))
+                    })
+                    .collect();
+                self.record_subtree(outers.into_iter().rev(), None, true);
                 self.declare_def(node);
             }
             let parent = self.cur;
@@ -949,14 +1018,11 @@ impl<'t> Builder<'t> {
                 (_, Some(groups)) => groups.iter().flatten().copied().collect(),
                 _ => FxHashSet::default(),
             };
-            let mut skipped: Vec<_> = node
+            let skipped: SmallVec<[NodeRef<'t>; 4]> = node
                 .children()
                 .filter(|n| !planned.contains(&n.id))
                 .collect();
-            while let Some(n) = skipped.pop() {
-                self.record(n);
-                skipped.extend(n.children().filter(|ch| !planned.contains(&ch.id)));
-            }
+            self.record_subtree(skipped.into_iter(), Some(&planned), false);
         }
 
         stack.extend(exits.into_iter().rev().map(Step::Do));
@@ -1417,21 +1483,6 @@ impl<'t> Builder<'t> {
             .collect()
     }
 
-    fn in_annotation(&self, node: NodeRef<'t>) -> bool {
-        let r = self.r;
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if n.is(r.def) {
-                return false;
-            }
-            if n.is(r.ssa_typed) || n.is(self.ssa_return_type) {
-                return true;
-            }
-            cur = n.parent();
-        }
-        false
-    }
-
     fn read(&mut self, node: NodeRef<'t>) -> Read {
         let r = self.r;
         if node.has(r.qualifier) {
@@ -1450,7 +1501,7 @@ impl<'t> Builder<'t> {
         if node.is(r.member) || callee.is_some() {
             return Read::new();
         }
-        if self.in_annotation(node) {
+        if self.in_annotation {
             if !self.visible.contains_key(&node.sym()) {
                 self.unbound.insert(node.id);
             }

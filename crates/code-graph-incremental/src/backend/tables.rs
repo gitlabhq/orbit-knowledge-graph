@@ -6,8 +6,9 @@ use ontology::{DataType, Ontology};
 use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
-use tree_vm_next::vm::run::run_pipeline;
-use tree_vm_next::{Config, Fingerprint, Session, Signals};
+use tree_vm_next::session::for_each_store_output;
+use tree_vm_next::vm::run_pipeline;
+use tree_vm_next::{Config, Fingerprint, Session, Signals, SstStore, TreeMeta};
 
 use crate::error::Error;
 use crate::frontend::{Content, Input, sync};
@@ -473,6 +474,18 @@ impl Tables {
 
 const EXPORT_CHUNK_ROWS: usize = 65_536;
 
+pub fn export_store_each<E: From<Error>>(
+    store: &SstStore,
+    items: &[TreeMeta],
+    tables: &Tables,
+    envelope: &Envelope,
+    scope: &Scope,
+    emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
+) -> Result<(), E> {
+    envelope.check(tables)?;
+    Exporter { tables, envelope }.export_store(scope, store, items, emit)
+}
+
 pub fn export_each<E: From<Error>>(
     session: &Session,
     tables: &Tables,
@@ -480,8 +493,14 @@ pub fn export_each<E: From<Error>>(
     scope: &Scope,
     emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
 ) -> Result<(), E> {
-    envelope.check(tables)?;
-    Exporter { tables, envelope }.export_session(scope, session, emit)
+    export_store_each(
+        &session.store,
+        &session.items,
+        tables,
+        envelope,
+        scope,
+        emit,
+    )
 }
 
 pub fn export(
@@ -540,14 +559,29 @@ struct Exporter<'a> {
     envelope: &'a Envelope<'a>,
 }
 
-struct NodeRow {
-    id: i64,
-    table: usize,
-    written: bool,
-    tree: String,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RefKey {
+    Loc(u32, u32),
+    Hash(u128),
 }
 
-type Ids = FxHashMap<String, NodeRow>;
+fn parse_ref(s: &str) -> RefKey {
+    if let Some((a, b)) = s.split_once(':')
+        && let (Ok(t), Ok(n)) = (a.parse::<u32>(), b.parse::<u32>())
+    {
+        return RefKey::Loc(t, n);
+    }
+    RefKey::Hash(twox_hash::XxHash3_128::oneshot(s.as_bytes()))
+}
+
+struct NodeRow {
+    id: i64,
+    table: u16,
+    written: bool,
+    tree: Option<Box<str>>,
+}
+
+type Ids = FxHashMap<RefKey, NodeRow>;
 
 struct Line<'a> {
     shape: usize,
@@ -563,42 +597,42 @@ fn bad_line(why: String) -> Error {
 impl Exporter<'_> {
     fn lines<E: From<Error>>(
         &self,
-        session: &Session,
+        store: &SstStore,
+        items: &[TreeMeta],
         want_id: bool,
         mut each: impl FnMut(&Line<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut err = None;
-        session
-            .for_each_output(|_, _, chunk| {
-                let (mut values, mut start) = (Vec::new(), 0);
-                while err.is_none() && start < chunk.len() {
-                    let end = memchr::memchr(b'\n', &chunk[start..])
-                        .map_or(chunk.len(), |off| start + off);
-                    let raw = chunk[start..end]
-                        .strip_suffix(b"\r")
-                        .unwrap_or(&chunk[start..end]);
-                    start = end + 1;
-                    match std::str::from_utf8(raw)
-                        .map_err(|e| bad_line(e.to_string()))
-                        .and_then(|t| self.parse(t, want_id, &mut values))
-                    {
-                        Ok(Some((shape, at, tree))) => {
-                            let line = Line {
-                                shape,
-                                at,
-                                tree,
-                                values: &values,
-                            };
-                            err = each(&line).err();
-                        }
-                        Ok(None) => {}
-                        Err(e) => err = Some(e.into()),
+        for_each_store_output(store, items, |_, _, chunk| {
+            let (mut values, mut start) = (Vec::new(), 0);
+            while err.is_none() && start < chunk.len() {
+                let end =
+                    memchr::memchr(b'\n', &chunk[start..]).map_or(chunk.len(), |off| start + off);
+                let raw = chunk[start..end]
+                    .strip_suffix(b"\r")
+                    .unwrap_or(&chunk[start..end]);
+                start = end + 1;
+                match std::str::from_utf8(raw)
+                    .map_err(|e| bad_line(e.to_string()))
+                    .and_then(|t| self.parse(t, want_id, &mut values))
+                {
+                    Ok(Some((shape, at, tree))) => {
+                        let line = Line {
+                            shape,
+                            at,
+                            tree,
+                            values: &values,
+                        };
+                        err = each(&line).err();
                     }
-                    values.clear();
+                    Ok(None) => {}
+                    Err(e) => err = Some(e.into()),
                 }
-                Ok(())
-            })
-            .map_err(Error::from)?;
+                values.clear();
+            }
+            Ok(())
+        })
+        .map_err(Error::from)?;
         err.map_or(Ok(()), Err)
     }
 
@@ -652,10 +686,11 @@ impl Exporter<'_> {
         Ok((!at.is_empty()).then_some((shape, at, tree.unwrap_or(""))))
     }
 
-    fn export_session<E: From<Error>>(
+    fn export_store<E: From<Error>>(
         &self,
         scope: &Scope,
-        session: &Session,
+        store: &SstStore,
+        items: &[TreeMeta],
         mut emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
     ) -> Result<(), E> {
         let tables = &self.tables.tables;
@@ -673,28 +708,36 @@ impl Exporter<'_> {
             .collect();
         let mut builders = tables
             .iter()
-            .map(|t| BatchBuilder::new(&t.specs, 0))
+            .map(|t| BatchBuilder::new(&t.specs, 0).map(Some))
             .collect::<Result<Vec<_>, _>>()
             .map_err(Error::from)?;
         let mut counts = vec![0usize; tables.len()];
-        let mut flush =
-            |at: usize, builders: &mut [BatchBuilder], counts: &mut [usize]| -> Result<(), E> {
-                counts[at] += 1;
-                let lim = if counts[at] >= EXPORT_CHUNK_ROWS {
-                    0
-                } else {
-                    self.tables.batch_bytes
-                };
-                if let Some(batch) = builders[at].take_if_over(lim).map_err(Error::from)? {
-                    counts[at] = 0;
-                    emit(&tables[at].name, batch)?;
-                }
-                Ok(())
+        let flush = |at: usize,
+                     builders: &mut [Option<BatchBuilder>],
+                     counts: &mut [usize],
+                     emit: &mut dyn FnMut(&str, RecordBatch) -> Result<(), E>|
+         -> Result<(), E> {
+            counts[at] += 1;
+            let lim = if counts[at] >= EXPORT_CHUNK_ROWS {
+                0
+            } else {
+                self.tables.batch_bytes
             };
+            if let Some(batch) = builders[at]
+                .as_mut()
+                .expect("builder")
+                .take_if_over(lim)
+                .map_err(Error::from)?
+            {
+                counts[at] = 0;
+                emit(&tables[at].name, batch)?;
+            }
+            Ok(())
+        };
         let keep_tree = scope.only.is_some();
         let mut ids = Ids::default();
         let mut seen_nodes = FxHashSet::default();
-        self.lines(session, true, |line| -> Result<(), E> {
+        self.lines(store, items, true, |line| -> Result<(), E> {
             let shape = &shapes[line.shape];
             let Some((seed, parts)) = &shape.id else {
                 return Ok(());
@@ -709,21 +752,17 @@ impl Exporter<'_> {
             let written = scope.writes(&table.entity, line.tree)
                 && (!table.dedup_node || seen_nodes.insert(id));
             ids.insert(
-                line.at.to_string(),
+                parse_ref(line.at),
                 NodeRow {
                     id,
-                    table: at,
+                    table: at as u16,
                     written,
-                    tree: if keep_tree {
-                        line.tree.to_string()
-                    } else {
-                        String::new()
-                    },
+                    tree: keep_tree.then(|| Box::<str>::from(line.tree)),
                 },
             );
             if written {
                 self.row(
-                    &mut builders[at],
+                    builders[at].as_mut().expect("builder"),
                     table,
                     &table_envs[at],
                     shape,
@@ -731,54 +770,67 @@ impl Exporter<'_> {
                     Some(id),
                     &[],
                 )?;
-                flush(at, &mut builders, &mut counts)?;
+                flush(at, &mut builders, &mut counts, &mut emit)?;
             }
             Ok(())
         })?;
-        let mut seen = FxHashSet::default();
-        let mut intern: FxHashMap<String, i64> = FxHashMap::default();
-        self.lines(session, false, |line| -> Result<(), E> {
+        for (at, table) in tables.iter().enumerate() {
+            if !table.entity.is_empty()
+                && let Some(builder) = builders[at].take()
+            {
+                emit(&table.name, builder.finish().map_err(Error::from)?)?;
+            }
+        }
+        let mut seen: FxHashSet<u128> = FxHashSet::default();
+        let mut hash_buf: Vec<u8> = Vec::with_capacity(128);
+        self.lines(store, items, false, |line| -> Result<(), E> {
             let shape = &shapes[line.shape];
             let at = shape.table;
             let mut endpoints: SmallVec<[i64; 2]> = SmallVec::with_capacity(shape.int_cols.len());
             let mut written = shape.follows_int.is_none() && scope.only.is_none();
             for (pos, &(field_idx, expected_table)) in shape.int_cols.iter().enumerate() {
-                let Some(node) = line.values[field_idx].as_deref().and_then(|v| ids.get(v)) else {
+                let Some(node) = line.values[field_idx]
+                    .as_deref()
+                    .and_then(|v| ids.get(&parse_ref(v)))
+                else {
                     return Ok(());
                 };
-                if expected_table.is_some_and(|want| node.table != want) {
+                if expected_table.is_some_and(|want| usize::from(node.table) != want) {
                     return Ok(());
                 }
                 if shape.follows_int == Some(pos) {
                     written = node.written;
                 } else if shape.follows_int.is_none()
-                    && scope.only.is_some_and(|only| only.contains(&node.tree))
+                    && scope
+                        .only
+                        .is_some_and(|only| node.tree.as_deref().is_some_and(|t| only.contains(t)))
                 {
                     written = true;
                 }
                 endpoints.push(node.id);
             }
-            let content: SmallVec<[i64; 6]> = shape
-                .dedup_cols
-                .iter()
-                .map(|&(field_idx, int_pos)| match int_pos {
-                    Some(k) => endpoints[k],
+            hash_buf.clear();
+            hash_buf.extend_from_slice(&(at as u64).to_le_bytes());
+            for &(field_idx, int_pos) in &shape.dedup_cols {
+                match int_pos {
+                    Some(k) => {
+                        hash_buf.push(1);
+                        hash_buf.extend_from_slice(&endpoints[k].to_le_bytes());
+                    }
                     None => {
                         let v = line.values[field_idx].as_deref().unwrap_or_default();
-                        intern.get(v).copied().unwrap_or_else(|| {
-                            let k = -(intern.len() as i64) - 1;
-                            intern.insert(v.to_string(), k);
-                            k
-                        })
+                        hash_buf.push(2);
+                        hash_buf.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                        hash_buf.extend_from_slice(v.as_bytes());
                     }
-                })
-                .collect();
-            if !seen.insert((at, content)) {
+                }
+            }
+            if !seen.insert(twox_hash::XxHash3_128::oneshot(&hash_buf)) {
                 return Ok(());
             }
             if written {
                 self.row(
-                    &mut builders[at],
+                    builders[at].as_mut().expect("builder"),
                     &tables[at],
                     &table_envs[at],
                     shape,
@@ -786,12 +838,14 @@ impl Exporter<'_> {
                     None,
                     &endpoints,
                 )?;
-                flush(at, &mut builders, &mut counts)?;
+                flush(at, &mut builders, &mut counts, &mut emit)?;
             }
             Ok(())
         })?;
         for (table, builder) in tables.iter().zip(builders) {
-            emit(&table.name, builder.finish().map_err(Error::from)?)?;
+            if let Some(builder) = builder {
+                emit(&table.name, builder.finish().map_err(Error::from)?)?;
+            }
         }
         Ok(())
     }

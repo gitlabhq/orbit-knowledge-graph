@@ -9,7 +9,10 @@ pub trait Module {
 pub fn bind(program: Program, modules: &[&dyn Module]) -> BoundPlan {
     let mut natives = Vec::new();
     for module in modules {
-        natives.extend(module.functions());
+        let mod_name = module.name();
+        for (fn_name, func) in module.functions() {
+            natives.push((mod_name, fn_name, func));
+        }
     }
     crate::vm::bind(program, &natives)
 }

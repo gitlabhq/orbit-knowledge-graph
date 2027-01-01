@@ -398,7 +398,10 @@ phases:
     - (__def (__impl)): 'if(impl_alias_source($ROOT), $ROOT{#fqn={$ROOT | impl_alias_source | text(regex, "^crate::", "")}})'
   - name: trait_collisions
     rules:
-    - (__def): 'if(trait_clash($ROOT), $ROOT{#fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")}})'
+    - '(__def (__impl) $T:(__supertype) $ROOT:(__def))': 'if(trait_clash($ROOT), $ROOT{#trait_fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($T) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")}})'
+  - name: trait_collisions_apply
+    rules:
+    - '(__def (__impl) (__supertype) $ROOT:(__def))': 'with($ROOT | attr(tag: trait_fqn), $tf => $ROOT{#fqn={$tf}})'
   - def_types
   - name: def_type_names
     rules:

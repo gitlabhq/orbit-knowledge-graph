@@ -56,6 +56,19 @@ impl ProfileWriter {
         let _ = w.write_all(b"\n");
     }
 
+    pub fn write_raw(&self, file: &'static str, line: &str) {
+        let mut g = self.files.lock().expect("profile lock");
+        let w = match g.entry(file) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => match File::create(self.dir.join(file)) {
+                Ok(f) => e.insert(BufWriter::new(f)),
+                Err(_) => return,
+            },
+        };
+        let _ = w.write_all(line.as_bytes());
+        let _ = w.write_all(b"\n");
+    }
+
     fn tag<T: Serialize>(&self, key: &'static str, family: &str, phase: Option<&str>, body: T) {
         self.write(
             key,
@@ -89,39 +102,49 @@ impl ProfileWriter {
 
     pub fn drain(&self, family: &str, rx: Receiver<Event>) -> DrainSummary {
         let mut summary = DrainSummary::default();
+        let mut calls: HashMap<(String, String, u8), (u64, u64)> = HashMap::new();
+        let mut leaves: HashMap<(String, String), (u64, u64)> = HashMap::new();
         for ev in rx {
             match ev {
-                ev @ Event::PhaseEnd { .. } => self.tag("phases", family, None, ev),
+                ev @ Event::PhaseEnd { .. } => {
+                    self.tag("phases", family, None, ev);
+                    let _ = self.flush();
+                }
                 Event::SstOp(body) => self.tag("sst", family, None, body),
-                Event::EvalSummary { phase, rows } => {
-                    for (func, o, calls, ns) in rows {
-                        let outcome = OUTCOMES.get(o as usize).copied().unwrap_or("other");
-                        self.write("evals", &json!({"family": family, "phase": phase, "func": func, "outcome": outcome, "calls": calls, "ns": ns}));
-                    }
-                }
-                Event::PhaseProfile {
+                Event::Call {
                     phase,
-                    natives,
-                    caches,
-                    slow_items,
+                    func,
+                    outcome,
+                    calls: c,
+                    ns,
                 } => {
-                    for (native, calls, ns) in natives {
-                        self.write("natives", &json!({"family": family, "phase": phase, "native": native, "calls": calls, "ns": ns}));
-                    }
-                    for body in caches {
-                        self.tag("caches", family, Some(&phase), body);
-                    }
-                    for (item, ns) in slow_items {
-                        self.write("slow_items", &json!({"family": family, "phase": phase, "item": item, "ns": ns, "reason": Value::Null}));
-                    }
+                    let e = calls.entry((phase, func, outcome)).or_default();
+                    e.0 += c;
+                    e.1 += ns;
                 }
-                Event::ItemCut {
+                Event::Leaf {
+                    phase,
+                    native,
+                    calls: c,
+                    ns,
+                } => {
+                    let e = leaves.entry((phase, native)).or_default();
+                    e.0 += c;
+                    e.1 += ns;
+                }
+                Event::Cache { phase, snap } => self.tag("caches", family, Some(&phase), snap),
+                Event::Item {
                     phase,
                     item,
                     reason,
-                    ms,
+                    ns,
                 } => {
-                    self.write("slow_items", &json!({"family": family, "phase": phase, "item": item, "ns": ms.saturating_mul(1_000_000), "reason": reason}));
+                    let r = if reason.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::String(reason.to_owned())
+                    };
+                    self.write("slow_items", &json!({"family": family, "phase": phase, "item": item, "ns": ns, "reason": r}));
                 }
                 Event::Halted {
                     completed_phase,
@@ -132,8 +155,18 @@ impl ProfileWriter {
                         aborted,
                     };
                 }
-                Event::Lap { .. } => {}
+                Event::Out { .. } => {}
             }
+        }
+        for ((phase, func, o), (c, ns)) in calls {
+            let outcome = OUTCOMES.get(o as usize).copied().unwrap_or("other");
+            self.write("evals", &json!({"family": family, "phase": phase, "func": func, "outcome": outcome, "calls": c, "ns": ns}));
+        }
+        for ((phase, native), (c, ns)) in leaves {
+            self.write(
+                "natives",
+                &json!({"family": family, "phase": phase, "native": native, "calls": c, "ns": ns}),
+            );
         }
         summary
     }

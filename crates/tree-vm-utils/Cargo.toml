@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 pest = { workspace = true }
 pest_derive = { workspace = true }
+quick_cache = { workspace = true }
 regex = { workspace = true }
 rustc-hash = { workspace = true }
 serde-saphyr = { workspace = true }

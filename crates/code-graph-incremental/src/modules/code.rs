@@ -8,7 +8,7 @@ use tree_vm_next::base::val::{Loc, Val, Vals, dedup};
 use tree_vm_next::modules::Module;
 use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::NONE;
-use tree_vm_next::vm::{Args, Cx, Native};
+use tree_vm_next::vm::{Args, Native, View, Writes};
 
 use crate::frontend::sync::parse_with;
 use crate::frontend::{GRAMMAR_TAG, ParseLimits};
@@ -28,102 +28,101 @@ impl Module for Code {
             ("instance", instance),
             ("nodes", nodes),
             ("aligned", aligned),
-            ("map_prefix", |cx, a| edit(cx, a, 2, map_prefix)),
+            ("map_prefix", |v, w, a| edit(v, w, a, 2, map_prefix)),
             ("prefix_patterns", prefix_patterns),
-            ("keep_last", |cx, a| edit(cx, a, 3, keep_last)),
-            ("stem", |cx, a| edit(cx, a, 0, stem)),
+            ("keep_last", |v, w, a| edit(v, w, a, 3, keep_last)),
+            ("stem", |v, w, a| edit(v, w, a, 0, stem)),
             ("grammar", grammar),
             ("collapse_index", collapse_index_fn),
-            ("elsewhere", |cx, a| filter_files(cx, a, false)),
-            ("in_files", |cx, a| filter_files(cx, a, true)),
+            ("elsewhere", |v, w, a| filter_files(v, w, a, false)),
+            ("in_files", |v, w, a| filter_files(v, w, a, true)),
         ]
     }
 }
 
-fn arg_str(cx: &mut Cx<'_>, args: &Args<'_>, pos: usize) -> String {
-    let sym = args.arg(pos).first().map_or(Sym::EMPTY, |&v| cx.symbol(v));
-    cx.resolve(sym).as_str().to_owned()
+fn arg_str(view: &View<'_>, writes: &mut Writes, args: &Args<'_>, pos: usize) -> String {
+    let sym = args
+        .arg(pos)
+        .first()
+        .map_or(Sym::EMPTY, |&v| view.symbol(writes, v));
+    view.resolve(sym).as_str().to_owned()
 }
 
-fn parse(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    let grammar_name = arg_str(cx, args, 1);
+fn parse(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    let grammar_name = arg_str(view, writes, args, 1);
     let mount_kind = args
-        .named(Sym::inline("mount_kind"))
-        .and_then(|v| v.first().copied())
-        .map_or(Sym::inline("__mount"), |v| cx.symbol(v));
-    let host_name = &cx.plan.program.scope_names[cx.scope];
-    let Some(host_lang) = Language::named(host_name) else {
-        return Val::Stop.one();
+        .arg(2)
+        .first()
+        .copied()
+        .map_or(Sym::inline("__mount"), |v| view.symbol(writes, v));
+    let Some(host_lang) = Language::named(view.scope_name()) else {
+        return Vals::new();
     };
     let Some(target) =
         Language::named(&grammar_name).or_else(|| Language::from_alias(&grammar_name))
     else {
-        return Val::Stop.one();
+        return Vals::new();
     };
     if !host_lang.embeds().iter().any(|e| e == target.name()) {
-        return Val::Stop.one();
+        return Vals::new();
     }
-    let Some(sub_scope) = cx
-        .plan
-        .program
-        .scope_names
-        .iter()
-        .position(|s| s == target.name())
-    else {
-        return Val::Stop.one();
+    let Some(sub_scope) = view.scope_index(target.name()) else {
+        return Vals::new();
     };
-    for val in args.live(0) {
-        if !cx.tick(1) {
+    for &val in args.arg(0) {
+        if !writes.tick(1) {
             break;
         }
         let Some(loc) = val.loc() else { continue };
-        let text = cx.text(val).into_owned();
-        let name = cx.session.items[loc.tree as usize].name.clone();
+        let text = view.text(writes, val).into_owned();
+        let name = view.item_name(loc.tree).to_owned();
         if let Some((sub, _)) = parse_with(
             target,
             Arc::from(text.into_bytes()),
             &name,
             ParseLimits::default(),
         ) {
-            cx.graft(loc, mount_kind, &sub, sub_scope as u32);
+            writes.graft(view, loc, mount_kind, &sub, sub_scope as u32);
         }
     }
-    Val::Stop.one()
+    Vals::new()
 }
 
 fn edit(
-    cx: &mut Cx<'_>,
+    view: &View<'_>,
+    writes: &mut Writes,
     args: &Args<'_>,
     n: usize,
     f: for<'s> fn(&'s str, &[String]) -> Cow<'s, str>,
 ) -> Vals {
-    let opts: Vec<String> = (1..=n).map(|i| arg_str(cx, args, i)).collect();
-    let session = cx.session;
+    let opts: Vec<String> = (1..=n).map(|i| arg_str(view, writes, args, i)).collect();
     let mut out = Vals::new();
-    for v in args.live(0) {
-        let s = cx.text(v);
+    for &v in args.arg(0) {
+        let s = view.text(writes, v);
         let r = f(&s, &opts);
         if !r.is_empty() {
-            out.push(Val::Str(session.intern(&r)));
+            out.push(Val::Str(view.intern(&r)));
         }
     }
     out
 }
 
-fn collapse_index_fn(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+fn collapse_index_fn(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
     let input = args.arg(0);
     let set = args.arg(1);
-    let opts: Vec<String> = set.iter().map(|v| cx.text(*v).into_owned()).collect();
-    let session = cx.session;
+    let opts: Vec<String> = set
+        .iter()
+        .map(|v| view.text(writes, *v).into_owned())
+        .collect();
     let mut out = Vals::new();
     for &v in input {
-        let s = cx.text(v);
-        out.push(Val::Str(session.intern(&collapse_index(&s, &opts))));
+        let s = view.text(writes, v);
+        out.push(Val::Str(view.intern(&collapse_index(&s, &opts))));
     }
     out
 }
 
-fn instances(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+fn instances(_: &View<'_>, _: &mut Writes, args: &Args<'_>) -> Vals {
     args.arg(0)
         .iter()
         .copied()
@@ -131,7 +130,7 @@ fn instances(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .collect()
 }
 
-fn instance(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+fn instance(_: &View<'_>, _: &mut Writes, args: &Args<'_>) -> Vals {
     args.arg(0)
         .iter()
         .filter_map(|v| v.loc())
@@ -139,7 +138,7 @@ fn instance(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .collect()
 }
 
-fn nodes(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+fn nodes(_: &View<'_>, _: &mut Writes, args: &Args<'_>) -> Vals {
     args.arg(0)
         .iter()
         .filter_map(|v| v.loc())
@@ -147,12 +146,12 @@ fn nodes(_: &mut Cx<'_>, args: &Args<'_>) -> Vals {
         .collect()
 }
 
-fn aligned(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+fn aligned(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
     let counterparts: Vec<Loc> = args.arg(0).iter().filter_map(|v| v.loc()).collect();
     let mut out = Vals::new();
     for at in args.arg(1).iter().filter_map(|v| v.loc()) {
-        cx.read_key(DepKey::Tree(at.tree));
-        let tree = cx.tree(at.tree);
+        writes.read_key(DepKey::Tree(at.tree));
+        let tree = view.tree(writes, at.tree);
         let parent = tree.nodes[at.node as usize].parent;
         if parent == NONE {
             continue;
@@ -172,34 +171,33 @@ fn aligned(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
     out
 }
 
-fn prefix_patterns(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
+fn prefix_patterns(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
     let Some(v) = args.arg(0).first().copied() else {
         return Vals::new();
     };
-    let session = cx.session;
-    let path = cx.text(v);
+    let path = view.text(writes, v);
     let exact = std::iter::once(0)
         .chain(path.match_indices('/').map(|(at, _)| at))
         .chain(std::iter::once(path.len()))
-        .map(|at| session.intern(&path[..at]));
+        .map(|at| view.intern(&path[..at]));
     let star = path
         .char_indices()
         .map(|(at, _)| at)
         .chain(std::iter::once(path.len()))
-        .map(|at| session.intern(&format!("{}*", &path[..at])));
+        .map(|at| view.intern(&format!("{}*", &path[..at])));
     let mut keys: Vec<Sym> = exact.chain(star).collect();
     keys.sort();
     keys.dedup();
     keys.into_iter().map(Val::Str).collect()
 }
 
-fn grammar(cx: &mut Cx<'_>, args: &Args<'_>) -> Vals {
-    let grammar_sym = cx.intern(GRAMMAR_TAG);
+fn grammar(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
+    let grammar_sym = view.intern(GRAMMAR_TAG);
     let mut out = Vals::new();
     for at in args.arg(0).iter().filter_map(|v| v.loc()) {
-        cx.read_key(DepKey::Tree(at.tree));
-        let root = cx.tree(at.tree).root;
-        if let Some(val) = cx.node_tag(Loc::new(at.tree, root), grammar_sym) {
+        writes.read_key(DepKey::Tree(at.tree));
+        let root = view.tree(writes, at.tree).root;
+        if let Some(val) = view.node_tag(writes, Loc::new(at.tree, root), grammar_sym) {
             out.push(val);
         }
     }
@@ -265,8 +263,9 @@ fn collapse_index<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
     s.into()
 }
 
-fn filter_files(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
-    if args.live(0).next().is_none() {
+fn filter_files(view: &View<'_>, writes: &mut Writes, args: &Args<'_>, keep: bool) -> Vals {
+    let input = args.arg(0);
+    if input.is_empty() {
         return Vals::new();
     }
     let locs: SmallVec<[Loc; 16]> = args.arg(1).iter().filter_map(|v| v.loc()).collect();
@@ -274,19 +273,24 @@ fn filter_files(cx: &mut Cx<'_>, args: &Args<'_>, keep: bool) -> Vals {
         return if keep {
             Vals::new()
         } else {
-            dedup(args.live(0).collect())
+            dedup(input.iter().copied().collect())
         };
     }
     let set: Option<FxHashSet<_>> = (locs.len() > 16).then(|| locs.iter().copied().collect());
     let trees: Option<FxHashSet<_>> = set.as_ref().map(|s| s.iter().map(|l| l.tree).collect());
     dedup(
-        args.live(0)
+        input
+            .iter()
+            .copied()
             .filter(|v| {
                 v.loc().is_some_and(|l| {
                     let hit = match (&set, &trees) {
-                        (Some(s), Some(t)) => t.contains(&l.tree) && s.contains(&cx.file_root(l)),
+                        (Some(s), Some(t)) => {
+                            t.contains(&l.tree) && s.contains(&view.root_of(writes, l))
+                        }
                         _ => {
-                            locs.iter().any(|f| f.tree == l.tree) && locs.contains(&cx.file_root(l))
+                            locs.iter().any(|f| f.tree == l.tree)
+                                && locs.contains(&view.root_of(writes, l))
                         }
                     };
                     hit == keep

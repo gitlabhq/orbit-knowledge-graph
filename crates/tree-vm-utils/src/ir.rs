@@ -10,6 +10,7 @@ pub enum Expr {
     Var(Sym),
     Data(Sym),
     Lit(Vals),
+    None,
     Term(Arc<Elem>),
     Pat { elem: Arc<Elem>, bind_root: bool },
     Call(Arc<Call>),
@@ -103,6 +104,7 @@ pub struct RawPass {
 pub struct FrontendPlan {
     pub long_strings: Vec<(Sym, Box<str>)>,
     pub bits: Arc<[Sym]>,
+    pub scope_kinds: Vec<Sym>,
     pub defines: Vec<Define>,
     pub scopes: Vec<Scope>,
     pub root: Sym,
