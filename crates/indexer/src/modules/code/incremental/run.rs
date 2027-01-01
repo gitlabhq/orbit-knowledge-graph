@@ -6,12 +6,12 @@ use code_graph::v2::error::{AbortPhase, CodeGraphError, FaultedFile, FileFault, 
 use code_graph::v2::pipeline::{LanguageTimings, PhaseTimings, PipelineStats};
 use code_graph::v2::{OnBatch, SinkError};
 use code_graph_incremental::backend::tables::{ExportConfig, Tables};
-use code_graph_incremental::frontend::{content_print, sync_vfs};
 use code_graph_incremental::language::Language;
-use code_graph_incremental::{Envelope, Error, Scalar, classify_cut};
+use code_graph_incremental::sync::{content_print, sync_vfs};
+use code_graph_incremental::{
+    Envelope, Error, Event, MemoryBudget, Scalar, Signals, classify_cut, run_pipeline,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::vm::run_pipeline;
-use tree_vm_next::{Event, MemoryBudget, Signals};
 
 use super::super::pipeline::IndexingReport;
 use super::super::{arrow_converter::IndexerEnvelope, config::CodeTableNames};

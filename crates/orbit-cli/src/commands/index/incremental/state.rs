@@ -6,16 +6,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
-use code_graph_incremental::CompiledPlan;
 use code_graph_incremental::backend::tables::Tables;
-use code_graph_incremental::frontend::{SyncLimits, SyncReport, sync_vfs};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
+use code_graph_incremental::sync::{SyncLimits, SyncReport, sync_vfs};
+use code_graph_incremental::{
+    CompiledPlan, Config, Fingerprint, MemoryBudget, Session, Signals, Store, run_phases,
+};
 use orbit_utils::vfs::Vfs;
 use rustc_hash::FxHashSet;
-use tree_vm_next::sst::Store;
-use tree_vm_next::vm::run_phases;
-use tree_vm_next::{Config, Fingerprint, MemoryBudget, Session, Signals};
 
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};

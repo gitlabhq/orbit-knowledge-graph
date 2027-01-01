@@ -40,7 +40,7 @@ impl<'a> Args<'a> {
 }
 
 pub type Native = fn(&View<'_>, &mut Writes, &Args<'_>) -> Vals;
-pub type OutcomeCounts = [u64; 4];
+pub(crate) type OutcomeCounts = [u64; 4];
 
 #[inline]
 pub(crate) fn sample_ns(started: Duration) -> u64 {

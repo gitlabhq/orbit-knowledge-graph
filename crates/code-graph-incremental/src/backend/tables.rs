@@ -11,7 +11,8 @@ use tree_vm_next::vm::run_pipeline;
 use tree_vm_next::{Config, Fingerprint, OutputSource, Session, Signals};
 
 use crate::error::Error;
-use crate::frontend::{Content, Input, sync};
+use crate::plan;
+use crate::sync::{Content, Input, SyncLimits, sync};
 
 #[derive(Clone, Default)]
 pub struct ExportConfig {
@@ -496,7 +497,7 @@ pub fn export_directories(
             content: Content::Skipped(""),
         })
         .collect();
-    let compiled = crate::plan()?;
+    let compiled = plan::plan()?;
     let tables = Tables::load(ontology, &ExportConfig::default())?;
     let mut session = compiled.new_session(Config::default());
     sync(
@@ -505,7 +506,7 @@ pub fn export_directories(
         &[],
         &inputs,
         &|_: &str| None,
-        crate::frontend::SyncLimits::default(),
+        SyncLimits::default(),
         &|| false,
     )?;
     run_pipeline(&compiled.plan, &mut session, &Signals::noop());

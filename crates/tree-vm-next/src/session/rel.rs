@@ -22,7 +22,7 @@ pub(crate) const TAG_WROTE: u8 = b'W';
 pub(crate) const EDGE_PREFIX_LEN: u16 = 12;
 
 #[inline]
-pub fn kind_tag(sym: Sym) -> u16 {
+pub(crate) fn kind_tag(sym: Sym) -> u16 {
     if sym.is_empty() {
         return 0;
     }
@@ -53,7 +53,7 @@ impl DepKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum EdgeFrom {
+pub(crate) enum EdgeFrom {
     Node(Loc),
     Key(u32, Sym),
 }
@@ -77,7 +77,7 @@ impl EdgeFrom {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Edge {
+pub(crate) struct Edge {
     pub phase: u16,
     pub kind: u16,
     pub from_kind: u16,
@@ -194,7 +194,7 @@ fn load_edges(kv: &LsmTable, key: &[u8]) -> io::Result<Vec<Edge>> {
         .unwrap_or_default())
 }
 
-pub type PreparedEdges = (Vec<Edge>, Option<Vec<u8>>, SmallVec<[u32; 4]>);
+pub(crate) type PreparedEdges = (Vec<Edge>, Option<Vec<u8>>, SmallVec<[u32; 4]>);
 
 pub(crate) fn prepare_edges(phase: u16, owner: u32, mut edges: Vec<Edge>) -> PreparedEdges {
     edges.iter_mut().for_each(|e| e.phase = phase);
@@ -258,7 +258,7 @@ type EdgeVerKey = (u32, u16, u8, u16);
 type PhaseRevs = SmallVec<[(u16, u32); 2]>;
 
 #[derive(Default, Serialize, Deserialize)]
-pub struct Rel {
+pub(crate) struct Rel {
     pub(crate) rev: u32,
     pub(crate) versions: FxHashMap<DepKey, u32>,
     pub(crate) edge_vers: FxHashMap<EdgeVerKey, PhaseRevs>,

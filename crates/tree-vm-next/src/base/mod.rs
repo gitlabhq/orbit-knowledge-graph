@@ -19,16 +19,16 @@ pub fn hash<T: Hash + ?Sized>(value: &T) -> u64 {
 }
 
 #[inline]
-pub fn cap_bytes<T>(vec: &Vec<T>) -> usize {
+pub(crate) fn cap_bytes<T>(vec: &Vec<T>) -> usize {
     vec.capacity() * size_of::<T>()
 }
 
 #[inline]
-pub fn map_bytes<K, V>(map: &FxHashMap<K, V>) -> usize {
+pub(crate) fn map_bytes<K, V>(map: &FxHashMap<K, V>) -> usize {
     map.capacity() * (size_of::<K>() + size_of::<V>() + 1)
 }
 
-pub fn write_kv_escaped(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn write_kv_escaped(out: &mut Vec<u8>, bytes: &[u8]) {
     let mut start = 0;
     for (idx, &byte) in bytes.iter().enumerate() {
         let escaped: &[u8] = match byte {

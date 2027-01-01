@@ -8,7 +8,7 @@ use tree_vm_next::program::{
 };
 use tree_vm_next::sst::to_bytes;
 
-use crate::compile::MULTI_PROLOGUE_LEN;
+use crate::ir::MULTI_PROLOGUE_LEN;
 
 #[derive(Clone, Default)]
 struct Effects {

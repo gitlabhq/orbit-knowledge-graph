@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use code_graph_incremental::PhaseBudgets;
-use code_graph_incremental::frontend::SyncLimits;
+use code_graph_incremental::sync::SyncLimits;
+use code_graph_incremental::{Config, PhaseBudgets};
 use futures::StreamExt;
 use orbit_server_config::CodeIndexingPipelineConfig;
 use orbit_utils::vfs::{
@@ -10,7 +10,6 @@ use orbit_utils::vfs::{
 };
 use orbit_utils::vfs_policies::CodePolicy;
 use tokio_util::io::{StreamReader, SyncIoBridge};
-use tree_vm_next::Config;
 
 use super::repository::{ByteStream, CancelOnDrop, cache::RepositoryCacheError};
 

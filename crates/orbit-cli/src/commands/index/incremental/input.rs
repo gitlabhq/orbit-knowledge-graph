@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
+use code_graph_incremental::Fingerprint;
 use orbit_utils::vfs::{Decision, File, Limits, Options, Pass, Vfs, sources::Diff};
 use orbit_utils::vfs_policies::CodePolicy;
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::Fingerprint;
 
 use crate::workspace;
 
@@ -49,7 +49,7 @@ pub(super) fn print(
     Ok(
         move |repository: &Vfs<()>, path: &str| match blobs.get(path) {
             Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
-            _ => code_graph_incremental::frontend::content_print(repository, path),
+            _ => code_graph_incremental::sync::content_print(repository, path),
         },
     )
 }

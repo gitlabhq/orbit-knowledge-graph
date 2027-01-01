@@ -7,7 +7,7 @@ pub mod view;
 
 pub use machine::{Vm, VmError};
 pub use phases::{any_match, prepare_tree, run_phases, run_pipeline};
-pub use view::{Args, BoundPlan, Native, OutcomeCounts, TextVal, View, Writes};
+pub use view::{Args, BoundPlan, Native, TextVal, View, Writes};
 
 use rustc_hash::FxHashMap;
 

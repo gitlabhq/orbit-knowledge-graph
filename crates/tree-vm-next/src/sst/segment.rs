@@ -213,7 +213,7 @@ pub fn from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
     postcard::from_bytes(bytes).map_err(|err| invalid(err.to_string()))
 }
 
-pub fn prefix_upper_bound(prefix: &[u8]) -> Option<SmallVec<[u8; 32]>> {
+pub(crate) fn prefix_upper_bound(prefix: &[u8]) -> Option<SmallVec<[u8; 32]>> {
     let mut end: SmallVec<[u8; 32]> = SmallVec::from_slice(prefix);
     while let Some(last) = end.last_mut() {
         if *last < u8::MAX {
@@ -253,7 +253,7 @@ fn encode_block((first_key, mut raw, count): (Vec<u8>, Vec<u8>, u32)) -> (Vec<u8
     (first_key, lz4_flex::compress_prepend_size(&raw))
 }
 
-pub struct PartWriter {
+pub(crate) struct PartWriter {
     block_bytes: usize,
     prefix_filter: Option<(u8, u16)>,
     cur_first: Vec<u8>,
@@ -412,7 +412,7 @@ impl SstWriter {
         Ok(())
     }
 
-    pub fn append_part(&mut self, part: PartWriter) -> io::Result<()> {
+    pub(crate) fn append_part(&mut self, part: PartWriter) -> io::Result<()> {
         if part.entry_count == 0 {
             return Ok(());
         }

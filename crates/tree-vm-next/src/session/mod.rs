@@ -4,10 +4,9 @@ use std::any::Any;
 use std::io;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -23,7 +22,8 @@ use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
 use crate::sst::{MemoryBudget, SstOp, Store, from_bytes, invalid, to_bytes};
 use crate::tree::{ColdData, TagMap, Tree};
 
-pub use rel::{DepKey, Edge, EdgeFrom, PreparedEdges, Rel, kind_tag};
+pub use rel::DepKey;
+pub(crate) use rel::{Edge, EdgeFrom, PreparedEdges, Rel, kind_tag};
 
 const META_SESSION_KEY: &[u8] = b"Msession";
 const META_FILES_KEY: &[u8] = b"Mfiles";
@@ -61,7 +61,7 @@ fn tag_map_bytes(map: &TagMap) -> usize {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct MemoKey {
+pub(crate) struct MemoKey {
     pub func: u32,
     pub scope: u32,
     pub phase: u16,
@@ -69,7 +69,7 @@ pub struct MemoKey {
     pub args: SmallVec<[Val; 2]>,
 }
 
-pub struct MemoDeps {
+pub(crate) struct MemoDeps {
     pub deps: Box<[DepKey]>,
     pub children: Box<[Arc<MemoDeps>]>,
     pub weight: u32,
@@ -105,7 +105,7 @@ impl Drop for MemoDeps {
     }
 }
 
-pub struct MemoEntry {
+pub(crate) struct MemoEntry {
     pub key: MemoKey,
     pub vals: Box<[Val]>,
     pub deps: Arc<MemoDeps>,
@@ -123,7 +123,7 @@ impl MemoEntry {
     }
 }
 
-pub struct SubtreeEntry {
+pub(crate) struct SubtreeEntry {
     pub index: u16,
     pub loc: Loc,
     pub caps: SmallVec<[Vals; 2]>,
@@ -334,7 +334,11 @@ impl Session {
         self.store.budget()
     }
 
-    pub fn commit_edges(&mut self, deltas: &[(Edge, bool)], mem_only: bool) -> io::Result<usize> {
+    pub(crate) fn commit_edges(
+        &mut self,
+        deltas: &[(Edge, bool)],
+        mem_only: bool,
+    ) -> io::Result<usize> {
         self.rel.commit_with(&mut self.store, deltas, mem_only)
     }
 
@@ -464,23 +468,23 @@ impl Session {
     }
 
     #[inline]
-    pub fn memo_get(&self, call_hash: u64) -> Option<Arc<MemoEntry>> {
+    pub(crate) fn memo_get(&self, call_hash: u64) -> Option<Arc<MemoEntry>> {
         self.store.hot().get_ephemeral(call_hash)
     }
 
     #[inline]
-    pub fn memo_put(&self, call_hash: u64, entry: Arc<MemoEntry>) {
+    pub(crate) fn memo_put(&self, call_hash: u64, entry: Arc<MemoEntry>) {
         let bytes = entry.approx_bytes();
         self.store.hot().insert_ephemeral(call_hash, entry, bytes);
     }
 
     #[inline]
-    pub fn subtree_get(&self, cache_key: u64) -> Option<Arc<SubtreeEntry>> {
+    pub(crate) fn subtree_get(&self, cache_key: u64) -> Option<Arc<SubtreeEntry>> {
         self.store.hot().get_ephemeral(cache_key)
     }
 
     #[inline]
-    pub fn subtree_put(&self, cache_key: u64, entry: Arc<SubtreeEntry>) {
+    pub(crate) fn subtree_put(&self, cache_key: u64, entry: Arc<SubtreeEntry>) {
         let bytes = entry.approx_bytes();
         self.store.hot().insert_ephemeral(cache_key, entry, bytes);
     }
@@ -617,7 +621,7 @@ impl Session {
             .saturating_sub(memtable_bytes);
         let item_names: usize = self.items.iter().map(|i| i.name.capacity()).sum();
         let dirty_bytes: usize = {
-            let guard = self.dirty_strings.lock();
+            let guard = self.dirty_strings.lock().unwrap_or_else(|e| e.into_inner());
             map_bytes(&guard) + guard.values().map(|s| s.len() + 32).sum::<usize>()
         };
         let session_meta_bytes = cap_bytes(&self.items)
@@ -714,6 +718,7 @@ impl Session {
         let arc: Arc<str> = Arc::from(text);
         self.dirty_strings
             .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(sym)
             .or_insert_with(|| Arc::clone(&arc));
         self.cache_sym(sym, arc);
@@ -745,7 +750,13 @@ impl Session {
         {
             return SymStr::Shared(Arc::clone(&entry.1));
         }
-        if let Some(arc) = self.dirty_strings.lock().get(&sym).cloned() {
+        if let Some(arc) = self
+            .dirty_strings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&sym)
+            .cloned()
+        {
             return SymStr::Shared(self.cache_sym(sym, arc));
         }
         let key = kv_sym(sym);
@@ -763,7 +774,11 @@ impl Session {
     }
 
     fn flush_dirty_strings(&mut self) {
-        let dirty = std::mem::take(self.dirty_strings.get_mut());
+        let dirty = std::mem::take(
+            self.dirty_strings
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         if !dirty.is_empty() {
             let kv = self.store.table_mut();
             for (sym, text) in dirty {

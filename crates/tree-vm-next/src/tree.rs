@@ -9,7 +9,7 @@ use crate::base::val::{Loc, TRUE, Val, kind_bit, preorder};
 use crate::base::{cap_bytes, map_bytes};
 
 pub const NAMED_FLAG: u32 = 1;
-pub const MOUNTED_FLAG: u32 = 1 << 30;
+pub(crate) const MOUNTED_FLAG: u32 = 1 << 30;
 pub const SYNTH: u32 = 1 << 31;
 const TAG_BITS: u32 = !(NAMED_FLAG | MOUNTED_FLAG | SYNTH);
 pub const MAX_BIT_TAGS: usize = TAG_BITS.count_ones() as usize;

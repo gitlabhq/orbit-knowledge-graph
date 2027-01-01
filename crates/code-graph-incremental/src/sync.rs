@@ -10,11 +10,11 @@ use tree_vm_next::vm::{any_match, prepare_tree};
 use tree_vm_next::{Fingerprint, Session};
 use tree_vm_utils::CompiledVariants;
 
-use crate::CompiledPlan;
 use crate::error::Error;
 use crate::frontend::project::ProjectTree;
 use crate::frontend::{ParseLimits, failed_tree};
 use crate::language::{Language, Routing, routing};
+use crate::plan::CompiledPlan;
 
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
@@ -62,15 +62,6 @@ fn find_lang(name: &str) -> Option<Language> {
     Language::named(name).or_else(|| Language::from_alias(name))
 }
 
-pub(crate) fn parse_with(
-    lang: Language,
-    bytes: Arc<[u8]>,
-    name: &str,
-    limits: ParseLimits,
-) -> Option<(Tree, bool)> {
-    lang.grammar().parse(bytes, name, lang.name(), limits)
-}
-
 fn read_content(
     content: Content<'_>,
     name: &str,
@@ -107,7 +98,7 @@ fn parse_input<'a>(
     if bytes.contains(&0) {
         return Err(("skip_binary", Some(lang.name()), scope));
     }
-    match parse_with(lang, bytes, input.name, limits) {
+    match lang.parse(bytes, input.name, limits) {
         Some((tree, truncated)) => Ok((tree, lang.name(), truncated)),
         None => Err(("skip_timeout_parse", Some(lang.name()), scope)),
     }

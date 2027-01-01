@@ -2,7 +2,9 @@ use std::sync::{Arc, LazyLock};
 
 use rustc_hash::FxHashMap;
 
-use crate::frontend::PreparedGrammar;
+use tree_vm_next::tree::Tree;
+
+use crate::frontend::{ParseLimits, PreparedGrammar};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +113,10 @@ impl Language {
 
     pub fn grammar(self) -> &'static PreparedGrammar {
         self.0.grammar
+    }
+
+    pub fn parse(self, bytes: Arc<[u8]>, name: &str, limits: ParseLimits) -> Option<(Tree, bool)> {
+        self.grammar().parse(bytes, name, self.name(), limits)
     }
 
     pub fn embeds(self) -> &'static [String] {

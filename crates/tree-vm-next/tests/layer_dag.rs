@@ -308,6 +308,7 @@ fn abstraction_and_domain_boundaries() {
         &crates_dir.join("orbit-cli/src/commands/index/incremental"),
         &[],
         &[
+            "tree_vm_next",
             "\"MANIFEST\"",
             "\"pack\"",
             "into_store",
@@ -321,6 +322,7 @@ fn abstraction_and_domain_boundaries() {
         &crates_dir.join("indexer/src/modules/code/incremental"),
         &["tests.rs"],
         &[
+            "tree_vm_next",
             "\"MANIFEST\"",
             "into_store",
             "for_each_store_output",
@@ -336,10 +338,139 @@ fn abstraction_and_domain_boundaries() {
         ],
         &mut violations,
     );
+    check_forbidden(
+        &crates_dir.join("integration-tests-codegraph/src"),
+        &[],
+        &["tree_vm_next"],
+        &mut violations,
+    );
+    for manifest in [
+        "orbit-cli/Cargo.toml",
+        "indexer/Cargo.toml",
+        "integration-tests-codegraph/Cargo.toml",
+    ] {
+        let path = crates_dir.join(manifest);
+        if path.is_file() {
+            let src = fs::read_to_string(&path).expect("read Cargo.toml");
+            if src.contains("tree-vm-next") {
+                violations.push(format!(
+                    "{}: forbidden direct `tree-vm-next` dependency",
+                    path.display()
+                ));
+            }
+        }
+    }
 
     assert!(
         violations.is_empty(),
         "boundary guard failed:\n  {}",
         violations.join("\n  ")
+    );
+}
+
+fn assert_crate_layer_dag(src_dir: &Path, layers: &[&[&str]]) {
+    let mut rank: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut expected: BTreeSet<String> = BTreeSet::new();
+    for (idx, group) in layers.iter().enumerate() {
+        for &module in *group {
+            rank.insert(module, idx);
+            expected.insert(module.to_owned());
+        }
+    }
+
+    let mut files = Vec::new();
+    collect_rs(src_dir, &mut files);
+    files.sort();
+
+    let mut disk_top = BTreeSet::new();
+    let mut violations = Vec::new();
+    for file in &files {
+        let rel = file.strip_prefix(src_dir).expect("relative path");
+        let components: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if components == ["lib.rs"] {
+            continue;
+        }
+        let top = components[0].strip_suffix(".rs").unwrap_or(&components[0]);
+        disk_top.insert(top.to_owned());
+
+        let Some(&file_rank) = rank.get(top) else {
+            violations.push(format!("{}: unknown top-level module {top}", rel.display()));
+            continue;
+        };
+        let src = fs::read_to_string(file).expect("read module");
+        for (dep_top, _) in crate_paths(&src) {
+            let Some(&dep_rank) = rank.get(dep_top.as_str()) else {
+                violations.push(format!(
+                    "{}: references unknown or facade crate::{dep_top}",
+                    rel.display()
+                ));
+                continue;
+            };
+            if dep_rank > file_rank {
+                violations.push(format!(
+                    "layer violation: {} ({top}, layer {file_rank}) imports crate::{dep_top} (layer {dep_rank})",
+                    rel.display()
+                ));
+            } else if dep_rank == file_rank && dep_top != top {
+                violations.push(format!(
+                    "peer-layer violation: {} ({top}, layer {file_rank}) imports crate::{dep_top} (layer {dep_rank})",
+                    rel.display()
+                ));
+            }
+        }
+    }
+
+    assert_eq!(
+        disk_top,
+        expected,
+        "every top-level src entry in {} must be declared in layers",
+        src_dir.display()
+    );
+    assert!(
+        violations.is_empty(),
+        "layer DAG guard failed for {}:\n  {}",
+        src_dir.display(),
+        violations.join("\n  ")
+    );
+}
+
+#[test]
+fn tree_vm_utils_strict_layer_dag() {
+    let crates_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .to_path_buf();
+    assert_crate_layer_dag(
+        &crates_dir.join("tree-vm-utils/src"),
+        &[
+            &["ir"],
+            &["modules"],
+            &["analyze"],
+            &["compile"],
+            &["frontends"],
+        ],
+    );
+}
+
+#[test]
+fn code_graph_incremental_strict_layer_dag() {
+    let crates_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .to_path_buf();
+    assert_crate_layer_dag(
+        &crates_dir.join("code-graph-incremental/src"),
+        &[
+            &["error", "config"],
+            &["frontend"],
+            &["language"],
+            &["modules"],
+            &["plan"],
+            &["sync"],
+            &["backend", "profile"],
+        ],
     );
 }

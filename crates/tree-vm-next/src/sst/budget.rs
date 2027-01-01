@@ -83,7 +83,7 @@ pub struct TableStats {
 }
 
 #[derive(Default)]
-pub struct TableMetrics {
+pub(crate) struct TableMetrics {
     pub spills: AtomicU64,
     pub compactions: AtomicU64,
     pub hot_hits: AtomicU64,

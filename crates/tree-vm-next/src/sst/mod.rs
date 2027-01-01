@@ -3,11 +3,8 @@ pub mod segment;
 pub mod store;
 pub mod table;
 
-pub use budget::{CacheSnapshot, HotCache, MemoryBudget, TableMetrics, TableStats};
+pub use budget::{CacheSnapshot, HotCache, MemoryBudget, TableStats};
 pub(crate) use segment::invalid;
-pub use segment::{
-    Block, FlatBlock, SstIter, SstReader, SstWriter, Trailer, from_bytes, prefix_upper_bound,
-    to_bytes,
-};
+pub use segment::{Block, FlatBlock, SstIter, SstReader, SstWriter, Trailer, from_bytes, to_bytes};
 pub use store::{Manifest, SstOp, SstRef, Store};
 pub use table::LsmTable;

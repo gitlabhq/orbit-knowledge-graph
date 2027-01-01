@@ -11,12 +11,10 @@ use tree_vm_next::program::{
 };
 
 use crate::ir::{
-    Body, Call, Elem, Expr, FrontendPlan, Head, Item, Text, collect_captures, free_elem, free_expr,
-    root_guard, root_path,
+    Body, Call, Elem, Expr, FrontendPlan, Head, Item, MULTI_PROLOGUE_LEN, Text, collect_captures,
+    free_elem, free_expr, root_guard, root_path,
 };
 use crate::modules::std::{FN_GROUP_SLICE, FN_PICK_MAX, FN_PICK_MIN};
-
-pub(crate) const MULTI_PROLOGUE_LEN: u32 = 4;
 
 #[derive(Default)]
 pub struct CompiledVariants(FxHashMap<u32, Vec<Vec<u32>>>);

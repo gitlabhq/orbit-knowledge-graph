@@ -7,7 +7,6 @@ publish = false
 [dependencies]
 code-graph = { workspace = true, optional = true }
 code-graph-incremental = { workspace = true }
-tree-vm-next = { workspace = true }
 compiler = { workspace = true }
 duckdb-client = { workspace = true }
 ontology = { workspace = true }

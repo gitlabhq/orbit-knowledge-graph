@@ -3405,7 +3405,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "tree-vm-next",
  "uuid",
  "zstd 0.14.3",
 ]
@@ -3630,7 +3629,6 @@ dependencies = [
  "serde_json",
  "tabled",
  "tempfile",
- "tree-vm-next",
 ]
 
 [[package]]
@@ -5021,7 +5019,6 @@ dependencies = [
  "toon-format",
  "tracing",
  "tracing-subscriber",
- "tree-vm-next",
  "uuid",
 ]
 
@@ -9860,7 +9857,6 @@ dependencies = [
  "cpu-time",
  "crossbeam-channel",
  "lz4_flex 0.11.6",
- "parking_lot 0.12.5",
  "postcard",
  "quick_cache",
  "rayon",

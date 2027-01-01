@@ -9,7 +9,6 @@ use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::NONE;
 use tree_vm_next::vm::{Args, View, Writes};
 
-use crate::frontend::sync::parse_with;
 use crate::frontend::{GRAMMAR_TAG, ParseLimits};
 use crate::language::Language;
 
@@ -75,12 +74,9 @@ fn parse(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
         let Some(loc) = val.loc() else { continue };
         let text = view.text(writes, val).into_owned();
         let name = view.item_name(loc.tree).to_owned();
-        if let Some((sub, _)) = parse_with(
-            target,
-            Arc::from(text.into_bytes()),
-            &name,
-            ParseLimits::default(),
-        ) {
+        if let Some((sub, _)) =
+            target.parse(Arc::from(text.into_bytes()), &name, ParseLimits::default())
+        {
             writes.graft(view, loc, mount_kind, &sub, sub_scope as u32);
         }
     }

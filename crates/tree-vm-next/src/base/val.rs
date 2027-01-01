@@ -4,7 +4,7 @@ use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-pub use crate::base::symbols::{EMPTY, LABELLED, MOUNT_ROOT, NAMED, ROOT, Sym, SymStr};
+pub use crate::base::symbols::{EMPTY, LABELLED, NAMED, ROOT, Sym, SymStr};
 
 pub const TRUE: Val = Val::Str(crate::base::symbols::TRUE);
 
@@ -108,7 +108,7 @@ pub fn preorder<T: Copy>(start: T, mut next: impl FnMut(T, &mut Vec<T>)) -> Vec<
     out
 }
 
-pub fn hash_vals_128(vals: &[Val]) -> u128 {
+pub(crate) fn hash_vals_128(vals: &[Val]) -> u128 {
     let mut first = FxHasher::default();
     let mut second = FxHasher::default();
     vals.hash(&mut first);
