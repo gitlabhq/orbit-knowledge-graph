@@ -713,7 +713,7 @@ pub(super) fn route_graph(
     Ok(result)
 }
 
-fn route_edges(
+pub(super) fn route_edges(
     edges: RecordBatch,
     table_names: &super::config::CodeTableNames,
 ) -> Result<Vec<(String, RecordBatch)>, SinkError> {

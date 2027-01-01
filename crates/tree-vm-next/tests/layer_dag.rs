@@ -305,19 +305,59 @@ fn abstraction_and_domain_boundaries() {
         &mut violations,
     );
     check_forbidden(
+        &crates_dir.join("orbit-cli/src/commands/index/incremental"),
+        &[],
+        &[
+            "tree_vm_next",
+            "\"MANIFEST\"",
+            "\"pack\"",
+            "into_store",
+            "for_each_store_output",
+            ".nodes[",
+            ".store.hot()",
+        ],
+        &mut violations,
+    );
+    check_forbidden(
+        &crates_dir.join("indexer/src/modules/code/incremental"),
+        &["tests.rs"],
+        &[
+            "tree_vm_next",
+            "\"MANIFEST\"",
+            "into_store",
+            "for_each_store_output",
+            ".nodes[",
+            ".store.hot()",
+            "\"file_rewrite_ms\"",
+            "\"file_link_ms\"",
+            "\"file_resolve_ms\"",
+            "\"cross_file_resolve_ms\"",
+            "\"canonicalize\"",
+            "\"dissolve\"",
+            "\"supertypes\"",
+        ],
+        &mut violations,
+    );
+    check_forbidden(
         &crates_dir.join("integration-tests-codegraph/src"),
         &[],
         &["tree_vm_next"],
         &mut violations,
     );
-    let it_manifest = crates_dir.join("integration-tests-codegraph/Cargo.toml");
-    if it_manifest.is_file() {
-        let src = fs::read_to_string(&it_manifest).expect("read Cargo.toml");
-        if src.contains("tree-vm-next") {
-            violations.push(format!(
-                "{}: forbidden direct `tree-vm-next` dependency",
-                it_manifest.display()
-            ));
+    for manifest in [
+        "orbit-cli/Cargo.toml",
+        "indexer/Cargo.toml",
+        "integration-tests-codegraph/Cargo.toml",
+    ] {
+        let path = crates_dir.join(manifest);
+        if path.is_file() {
+            let src = fs::read_to_string(&path).expect("read Cargo.toml");
+            if src.contains("tree-vm-next") {
+                violations.push(format!(
+                    "{}: forbidden direct `tree-vm-next` dependency",
+                    path.display()
+                ));
+            }
         }
     }
 

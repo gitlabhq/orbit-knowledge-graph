@@ -5,19 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use code_graph::v2::error::{AbortPhase, CodeGraphError, FaultedFile, FileFault, FileSkip};
 use code_graph::v2::pipeline::{LanguageTimings, PhaseTimings, PipelineStats};
 use code_graph::v2::{OnBatch, SinkError};
-use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
+use code_graph_incremental::backend::tables::{ExportConfig, Tables};
 use code_graph_incremental::language::Language;
-use code_graph_incremental::sync::{SyncLimits, content_print, sync_vfs};
-use code_graph_incremental::{Envelope, Error, Scalar};
+use code_graph_incremental::sync::{content_print, sync_vfs};
+use code_graph_incremental::{
+    Envelope, Error, Event, MemoryBudget, Scalar, Signals, classify_cut, run_pipeline,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::vm::run_pipeline;
-use tree_vm_next::{Config, Event, Signals, Sym};
 
 use super::super::pipeline::IndexingReport;
-use super::super::{
-    arrow_converter::{IndexerEnvelope, route_graph},
-    config::CodeTableNames,
-};
+use super::super::{arrow_converter::IndexerEnvelope, config::CodeTableNames};
 use super::{Options, Repository, output::Output};
 
 pub(in crate::modules::code) fn run(
@@ -164,24 +161,16 @@ fn run_inner(
     export_tables.batch_bytes = options.batch_bytes;
 
     let abort = Arc::new(AtomicBool::new(false));
-    let mut session = compiled.new_session(Config {
-        budget_ms: 0,
-        budgets: options
-            .limits
-            .budgets
-            .iter()
-            .map(|(k, &v)| (k.clone(), v))
-            .collect(),
-        max_edges: options.limits.max_tree_edges,
-        max_steps: 0,
-        abort: Some(Arc::clone(&abort)),
-    });
-    let _threads = options.threads;
-    let sync_limits = SyncLimits {
-        max_inputs: options.limits.max_inputs,
-        max_tree_depth: options.limits.max_tree_depth,
-        max_manifest_bytes: options.limits.max_set_input_bytes,
-        file_parse_ms: options.limits.file_parse_ms(),
+    let mut session_cfg = options.session_config;
+    session_cfg.abort = Some(Arc::clone(&abort));
+    let spill_dir = tempfile::tempdir().ok();
+    let mut session = match spill_dir.as_ref().and_then(|dir| {
+        compiled
+            .open_session(dir.path(), session_cfg.clone(), MemoryBudget::default())
+            .ok()
+    }) {
+        Some(session) => session,
+        None => compiled.new_session(session_cfg),
     };
     let sync_result = sync_vfs(
         &mut session,
@@ -189,7 +178,7 @@ fn run_inner(
         &[],
         &repository,
         None,
-        sync_limits,
+        options.sync_limits,
         &content_print,
         &|| {
             let stop = cancelled();
@@ -225,16 +214,7 @@ fn run_inner(
     };
 
     stats.files_parsed = report.parsed_candidates;
-    let files_set = compiled
-        .sets
-        .get("per_input")
-        .copied()
-        .unwrap_or_else(|| Sym::from_str("files"));
-    let file_count = session
-        .items()
-        .iter()
-        .filter(|e| e.alive && e.set == files_set)
-        .count();
+    let file_count = compiled.indexed_file_count(&session);
     if cancelled() {
         return Ok(IndexingReport {
             stats,
@@ -246,31 +226,7 @@ fn run_inner(
     }
     (options.phase_started)("all", "index", file_count);
     let (signals, rx) = Signals::channel();
-    struct StopWatcher<'a> {
-        done: &'a AtomicBool,
-        thread: std::thread::Thread,
-    }
-    impl Drop for StopWatcher<'_> {
-        fn drop(&mut self) {
-            self.done.store(true, Ordering::Release);
-            self.thread.unpark();
-        }
-    }
-    let pipeline_done = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| {
-            while !pipeline_done.load(Ordering::Acquire) {
-                if cancelled() {
-                    abort.store(true, Ordering::Relaxed);
-                    break;
-                }
-                std::thread::park_timeout(std::time::Duration::from_millis(50));
-            }
-        });
-        let _stop = StopWatcher {
-            done: &pipeline_done,
-            thread: watcher.thread().clone(),
-        };
+    code_graph_incremental::watch_cancel(&abort, cancelled.as_ref(), || {
         run_pipeline(&compiled.plan, &mut session, &signals);
     });
     drop(signals);
@@ -284,15 +240,10 @@ fn run_inner(
             reason,
             ns,
         } = event
-            && reason != "slow"
+            && !reason.is_empty()
         {
             let ms = ns / 1_000_000;
-            let label = match (reason, phase.as_str()) {
-                ("timeout", "canonicalize" | "normalize" | "dissolve") => "rewrite",
-                ("timeout", "inherit" | "link") => "link",
-                ("timeout", "stars" | "imports" | "supertypes" | "resolve") => "resolve",
-                _ => reason,
-            };
+            let label = classify_cut(&phase, reason);
             if seen_cuts.insert((label.to_owned(), item.clone())) {
                 if !item.is_empty() {
                     cut_files.insert(item.clone());
@@ -318,6 +269,7 @@ fn run_inner(
         });
     }
 
+    let exported = session.into_export();
     let export_env = Envelope::new([
         ("project_id", Scalar::Int(envelope.project_id)),
         ("branch", Scalar::Str(&envelope.branch)),
@@ -329,50 +281,43 @@ fn run_inner(
         ("_version", Scalar::Int(envelope.version_micros)),
         ("_deleted", Scalar::Bool(false)),
     ]);
-    let batches = match tables::export(&session, &export_tables, &export_env, &Scope::all()) {
-        Ok(batches) => batches,
-        Err(error) => {
-            return Ok(IndexingReport {
-                stats,
-                errors: vec![
-                    CodeGraphError::ArrowConversion {
-                        message: error.to_string(),
-                    }
-                    .into(),
-                ],
-                skipped: Vec::new(),
-                limited: Vec::new(),
-                faults: Vec::new(),
-            });
-        }
-    };
-    for converted in output.convert(batches)? {
-        stats.files_indexed += converted.files.num_rows();
-        stats.directories_indexed += converted.directories.num_rows();
-        stats.definitions_count += converted.definitions.num_rows();
-        stats.imports_count += converted.imported_symbols.num_rows();
-        stats.edges_count += converted.edges.num_rows();
-        for (table, batch) in route_graph(converted, &tables)? {
-            if cancelled() {
-                return Err(SinkError("indexing cancelled".into()));
-            }
-            on_batch(&table, batch)?;
-        }
+    if let Err(error) = output.export(
+        &exported,
+        &export_tables,
+        &export_env,
+        &tables,
+        &*cancelled,
+        &mut stats,
+        &*on_batch,
+    )? {
+        return Ok(IndexingReport {
+            stats,
+            errors: vec![
+                CodeGraphError::ArrowConversion {
+                    message: error.to_string(),
+                }
+                .into(),
+            ],
+            skipped: Vec::new(),
+            limited: Vec::new(),
+            faults: Vec::new(),
+        });
     }
 
     stats.phase_timings.total_ms = started.elapsed().as_secs_f64() * 1000.0;
     stats.phase_timings.language_processing_ms = stats.phase_timings.total_ms;
-    let indexed_names: Vec<String> = session
-        .items()
-        .iter()
-        .filter(|e| e.alive && e.set == files_set && !cut_files.contains(e.name.as_str()))
-        .map(|e| e.name.clone())
-        .collect();
+    let indexed_names = compiled.indexed_file_names(&exported, &cut_files);
     stats.language_timings = language_timings(indexed_names.iter(), &sizes);
     let mut skipped: Vec<_> = report
         .failures
         .iter()
-        .filter(|f| f.cut && !matches!(f.reason.as_str(), "unread" | "fault_file_read"))
+        .filter(|f| {
+            f.cut
+                && !matches!(
+                    f.reason.as_str(),
+                    "unread" | "fault_file_read" | "skip_binary"
+                )
+        })
         .map(|f| skipped_file(&f.reason, f.name.clone(), f.reason.clone()))
         .collect();
     skipped.extend(skipped_cuts);

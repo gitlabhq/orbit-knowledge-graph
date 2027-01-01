@@ -555,7 +555,7 @@ impl CodeIndexer {
         indexed_at: DateTime<Utc>,
         cancel: CancellationToken,
     ) -> Result<(IndexingReport, InFlightInserts, Arc<AtomicU64>), HandlerError> {
-        let limits = super::incremental::limits(&self.pipeline_config);
+        let (sync_limits, session_config) = super::incremental::limits(&self.pipeline_config);
         let tracer = code_graph::v2::trace::Tracer::new(false);
         let envelope = IndexerEnvelope::new(
             request.traversal_path.clone(),
@@ -628,8 +628,8 @@ impl CodeIndexer {
             notifier: context.progress.clone(),
         };
         let options = super::incremental::Options {
-            limits,
-            threads: legacy_config.worker_threads,
+            sync_limits,
+            session_config,
             batch_bytes: orbit_arrow::BATCH_BYTES,
             cancelled: Arc::new(move || cancel.is_cancelled()),
             family_finished: Arc::new(move || progress.family_finished()),
