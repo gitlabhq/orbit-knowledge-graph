@@ -3,8 +3,8 @@ use smallvec::SmallVec;
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals};
 use tree_vm_next::program::{
-    EmitOp, FUNC_LIFT, FuncMeta, Hole, IndexSpec, NavOp, Op, Pass, PassCase, Pat, PatElem, PatHead,
-    PatItem, PatText, Program, Quant, ReachSpec, SetOp,
+    BranchCond, EmitOp, FuncMeta, Hole, IndexSpec, NavOp, Op, Pass, PassCase, Pat, PatElem,
+    PatHead, PatItem, PatText, Program, Quant, SetOp,
 };
 
 use crate::ir::{
@@ -31,6 +31,7 @@ syms!(
     S_SCOPE = "scope",
     S_MAP = "map",
     S_FIND = "find",
+    S_ONLY = "only",
     S_MIN_BY = "min_by",
     S_MAX_BY = "max_by",
     S_GROUP = "group",
@@ -135,9 +136,9 @@ fn emit_jump(ops: &mut Vec<Op>) -> usize {
     pos
 }
 
-fn emit_branch(ops: &mut Vec<Op>, empty: bool) -> usize {
+fn emit_branch(ops: &mut Vec<Op>, cond: BranchCond) -> usize {
     let pos = ops.len();
-    ops.push(Op::Branch { empty, target: 0 });
+    ops.push(Op::Branch { cond, target: 0 });
     pos
 }
 
@@ -166,6 +167,18 @@ fn patch_to(ops: &mut [Op], pos: usize, target: u32) {
             *t = target;
         }
         _ => unreachable!("patch non-jump op"),
+    }
+}
+
+fn shift_targets(ops: &mut [Op], delta: u32) {
+    for op in ops {
+        match op {
+            Op::Jump(t)
+            | Op::Branch { target: t, .. }
+            | Op::Match { fail: t, .. }
+            | Op::Iter { done: t, .. } => *t += delta,
+            _ => {}
+        }
     }
 }
 
@@ -226,7 +239,7 @@ impl<'a> Compiler<'a> {
             natives: FxHashMap::default(),
             compiled_defs: FxHashMap::default(),
         };
-        compiler.prog.program_hash[0] ^= 6;
+        compiler.prog.program_hash[0] ^= 9;
         compiler.intern_const(Vals::new());
         compiler
     }
@@ -255,7 +268,7 @@ impl<'a> Compiler<'a> {
         id
     }
 
-    fn alloc_func(&mut self, name: Sym, lift: bool) -> u32 {
+    fn alloc_func(&mut self, name: Sym) -> u32 {
         let id = self.prog.funcs.len() as u32;
         self.prog.funcs.push(FuncMeta {
             name,
@@ -263,22 +276,14 @@ impl<'a> Compiler<'a> {
             len: 0,
             locals: 0,
             const_lit: None,
-            flags: if lift { FUNC_LIFT } else { 0 },
+            flags: 0,
         });
         id
     }
 
     fn finish_func(&mut self, fid: u32, locals: u16, mut ops: Vec<Op>) {
         let base = self.prog.code.len() as u32;
-        for op in &mut ops {
-            match op {
-                Op::Jump(t)
-                | Op::Branch { target: t, .. }
-                | Op::Match { fail: t, .. }
-                | Op::Iter { done: t, .. } => *t += base,
-                _ => {}
-            }
-        }
+        shift_targets(&mut ops, base);
         let len = ops.len() as u32;
         self.prog.code.extend(ops);
         let meta = &mut self.prog.funcs[fid as usize];
@@ -294,7 +299,7 @@ impl<'a> Compiler<'a> {
         expr: &Expr,
         pass_case: bool,
     ) -> u32 {
-        let fid = self.alloc_func(Sym::EMPTY, false);
+        let fid = self.alloc_func(Sym::EMPTY);
         let (mut slots, mut ops, mut stops) = (params.to_vec(), Vec::new(), Vec::new());
         self.emit_expr(scope, expr, &mut slots, &mut ops, Some(&mut stops));
         let stop_val = if pass_case {
@@ -323,12 +328,13 @@ impl<'a> Compiler<'a> {
             return fid;
         }
         let def = &self.fe.defines[def_id as usize];
-        let fid = self.alloc_func(def.name_sym, true);
+        let fid = self.alloc_func(def.name_sym);
         self.compiled_defs.insert((scope, def_id), fid);
         if let Body::Expr(Expr::Lit(vals)) = &def.body {
             self.prog.funcs[fid as usize].const_lit = Some(self.intern_const(vals.clone()));
             return fid;
         }
+        let arity = def.params.len();
         let (mut slots, mut ops) = (def.params.clone(), Vec::new());
         match &def.body {
             Body::Expr(expr) => {
@@ -337,7 +343,7 @@ impl<'a> Compiler<'a> {
                 patch_stops(&mut ops, stops, 0);
             }
             Body::Cases(cases) => {
-                let (arity, mut done_jumps, mut stops) = (def.params.len(), Vec::new(), Vec::new());
+                let (mut done_jumps, mut stops) = (Vec::new(), Vec::new());
                 for case in cases {
                     let mut case_slots = slots[..arity].to_vec();
                     let pat = self.compile_pat(scope, &case.term, arity, &mut case_slots, false);
@@ -354,7 +360,7 @@ impl<'a> Compiler<'a> {
                         slots.resize(case_slots.len(), Sym::EMPTY);
                     }
                     ops.push(Op::Dup);
-                    done_jumps.push(emit_branch(&mut ops, false));
+                    done_jumps.push(emit_branch(&mut ops, BranchCond::NonEmpty));
                     ops.push(Op::Pop);
                     patch_here(&mut ops, mpos);
                 }
@@ -369,13 +375,48 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
-        if ops
-            .iter()
-            .any(|op| matches!(op, Op::Emit(EmitOp::Out | EmitOp::Kv { .. })))
-        {
-            self.prog.funcs[fid as usize].flags = 0;
-        }
         ops.push(Op::Ret);
+        if arity > 0
+            && !ops
+                .iter()
+                .any(|op| matches!(op, Op::Emit(EmitOp::Kv { .. })))
+        {
+            shift_targets(&mut ops, 4);
+            let mut full = Vec::with_capacity(ops.len() + 20);
+            full.extend([
+                Op::Load(0),
+                Op::Branch {
+                    cond: BranchCond::Empty,
+                    target: 0,
+                },
+                Op::Load(0),
+                Op::Branch {
+                    cond: BranchCond::Multi,
+                    target: 0,
+                },
+            ]);
+            full.append(&mut ops);
+            patch_here(&mut full, 1);
+            full.extend([Op::Const(0), Op::Ret]);
+            patch_here(&mut full, 3);
+            let acc = alloc_slot(&mut slots, Sym::EMPTY);
+            full.extend([Op::Const(0), Op::Store(acc), Op::Load(0)]);
+            self.emit_iter_loop(&mut slots, &mut full, Sym::EMPTY, |_, _, ops, elem, _| {
+                ops.push(Op::Load(elem));
+                for i in 1..arity {
+                    ops.push(Op::Load(i as u16));
+                }
+                ops.extend([
+                    Op::Call {
+                        func: fid,
+                        argc: arity as u8,
+                    },
+                    Op::Append(acc),
+                ]);
+            });
+            full.extend([Op::Load(acc), Op::Const(0), Op::Set(SetOp::Union), Op::Ret]);
+            ops = full;
+        }
         self.finish_func(fid, slots.len() as u16, ops);
         fid
     }
@@ -620,12 +661,7 @@ impl<'a> Compiler<'a> {
             Op::Store(keys_acc),
         ]);
         self.emit_iter_loop(slots, ops, param, |this, slots, ops, elem, _| {
-            ops.extend([
-                Op::Load(vals_acc),
-                Op::Load(elem),
-                Op::Set(SetOp::Extend),
-                Op::Store(vals_acc),
-            ]);
+            ops.extend([Op::Load(elem), Op::Append(vals_acc)]);
             match key_arg {
                 Expr::Lambda(_, body) => this.emit_expr(scope, body, slots, ops, None),
                 other => this.emit_expr(scope, other, slots, ops, None),
@@ -634,19 +670,14 @@ impl<'a> Compiler<'a> {
                 ops.push(Op::Leaf { id: tid, argc: 1 });
             }
             ops.push(Op::Dup);
-            let j_ok = emit_branch(ops, false);
+            let j_ok = emit_branch(ops, BranchCond::NonEmpty);
             ops.extend([Op::Pop, Op::Const(missing)]);
             patch_here(ops, j_ok);
             let key_iter = alloc_slot(slots, Sym::EMPTY);
             let first_key = alloc_slot(slots, Sym::EMPTY);
             ops.push(Op::Store(key_iter));
             let k_pos = emit_iter(ops, key_iter, first_key);
-            ops.extend([
-                Op::Load(keys_acc),
-                Op::Load(first_key),
-                Op::Set(SetOp::Extend),
-                Op::Store(keys_acc),
-            ]);
+            ops.extend([Op::Load(first_key), Op::Append(keys_acc)]);
             patch_here(ops, k_pos);
         });
         (vals_acc, keys_acc)
@@ -691,7 +722,7 @@ impl<'a> Compiler<'a> {
                     self.emit_expr(scope, alt, slots, ops, target);
                     if idx + 1 < alts.len() {
                         ops.push(Op::Dup);
-                        jumps.push(emit_branch(ops, false));
+                        jumps.push(emit_branch(ops, BranchCond::NonEmpty));
                         ops.push(Op::Pop);
                     }
                 }
@@ -703,7 +734,7 @@ impl<'a> Compiler<'a> {
             }
             Expr::If(cond, then_e, else_e) => {
                 self.emit_expr(scope, cond, slots, ops, None);
-                let j_else = emit_branch(ops, true);
+                let j_else = emit_branch(ops, BranchCond::Empty);
                 self.emit_expr(scope, then_e, slots, ops, stop.as_deref_mut());
                 let j_end = emit_jump(ops);
                 patch_here(ops, j_else);
@@ -713,7 +744,7 @@ impl<'a> Compiler<'a> {
             Expr::With(val_e, param, body) => {
                 self.emit_expr(scope, val_e, slots, ops, None);
                 ops.push(Op::Dup);
-                let j_end = emit_branch(ops, true);
+                let j_end = emit_branch(ops, BranchCond::Empty);
                 if let Some(var) = *param {
                     let slot = alloc_slot(slots, var);
                     ops.push(Op::Store(slot));
@@ -757,7 +788,7 @@ impl<'a> Compiler<'a> {
                         }
                         let j_empty = (!params.is_empty()).then(|| {
                             ops.push(Op::Load(base as u16));
-                            emit_branch(ops, true)
+                            emit_branch(ops, BranchCond::Empty)
                         });
                         for (idx, &param) in params.iter().enumerate() {
                             slots[base + idx] = param;
@@ -822,12 +853,7 @@ impl<'a> Compiler<'a> {
                 ops.push(Op::Jump(loop_pc));
                 patch_here(ops, mpos);
             }
-            ops.extend([
-                Op::Load(acc),
-                Op::Load(cand),
-                Op::Set(SetOp::Extend),
-                Op::Store(acc),
-            ]);
+            ops.extend([Op::Load(cand), Op::Append(acc)]);
             if keep {
                 patch_here(ops, mpos);
             }
@@ -856,7 +882,7 @@ impl<'a> Compiler<'a> {
         if const_non_empty {
             self.emit_expr(scope, xs, slots, ops, None);
             ops.extend([Op::Const(0), Op::Set(SetOp::Union), Op::Dup]);
-            let j_end = emit_branch(ops, true);
+            let j_end = emit_branch(ops, BranchCond::Empty);
             emit_red(self, slots, ops);
             patch_here(ops, j_end);
             return;
@@ -886,11 +912,7 @@ impl<'a> Compiler<'a> {
                 },
             ]);
             emit_red(this, slots, ops);
-            ops.extend([
-                Op::Load(out_slot),
-                Op::Set(SetOp::Extend),
-                Op::Store(out_slot),
-            ]);
+            ops.push(Op::Append(out_slot));
         });
         ops.extend([Op::Load(out_slot), Op::Const(0), Op::Set(SetOp::Union)]);
     }
@@ -909,10 +931,10 @@ impl<'a> Compiler<'a> {
         let kind = kind as u16;
         let from_slot = self.eval_to_slot(scope, &args[1], slots, ops);
         ops.push(Op::Load(from_slot));
-        let j1 = emit_branch(ops, true);
+        let j1 = emit_branch(ops, BranchCond::Empty);
         let to_slot = self.eval_to_slot(scope, &args[2], slots, ops);
         ops.push(Op::Load(to_slot));
-        let j2 = emit_branch(ops, true);
+        let j2 = emit_branch(ops, BranchCond::Empty);
         let attr_args = &args[3..];
         let argc = (2 + attr_args.len()) as u8;
         if !attr_args.iter().any(|a| matches!(a, Expr::Lambda(..))) {
@@ -1012,6 +1034,9 @@ impl<'a> Compiler<'a> {
                 stop: stop_id,
                 stop_kinds,
                 keyed: key_expr.is_some(),
+                kind: 0,
+                emit_scopes: Vec::new(),
+                read_scopes: Vec::new(),
             });
             if set.is_none() {
                 self.emit_expr(scope, &args[0], slots, ops, None);
@@ -1066,18 +1091,8 @@ impl<'a> Compiler<'a> {
             }
             id
         });
-        let Some((params, body)) = lambda else {
-            let spec_id = self.prog.reaches.len() as u16;
-            self.prog.reaches.push(ReachSpec {
-                nav,
-                depth,
-                stop: stop_id,
-            });
-            ops.push(Op::Nav(NavOp::Reach(spec_id)));
-            return;
-        };
-
         let acyclic = matches!(nav, NavOp::Parent | NavOp::Scope | NavOp::Children);
+        let collect = lambda.is_none();
         let level = alloc_slot(slots, Sym::EMPTY);
         let seen = alloc_slot(slots, Sym::EMPTY);
         let first_hop = alloc_slot(slots, Sym::EMPTY);
@@ -1098,26 +1113,20 @@ impl<'a> Compiler<'a> {
         let loop_pc = ops.len() as u32;
         let hop_iter_pos = depth.map(|_| emit_iter(ops, hops_slot, hop_elem));
         ops.push(Op::Load(level));
-        let j_done1 = emit_branch(ops, true);
+        let j_done1 = emit_branch(ops, BranchCond::Empty);
         if let Some(sp) = stop_id {
             let next = alloc_slot(slots, Sym::EMPTY);
             ops.extend([Op::Const(0), Op::Store(next), Op::Load(level)]);
             self.emit_iter_loop(slots, ops, Sym::EMPTY, |_, _, ops, loc, inner_pc| {
                 ops.push(Op::Load(first_hop));
-                let j_step = emit_branch(ops, false);
+                let j_step = emit_branch(ops, BranchCond::NonEmpty);
                 ops.push(Op::Load(loc));
                 let mpos = emit_match(ops, sp);
                 ops.push(Op::Jump(inner_pc));
                 let step_pc = ops.len() as u32;
                 patch_to(ops, j_step, step_pc);
                 patch_to(ops, mpos, step_pc);
-                ops.extend([
-                    Op::Load(next),
-                    Op::Load(loc),
-                    Op::Nav(nav),
-                    Op::Set(SetOp::Extend),
-                    Op::Store(next),
-                ]);
+                ops.extend([Op::Load(loc), Op::Nav(nav), Op::Append(next)]);
             });
             ops.extend([
                 Op::Const(0),
@@ -1133,30 +1142,40 @@ impl<'a> Compiler<'a> {
             ops.extend([Op::Load(seen), Op::Set(SetOp::Difference)]);
         }
         ops.extend([Op::Dup, Op::Store(level)]);
-        let j_done2 = emit_branch(ops, true);
-        if !acyclic {
-            ops.extend([
-                Op::Load(seen),
-                Op::Load(level),
-                Op::Set(SetOp::Extend),
-                Op::Store(seen),
-            ]);
+        let j_done2 = emit_branch(ops, BranchCond::Empty);
+        if !acyclic || collect {
+            ops.extend([Op::Load(level), Op::Append(seen)]);
         }
-        let param_slot = alloc_slot(slots, params.first().copied().unwrap_or(Sym::EMPTY));
-        ops.extend([Op::Load(level), Op::Store(param_slot)]);
-        self.emit_expr(scope, &body, slots, ops, None);
-        slots[param_slot as usize] = Sym::EMPTY;
-        ops.push(Op::Dup);
-        let j_found = emit_branch(ops, false);
-        ops.extend([Op::Pop, Op::Jump(loop_pc)]);
+        let j_found = if let Some((params, body)) = lambda {
+            let param_slot = alloc_slot(slots, params.first().copied().unwrap_or(Sym::EMPTY));
+            ops.extend([Op::Load(level), Op::Store(param_slot)]);
+            self.emit_expr(scope, &body, slots, ops, None);
+            slots[param_slot as usize] = Sym::EMPTY;
+            ops.push(Op::Dup);
+            let jf = emit_branch(ops, BranchCond::NonEmpty);
+            ops.extend([Op::Pop, Op::Jump(loop_pc)]);
+            Some(jf)
+        } else {
+            ops.push(Op::Jump(loop_pc));
+            None
+        };
         let done_pc = ops.len() as u32;
         if let Some(pos) = hop_iter_pos {
             patch_to(ops, pos, done_pc);
         }
         patch_to(ops, j_done1, done_pc);
         patch_to(ops, j_done2, done_pc);
-        ops.push(Op::Const(0));
-        patch_here(ops, j_found);
+        if j_found.is_some() {
+            ops.push(Op::Const(0));
+        } else {
+            ops.push(Op::Load(seen));
+            if acyclic {
+                ops.extend([Op::Const(0), Op::Set(SetOp::Union)]);
+            }
+        }
+        if let Some(jf) = j_found {
+            patch_here(ops, jf);
+        }
     }
 
     fn try_emit_builtin(
@@ -1183,7 +1202,7 @@ impl<'a> Compiler<'a> {
                     }));
                 } else if let Some(first) = args.first() {
                     self.emit_expr(scope, first, slots, ops, None);
-                    ops.push(Op::Emit(EmitOp::Out));
+                    ops.push(Op::Pop);
                 }
                 self.emit_stop(ops, stop);
             }
@@ -1228,9 +1247,9 @@ impl<'a> Compiler<'a> {
                         }
                     }
                     ops.extend([Op::Const(0), Op::Set(SetOp::Union), Op::Dup]);
-                    let j_non_empty = emit_branch(ops, false);
+                    let j_non_empty = emit_branch(ops, BranchCond::NonEmpty);
                     ops.push(Op::Load(flag));
-                    let j_no_stop = emit_branch(ops, true);
+                    let j_no_stop = emit_branch(ops, BranchCond::Empty);
                     ops.push(Op::Pop);
                     outer_stops.push(emit_jump(ops));
                     let done = ops.len() as u32;
@@ -1269,6 +1288,20 @@ impl<'a> Compiler<'a> {
                     }
                 }
             }
+            S_ONLY if named.is_empty() && args.len() == 1 => {
+                self.emit_expr(scope, &args[0], slots, ops, None);
+                ops.push(Op::Dup);
+                let j_multi = emit_branch(ops, BranchCond::Multi);
+                let j_done1 = emit_jump(ops);
+                patch_here(ops, j_multi);
+                ops.extend([Op::Const(0), Op::Set(SetOp::Union), Op::Dup]);
+                let j_still_multi = emit_branch(ops, BranchCond::Multi);
+                let j_done2 = emit_jump(ops);
+                patch_here(ops, j_still_multi);
+                ops.extend([Op::Pop, Op::Const(0)]);
+                patch_here(ops, j_done1);
+                patch_here(ops, j_done2);
+            }
             S_MAP | S_FIND
                 if named.is_empty()
                     && args.len() == 2
@@ -1281,9 +1314,8 @@ impl<'a> Compiler<'a> {
                     let acc = alloc_slot(slots, Sym::EMPTY);
                     ops.extend([Op::Const(0), Op::Store(acc)]);
                     self.emit_iter_loop(slots, ops, param, |this, slots, ops, _, _| {
-                        ops.push(Op::Load(acc));
                         this.emit_expr(scope, body, slots, ops, None);
-                        ops.extend([Op::Set(SetOp::Extend), Op::Store(acc)]);
+                        ops.push(Op::Append(acc));
                     });
                     ops.extend([Op::Load(acc), Op::Const(0), Op::Set(SetOp::Union)]);
                 } else {
@@ -1291,7 +1323,7 @@ impl<'a> Compiler<'a> {
                     self.emit_iter_loop(slots, ops, param, |this, slots, ops, _, _| {
                         this.emit_expr(scope, body, slots, ops, None);
                         ops.push(Op::Dup);
-                        j_found = emit_branch(ops, false);
+                        j_found = emit_branch(ops, BranchCond::NonEmpty);
                         ops.push(Op::Pop);
                     });
                     ops.push(Op::Const(0));
@@ -1396,7 +1428,6 @@ impl<'a> Compiler<'a> {
                     .collect()
             })
             .collect();
-        merge_local_prefix(&mut self.prog);
         crate::analyze::analyze(&mut self.prog);
         let variants = self
             .fe
@@ -1423,212 +1454,4 @@ impl<'a> Compiler<'a> {
 
 pub fn compile(fe: &FrontendPlan) -> (Program, CompiledVariants) {
     Compiler::new(fe).compile_all()
-}
-
-const IMPURE_NATIVES: &[&str] = &[
-    "ssa_lookup",
-    "ssa_phi_prev",
-    "ssa_before",
-    "elsewhere",
-    "in_files",
-    "instances",
-    "prefix_patterns",
-];
-
-fn walk_heads(heads: &[PatHead], push: &mut impl FnMut(u32)) {
-    for head in heads {
-        match head {
-            PatHead::Hole(hole) => push(hole.func),
-            PatHead::Not(inner) => walk_heads(inner, push),
-            _ => {}
-        }
-    }
-}
-
-fn walk_pat(
-    elem: &PatElem,
-    on_native: &mut impl FnMut(u16) -> bool,
-    push: &mut impl FnMut(u32),
-) -> bool {
-    match elem {
-        PatElem::Node(heads, items) => {
-            walk_heads(heads, push);
-            items
-                .iter()
-                .all(|item| walk_pat(&item.elem, on_native, push))
-        }
-        PatElem::Alt(alts) => alts.iter().all(|alt| walk_pat(alt, on_native, push)),
-        PatElem::Capture {
-            test: Some((_, inner)),
-            ..
-        } => walk_pat(inner, on_native, push),
-        PatElem::Hole(hole, _) => {
-            push(hole.func);
-            true
-        }
-        PatElem::Extend(_, items) => items
-            .iter()
-            .all(|item| walk_pat(&item.elem, on_native, push)),
-        PatElem::Tag(_, Some(text)) | PatElem::Text(text) => match text {
-            PatText::Hole(hole) => {
-                push(hole.func);
-                true
-            }
-            PatText::Native(id, _, _) => on_native(*id),
-            PatText::Lit(_) | PatText::Slot(_) => true,
-        },
-        _ => true,
-    }
-}
-
-fn walk_phase(
-    prog: &Program,
-    phase_idx: usize,
-    mut on_const: impl FnMut(u32) -> bool,
-    mut on_native: impl FnMut(u16) -> bool,
-    mut on_op: impl FnMut(Op) -> bool,
-) -> bool {
-    let (mut seen_funcs, mut seen_pats) = (FxHashSet::default(), FxHashSet::default());
-    let (mut func_work, mut pat_work) = (Vec::new(), Vec::new());
-    let add_func = |fid, seen: &mut FxHashSet<u32>, work: &mut Vec<u32>| {
-        if seen.insert(fid) {
-            work.push(fid);
-        }
-    };
-    let add_pat = |pid, seen: &mut FxHashSet<u32>, work: &mut Vec<u32>| {
-        if seen.insert(pid) {
-            work.push(pid);
-        }
-    };
-    for case in prog
-        .passes
-        .iter()
-        .flat_map(|sp| &sp[phase_idx])
-        .flat_map(|pass| &pass.groups)
-        .flatten()
-    {
-        add_pat(case.pat, &mut seen_pats, &mut pat_work);
-        add_func(case.body, &mut seen_funcs, &mut func_work);
-    }
-    while !pat_work.is_empty() || !func_work.is_empty() {
-        while let Some(pid) = pat_work.pop() {
-            if !walk_pat(&prog.pats[pid as usize].elem, &mut on_native, &mut |fid| {
-                add_func(fid, &mut seen_funcs, &mut func_work);
-            }) {
-                return false;
-            }
-        }
-        while let Some(fid) = func_work.pop() {
-            let meta = &prog.funcs[fid as usize];
-            if let Some(cid) = meta.const_lit {
-                if !on_const(cid) {
-                    return false;
-                }
-                continue;
-            }
-            for &op in &prog.code[meta.entry as usize..(meta.entry + meta.len) as usize] {
-                if !on_op(op) {
-                    return false;
-                }
-                match op {
-                    Op::Call { func, .. } => add_func(func, &mut seen_funcs, &mut func_work),
-                    Op::Match { pat, .. } | Op::Build(pat) => {
-                        add_pat(pat, &mut seen_pats, &mut pat_work)
-                    }
-                    Op::Nav(NavOp::Reach(spec_id)) => {
-                        if let Some(stop) = prog.reaches[spec_id as usize].stop {
-                            add_pat(stop, &mut seen_pats, &mut pat_work);
-                        }
-                    }
-                    Op::Query { index, .. } => {
-                        let spec = &prog.indexes[index as usize];
-                        add_pat(spec.pat, &mut seen_pats, &mut pat_work);
-                        if let Some(by) = spec.by {
-                            add_func(by, &mut seen_funcs, &mut func_work);
-                        }
-                        if let Some(stop) = spec.stop {
-                            add_pat(stop, &mut seen_pats, &mut pat_work);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    true
-}
-
-fn merge_local_prefix(prog: &mut Program) {
-    if prog.phases.is_empty() {
-        return;
-    }
-    let walk_sets: FxHashSet<Sym> = prog
-        .phases
-        .iter()
-        .flat_map(|p| p.walks.iter().copied())
-        .collect();
-    let impure = |id: u16| {
-        IMPURE_NATIVES
-            .iter()
-            .any(|name| Sym::from_str(name) == prog.native_names[id as usize])
-    };
-    let ok_const = |cid: u32| {
-        !prog.consts[cid as usize]
-            .iter()
-            .any(|v| matches!(v, Val::Str(s) if walk_sets.contains(s)))
-    };
-    let count = (0..prog.phases.len())
-        .take_while(|&idx| {
-            let phase = &prog.phases[idx];
-            phase.exclusive
-                && phase.walks.len() == 1
-                && phase.walks == prog.phases[0].walks
-                && walk_phase(
-                    prog,
-                    idx,
-                    ok_const,
-                    |id| !impure(id),
-                    |op| match op {
-                        Op::Const(cid) => ok_const(cid),
-                        Op::Leaf { id, .. } => !impure(id),
-                        Op::Emit(_) | Op::Nav(NavOp::Edge { .. }) => false,
-                        Op::Nav(NavOp::Reach(spec_id)) => {
-                            !matches!(prog.reaches[spec_id as usize].nav, NavOp::Edge { .. })
-                        }
-                        Op::Query { index, .. } => prog.indexes[index as usize].set.is_none(),
-                        _ => true,
-                    },
-                )
-        })
-        .count();
-    if count == 0 {
-        return;
-    }
-    prog.phases[0].local = true;
-    if count == 1 {
-        return;
-    }
-    prog.phases[0].name = prog.phases[..count]
-        .iter()
-        .map(|phase| phase.name.as_str())
-        .collect::<Vec<_>>()
-        .join("+");
-    for scope_passes in &mut prog.passes {
-        let mut merged = Vec::new();
-        for (stage, passes) in scope_passes.drain(0..count).enumerate() {
-            for mut pass in passes {
-                pass.stage = stage as u8;
-                merged.push(pass);
-            }
-        }
-        scope_passes.insert(0, merged);
-    }
-    prog.phases[0].max_stage = prog
-        .passes
-        .iter()
-        .flat_map(|sp| &sp[0])
-        .map(|pass| pass.stage)
-        .max()
-        .unwrap_or(0);
-    prog.phases.drain(1..count);
 }

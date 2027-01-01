@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
-use smallvec::SmallVec;
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup};
 use tree_vm_next::modules::Module;
@@ -243,11 +242,15 @@ fn keep_last<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
 }
 
 fn stem<'s>(s: &'s str, _: &[String]) -> Cow<'s, str> {
-    std::path::Path::new(s)
-        .with_extension("")
-        .to_string_lossy()
-        .into_owned()
-        .into()
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return s.into();
+    }
+    let base = trimmed.rfind('/').map_or(0, |i| i + 1);
+    match trimmed[base..].rfind('.') {
+        Some(dot) if dot > 0 => trimmed[..base + dot].into(),
+        _ => trimmed.into(),
+    }
 }
 
 fn collapse_index<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
@@ -268,15 +271,16 @@ fn filter_files(view: &View<'_>, writes: &mut Writes, args: &Args<'_>, keep: boo
     if input.is_empty() {
         return Vals::new();
     }
-    let locs: SmallVec<[Loc; 16]> = args.arg(1).iter().filter_map(|v| v.loc()).collect();
-    if locs.is_empty() {
+    let raw = args.arg(1);
+    if !raw.iter().any(|v| v.loc().is_some()) {
         return if keep {
             Vals::new()
         } else {
             dedup(input.iter().copied().collect())
         };
     }
-    let set: Option<FxHashSet<_>> = (locs.len() > 16).then(|| locs.iter().copied().collect());
+    let set: Option<FxHashSet<_>> =
+        (input.len() > 4 && raw.len() > 16).then(|| raw.iter().filter_map(|v| v.loc()).collect());
     let trees: Option<FxHashSet<_>> = set.as_ref().map(|s| s.iter().map(|l| l.tree).collect());
     dedup(
         input
@@ -289,8 +293,11 @@ fn filter_files(view: &View<'_>, writes: &mut Writes, args: &Args<'_>, keep: boo
                             t.contains(&l.tree) && s.contains(&view.root_of(writes, l))
                         }
                         _ => {
-                            locs.iter().any(|f| f.tree == l.tree)
-                                && locs.contains(&view.root_of(writes, l))
+                            let mut root = None;
+                            raw.iter().filter_map(|fv| fv.loc()).any(|f| {
+                                f.tree == l.tree
+                                    && f == *root.get_or_insert_with(|| view.root_of(writes, l))
+                            })
                         }
                     };
                     hit == keep

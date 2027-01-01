@@ -91,14 +91,6 @@ impl Sym {
         out[8..16].copy_from_slice(&self.0[1].to_be_bytes());
         out
     }
-
-    #[inline]
-    pub fn from_be_bytes(bytes: [u8; 16]) -> Self {
-        Self([
-            u64::from_be_bytes(bytes[0..8].try_into().expect("sym lo")),
-            u64::from_be_bytes(bytes[8..16].try_into().expect("sym hi")),
-        ])
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -128,28 +120,5 @@ impl Deref for SymStr {
     #[inline]
     fn deref(&self) -> &str {
         self.as_str()
-    }
-}
-
-impl PartialEq for SymStr {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for SymStr {}
-
-impl PartialEq<str> for SymStr {
-    #[inline]
-    fn eq(&self, other: &str) -> bool {
-        self.as_str() == other
-    }
-}
-
-impl PartialEq<&str> for SymStr {
-    #[inline]
-    fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
     }
 }

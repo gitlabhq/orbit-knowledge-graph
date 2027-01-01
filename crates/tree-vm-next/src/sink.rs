@@ -4,18 +4,35 @@ pub use crossbeam_channel::Receiver;
 use crossbeam_channel::{Sender, unbounded};
 use serde::Serialize;
 
-pub use crate::base::CacheSnapshot;
-use crate::sst::SstOp;
+pub use crate::sst::CacheSnapshot;
+use crate::sst::{SstOp, TableStats};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MemorySnapshot {
     pub caches: BTreeMap<&'static str, usize>,
+    pub hot_by_type: BTreeMap<&'static str, usize>,
     pub memtable_bytes: usize,
+    pub sst_trailer_bytes: usize,
+    pub rel_bytes: usize,
+    pub session_meta_bytes: usize,
+    pub peak_wave_bytes: usize,
     pub sst_levels: BTreeMap<String, usize>,
+    pub tables: Vec<TableStats>,
     pub rel_versions: usize,
     pub rel_edge_vers: usize,
     pub live_edges: usize,
     pub trees: usize,
+}
+
+impl MemorySnapshot {
+    pub fn accounted_bytes(&self) -> usize {
+        self.caches.values().sum::<usize>()
+            + self.memtable_bytes
+            + self.sst_trailer_bytes
+            + self.rel_bytes
+            + self.session_meta_bytes
+            + self.peak_wave_bytes
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -40,6 +57,7 @@ pub enum Event {
     Call {
         phase: String,
         func: String,
+        stack: String,
         outcome: u8,
         calls: u64,
         ns: u64,
@@ -47,6 +65,7 @@ pub enum Event {
     Leaf {
         phase: String,
         native: String,
+        stack: String,
         calls: u64,
         ns: u64,
     },
@@ -56,14 +75,17 @@ pub enum Event {
         reason: &'static str,
         ns: u64,
     },
-    Out {
-        phase: u16,
-        item: u32,
-        bytes: Vec<u8>,
-    },
     Cache {
         phase: String,
         snap: CacheSnapshot,
+    },
+    Table {
+        phase: String,
+        stats: TableStats,
+    },
+    Memory {
+        phase: String,
+        snap: MemorySnapshot,
     },
     SstOp(SstOp),
     Halted {
@@ -76,8 +98,6 @@ pub enum Event {
 pub struct Signals {
     tx: Option<(Sender<Event>, bool)>,
 }
-
-pub type Sink = Signals;
 
 impl Signals {
     pub fn noop() -> Self {

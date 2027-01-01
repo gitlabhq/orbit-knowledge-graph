@@ -13,7 +13,7 @@ use tree_vm_next::{Fingerprint, Session};
 use crate::CompiledPlan;
 use crate::error::Error;
 use crate::frontend::project::ProjectTree;
-use crate::frontend::{ParseLimits, failed_tree, prepared_grammar};
+use crate::frontend::{ParseLimits, failed_tree};
 use crate::language::{Language, Routing, routing};
 
 #[derive(Clone, Copy)]
@@ -68,10 +68,7 @@ pub(crate) fn parse_with(
     name: &str,
     limits: ParseLimits,
 ) -> Option<(Tree, bool)> {
-    match prepared_grammar(lang.name()) {
-        Some(grammar) => grammar.parse(bytes, name, limits),
-        None => lang.grammar().parse(bytes, name, lang.name(), limits),
-    }
+    lang.grammar().parse(bytes, name, lang.name(), limits)
 }
 
 fn read_content(
@@ -278,13 +275,34 @@ pub fn sync(
     limits: SyncLimits,
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<SyncReport, Error> {
+    sync_with(
+        session,
+        compiled,
+        enabled,
+        inputs,
+        source,
+        &|_| None,
+        limits,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_with(
+    session: &mut Session,
+    compiled: &CompiledPlan,
+    enabled: &[&str],
+    inputs: &[Input<'_>],
+    source: &(dyn Fn(&str) -> Option<Arc<[u8]>> + Sync),
+    skip_reason: &(dyn Fn(&str) -> Option<String> + Sync),
+    limits: SyncLimits,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<SyncReport, Error> {
     check_cancel(cancel)?;
     if session.bits.is_empty() && !compiled.plan.program.bits.is_empty() {
         session.bits = compiled.plan.program.bits.clone();
         session.register_long_strings(&compiled.plan.program.long_strings);
     }
-    session.set_scope_groups(&compiled.plan.program);
-
     let route_table = routing(enabled);
     let files_set = set_sym(compiled, "per_input", "files");
     let project_set = set_sym(compiled, "whole", "project");
@@ -416,12 +434,30 @@ pub fn sync(
     stale.sort_unstable_by_key(|&(idx, route_name)| {
         let sc = route_name.map_or(0, |name| scope_id(compiled, name));
         let g = compiled.plan.program.scope_group(sc);
-        (Reverse(group_counts[&g]), g, idx)
+        (Reverse(group_counts[&g]), g, inputs[idx].bytes, idx)
     });
 
     let bits = session.bits.clone();
-    let wave_size = session.store.budget().wave_size.max(256);
-    for wave in stale.chunks(wave_size) {
+    let cold_sync = session.phase_limit == 0;
+    let wave_size = session.store.budget().wave_size.max(32);
+    let wave_bytes = (session.store.budget().share(1) as u64).max(2 << 20);
+    let mut wave_start = 0;
+    while wave_start < stale.len() {
+        let mut wave_end = wave_start;
+        let mut acc_bytes = 0u64;
+        while wave_end < stale.len() && wave_end - wave_start < wave_size {
+            let b = inputs[stale[wave_end].0].bytes;
+            if wave_end > wave_start
+                && acc_bytes.saturating_add(b) > wave_bytes
+                && (wave_end - wave_start >= 16 || b > (1 << 20))
+            {
+                break;
+            }
+            acc_bytes = acc_bytes.saturating_add(b);
+            wave_end += 1;
+        }
+        let wave = &stale[wave_start..wave_end];
+        wave_start = wave_end;
         check_cancel(cancel)?;
         let reserved: Vec<_> = wave
             .iter()
@@ -464,15 +500,21 @@ pub fn sync(
                             truncated,
                             false,
                         ),
-                        Err((reason, lang, scope)) => (
-                            failed_tree(input.name, input.bytes, reason, lang),
-                            fail_set,
-                            scope,
-                            None,
-                            reason,
-                            false,
-                            matches!(input.content, Content::Skipped(_)),
-                        ),
+                        Err((reason, lang, scope)) => {
+                            let lazy_skip = (reason == "unread")
+                                .then(|| skip_reason(input.name))
+                                .flatten();
+                            let eff_reason = lazy_skip.as_deref().unwrap_or(reason);
+                            (
+                                failed_tree(input.name, input.bytes, eff_reason, lang),
+                                fail_set,
+                                scope,
+                                None,
+                                if lazy_skip.is_some() { "" } else { reason },
+                                false,
+                                lazy_skip.is_some() || matches!(input.content, Content::Skipped(_)),
+                            )
+                        }
                     };
                     tree.bits = bits.clone();
                     tree.set_tag(tree.root, ROOT, TRUE);
@@ -481,19 +523,24 @@ pub fn sync(
                         && set == files_set
                         && (!compiled.variants.contains_key(&scope)
                             || early_variant.contains_key(&scope));
-                    let (tree, cold, d_bytes) = if can_run_local {
+                    let (tree, cold, d_bytes, edges) = if can_run_local {
                         run_local_tree(&compiled.plan, session, id, eff_scope, tree)
                     } else {
                         tree.rebuild_cache();
                         let cold = tree.cold.take();
-                        (tree, cold, None)
+                        (tree, cold, None, (Vec::new(), None, Default::default()))
                     };
+                    let cold = cold.unwrap_or_default();
+                    let tree_encoded = tree_vm_next::sst::to_bytes(&tree);
+                    let cold_encoded = tree_vm_next::sst::to_bytes(&cold);
                     (
                         id,
                         idx,
                         tree,
-                        cold,
+                        tree_encoded,
+                        cold_encoded,
                         d_bytes,
+                        edges,
                         set,
                         eff_scope,
                         lang,
@@ -505,8 +552,22 @@ pub fn sync(
             })
             .collect();
         check_cancel(cancel)?;
-        for (id, idx, tree, cold, d_bytes, set, scope, lang, reason, truncated, was_skipped) in
-            parsed
+        let mut deltas = Vec::new();
+        for (
+            id,
+            idx,
+            tree,
+            tree_encoded,
+            cold_encoded,
+            d_bytes,
+            edges,
+            set,
+            scope,
+            lang,
+            reason,
+            truncated,
+            was_skipped,
+        ) in parsed
         {
             let input = &inputs[idx];
             if let Some(lang) = lang {
@@ -526,7 +587,16 @@ pub fn sync(
                 });
             }
             session.set_item_meta(id, set, scope, false);
-            session.store_frozen_tree(id, tree, Some(cold.unwrap_or_default()), d_bytes);
+            if !edges.0.is_empty() || d_bytes.is_some() {
+                session.write_local_edges(id, edges, cold_sync, &mut deltas);
+            }
+            session.store_encoded_tree(id, tree, tree_encoded, Some(cold_encoded), d_bytes);
+        }
+        if !deltas.is_empty() {
+            session
+                .rel
+                .commit_with(&mut session.store, &deltas, cold_sync)
+                .expect("commit local edges");
         }
         let _ = session.flush_if_over_budget();
     }
@@ -623,5 +693,20 @@ pub fn sync_vfs(
         })
         .collect();
     let source = |name: &str| repository.read(name).ok();
-    sync(session, compiled, enabled, &inputs, &source, limits, cancel)
+    let skip_reason = |name: &str| {
+        repository.stat(name).ok().and_then(|s| match s.decision {
+            Some(Decision::List(reason)) => Some(format!("skip_{reason}")),
+            _ => None,
+        })
+    };
+    sync_with(
+        session,
+        compiled,
+        enabled,
+        &inputs,
+        &source,
+        &skip_reason,
+        limits,
+        cancel,
+    )
 }

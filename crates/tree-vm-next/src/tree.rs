@@ -61,13 +61,24 @@ struct Links {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ColdData {
-    pub source: Arc<[u8]>,
+    pub source: Arc<str>,
     pub spans: Vec<(u32, u32)>,
     #[serde(skip)]
     lines: OnceLock<Box<[u32]>>,
 }
 
 impl ColdData {
+    #[inline]
+    pub fn approx_bytes(&self) -> usize {
+        self.source.len()
+            + crate::base::cap_bytes(&self.spans)
+            + self
+                .lines
+                .get()
+                .map_or(0, |l| l.len() * std::mem::size_of::<u32>())
+            + 64
+    }
+
     #[inline]
     pub fn span(&self, id: u32) -> (u32, u32) {
         self.spans.get(id as usize).copied().unwrap_or((0, 0))
@@ -76,19 +87,19 @@ impl ColdData {
     #[inline]
     pub fn source_text(&self, id: u32) -> &str {
         let (s, e) = self.span(id);
-        std::str::from_utf8(self.source.get(s as usize..e as usize).unwrap_or_default())
-            .unwrap_or("")
+        self.source.get(s as usize..e as usize).unwrap_or("")
     }
 
     pub fn position(&self, trim: bool, offset: u32, is_end: bool) -> [i64; 2] {
-        let at = match self.source.get(..offset as usize).unwrap_or_default() {
+        let bytes = self.source.as_bytes();
+        let at = match bytes.get(..offset as usize).unwrap_or_default() {
             _ if !(is_end && trim) => offset,
             [.., b'\r', b'\n'] => offset - 2,
             [.., b'\n' | b'\r'] => offset - 1,
             _ => offset,
         };
         let lines = self.lines.get_or_init(|| {
-            self.source
+            bytes
                 .iter()
                 .enumerate()
                 .filter_map(|(p, &b)| (b == b'\n').then_some(p as u32 + 1))
@@ -208,7 +219,7 @@ impl Tree {
                 .get(id as usize)
                 .is_none_or(|&m| m & mask != 0)
     }
-    pub fn set_source(&mut self, source: Arc<[u8]>) {
+    pub fn set_source(&mut self, source: Arc<str>) {
         self.cold.get_or_insert_with(ColdData::default).source = source;
     }
 
@@ -535,7 +546,14 @@ impl Tree {
         (cur != NONE).then_some(cur)
     }
 
+    #[inline]
     pub fn begin(&self, mut node: u32, down: bool) -> u32 {
+        if !down && !self.links.is_empty() && self.mounts.is_empty() {
+            while self.links[node as usize].first != NONE {
+                node = self.links[self.links[node as usize].first as usize].prev;
+            }
+            return node;
+        }
         while !down && let Some(kid) = self.kid(node, false) {
             node = kid;
         }
@@ -543,18 +561,44 @@ impl Tree {
     }
 
     #[inline]
+    pub fn step_masked(&self, node: u32, start: u32, mask: u32) -> u32 {
+        let limit = self.nodes[start as usize].end;
+        let mut cur = if self.might_match_id(node, mask) {
+            node + 1
+        } else {
+            self.nodes[node as usize].end
+        };
+        while cur < limit {
+            if self.mounted(cur) || !self.might_match_id(cur, mask) {
+                cur = self.nodes[cur as usize].end;
+            } else {
+                return cur;
+            }
+        }
+        NONE
+    }
+
+    #[inline]
     pub fn step(&self, mut node: u32, start: u32, down: bool) -> u32 {
-        if self.links.is_empty() {
-            if !down && self.mounts.is_empty() {
+        if !down && self.mounts.is_empty() {
+            if self.links.is_empty() {
                 return if node == start { NONE } else { node - 1 };
             }
-            if down {
-                let (limit, mut cur) = (self.nodes[start as usize].end, node + 1);
-                while cur < limit && self.mounted(cur) {
-                    cur = self.nodes[cur as usize].end;
-                }
-                return if cur < limit { cur } else { NONE };
+            let parent = self.nodes[node as usize].parent;
+            return if node == start || parent == NONE {
+                NONE
+            } else if node == self.links[parent as usize].first {
+                parent
+            } else {
+                self.begin(self.links[node as usize].prev, false)
+            };
+        }
+        if self.links.is_empty() && down {
+            let (limit, mut cur) = (self.nodes[start as usize].end, node + 1);
+            while cur < limit && self.mounted(cur) {
+                cur = self.nodes[cur as usize].end;
             }
+            return if cur < limit { cur } else { NONE };
         }
         if down && let Some(kid) = self.kid(node, true) {
             return kid;

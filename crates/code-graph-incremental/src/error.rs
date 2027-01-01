@@ -3,7 +3,6 @@ pub enum Error {
     Load(String),
     Killed(String),
     Export(arrow::error::ArrowError),
-    Panic { family: String, message: String },
     Reindex { cause: Box<Error> },
     Io(std::io::Error),
 }
@@ -20,7 +19,6 @@ impl std::fmt::Display for Error {
             Self::Load(msg) => write!(f, "load: {msg}"),
             Self::Killed(msg) => write!(f, "budget: {msg}"),
             Self::Export(err) => write!(f, "export: {err}"),
-            Self::Panic { family, message } => write!(f, "{family} panicked: {message}"),
             Self::Reindex { cause } => write!(
                 f,
                 "reindex failed and dropped the session; reload the last snapshot or reindex: {cause}"

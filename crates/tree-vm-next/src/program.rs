@@ -24,14 +24,19 @@ pub enum NavOp {
     Tag(u32),
     Scope,
     Edge { kind: u16, slot: u8, without: u8 },
-    Reach(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmitOp {
     Edge { kind: u16, argc: u8 },
-    Out,
     Kv { keys_start: u32, count: u8 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BranchCond {
+    Empty,
+    NonEmpty,
+    Multi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,10 +44,11 @@ pub enum Op {
     Const(u32),
     Load(u16),
     Store(u16),
+    Append(u16),
     Dup,
     Pop,
     Jump(u32),
-    Branch { empty: bool, target: u32 },
+    Branch { cond: BranchCond, target: u32 },
     Iter { iter: u16, elem: u16, done: u32 },
     Call { func: u32, argc: u8 },
     Ret,
@@ -65,7 +71,6 @@ pub enum Outcome {
     Gated = 3,
 }
 
-pub const FUNC_LIFT: u8 = 1;
 pub const FUNC_CYCLIC: u8 = 2;
 pub const FUNC_MEMO: u8 = 4;
 
@@ -80,11 +85,6 @@ pub struct FuncMeta {
 }
 
 impl FuncMeta {
-    #[inline]
-    pub fn is_lifted(&self) -> bool {
-        self.flags & FUNC_LIFT != 0
-    }
-
     #[inline]
     pub fn is_cyclic(&self) -> bool {
         self.flags & FUNC_CYCLIC != 0
@@ -172,13 +172,9 @@ pub struct IndexSpec {
     pub stop: Option<u32>,
     pub stop_kinds: SmallVec<[Sym; 2]>,
     pub keyed: bool,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct ReachSpec {
-    pub nav: NavOp,
-    pub depth: Option<u16>,
-    pub stop: Option<u32>,
+    pub kind: u16,
+    pub emit_scopes: Vec<u32>,
+    pub read_scopes: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -200,6 +196,10 @@ pub struct Pass {
     pub kind_mask: u32,
 }
 
+pub fn edge_bit(kind: u16) -> u64 {
+    if kind < 64 { 1u64 << kind } else { u64::MAX }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Phase {
     pub name: String,
@@ -209,7 +209,9 @@ pub struct Phase {
     pub max_stage: u8,
     pub fixpoint: bool,
     pub writes_edges: bool,
-    pub drop_indexes: Vec<u16>,
+    #[serde(default)]
+    pub self_edge_mask: u64,
+    pub emit_indexes: Vec<u16>,
     #[serde(default)]
     pub tree_budget: String,
     #[serde(default)]
@@ -226,7 +228,8 @@ impl Default for Phase {
             max_stage: 0,
             fixpoint: true,
             writes_edges: true,
-            drop_indexes: Vec::new(),
+            self_edge_mask: u64::MAX,
+            emit_indexes: Vec::new(),
             tree_budget: String::new(),
             scope_budget: String::new(),
         }
@@ -242,7 +245,6 @@ pub struct Program {
     pub syms: Vec<Sym>,
     pub native_names: Vec<Sym>,
     pub indexes: Vec<IndexSpec>,
-    pub reaches: Vec<ReachSpec>,
     pub used_edge_slots: Vec<u16>,
     pub scope_kinds: Vec<Sym>,
     pub phases: Vec<Phase>,

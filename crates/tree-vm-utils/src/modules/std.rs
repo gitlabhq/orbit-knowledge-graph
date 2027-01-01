@@ -1,10 +1,13 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::io::Write;
-use std::sync::{Arc, LazyLock};
+use std::rc::Rc;
+use std::sync::LazyLock;
 
 use quick_cache::sync::Cache as QuickCache;
+use quick_cache::{OptionsBuilder, Weighter};
 use regex::{Regex, RegexBuilder};
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals, dedup};
 use tree_vm_next::modules::Module;
@@ -23,8 +26,16 @@ impl Module for Std {
         vec![
             ("count", |_, _, a| Val::Int(a.arg(0).len() as i64).one()),
             ("only", |_, _, a| {
-                let v = dedup(a.arg(0).iter().copied().collect());
-                if v.len() == 1 { v } else { Vals::new() }
+                let xs = a.arg(0);
+                let max = match a.arg(1).first() {
+                    Some(Val::Int(n)) if *n > 0 => *n as usize,
+                    _ => 1,
+                };
+                if xs.len() <= 1 {
+                    return xs.iter().copied().collect();
+                }
+                let v = dedup(xs.iter().copied().collect());
+                if v.len() <= max { v } else { Vals::new() }
             }),
             ("text", text),
             ("attr", attr),
@@ -60,33 +71,55 @@ syms! {
     S_REF = "ref", S_TREE = "tree", S_SPAN = "span", S_SIB = "sibling",
 }
 
-static REGEX_CACHE: LazyLock<
-    QuickCache<Sym, Arc<Regex>, quick_cache::UnitWeighter, FxBuildHasher>,
-> = LazyLock::new(|| {
-    QuickCache::with(
-        1024,
-        1024,
-        quick_cache::UnitWeighter,
-        FxBuildHasher,
-        Default::default(),
-    )
-});
+#[derive(Clone, Default)]
+struct RegexWeighter;
 
-fn cached_regex(view: &View<'_>, pat_sym: Sym) -> Arc<Regex> {
-    REGEX_CACHE
-        .get_or_insert_with(
-            &pat_sym,
-            || -> Result<Arc<Regex>, std::convert::Infallible> {
+impl Weighter<Sym, Regex> for RegexWeighter {
+    #[inline]
+    fn weight(&self, _: &Sym, re: &Regex) -> u64 {
+        (re.as_str().len() * 128 + 16 * 1024) as u64
+    }
+}
+
+static REGEX_CACHE: LazyLock<QuickCache<Sym, Regex, RegexWeighter, FxBuildHasher>> =
+    LazyLock::new(|| {
+        let opts = OptionsBuilder::new()
+            .shards(8)
+            .weight_capacity(16 * 1024 * 1024)
+            .estimated_items_capacity(256)
+            .build()
+            .expect("regex cache options");
+        QuickCache::with_options(opts, RegexWeighter, FxBuildHasher, Default::default())
+    });
+
+thread_local! {
+    static TLS_REGEX: RefCell<FxHashMap<Sym, Rc<Regex>>> = RefCell::new(FxHashMap::default());
+}
+
+fn cached_regex(view: &View<'_>, pat_sym: Sym) -> Rc<Regex> {
+    TLS_REGEX.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(re) = map.get(&pat_sym) {
+            return Rc::clone(re);
+        }
+        let re = REGEX_CACHE
+            .get_or_insert_with(&pat_sym, || -> Result<Regex, std::convert::Infallible> {
                 let raw = view.resolve(pat_sym);
                 let trimmed = raw.trim_matches('"');
                 let re = RegexBuilder::new(trimmed)
                     .size_limit(1 << 20)
                     .build()
                     .unwrap_or_else(|_| Regex::new("$^").expect("fallback regex"));
-                Ok(Arc::new(re))
-            },
-        )
-        .expect("infallible")
+                Ok(re)
+            })
+            .expect("infallible");
+        if map.len() >= 256 {
+            map.clear();
+        }
+        let rc = Rc::new(re);
+        map.insert(pat_sym, Rc::clone(&rc));
+        rc
+    })
 }
 
 #[inline]

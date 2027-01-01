@@ -55,8 +55,9 @@ impl<'a> Exporter<'a> {
             let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(8);
             std::thread::scope(|scope| {
                 let producer = scope.spawn(move || {
-                    code_graph_incremental::backend::tables::export_each(
-                        state,
+                    code_graph_incremental::backend::tables::export_store_each(
+                        &state.store,
+                        &state.items,
                         tables,
                         &env,
                         &Scope::all(),

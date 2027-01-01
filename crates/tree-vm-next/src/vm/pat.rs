@@ -53,6 +53,19 @@ fn is_flat(item: &PatItem) -> bool {
     matches!(item.elem, PatElem::Tag(..) | PatElem::Text(_))
 }
 
+fn static_node_items(elem: &PatElem) -> Option<&[PatItem]> {
+    match elem {
+        PatElem::Node(hs, items)
+            if !hs
+                .iter()
+                .any(|h| matches!(h, PatHead::Hole(_) | PatHead::Not(_))) =>
+        {
+            Some(items)
+        }
+        _ => None,
+    }
+}
+
 fn item_heads(elem: &PatElem) -> Option<&[PatHead]> {
     match elem {
         PatElem::Node(heads, _) => Some(heads),
@@ -81,6 +94,9 @@ fn eval_hole(
 
 #[inline]
 fn head_static(heads: &[PatHead], kind: Sym, stack: &[Vals], bp: usize) -> Option<bool> {
+    if let [PatHead::Kind(k)] = heads {
+        return Some(kind == *k);
+    }
     for head in heads {
         match head {
             PatHead::Any => return Some(true),
@@ -264,15 +280,23 @@ fn scan_kid(
             break;
         }
         let loc = Loc::new(at.tree, kid);
-        let ok = match &item.elem {
-            PatElem::Node(hs, items)
-                if !hs.iter().any(|h| {
-                    matches!(h, PatHead::Hole(_) | PatHead::Not(_) | PatHead::Slot(_))
-                }) =>
-            {
-                match_node_items(view, writes, stack, items, loc, state, eval)
+        let ok = if let Some(items) = static_node_items(&item.elem) {
+            match_node_items(view, writes, stack, items, loc, state, eval)
+        } else if let PatElem::Capture {
+            slot,
+            test: Some((false, inner)),
+            ..
+        } = &item.elem
+            && !state.has(*slot)
+            && let Some(items) = static_node_items(inner)
+        {
+            let matched = match_node_items(view, writes, stack, items, loc, state, eval);
+            if matched {
+                state.set(stack, *slot, Val::Node(loc).one());
             }
-            _ => match_elem(view, writes, stack, &item.elem, loc, state, eval),
+            matched
+        } else {
+            match_elem(view, writes, stack, &item.elem, loc, state, eval)
         };
         if !keep || !ok || item.quant == Quant::Star {
             state.rollback(stack, saved);
