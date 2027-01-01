@@ -242,11 +242,15 @@ fn keep_last<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {
 }
 
 fn stem<'s>(s: &'s str, _: &[String]) -> Cow<'s, str> {
-    std::path::Path::new(s)
-        .with_extension("")
-        .to_string_lossy()
-        .into_owned()
-        .into()
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return s.into();
+    }
+    let base = trimmed.rfind('/').map_or(0, |i| i + 1);
+    match trimmed[base..].rfind('.') {
+        Some(dot) if dot > 0 => trimmed[..base + dot].into(),
+        _ => trimmed.into(),
+    }
 }
 
 fn collapse_index<'s>(s: &'s str, o: &[String]) -> Cow<'s, str> {

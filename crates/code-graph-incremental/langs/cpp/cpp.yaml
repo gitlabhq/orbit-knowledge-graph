@@ -134,8 +134,9 @@ define:
   'seen_files($source)': 'union(translation_unit($source), reach(files, (__source_file), by: $ROOT | included, key: $source), reach(files, (__source_file), by: $ROOT | included | stem, key: $source | stem))'
   'translation_unit($source)': 'union($source, included($source), reach(files, (__source_file), by: $ROOT | stem, key: included($source) | stem))'
   'included($source)': 'reach($source, stars, 1)'
+  'override lineage_files($ROOT)': '$ROOT | supers | lineage | file'
   'override other_parts($ROOT)':
-    _: 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), in_files(same_parts($ROOT), seen_files(file($ROOT))) or none) or type_parts($ROOT)'
+    '(__def #flavor)': 'if($ROOT | attr(tag: flavor) | text(match, "^namespace$"), in_files(same_parts($ROOT), seen_files(file($ROOT))))'
   'strip_template_args($Q)': '$Q | text(regex, "(\boperator\s*(?:->|>>|>))$", "${1}#") | regex_loop("<[^<>]*>([^<]*>)$", "${1}") | text(regex, "\s*<([^<>=][^<>]*)?>$", "") | text(regex, "#$", "")'
 phases:
   canonicalize:
@@ -254,7 +255,6 @@ phases:
     before: language
     rules:
     - stem_file_fqn
-    - (__def (__impl)): '$ROOT{#fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
     - def_fqn_except_impl
   - def_types
   - name: def_type_names

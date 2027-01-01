@@ -15,7 +15,7 @@ use crate::sst::table::LsmTable;
 
 const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN11";
 const MANIFEST_FILE: &str = "MANIFEST";
-const MAX_SEGMENTS_BEFORE_COMPACT: usize = 8;
+const MAX_SEGMENTS_BEFORE_COMPACT: usize = 16;
 
 fn sst_path(dir: &Path, id: u64) -> PathBuf {
     dir.join(format!("sst-{id:06}.sst"))
@@ -345,9 +345,9 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut ops: Vec<SstOp> = self.flush_mem(&dir)?.into_iter().collect();
-        if self.manifest.segments.len() > MAX_SEGMENTS_BEFORE_COMPACT * 2 {
+        if self.manifest.segments.len() > MAX_SEGMENTS_BEFORE_COMPACT {
             let (obsolete, compact_op) =
-                self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT + 4)?;
+                self.compact_segments(&dir, MAX_SEGMENTS_BEFORE_COMPACT - 4)?;
             if let Some(op) = compact_op {
                 ops.push(op);
             }

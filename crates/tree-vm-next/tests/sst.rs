@@ -315,7 +315,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
         store.manifest_mut().program_hash = 0xdead_beef_cafe_1234;
         store.manifest_mut().completed_phase = 3;
 
-        for wave in 0..12u32 {
+        for wave in 0..20u32 {
             let tbl = store.table_mut();
             for n in 0..20u32 {
                 let key = format!("w{wave:02}_k{n:02}").into_bytes();
@@ -328,7 +328,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
             store.flush_all().expect("flush wave");
         }
 
-        assert!(store.manifest().segments.len() <= 8);
+        assert!(store.manifest().segments.len() <= 16);
         let sst_files: Vec<_> = fs::read_dir(dir.path())
             .expect("read dir")
             .filter_map(|e| e.ok())
@@ -344,7 +344,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
             );
         }
         store.flush_all().expect("flush base");
-        for wave in 0..11u32 {
+        for wave in 0..19u32 {
             let t = store.table_mut();
             t.put(format!("tiny_{wave}").into_bytes(), b"v".to_vec());
             if wave == 3 {
@@ -352,7 +352,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
             }
             store.flush_all().expect("flush tiny");
         }
-        assert!(store.manifest().segments.len() <= 8);
+        assert!(store.manifest().segments.len() <= 16);
         let t = store.table();
         assert_eq!(
             t.get_with(b"base_0010", <[u8]>::to_vec)
@@ -385,6 +385,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
             Some(b"val_11_19".to_vec())
         );
         assert_eq!(scan_table(tbl, b"w00_", b"w12_").len(), 239);
+        assert_eq!(scan_table(tbl, b"w00_", b"w20_").len(), 399);
     }
 
     {

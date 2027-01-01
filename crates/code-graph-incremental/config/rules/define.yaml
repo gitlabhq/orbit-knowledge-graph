@@ -63,8 +63,8 @@ define:
     _: 'if(value_call($ROOT), none) or with(read($ROOT), $r => difference($r, union($r | named_value, instances($r))))'
   'lub($ROOT, $types)': 'lub_types("l", $types)'
   'lub_types($k, $types)': 'if(only($types), $types | class_value | nodes, if(intersect($types, opaque), none) or if(difference($types, $types | class_value), none) or least("l", map(lineage(nodes(find($types, $x => $x))), $tc => held_by_all($tc, $types))))'
-  'held_by_all($cand, $types)': 'map(intersect(count(map($types, $tu => map(intersect(lineage(nodes($tu)), $cand), $tv => $tu))), count($types)), $tw => $cand)'
-  'least($ROOT, $common)': 'group(difference($common, $common | strictly_above), $x => "k", only)'
+  'held_by_all($cand, $types)': 'if(find($types, $tu => if(intersect(lineage(nodes($tu)), $cand), none, $tu)), none, $cand)'
+  'least($ROOT, $common)': 'only($common) or group(difference($common, $common | strictly_above), $x => "k", only)'
   'class_value($ROOT)':
     _: 'if(is_class(nodes($ROOT)), $ROOT or none)'
   'lineage($ROOT)': 'with(union($ROOT, other_parts($ROOT)), $u => union($u, $u | supers | lineage))'
@@ -239,7 +239,7 @@ define:
   'produced_in($k, $t)': 'non_def_or_name("ndn", $t) | produced'
   'expanded_receivers($k, $t)': 'union($t, non_def_or_name("ndn", $t) | type_node | type)'
   'plain_def_receivers($k, $t)': '$t | intersect((__def !(__type_alias) !(__enum_variant) !(__binding) !#constructor !(__property) !(__method) !(__lambda)))'
-  'other_receivers($k, $t, $defs)': 'with(difference($t, $defs), $rem => difference($rem, $rem | intersect((__def (__method|__lambda))|(__name))))'
+  'other_receivers($k, $t, $defs)': 'with(difference($t, $defs), $rem => difference($rem, $rem | intersect((__def (__method|__lambda))|(__name)|(__source_file)|(__binding !(__ssa_typed) !(__rhs)))))'
   'member_all($name, $role, $t)': 'if(only($t), $t | member($name, $role), member_all_split($name, $role, $t, plain_def_receivers("p", $t)))'
   'member_all_split($name, $role, $t, $defs)': 'union(if($defs, defs_members($name, $role, $defs)), other_receivers("o", $t, $defs) | member($name, $role))'
   'lookup($name, $role, $values)': 'if(only($values), $values | member_in($name, $role), with(defs_in("d", $values), $defs => union(with(difference($values, $defs), $rem => names_in("n", $rem) | plain), defs_members($name, $role, $defs))) or names_in("n", $values) | plain)'
@@ -275,9 +275,7 @@ define:
   'not_impl($ROOT)':
     (__def (__impl)): 'none'
     _: '$ROOT'
-  'same_arity($ROOT, $site)':
-    (__def): 'if(union(difference(text($ROOT | attr(tag: arity)), text($site | attr(tag: arity))), difference(text($site | attr(tag: arity)), text($ROOT | attr(tag: arity)))), none)'
-    _: '$ROOT'
+  'same_arity($ROOT, $site)': '$ROOT'
   'is_impl($ROOT)':
     (__def (__impl)): '$ROOT'
   'supers($ROOT)': 'reach($ROOT, extends, 1)'
@@ -312,6 +310,7 @@ define:
   'is_contract($ROOT)':
     '(__def $K:(__trait|__interface))': 'plain($ROOT)'
   'unsettled_name($ROOT)':
+    '(__name (__package))': '$ROOT or none'
     (__name): 'if(reach($ROOT, imports, 1) | intersect((__def !#unproven)), none, $ROOT)'
   'imported($ROOT)':
     (__name): '$ROOT'
@@ -350,7 +349,7 @@ define:
     _: 'with($ROOT | read | difference(opaque), $rn => site_stored($ROOT, $rn))'
   'implicit_field_value($ROOT)':
     '(__defname|__supertype|__ssa_typed|__ssa_return_type)': 'with($ROOT | resolved, $r => site_stored($ROOT, $r)) or none'
-    _: 'with($ROOT | name, $n => site_stored($ROOT, $n)) or $ROOT | ivar | meaning($ROOT)'
+    _: 'with($ROOT | read | difference(opaque), $n => site_stored($ROOT, $n)) or $ROOT | ivar | meaning($ROOT)'
   'stored_values($k, $xs)': 'with($xs | intersect((__def (__field_def|__property) (__binding))), $fs => union(difference($xs, $fs), $fs | stored_value)) or $xs'
   'site_stored($ROOT, $cands)':
     '(__call|__callee)': 'if(only($cands), $cands | member_for($ROOT) | stored_value, with(cursor_role($ROOT), $role => if(sited($role, $cands), stored_values("s", $cands | member_for($ROOT)) or none) or free_stored($role, $cands))) or none'

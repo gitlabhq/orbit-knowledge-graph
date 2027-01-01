@@ -36,6 +36,10 @@ data:
   - do_statement
 define:
   'override named_value_of($ROOT)': 'implicit_field_value($ROOT)'
+  'override same_arity($ROOT, $site)':
+    '(__def #arity)': 'if(intersect($ROOT | attr(tag: arity), $site | attr(tag: arity)), $ROOT, none) or none'
+    (__def): 'if($site | attr(tag: arity), none, $ROOT) or none'
+    _: '$ROOT'
   'arity($t)': '$t | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
   'qualifier($t)': '$t | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
   'override resolved_free($ROOT)':

@@ -90,6 +90,7 @@ define:
     _: 'if($ROOT | text(match, "/"), union($ROOT, $ROOT | text(regex, "^[^/]*/", "") | path_suffixes) or none) or $ROOT'
   'override export_or_module($name, $module)': '$module'
   'override exported($name, $module)': 'difference($module, $module)'
+  'override imported_name_in($name, $f)': 'if(file_has_imports($f), star_lookup($f, $name))'
   'override star_export_files($name)': 'union(def_files($name), reach(files, (__defname #exports), by: $ROOT, key: $name) | file)'
   'override own_export($name, $module)':
     _: 'with(intersect($module, def_files($name)), $hit => reach($hit, (__def $N:(__defname)), 1, (__def (__function|__method|__lambda))|(__lambda), key: $name) or reach($hit, (__def $N:(__defname)), (__def (__function|__method|__lambda))|(__lambda), key: $name)) or if($module | text(match, "[.](h|hh|hpp|hxx)$"), paired($name, $module) or none)'
