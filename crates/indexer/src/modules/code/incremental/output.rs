@@ -2,12 +2,11 @@ use arrow::datatypes::Int64Type;
 use arrow::record_batch::RecordBatch;
 use code_graph::v2::pipeline::PipelineStats;
 use code_graph::v2::{OnBatch, SinkError};
-use code_graph_incremental::Envelope;
 use code_graph_incremental::backend::tables::{self, Scope, Tables};
+use code_graph_incremental::{Envelope, ExportStore};
 use ontology::Ontology;
 use orbit_arrow::{ArrowUtils, AsRecordBatch, BatchBuilder};
 use rustc_hash::FxHashMap;
-use tree_vm_next::{Store, TreeMeta};
 
 use super::super::arrow_converter::{
     IndexerEdgeRow, IndexerEnvelope, build_tag_properties, compute_branch_id, convert_branch_row,
@@ -71,8 +70,7 @@ impl<'a> Output<'a> {
     )]
     pub fn export(
         &self,
-        store: &Store,
-        items: &[TreeMeta],
+        exported: &ExportStore,
         export_tables: &Tables,
         export_env: &Envelope<'_>,
         table_names: &CodeTableNames,
@@ -218,9 +216,8 @@ impl<'a> Output<'a> {
             Ok(())
         };
 
-        let streamed = tables::export_store_each(
-            store,
-            items,
+        let streamed = tables::export_each(
+            exported,
             export_tables,
             export_env,
             &Scope::all(),

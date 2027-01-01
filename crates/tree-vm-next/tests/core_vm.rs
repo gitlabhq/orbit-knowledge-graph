@@ -1,11 +1,11 @@
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use tempfile::tempdir;
+use tree_vm_next::OutputSource;
 use tree_vm_next::program::{
     EmitOp, FuncMeta, IndexSpec, NavOp, Op, Pass, PassCase, Pat, PatElem, PatHead, PatItem, Phase,
     Program, Quant,
 };
-use tree_vm_next::session::for_each_store_output;
 use tree_vm_next::vm::{bind, run_pipeline};
 use tree_vm_next::{Fingerprint, Loc, MemoryBudget, Session, Signals, Sym, Tree, Val, Vals};
 
@@ -99,7 +99,7 @@ fn pipeline_emits_escaped_kv_and_into_store_reads_outputs() {
         kind_mask: u32::MAX,
     }]);
 
-    let plan = bind(prog, &[]);
+    let plan = bind(prog, &[]).unwrap();
     let mut session = open_session(dir.path(), &plan.program);
     let id = session.put_tree(
         None,
@@ -114,13 +114,14 @@ fn pipeline_emits_escaped_kv_and_into_store_reads_outputs() {
         .save(plan.program.program_hash_u64(), &Signals::noop())
         .unwrap();
 
-    let (items, store) = session.into_store();
+    let exported = session.into_export();
     let mut rows = Vec::new();
-    for_each_store_output(&store, &items, |_, item_id, bytes| {
-        rows.push((item_id, String::from_utf8_lossy(bytes).into_owned()));
-        Ok(())
-    })
-    .unwrap();
+    exported
+        .for_each_output(|_, item_id, bytes| {
+            rows.push((item_id, String::from_utf8_lossy(bytes).into_owned()));
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(
         rows,
         vec![(id, "name=hello\tval=a\\tb\\nc\\\\d\n".to_owned())]
@@ -227,7 +228,7 @@ fn incremental_update_invalidates_and_reemits_output() {
         kind_mask: u32::MAX,
     }]);
 
-    let plan = bind(prog, &[]);
+    let plan = bind(prog, &[]).unwrap();
     let mut session = open_session(dir.path(), &plan.program);
     let id = session.put_tree(
         None,
@@ -242,11 +243,12 @@ fn incremental_update_invalidates_and_reemits_output() {
         .save(plan.program.program_hash_u64(), &Signals::noop())
         .unwrap();
     let mut out1 = Vec::new();
-    for_each_store_output(&session.store, &session.items, |_, _, b| {
-        out1.push(String::from_utf8_lossy(b).into_owned());
-        Ok(())
-    })
-    .unwrap();
+    session
+        .for_each_output(|_, _, b| {
+            out1.push(String::from_utf8_lossy(b).into_owned());
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(out1, vec!["v=v1\n"]);
 
     session.put_tree(
@@ -261,13 +263,14 @@ fn incremental_update_invalidates_and_reemits_output() {
     session
         .save(plan.program.program_hash_u64(), &Signals::noop())
         .unwrap();
-    let (items, store) = session.into_store();
+    let exported = session.into_export();
     let mut out2 = Vec::new();
-    for_each_store_output(&store, &items, |_, _, b| {
-        out2.push(String::from_utf8_lossy(b).into_owned());
-        Ok(())
-    })
-    .unwrap();
+    exported
+        .for_each_output(|_, _, b| {
+            out2.push(String::from_utf8_lossy(b).into_owned());
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(out2, vec!["v=v2\n"]);
     let _ = NavOp::Root;
 }

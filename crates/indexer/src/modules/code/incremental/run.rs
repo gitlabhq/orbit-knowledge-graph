@@ -8,10 +8,10 @@ use code_graph::v2::{OnBatch, SinkError};
 use code_graph_incremental::backend::tables::{ExportConfig, Tables};
 use code_graph_incremental::frontend::{content_print, sync_vfs};
 use code_graph_incremental::language::Language;
-use code_graph_incremental::{Envelope, Error, Scalar};
+use code_graph_incremental::{Envelope, Error, Scalar, classify_cut};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::vm::run_pipeline;
-use tree_vm_next::{Event, MemoryBudget, Signals, Sym};
+use tree_vm_next::{Event, MemoryBudget, Signals};
 
 use super::super::pipeline::IndexingReport;
 use super::super::{arrow_converter::IndexerEnvelope, config::CodeTableNames};
@@ -214,16 +214,7 @@ fn run_inner(
     };
 
     stats.files_parsed = report.parsed_candidates;
-    let files_set = compiled
-        .sets
-        .get("per_input")
-        .copied()
-        .unwrap_or_else(|| Sym::from_str("files"));
-    let file_count = session
-        .items
-        .iter()
-        .filter(|e| e.alive && e.set == files_set)
-        .count();
+    let file_count = compiled.indexed_file_count(&session);
     if cancelled() {
         return Ok(IndexingReport {
             stats,
@@ -252,12 +243,7 @@ fn run_inner(
             && !reason.is_empty()
         {
             let ms = ns / 1_000_000;
-            let label = match (reason, phase.as_str()) {
-                ("timeout", "canonicalize" | "normalize" | "dissolve") => "rewrite",
-                ("timeout", "inherit" | "link") => "link",
-                ("timeout", "stars" | "imports" | "supertypes" | "resolve") => "resolve",
-                _ => reason,
-            };
+            let label = classify_cut(&phase, reason);
             if seen_cuts.insert((label.to_owned(), item.clone())) {
                 if !item.is_empty() {
                     cut_files.insert(item.clone());
@@ -283,7 +269,7 @@ fn run_inner(
         });
     }
 
-    let (items, store) = session.into_store();
+    let exported = session.into_export();
     let export_env = Envelope::new([
         ("project_id", Scalar::Int(envelope.project_id)),
         ("branch", Scalar::Str(&envelope.branch)),
@@ -296,8 +282,7 @@ fn run_inner(
         ("_deleted", Scalar::Bool(false)),
     ]);
     if let Err(error) = output.export(
-        &store,
-        &items,
+        &exported,
         &export_tables,
         &export_env,
         &tables,
@@ -321,11 +306,7 @@ fn run_inner(
 
     stats.phase_timings.total_ms = started.elapsed().as_secs_f64() * 1000.0;
     stats.phase_timings.language_processing_ms = stats.phase_timings.total_ms;
-    let indexed_names: Vec<String> = items
-        .iter()
-        .filter(|e| e.alive && e.set == files_set && !cut_files.contains(e.name.as_str()))
-        .map(|e| e.name.clone())
-        .collect();
+    let indexed_names = compiled.indexed_file_names(&exported, &cut_files);
     stats.language_timings = language_timings(indexed_names.iter(), &sizes);
     let mut skipped: Vec<_> = report
         .failures

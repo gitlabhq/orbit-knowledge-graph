@@ -210,3 +210,136 @@ fn strict_bottom_up_layer_dag_and_unsafe_boundary() {
         violations.join("\n  ")
     );
 }
+
+fn check_forbidden(
+    dir: &Path,
+    skip_rel: &[&str],
+    forbidden: &[&str],
+    violations: &mut Vec<String>,
+) {
+    if !dir.is_dir() {
+        return;
+    }
+    let mut files = Vec::new();
+    collect_rs(dir, &mut files);
+    files.sort();
+    for file in files {
+        let rel = file.strip_prefix(dir).expect("relative path");
+        let rel_str = rel.to_string_lossy();
+        if skip_rel.iter().any(|&s| rel_str == s) {
+            continue;
+        }
+        let src = fs::read_to_string(&file).expect("read source");
+        for &needle in forbidden {
+            if src.contains(needle) {
+                violations.push(format!("{}: forbidden `{needle}`", file.display()));
+            }
+        }
+    }
+}
+
+#[test]
+fn abstraction_and_domain_boundaries() {
+    let crates_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .to_path_buf();
+    let mut violations = Vec::new();
+
+    check_forbidden(
+        &crates_dir.join("tree-vm-next/src/sst"),
+        &[],
+        &[
+            "EDGE_PREFIX",
+            "program_hash",
+            "completed_phase",
+            "Session",
+            "crate::session",
+        ],
+        &mut violations,
+    );
+    check_forbidden(
+        &crates_dir.join("tree-vm-next/src/vm"),
+        &[],
+        &["lz4_flex", "crate::sst", ".hot()", ".nodes["],
+        &mut violations,
+    );
+    check_forbidden(
+        &crates_dir.join("tree-vm-next/src"),
+        &["tree.rs"],
+        &[".nodes["],
+        &mut violations,
+    );
+    check_forbidden(
+        &crates_dir.join("tree-vm-utils/src"),
+        &[],
+        &[
+            "code_graph_incremental",
+            "ssa_lookup",
+            "ssa_phi_prev",
+            "ssa_before",
+            "elsewhere",
+            "in_files",
+            "prefix_patterns",
+            "instances",
+            "S_PARSE",
+            "IMPURE_NATIVES",
+            "mount_kind",
+            "/modules/core/kinds",
+            ".hot()",
+            ".nodes[",
+        ],
+        &mut violations,
+    );
+    check_forbidden(
+        &crates_dir.join("code-graph-incremental/src"),
+        &[],
+        &[
+            ".nodes[",
+            "sst::to_bytes",
+            "sst::from_bytes",
+            ".store.hot()",
+            ".rel.commit_with",
+            "rules/export.yaml",
+        ],
+        &mut violations,
+    );
+    check_forbidden(
+        &crates_dir.join("orbit-cli/src/commands/index/incremental"),
+        &[],
+        &[
+            "\"MANIFEST\"",
+            "\"pack\"",
+            "into_store",
+            "for_each_store_output",
+            ".nodes[",
+            ".store.hot()",
+        ],
+        &mut violations,
+    );
+    check_forbidden(
+        &crates_dir.join("indexer/src/modules/code/incremental"),
+        &["tests.rs"],
+        &[
+            "\"MANIFEST\"",
+            "into_store",
+            "for_each_store_output",
+            ".nodes[",
+            ".store.hot()",
+            "\"file_rewrite_ms\"",
+            "\"file_link_ms\"",
+            "\"file_resolve_ms\"",
+            "\"cross_file_resolve_ms\"",
+            "\"canonicalize\"",
+            "\"dissolve\"",
+            "\"supertypes\"",
+        ],
+        &mut violations,
+    );
+
+    assert!(
+        violations.is_empty(),
+        "boundary guard failed:\n  {}",
+        violations.join("\n  ")
+    );
+}

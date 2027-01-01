@@ -239,7 +239,7 @@ fn scan_kid(
         let tree = view.tree(writes, at.tree);
         let Some(direct) = tree
             .ancestors(loc.node)
-            .find(|&anc| tree.nodes[anc as usize].parent == at.node)
+            .find(|&anc| tree.parent(anc) == at.node)
             .filter(|&child| {
                 from != NONE
                     && (from == tree.first_kid(at.node)
@@ -487,7 +487,7 @@ fn place(
     let id = match val {
         Val::Node(loc) | Val::Marked(loc) if loc.tree == anchor.tree => {
             let tree = writes.local_tree_mut(view.session, anchor.tree);
-            let detached = tree.nodes[loc.node as usize].parent == NONE && loc.node != tree.root;
+            let detached = tree.parent(loc.node) == NONE && loc.node != tree.root;
             if detached || tree.ancestors(loc.node).skip(1).any(|a| a == anchor.node) {
                 loc.node
             } else {
@@ -496,8 +496,11 @@ fn place(
         }
         other => {
             let sym = view.symbol(writes, other);
-            let flag =
-                view.tree(writes, anchor.tree).nodes[anchor.node as usize].flags & NAMED_FLAG;
+            let flag = if view.tree(writes, anchor.tree).is_named(anchor.node) {
+                NAMED_FLAG
+            } else {
+                0
+            };
             synth(view, writes, anchor, sym, sym, flag | SYNTH)
         }
     };
@@ -585,7 +588,7 @@ fn fill(
                 };
                 let tree = writes.local_tree_mut(view.session, anchor.tree);
                 tree.set_sym(id, sym);
-                tree.nodes[id as usize].flags |= SYNTH;
+                tree.mark_synth(id);
             }
             PatElem::Tag(key, pat) => {
                 let val = match pat {

@@ -8,7 +8,18 @@ use smallvec::SmallVec;
 use crate::base::symbols::Sym;
 use crate::base::val::{Loc, Val};
 use crate::base::{cap_bytes, map_bytes};
-use crate::sst::{EDGE_PREFIX_TAG, LsmTable, Store, from_bytes, to_bytes};
+use crate::sst::{LsmTable, Store, from_bytes, to_bytes};
+
+pub(crate) const TAG_TREE: u8 = b'T';
+pub(crate) const TAG_COLD: u8 = b'C';
+pub(crate) const TAG_TAGS: u8 = b'G';
+pub(crate) const TAG_DEPS: u8 = b'D';
+pub(crate) const TAG_OUT: u8 = b'O';
+pub(crate) const TAG_SYM: u8 = b'S';
+pub(crate) const TAG_EDGE: u8 = b'E';
+pub(crate) const TAG_BACKPTR: u8 = b'B';
+pub(crate) const TAG_WROTE: u8 = b'W';
+pub(crate) const EDGE_PREFIX_LEN: u16 = 12;
 
 #[inline]
 pub fn kind_tag(sym: Sym) -> u16 {
@@ -102,7 +113,7 @@ pub(crate) fn kv_phase_item(tag: u8, phase: u16, id: u32) -> [u8; 7] {
 
 fn edge_prefix(kind: u16, slot: u8, from: EdgeFrom, phase: u16) -> SmallVec<[u8; 26]> {
     let mut out = SmallVec::new();
-    out.push(EDGE_PREFIX_TAG);
+    out.push(TAG_EDGE);
     out.extend_from_slice(&kind.to_be_bytes());
     out.push(slot);
     match from {
@@ -110,8 +121,8 @@ fn edge_prefix(kind: u16, slot: u8, from: EdgeFrom, phase: u16) -> SmallVec<[u8;
             out.extend_from_slice(&at.tree.to_be_bytes());
             out.extend_from_slice(&at.node.to_be_bytes());
         }
-        EdgeFrom::Key(scope, sym) => {
-            out.extend_from_slice(&(scope | (1u32 << 31)).to_be_bytes());
+        EdgeFrom::Key(_, sym) => {
+            out.extend_from_slice(&from.bucket_id().to_be_bytes());
             out.extend_from_slice(&sym.0[0].to_le_bytes());
             out.extend_from_slice(&sym.0[1].to_le_bytes());
         }
@@ -122,7 +133,7 @@ fn edge_prefix(kind: u16, slot: u8, from: EdgeFrom, phase: u16) -> SmallVec<[u8;
 
 fn backptr_key(ref_tree: u32, owner_phase: u16, owner_tree: u32) -> [u8; 11] {
     let mut k = [0u8; 11];
-    k[0] = b'B';
+    k[0] = TAG_BACKPTR;
     k[1..5].copy_from_slice(&ref_tree.to_be_bytes());
     k[5..7].copy_from_slice(&owner_phase.to_be_bytes());
     k[7..11].copy_from_slice(&owner_tree.to_be_bytes());
@@ -194,6 +205,15 @@ pub(crate) fn prepare_edges(phase: u16, owner: u32, mut edges: Vec<Edge>) -> Pre
     (edges, w_bytes, refs)
 }
 
+pub(crate) fn encode_deltas(deltas: &[(Edge, bool)]) -> Vec<u8> {
+    lz4_flex::compress_prepend_size(&to_bytes(deltas))
+}
+
+pub(crate) fn decode_deltas(blob: &[u8]) -> Vec<(Edge, bool)> {
+    let raw = lz4_flex::decompress_size_prepended(blob).expect("decompress deltas");
+    from_bytes(&raw).expect("decode deltas")
+}
+
 pub(crate) fn diff_prepared(
     kv: &mut LsmTable,
     phase: u16,
@@ -202,7 +222,7 @@ pub(crate) fn diff_prepared(
     cold: bool,
     deltas: &mut Vec<(Edge, bool)>,
 ) -> io::Result<()> {
-    let w_key = kv_phase_item(b'W', phase, item);
+    let w_key = kv_phase_item(TAG_WROTE, phase, item);
     let mut old = (!cold)
         .then(|| load_edges(kv, &w_key))
         .transpose()?
@@ -239,17 +259,31 @@ type PhaseRevs = SmallVec<[(u16, u32); 2]>;
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Rel {
-    pub rev: u32,
-    pub versions: FxHashMap<DepKey, u32>,
-    pub edge_vers: FxHashMap<EdgeVerKey, PhaseRevs>,
-    pub live_edges: usize,
-    pub edge_trees: FxHashSet<u32>,
-    pub wild_kind_trees: FxHashSet<u32>,
+    pub(crate) rev: u32,
+    pub(crate) versions: FxHashMap<DepKey, u32>,
+    pub(crate) edge_vers: FxHashMap<EdgeVerKey, PhaseRevs>,
+    pub(crate) live_edges: usize,
+    edge_trees: FxHashSet<u32>,
+    pub(crate) wild_kind_trees: FxHashSet<u32>,
     #[serde(default)]
-    pub used_edge_slots: Vec<u16>,
+    pub(crate) used_edge_slots: Vec<u16>,
 }
 
 impl Rel {
+    #[inline]
+    pub(crate) fn raw_version(&self, key: DepKey) -> u32 {
+        self.versions.get(&key).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub(crate) fn has_key_edges(&self, bucket: u32, kind: u16, fk: u16) -> bool {
+        self.edge_vers.contains_key(&(bucket, kind, 0, fk))
+    }
+
+    #[inline]
+    pub(crate) fn has_wild_kinds(&self, tree: u32) -> bool {
+        self.wild_kind_trees.contains(&tree)
+    }
     pub fn approx_bytes(&self) -> usize {
         let spill: usize = self
             .edge_vers
@@ -352,7 +386,7 @@ impl Rel {
         let mut affected = FxHashSet::default();
         let kv = store.table_mut();
         for &tree_id in trees {
-            kv.for_each_prefix(&kv_u32(b'B', tree_id), |key, _| {
+            kv.for_each_prefix(&kv_u32(TAG_BACKPTR, tree_id), |key, _| {
                 if key.len() == 11 {
                     affected.insert((
                         u16::from_be_bytes(key[5..7].try_into().expect("phase")),
@@ -367,7 +401,7 @@ impl Rel {
             let kept = if trees.contains(&owner) {
                 Vec::new()
             } else {
-                load_edges(kv, &kv_phase_item(b'W', phase, owner))?
+                load_edges(kv, &kv_phase_item(TAG_WROTE, phase, owner))?
                     .into_iter()
                     .filter(|e| !e.trees().any(|t| trees.contains(&t)))
                     .collect()

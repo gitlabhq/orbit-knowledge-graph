@@ -690,7 +690,7 @@ impl Vm {
                     vocab_hits.extend(tree.vocab[vocab_hits.len()..].iter().copied().map(lookup));
                 }
                 (
-                    tree.nodes[node_id as usize].kind as usize,
+                    tree.kind_slot(node_id) as usize,
                     node_id >= born_cutoff || tree.mounted(node_id),
                 )
             };

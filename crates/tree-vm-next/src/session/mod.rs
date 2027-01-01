@@ -1,5 +1,6 @@
 pub mod rel;
 
+use std::any::Any;
 use std::io;
 use std::mem::size_of;
 use std::path::Path;
@@ -13,8 +14,11 @@ use smallvec::SmallVec;
 
 use crate::base::symbols::{ROOT, Sym, SymStr};
 use crate::base::val::{Loc, TRUE, Val, Vals};
-use crate::base::{cap_bytes, map_bytes};
-use crate::session::rel::{kv_phase_item, kv_u32};
+use crate::base::{cap_bytes, hash, map_bytes};
+use crate::session::rel::{
+    EDGE_PREFIX_LEN, TAG_COLD, TAG_DEPS, TAG_EDGE, TAG_OUT, TAG_SYM, TAG_TAGS, TAG_TREE,
+    kv_phase_item, kv_u32,
+};
 use crate::sink::{CacheSnapshot, Event, MemorySnapshot, Signals};
 use crate::sst::{MemoryBudget, SstOp, Store, from_bytes, invalid, to_bytes};
 use crate::tree::{ColdData, TagMap, Tree};
@@ -25,12 +29,27 @@ const META_SESSION_KEY: &[u8] = b"Msession";
 const META_FILES_KEY: &[u8] = b"Mfiles";
 
 fn kv_sym(sym: Sym) -> [u8; 17] {
-    let mut k = [b'S'; 17];
+    let mut k = [TAG_SYM; 17];
     k[1..].copy_from_slice(&sym.to_be_bytes());
     k
 }
 
+pub(crate) fn encode_deps(deps: &[(DepKey, u32)]) -> Vec<u8> {
+    lz4_flex::compress_prepend_size(&to_bytes(deps))
+}
+
+fn decode_deps(bytes: &[u8]) -> Option<Vec<(DepKey, u32)>> {
+    lz4_flex::decompress_size_prepended(bytes)
+        .ok()
+        .and_then(|raw| from_bytes::<Vec<(DepKey, u32)>>(&raw).ok())
+}
+
+pub(crate) type EdgeTarget = (Loc, SmallVec<[Val; 1]>);
+pub(crate) type NodeEdgeList = Arc<[EdgeTarget]>;
+
 struct SymEntry(Sym, Arc<str>);
+struct KeyEdges(u16, u32, Sym, Arc<[Loc]>);
+struct NodeEdges(u16, Loc, u8, u16, NodeEdgeList);
 
 #[inline]
 fn sym_hash(sym: Sym) -> u64 {
@@ -165,14 +184,42 @@ pub struct Config {
     pub abort: Option<Arc<AtomicBool>>,
 }
 
-type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, Rel, FxHashSet<u32>);
+pub struct PreparedTree {
+    pub(crate) tree: Tree,
+    pub(crate) tree_encoded: Vec<u8>,
+    pub(crate) cold_encoded: Vec<u8>,
+    pub(crate) local_deps: Option<Vec<u8>>,
+    pub(crate) edges: PreparedEdges,
+}
+
+impl PreparedTree {
+    pub(crate) fn encode(
+        tree: Tree,
+        cold: Option<ColdData>,
+        local_deps: Option<Vec<u8>>,
+        edges: PreparedEdges,
+    ) -> Self {
+        let cold = cold.unwrap_or_default();
+        let tree_encoded = to_bytes(&tree);
+        let cold_encoded = to_bytes(&cold);
+        Self {
+            tree,
+            tree_encoded,
+            cold_encoded,
+            local_deps,
+            edges,
+        }
+    }
+}
+
+type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, u32, Rel, FxHashSet<u32>);
 
 pub struct Session {
     pub items: Vec<TreeMeta>,
-    pub rel: Rel,
+    pub(crate) rel: Rel,
     pub memo_stats: Vec<AtomicU64>,
     pub bits: Arc<[Sym]>,
-    pub store: Store,
+    pub(crate) store: Store,
     pub completed_phase: usize,
     pub cfg: Config,
     dirty_strings: Mutex<FxHashMap<Sym, Arc<str>>>,
@@ -187,8 +234,60 @@ impl Default for Session {
     }
 }
 
+pub trait OutputSource {
+    fn item_name(&self, id: u32) -> &str;
+    fn for_each_output(&self, f: impl FnMut(u16, u32, &[u8]) -> io::Result<()>) -> io::Result<()>;
+}
+
+pub struct ExportStore {
+    items: Vec<TreeMeta>,
+    store: Store,
+}
+
+impl ExportStore {
+    pub fn items(&self) -> &[TreeMeta] {
+        &self.items
+    }
+
+    pub fn alive_names(&self) -> impl Iterator<Item = &str> {
+        self.items
+            .iter()
+            .filter(|item| item.alive && !item.name.is_empty())
+            .map(|item| item.name.as_str())
+    }
+
+    pub fn alive_count(&self) -> usize {
+        self.alive_names().count()
+    }
+}
+
+impl OutputSource for ExportStore {
+    fn item_name(&self, id: u32) -> &str {
+        self.items
+            .get(id as usize)
+            .map_or("", |meta| meta.name.as_str())
+    }
+
+    fn for_each_output(&self, f: impl FnMut(u16, u32, &[u8]) -> io::Result<()>) -> io::Result<()> {
+        for_each_store_output(&self.store, &self.items, f)
+    }
+}
+
+impl OutputSource for Session {
+    fn item_name(&self, id: u32) -> &str {
+        self.items
+            .get(id as usize)
+            .map_or("", |meta| meta.name.as_str())
+    }
+
+    fn for_each_output(&self, f: impl FnMut(u16, u32, &[u8]) -> io::Result<()>) -> io::Result<()> {
+        for_each_store_output(&self.store, &self.items, f)
+    }
+}
+
 impl Session {
-    fn from_store(store: Store, bits: Arc<[Sym]>) -> Self {
+    fn from_store(mut store: Store, bits: Arc<[Sym]>) -> Self {
+        store.set_prefix_filter(TAG_EDGE, EDGE_PREFIX_LEN);
         Self {
             items: Vec::new(),
             rel: Rel::default(),
@@ -204,9 +303,141 @@ impl Session {
         }
     }
 
-    pub fn into_store(mut self) -> (Vec<TreeMeta>, Store) {
+    pub fn into_export(mut self) -> ExportStore {
         self.store.release_for_export();
-        (self.items, self.store)
+        ExportStore {
+            items: self.items,
+            store: self.store,
+        }
+    }
+
+    pub fn with_abort<R>(&mut self, flag: Arc<AtomicBool>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.cfg.abort.replace(flag);
+        let out = f(self);
+        self.cfg.abort = prev;
+        out
+    }
+
+    pub fn alive_count(&self) -> usize {
+        self.alive_names().count()
+    }
+
+    pub fn budget(&self) -> &MemoryBudget {
+        self.store.budget()
+    }
+
+    pub fn commit_edges(&mut self, deltas: &[(Edge, bool)], mem_only: bool) -> io::Result<usize> {
+        self.rel.commit_with(&mut self.store, deltas, mem_only)
+    }
+
+    pub fn ephemeral_memo_count(&self) -> usize {
+        self.store.hot().ephemeral_count()
+    }
+
+    #[inline]
+    pub(crate) fn note_tree_mutated(&mut self, id: u32) {
+        self.items[id as usize].version += 1;
+        self.rel.widen_edge_kinds(id);
+        self.rel.bump(DepKey::Tree(id));
+    }
+
+    #[inline]
+    pub(crate) fn get_persistent_cached<V: Any + Send + Sync>(&self, key: u64) -> Option<Arc<V>> {
+        self.store.hot().get_persistent(key)
+    }
+
+    #[inline]
+    pub(crate) fn put_persistent_cached<V: Any + Send + Sync>(
+        &self,
+        key: u64,
+        val: Arc<V>,
+        bytes: usize,
+    ) {
+        self.store.hot().insert_persistent(key, val, bytes);
+    }
+
+    #[inline]
+    pub(crate) fn get_cached_node_edges(
+        &self,
+        kind: u16,
+        at: Loc,
+        slot: u8,
+    ) -> Option<(u16, NodeEdgeList)> {
+        let h = hash(&(kind, at, slot));
+        self.store
+            .hot()
+            .get_ephemeral::<NodeEdges>(h)
+            .filter(|e| e.0 == kind && e.1 == at && e.2 == slot)
+            .map(|e| (e.3, Arc::clone(&e.4)))
+    }
+
+    #[inline]
+    pub(crate) fn node_edges(
+        &self,
+        kind: u16,
+        at: Loc,
+        slot: usize,
+        from_kind: u16,
+        max_phase: u16,
+    ) -> SmallVec<[EdgeTarget; 4]> {
+        self.rel.edges(
+            &self.store,
+            kind,
+            EdgeFrom::Node(at),
+            slot,
+            from_kind,
+            max_phase,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn put_cached_node_edges(
+        &self,
+        kind: u16,
+        at: Loc,
+        slot: u8,
+        from_kind: u16,
+        edges: SmallVec<[EdgeTarget; 4]>,
+    ) {
+        let h = hash(&(kind, at, slot));
+        let shared: NodeEdgeList = edges.into_iter().collect();
+        let bytes = 64 + shared.len() * size_of::<EdgeTarget>();
+        self.store.hot().insert_ephemeral(
+            h,
+            Arc::new(NodeEdges(kind, at, slot, from_kind, shared)),
+            bytes,
+        );
+    }
+
+    #[inline]
+    pub(crate) fn key_edges(&self, kind: u16, scope: u32, key: Sym) -> Arc<[Loc]> {
+        let from = EdgeFrom::Key(scope, key);
+        let fk = kind_tag(key);
+        if !self.rel.has_key_edges(from.bucket_id(), kind, fk) {
+            return Arc::from([]);
+        }
+        let h = hash(&(kind, scope, key));
+        if let Some(hit) = self
+            .store
+            .hot()
+            .get_ephemeral::<KeyEdges>(h)
+            .filter(|e| e.0 == kind && e.1 == scope && e.2 == key)
+        {
+            return Arc::clone(&hit.3);
+        }
+        let locs: Arc<[Loc]> = self
+            .rel
+            .edges(&self.store, kind, from, 0, fk, u16::MAX)
+            .into_iter()
+            .map(|(loc, _)| loc)
+            .collect();
+        let bytes = 64 + locs.len() * size_of::<Loc>();
+        self.store.hot().insert_ephemeral(
+            h,
+            Arc::new(KeyEdges(kind, scope, key, Arc::clone(&locs))),
+            bytes,
+        );
+        locs
     }
 
     pub fn reset_memo_stats(&mut self, func_count: usize) {
@@ -226,28 +457,24 @@ impl Session {
 
     #[inline]
     pub fn memo_get(&self, call_hash: u64) -> Option<Arc<MemoEntry>> {
-        let hot = self.store.hot();
-        hot.get::<MemoEntry>(hot.phase_gen(), call_hash)
+        self.store.hot().get_ephemeral(call_hash)
     }
 
     #[inline]
     pub fn memo_put(&self, call_hash: u64, entry: Arc<MemoEntry>) {
         let bytes = entry.approx_bytes();
-        let hot = self.store.hot();
-        hot.insert(hot.phase_gen(), call_hash, entry, bytes);
+        self.store.hot().insert_ephemeral(call_hash, entry, bytes);
     }
 
     #[inline]
     pub fn subtree_get(&self, cache_key: u64) -> Option<Arc<SubtreeEntry>> {
-        let hot = self.store.hot();
-        hot.get::<SubtreeEntry>(hot.phase_gen(), cache_key)
+        self.store.hot().get_ephemeral(cache_key)
     }
 
     #[inline]
     pub fn subtree_put(&self, cache_key: u64, entry: Arc<SubtreeEntry>) {
         let bytes = entry.approx_bytes();
-        let hot = self.store.hot();
-        hot.insert(hot.phase_gen(), cache_key, entry, bytes);
+        self.store.hot().insert_ephemeral(cache_key, entry, bytes);
     }
 
     #[inline]
@@ -308,7 +535,7 @@ impl Session {
     }
 
     pub fn tree_tags(&self, tree_id: u32) -> Arc<TagMap> {
-        self.load_hot(b'G', tree_id, |map: &mut TagMap| tag_map_bytes(map))
+        self.load_hot(TAG_TAGS, tree_id, |map: &mut TagMap| tag_map_bytes(map))
     }
 
     #[inline]
@@ -341,19 +568,21 @@ impl Session {
             let bytes = tag_map_bytes(&map);
             self.store
                 .table_mut()
-                .put(kv_u32(b'G', tree_id).to_vec(), to_bytes(&map));
+                .put(kv_u32(TAG_TAGS, tree_id).to_vec(), to_bytes(&map));
             self.tagged_trees.insert(tree_id);
             self.store
                 .hot()
-                .insert(0, u64::from(tree_id), Arc::new(map), bytes);
+                .insert_persistent(u64::from(tree_id), Arc::new(map), bytes);
         }
         changed
     }
 
     pub fn clear_tree_tags(&mut self, tree_id: u32) {
         if self.tagged_trees.remove(&tree_id) {
-            self.store.hot().remove::<TagMap>(0, u64::from(tree_id));
-            self.delete_if_present(&kv_u32(b'G', tree_id));
+            self.store
+                .hot()
+                .remove_persistent::<TagMap>(u64::from(tree_id));
+            self.delete_if_present(&kv_u32(TAG_TAGS, tree_id));
         }
     }
 
@@ -423,15 +652,15 @@ impl Session {
         program_hash: u64,
         budget: MemoryBudget,
     ) -> io::Result<Self> {
-        if dir.join("MANIFEST").exists() {
+        if Store::exists(dir) {
             let store = Store::open_or_create(dir, budget)?;
-            if store.manifest().program_hash == program_hash
+            if store.manifest().tag == program_hash
                 && let Some(loaded) = store
                     .table()
                     .get_with(META_SESSION_KEY, from_bytes::<StoredMeta>)?
             {
-                let (loaded_bits, mut items, phase_limit, rel, tagged_trees) = loaded?;
-                let completed_phase = store.manifest().completed_phase as usize;
+                let (loaded_bits, mut items, phase_limit, completed_phase, rel, tagged_trees) =
+                    loaded?;
                 let mut session = Self::from_store(store, loaded_bits);
                 for (pos, item) in items.iter_mut().enumerate() {
                     if !item.name.is_empty() {
@@ -441,14 +670,14 @@ impl Session {
                 }
                 session.items = items;
                 session.rel = rel;
-                session.completed_phase = completed_phase;
+                session.completed_phase = completed_phase as usize;
                 session.phase_limit = phase_limit;
                 session.tagged_trees = tagged_trees;
                 return Ok(session);
             }
         }
         let mut store = Store::create_fresh(dir, budget)?;
-        store.manifest_mut().program_hash = program_hash;
+        store.manifest_mut().tag = program_hash;
         let session = Self::from_store(store, bits);
         session.register_long_strings(long_strings);
         Ok(session)
@@ -456,8 +685,7 @@ impl Session {
 
     fn cache_sym(&self, sym: Sym, arc: Arc<str>) -> Arc<str> {
         let bytes = arc.len() + 64;
-        self.store.hot().insert(
-            0,
+        self.store.hot().insert_persistent(
             sym_hash(sym),
             Arc::new(SymEntry(sym, Arc::clone(&arc))),
             bytes,
@@ -470,7 +698,7 @@ impl Session {
             || self
                 .store
                 .hot()
-                .get::<SymEntry>(0, sym_hash(sym))
+                .get_persistent::<SymEntry>(sym_hash(sym))
                 .is_some_and(|entry| entry.0 == sym)
         {
             return;
@@ -504,7 +732,7 @@ impl Session {
         if let Some(entry) = self
             .store
             .hot()
-            .get::<SymEntry>(0, sym_hash(sym))
+            .get_persistent::<SymEntry>(sym_hash(sym))
             .filter(|entry| entry.0 == sym)
         {
             return SymStr::Shared(Arc::clone(&entry.1));
@@ -549,6 +777,7 @@ impl Session {
             &*self.bits,
             &self.items,
             self.phase_limit,
+            self.completed_phase as u32,
             &self.rel,
             &self.tagged_trees,
         ));
@@ -561,9 +790,7 @@ impl Session {
         let kv = self.store.table_mut();
         kv.put(META_SESSION_KEY.to_vec(), meta);
         kv.put(META_FILES_KEY.to_vec(), to_bytes(&files));
-        let manifest = self.store.manifest_mut();
-        manifest.program_hash = program_hash;
-        manifest.completed_phase = self.completed_phase as u32;
+        self.store.manifest_mut().tag = program_hash;
         for op in self.store.flush_all()? {
             signals.send(Event::SstOp(op));
         }
@@ -572,7 +799,7 @@ impl Session {
 
     pub fn read_file_list(dir: &Path, program_hash: u64) -> io::Result<Vec<(String, Fingerprint)>> {
         let manifest = Store::read_manifest(dir)?;
-        if manifest.program_hash != program_hash {
+        if manifest.tag != program_hash {
             return Err(invalid("snapshot program hash mismatch"));
         }
         let bytes = Store::read_persisted(dir, &manifest, META_FILES_KEY)?
@@ -587,7 +814,7 @@ impl Session {
         prep: impl FnOnce(&mut V) -> usize,
     ) -> Arc<V> {
         let key = u64::from(id);
-        if let Some(cached) = self.store.hot().get::<V>(0, key) {
+        if let Some(cached) = self.store.hot().get_persistent::<V>(key) {
             return cached;
         }
         let mut val: V = self
@@ -599,12 +826,14 @@ impl Session {
             .unwrap_or_default();
         let bytes = prep(&mut val);
         let arc = Arc::new(val);
-        self.store.hot().insert(0, key, Arc::clone(&arc), bytes);
+        self.store
+            .hot()
+            .insert_persistent(key, Arc::clone(&arc), bytes);
         arc
     }
 
     pub fn tree(&self, id: u32) -> Arc<Tree> {
-        self.load_hot(b'T', id, |tree: &mut Tree| {
+        self.load_hot(TAG_TREE, id, |tree: &mut Tree| {
             tree.bits = self.bits.clone();
             tree.rebuild_cache();
             size_of::<Tree>() + tree.hot_bytes()
@@ -612,7 +841,7 @@ impl Session {
     }
 
     pub fn cold(&self, tree_id: u32) -> Arc<ColdData> {
-        self.load_hot(b'C', tree_id, |cold: &mut ColdData| cold.approx_bytes())
+        self.load_hot(TAG_COLD, tree_id, |cold: &mut ColdData| cold.approx_bytes())
     }
 
     fn init_item_meta(
@@ -673,7 +902,40 @@ impl Session {
         (self.items[id as usize].set, self.items[id as usize].scope) = (set, scope);
     }
 
-    pub fn store_encoded_tree(
+    pub fn ensure_program(&mut self, bits: &Arc<[Sym]>, long_strings: &[(Sym, Box<str>)]) {
+        if self.bits.is_empty() && !bits.is_empty() {
+            self.bits = Arc::clone(bits);
+            self.register_long_strings(long_strings);
+        }
+    }
+
+    pub fn commit_prepared_batch(
+        &mut self,
+        cold_sync: bool,
+        items: impl IntoIterator<Item = (u32, Sym, u32, PreparedTree)>,
+    ) {
+        let mut deltas = Vec::new();
+        for (id, set, scope, prep) in items {
+            self.set_item_meta(id, set, scope, false);
+            if !prep.edges.0.is_empty() || prep.local_deps.is_some() {
+                self.write_local_edges(id, prep.edges, cold_sync, &mut deltas);
+            }
+            self.store_encoded_tree(
+                id,
+                prep.tree,
+                prep.tree_encoded,
+                Some(prep.cold_encoded),
+                prep.local_deps,
+            );
+        }
+        if !deltas.is_empty() {
+            self.commit_edges(&deltas, cold_sync)
+                .expect("commit local edges");
+        }
+        let _ = self.flush_if_over_budget();
+    }
+
+    fn store_encoded_tree(
         &mut self,
         id: u32,
         mut tree: Tree,
@@ -695,20 +957,22 @@ impl Session {
         let tree_bytes = size_of::<Tree>() + tree.hot_bytes();
         self.store
             .table_mut()
-            .put(kv_u32(b'T', id).to_vec(), tree_encoded);
+            .put(kv_u32(TAG_TREE, id).to_vec(), tree_encoded);
         self.store
             .hot()
-            .insert(0, u64::from(id), Arc::new(tree), tree_bytes);
+            .insert_persistent(u64::from(id), Arc::new(tree), tree_bytes);
         if let Some(cold_encoded) = cold_encoded {
             self.store
                 .table_mut()
-                .put(kv_u32(b'C', id).to_vec(), cold_encoded);
-            self.store.hot().remove::<ColdData>(0, u64::from(id));
+                .put(kv_u32(TAG_COLD, id).to_vec(), cold_encoded);
+            self.store
+                .hot()
+                .remove_persistent::<ColdData>(u64::from(id));
         }
         if let Some(d_bytes) = local_deps {
             self.store
                 .table_mut()
-                .put(kv_phase_item(b'D', 0, id).to_vec(), d_bytes);
+                .put(kv_phase_item(TAG_DEPS, 0, id).to_vec(), d_bytes);
         }
     }
 
@@ -731,7 +995,7 @@ impl Session {
         }
     }
 
-    pub fn write_local_edges(
+    fn write_local_edges(
         &mut self,
         item: u32,
         edges: PreparedEdges,
@@ -753,8 +1017,8 @@ impl Session {
     ) {
         self.phase_limit = self.phase_limit.max(phase.saturating_add(1));
         let kv = self.store.table_mut();
-        kv.put(kv_phase_item(b'D', phase, item).to_vec(), d_bytes);
-        let o_key = kv_phase_item(b'O', phase, item);
+        kv.put(kv_phase_item(TAG_DEPS, phase, item).to_vec(), d_bytes);
+        let o_key = kv_phase_item(TAG_OUT, phase, item);
         if !out.is_empty() || (!cold && kv.contains_key(&o_key).expect("contains_key")) {
             kv.write_mem(o_key.to_vec(), (!out.is_empty()).then_some(out));
         }
@@ -764,10 +1028,8 @@ impl Session {
     pub fn item_is_stale(&self, phase: u16, item_id: u32) -> bool {
         self.store
             .table()
-            .get_with(&kv_phase_item(b'D', phase, item_id), |bytes| {
-                lz4_flex::decompress_size_prepended(bytes)
-                    .ok()
-                    .and_then(|raw| from_bytes::<Vec<(DepKey, u32)>>(&raw).ok())
+            .get_with(&kv_phase_item(TAG_DEPS, phase, item_id), |bytes| {
+                decode_deps(bytes)
                     .is_none_or(|deps| deps.into_iter().any(|(k, v)| self.rel.version(k) != v))
             })
             .expect("deps get")
@@ -855,12 +1117,12 @@ impl Session {
             .retract_trees(&mut self.store, trees)
             .expect("retract trees")
         {
-            self.delete_if_present(&kv_phase_item(b'D', phase, owner));
+            self.delete_if_present(&kv_phase_item(TAG_DEPS, phase, owner));
         }
         for phase in 0..self.phase_limit {
             for &id in trees {
-                self.delete_if_present(&kv_phase_item(b'D', phase, id));
-                self.delete_if_present(&kv_phase_item(b'O', phase, id));
+                self.delete_if_present(&kv_phase_item(TAG_DEPS, phase, id));
+                self.delete_if_present(&kv_phase_item(TAG_OUT, phase, id));
             }
         }
         for &id in trees {
@@ -884,10 +1146,12 @@ impl Session {
                 meta.has_mounts,
             ) = (false, meta.version + 1, 0, 0, false);
             self.clear_tree_tags(id);
-            self.store.hot().remove::<Tree>(0, u64::from(id));
-            self.store.hot().remove::<ColdData>(0, u64::from(id));
-            self.delete_if_present(&kv_u32(b'T', id));
-            self.delete_if_present(&kv_u32(b'C', id));
+            self.store.hot().remove_persistent::<Tree>(u64::from(id));
+            self.store
+                .hot()
+                .remove_persistent::<ColdData>(u64::from(id));
+            self.delete_if_present(&kv_u32(TAG_TREE, id));
+            self.delete_if_present(&kv_u32(TAG_COLD, id));
         }
         self.rel.prune_trees(&ids.iter().copied().collect());
     }
@@ -898,12 +1162,12 @@ impl Session {
     }
 }
 
-pub fn for_each_store_output(
+fn for_each_store_output(
     store: &Store,
     items: &[TreeMeta],
     mut f: impl FnMut(u16, u32, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    store.table().for_each_prefix(b"O", |key, val| {
+    store.table().for_each_prefix(&[TAG_OUT], |key, val| {
         if key.len() == 7 && !val.is_empty() {
             let phase = u16::from_be_bytes(key[1..3].try_into().expect("phase"));
             let item_id = u32::from_be_bytes(key[3..7].try_into().expect("item"));

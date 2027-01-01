@@ -6,7 +6,9 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use crate::sst::budget::{TableMetrics, TableStats};
-use crate::sst::segment::{PartWriter, SstIter, SstReader, SstWriter, prefix_upper_bound};
+use crate::sst::segment::{
+    PartWriter, SstIter, SstReader, SstWriter, decode_entry, prefix_upper_bound,
+};
 
 const MEM_ENTRY_OVERHEAD: usize = 48;
 
@@ -15,11 +17,12 @@ fn write_parts<T: Sync>(
     items: &[T],
     build: impl Fn(&T, &mut PartWriter) -> io::Result<()> + Sync,
 ) -> io::Result<bool> {
+    let prefix_filter = writer.prefix_filter();
     for batch in items.chunks(16) {
         let built: io::Result<Vec<PartWriter>> = batch
             .par_iter()
             .map(|item| {
-                let mut pw = PartWriter::default();
+                let mut pw = PartWriter::with_filter(prefix_filter);
                 build(item, &mut pw)?;
                 Ok(pw.finish())
             })
@@ -65,7 +68,7 @@ pub(crate) fn merge_for_each(
             let (left, right) = ssts.split_at_mut(winner);
             let cur = &mut left[winner - 1];
             let (key, raw) = cur.peek().expect("winner");
-            let val = raw.strip_prefix(&[1]);
+            let val = decode_entry(raw);
             if !drop_tombstones || val.is_some() {
                 visit(key, val)?;
             }
@@ -80,11 +83,11 @@ pub(crate) fn merge_for_each(
 }
 
 pub struct LsmTable {
-    pub(crate) levels: Vec<Arc<SstReader>>,
-    pub(crate) mem: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    pub(crate) mem_bytes: usize,
-    pub(crate) metrics: TableMetrics,
-    pub(crate) profiling: bool,
+    levels: Vec<Arc<SstReader>>,
+    mem: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    mem_bytes: usize,
+    metrics: TableMetrics,
+    profiling: bool,
 }
 
 impl LsmTable {
@@ -96,6 +99,42 @@ impl LsmTable {
             metrics: TableMetrics::default(),
             profiling: false,
         }
+    }
+
+    pub(crate) fn is_mem_empty(&self) -> bool {
+        self.mem.is_empty()
+    }
+
+    pub(crate) fn level_count(&self) -> usize {
+        self.levels.len()
+    }
+
+    pub(crate) fn set_profiling(&mut self, on: bool) {
+        self.profiling = on;
+    }
+
+    pub(crate) fn commit_flush(&mut self, reader: Arc<SstReader>) {
+        self.levels.insert(0, reader);
+        self.mem.clear();
+        self.mem_bytes = 0;
+        self.metrics
+            .spills
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn commit_compaction(
+        &mut self,
+        range: std::ops::Range<usize>,
+        replacement: Option<Arc<SstReader>>,
+    ) {
+        if let Some(reader) = replacement {
+            self.levels.splice(range, [reader]);
+        } else {
+            self.levels.drain(range);
+        }
+        self.metrics
+            .compactions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn write_mem(&mut self, key: Vec<u8>, val: Option<Vec<u8>>) {
@@ -126,7 +165,7 @@ impl LsmTable {
         let mut f = Some(f);
         for level in &self.levels {
             if let Some(found) = level.get_with(key, |raw| {
-                raw.strip_prefix(&[1]).map(|s| f.take().expect("once")(s))
+                decode_entry(raw).map(|s| f.take().expect("once")(s))
             })? {
                 self.metrics.inc(self.profiling, &self.metrics.sst_hits);
                 return Ok(found);

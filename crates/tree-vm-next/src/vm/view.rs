@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,16 +9,13 @@ use cpu_time::ThreadTime;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::base::hash;
 use crate::base::symbols::{LABELLED, NAMED, ROOT, Sym, SymStr};
 use crate::base::val::{Loc, Val, Vals, dedup_by};
-use crate::program::{Outcome, Program};
+use crate::base::write_kv_escaped;
+use crate::program::Program;
 use crate::session::{DepKey, Edge, EdgeFrom, MemoDeps, Session, kind_tag};
-use crate::sink::{Event, Signals};
-use crate::tree::{ColdData, NONE, SYNTH, TagMap, Tree};
-
-struct KeyEdges(u16, u32, Sym, Arc<[Loc]>);
-struct NodeEdges(u16, Loc, u8, u16, Arc<[(Loc, SmallVec<[Val; 1]>)]>);
+use crate::sink::{Event, Outcome, Signals};
+use crate::tree::{ColdData, NONE, TagMap, Tree};
 
 static EMPTY_DEPS: LazyLock<Arc<MemoDeps>> =
     LazyLock::new(|| MemoDeps::new(Box::new([]), Box::new([])));
@@ -225,6 +223,46 @@ impl Writes {
         self.local.is_none() && self.tags.is_empty()
     }
 
+    pub(crate) fn discard_local(&mut self) {
+        self.local = None;
+        self.tags.clear();
+    }
+
+    pub(crate) fn freeze_local(
+        &mut self,
+        item_id: u32,
+        is_initial: bool,
+    ) -> Option<(Arc<Tree>, Option<Arc<ColdData>>)> {
+        self.local.take().map(|(_, mut tree)| {
+            let cold = tree.freeze(item_id, is_initial).map(Arc::new);
+            (Arc::new(*tree), cold)
+        })
+    }
+
+    pub(crate) fn with_frozen_tree(
+        &mut self,
+        frozen: Option<&(Arc<Tree>, Option<Arc<ColdData>>)>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        if let Some((tree_arc, cold_arc)) = frozen {
+            self.cur_tree = Some(Arc::clone(tree_arc));
+            self.cur_cold = cold_arc.clone();
+        }
+        let saved_cut = std::mem::take(&mut self.cut_reason);
+        if !saved_cut.is_empty() {
+            self.steps = 0;
+            self.deadline = None;
+        }
+        f(self);
+        if !saved_cut.is_empty() {
+            self.cut_reason = saved_cut;
+        }
+        self.cur_tree = None;
+        self.cur_cold = None;
+        self.last_tree = Default::default();
+        self.last_cold = Default::default();
+    }
+
     #[inline]
     pub(crate) fn sample_now(&mut self, view: &View<'_>) -> Option<Duration> {
         if !view.signals.is_profiling() {
@@ -262,7 +300,7 @@ impl Writes {
                 phase: self.phase_name(view),
                 func: name,
                 stack: stack(),
-                outcome: idx as u8,
+                outcome,
                 calls: 64,
                 ns,
             });
@@ -535,7 +573,7 @@ impl Writes {
             .iter()
             .rposition(|v| *v != Val::Str(Sym::EMPTY))
             .map_or(0, |i| i + 1);
-        let from_kind = if view.session.rel.wild_kind_trees.contains(&from.tree) {
+        let from_kind = if view.session.rel.has_wild_kinds(from.tree) {
             0
         } else {
             kind_tag(view.tree(self, from.tree).kind(from.node))
@@ -572,7 +610,7 @@ impl Writes {
                     if text.is_empty() {
                         continue;
                     }
-                    write_escaped_bytes(&mut buf, text.as_bytes());
+                    write_kv_escaped(&mut buf, text.as_bytes());
                 }
                 if !first {
                     self.out.push(b'\t');
@@ -661,11 +699,36 @@ impl<'a> View<'a> {
     pub fn dep_version(&self, writes: &Writes, key: DepKey) -> u32 {
         match key {
             DepKey::Tree(tree) if tree == writes.cur_item => writes.cur_tree_ver,
-            DepKey::Tag(tree, _) if tree == writes.cur_item => writes
-                .cur_tree_ver
-                .max(self.session.rel.versions.get(&key).copied().unwrap_or(0)),
+            DepKey::Tag(tree, _) if tree == writes.cur_item => {
+                writes.cur_tree_ver.max(self.session.rel.raw_version(key))
+            }
             _ => self.session.rel.version(key),
         }
+    }
+
+    pub fn cached_for_tree<V: Any + Send + Sync + 'static>(
+        &self,
+        writes: &mut Writes,
+        tree_id: u32,
+        build: impl FnOnce(&Tree) -> (V, usize),
+    ) -> Arc<V> {
+        writes.read_key(DepKey::Tree(tree_id));
+        let cacheable = tree_id != writes.cur_item || writes.local_clean();
+        if cacheable {
+            let ver = self.dep_version(writes, DepKey::Tree(tree_id));
+            let key = (u64::from(tree_id) << 32) | u64::from(ver);
+            if let Some(hit) = self.session.get_persistent_cached::<V>(key) {
+                return hit;
+            }
+            let tree = self.tree(writes, tree_id);
+            let (val, bytes) = build(tree);
+            let arc = Arc::new(val);
+            self.session
+                .put_persistent_cached(key, Arc::clone(&arc), bytes);
+            return arc;
+        }
+        let tree = self.tree(writes, tree_id);
+        Arc::new(build(tree).0)
     }
 
     #[inline]
@@ -783,14 +846,12 @@ impl<'a> View<'a> {
                     if c != UNSET {
                         break c;
                     }
-                    if scope_kinds.contains(&tree.kind(cur))
-                        || tree.nodes[cur as usize].parent == NONE
-                    {
+                    if scope_kinds.contains(&tree.kind(cur)) || tree.parent(cur) == NONE {
                         writes.scope_cache[cur as usize] = cur;
                         break cur;
                     }
                     trail.push(cur);
-                    cur = tree.nodes[cur as usize].parent;
+                    cur = tree.parent(cur);
                 };
                 for node in trail {
                     writes.scope_cache[node as usize] = found;
@@ -800,9 +861,7 @@ impl<'a> View<'a> {
         }
         let tree = self.tree(writes, parent.tree);
         tree.ancestors(parent.node)
-            .find(|&anc| {
-                scope_kinds.contains(&tree.kind(anc)) || tree.nodes[anc as usize].parent == NONE
-            })
+            .find(|&anc| scope_kinds.contains(&tree.kind(anc)) || tree.parent(anc) == NONE)
             .map(|anc| Loc::new(parent.tree, anc))
             .or(Some(parent))
     }
@@ -859,23 +918,20 @@ impl<'a> View<'a> {
             }
         };
         let cacheable = at.tree != writes.cur_item && self.cache_memos && writes.local_clean();
-        let (hot, epoch, h) = if cacheable {
-            let hot = self.session.store.hot();
-            let epoch = hot.phase_gen();
-            let h = hash(&(kind, at, slot_u8));
-            if let Some(hit) = hot
-                .get::<NodeEdges>(epoch, h)
-                .filter(|e| e.0 == kind && e.1 == at && e.2 == slot_u8)
-            {
-                writes.read_key(DepKey::edge(self.phase_idx, at.tree, kind, slot_u8, hit.3));
-                emit(&hit.4, out);
-                return;
-            }
-            (Some(hot), epoch, h)
-        } else {
-            (None, 0, 0)
-        };
-        let from_kind = if slot == 0 && !self.session.rel.wild_kind_trees.contains(&at.tree) {
+        if cacheable
+            && let Some((from_kind, list)) = self.session.get_cached_node_edges(kind, at, slot_u8)
+        {
+            writes.read_key(DepKey::edge(
+                self.phase_idx,
+                at.tree,
+                kind,
+                slot_u8,
+                from_kind,
+            ));
+            emit(&list, out);
+            return;
+        }
+        let from_kind = if slot == 0 && !self.session.rel.has_wild_kinds(at.tree) {
             kind_tag(self.tree(writes, at.tree).kind(at.node))
         } else {
             0
@@ -887,70 +943,21 @@ impl<'a> View<'a> {
             slot_u8,
             from_kind,
         ));
-        let res = self.session.rel.edges(
-            &self.session.store,
-            kind,
-            EdgeFrom::Node(at),
-            slot,
-            from_kind,
-            self.phase_idx,
-        );
+        let res = self
+            .session
+            .node_edges(kind, at, slot, from_kind, self.phase_idx);
         emit(&res, out);
-        if let Some(hot) = hot {
-            let shared: Arc<[(Loc, SmallVec<[Val; 1]>)]> = res.into_iter().collect();
-            let bytes = 64 + shared.len() * std::mem::size_of::<(Loc, SmallVec<[Val; 1]>)>();
-            hot.insert(
-                epoch,
-                h,
-                Arc::new(NodeEdges(kind, at, slot_u8, from_kind, shared)),
-                bytes,
-            );
+        if cacheable {
+            self.session
+                .put_cached_node_edges(kind, at, slot_u8, from_kind, res);
         }
     }
 
     pub fn key_edges(&self, writes: &mut Writes, kind: u16, scope: u32, key: Sym) -> Arc<[Loc]> {
-        let bucket = scope | (1u32 << 31);
+        let bucket = EdgeFrom::Key(scope, key).bucket_id();
         let fk = kind_tag(key);
         writes.read_key(DepKey::edge(u16::MAX, bucket, kind, 0, fk));
-        if !self
-            .session
-            .rel
-            .edge_vers
-            .contains_key(&(bucket, kind, 0, fk))
-        {
-            return Arc::from([]);
-        }
-        let hot = self.session.store.hot();
-        let epoch = hot.phase_gen();
-        let h = hash(&(kind, scope, key));
-        if let Some(hit) = hot
-            .get::<KeyEdges>(epoch, h)
-            .filter(|e| e.0 == kind && e.1 == scope && e.2 == key)
-        {
-            return Arc::clone(&hit.3);
-        }
-        let locs: Arc<[Loc]> = self
-            .session
-            .rel
-            .edges(
-                &self.session.store,
-                kind,
-                EdgeFrom::Key(scope, key),
-                0,
-                fk,
-                u16::MAX,
-            )
-            .into_iter()
-            .map(|(loc, _)| loc)
-            .collect();
-        let bytes = 64 + locs.len() * std::mem::size_of::<Loc>();
-        hot.insert(
-            epoch,
-            h,
-            Arc::new(KeyEdges(kind, scope, key, Arc::clone(&locs))),
-            bytes,
-        );
-        locs
+        self.session.key_edges(kind, scope, key)
     }
 
     #[inline]
@@ -964,8 +971,7 @@ impl<'a> View<'a> {
             Val::Node(loc) | Val::Marked(loc) => {
                 let sym = {
                     let tree = self.tree(writes, loc.tree);
-                    let node = &tree.nodes[loc.node as usize];
-                    (node.sym != 0 || node.flags & SYNTH != 0).then(|| tree.sym(loc.node))
+                    (tree.has_sym(loc.node) || tree.is_synth(loc.node)).then(|| tree.sym(loc.node))
                 };
                 match sym {
                     Some(sym) => RawText::Sym(sym),
@@ -1003,20 +1009,4 @@ impl<'a> View<'a> {
         let sym = self.symbol(writes, val);
         (!sym.is_empty()).then_some(Val::Str(sym))
     }
-}
-
-fn write_escaped_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    let mut start = 0;
-    for (idx, &byte) in bytes.iter().enumerate() {
-        let escaped: &[u8] = match byte {
-            b'\\' => b"\\\\",
-            b'\t' => b"\\t",
-            b'\n' => b"\\n",
-            _ => continue,
-        };
-        out.extend_from_slice(&bytes[start..idx]);
-        out.extend_from_slice(escaped);
-        start = idx + 1;
-    }
-    out.extend_from_slice(&bytes[start..]);
 }

@@ -4,18 +4,55 @@ id_prefix:
 shapes:
   directory:
     table: gl_directory
+    fields:
+    - path
+    - name
+    - traversal_path
     id:
       seed: dir
       parts:
       - path
   file:
     table: gl_file
+    fields:
+    - path
+    - name
+    - extension
+    - language
+    - size_bytes
+    - reason
+    - traversal_path
     id:
       seed: file
       parts:
       - path
   definition:
     table: gl_definition
+    fields:
+    - file_path
+    - fqn
+    - name
+    - definition_type
+    - start_line
+    - end_line
+    - start_byte
+    - end_byte
+    - start_char
+    - end_char
+    - front_matter_name
+    - front_matter_description
+    - front_matter_license
+    - front_matter_compatibility
+    - front_matter_allowed_tools
+    - front_matter_metadata
+    - front_matter_title
+    - front_matter_stage
+    - front_matter_group
+    - front_matter_info
+    - front_matter_version
+    - front_matter_category
+    - traversal_path
+    - span
     id:
       seed: def
       parts:
@@ -26,6 +63,22 @@ shapes:
     - span
   imported_symbol:
     table: gl_imported_symbol
+    fields:
+    - file_path
+    - import_type
+    - import_path
+    - identifier_name
+    - identifier_alias
+    - import_tag
+    - import_digest
+    - start_line
+    - end_line
+    - start_byte
+    - end_byte
+    - start_char
+    - end_char
+    - traversal_path
+    - span
     id:
       seed: import
       parts:
@@ -38,16 +91,44 @@ shapes:
     - span
   contains:
     table: gl_edge
+    fields:
+    - source_id
+    - source_kind
+    - relationship_kind
+    - target_id
+    - target_kind
+    - traversal_path
     follows: target_id
   to_definition:
     table: gl_edge
+    fields:
+    - source_id
+    - source_kind
+    - relationship_kind
+    - target_id
+    - target_kind
+    - traversal_path
     expect:
       target_id: gl_definition
   to_imported_symbol:
     table: gl_edge
+    fields:
+    - source_id
+    - source_kind
+    - relationship_kind
+    - target_id
+    - target_kind
+    - traversal_path
     expect:
       target_id: gl_imported_symbol
   to_file:
     table: gl_edge
+    fields:
+    - source_id
+    - source_kind
+    - relationship_kind
+    - target_id
+    - target_kind
+    - traversal_path
     expect:
       target_id: gl_file

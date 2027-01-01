@@ -7,6 +7,26 @@ use serde::Serialize;
 pub use crate::sst::CacheSnapshot;
 use crate::sst::{SstOp, TableStats};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum Outcome {
+    Hit = 0,
+    Miss = 1,
+    Cycle = 2,
+    Gated = 3,
+}
+
+impl Outcome {
+    #[inline]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::Cycle => "cycle",
+            Self::Gated => "gated",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct MemorySnapshot {
     pub caches: BTreeMap<&'static str, usize>,
@@ -58,7 +78,7 @@ pub enum Event {
         phase: String,
         func: String,
         stack: String,
-        outcome: u8,
+        outcome: Outcome,
         calls: u64,
         ns: u64,
     },

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use code_graph_incremental::PhaseBudgets;
 use code_graph_incremental::frontend::SyncLimits;
 use futures::StreamExt;
 use orbit_server_config::CodeIndexingPipelineConfig;
@@ -42,24 +43,13 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> (SyncLimits, Config
         file_parse_ms: (config.per_file_parse_timeout_ms != 0)
             .then_some(config.per_file_parse_timeout_ms),
     };
-    let budgets = [
-        ("file_rewrite_ms", config.per_file_walk_timeout_ms),
-        ("file_link_ms", config.per_file_ssa_timeout_ms),
-        ("file_resolve_ms", config.per_file_timeout_ms),
-        (
-            "cross_file_resolve_ms",
-            config.cross_file_resolve_timeout_ms,
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, ms)| *ms != 0)
-    .map(|(name, ms)| (name.to_owned(), ms))
-    .collect();
-    let session_config = Config {
-        budgets,
-        max_edges: config.max_file_edges,
-        ..Config::default()
-    };
+    let session_config = PhaseBudgets {
+        rewrite_ms: config.per_file_walk_timeout_ms,
+        link_ms: config.per_file_ssa_timeout_ms,
+        resolve_ms: config.per_file_timeout_ms,
+        cross_file_resolve_ms: config.cross_file_resolve_timeout_ms,
+    }
+    .session_config(config.max_file_edges);
     (sync_limits, session_config)
 }
 

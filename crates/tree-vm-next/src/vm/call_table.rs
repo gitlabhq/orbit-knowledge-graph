@@ -6,8 +6,8 @@ use smallvec::SmallVec;
 
 use crate::base::hash;
 use crate::base::val::{Loc, Val, Vals, hash_vals_128};
-use crate::program::Outcome;
 use crate::session::{MemoEntry, MemoKey};
+use crate::sink::Outcome;
 use crate::vm::view::{DepFrame, View, Writes, sample_ns};
 
 pub(crate) struct ActiveCall {

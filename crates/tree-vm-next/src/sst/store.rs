@@ -10,10 +10,10 @@ use tempfile::NamedTempFile;
 use twox_hash::XxHash64;
 
 use crate::sst::budget::{HotCache, MemoryBudget, TableStats};
-use crate::sst::segment::{SstReader, SstWriter, from_bytes, invalid, to_bytes};
+use crate::sst::segment::{SstReader, SstWriter, decode_entry, from_bytes, invalid, to_bytes};
 use crate::sst::table::LsmTable;
 
-const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN11";
+const MANIFEST_MAGIC: [u8; 8] = *b"TVMMAN12";
 const MANIFEST_FILE: &str = "MANIFEST";
 const MAX_SEGMENTS_BEFORE_COMPACT: usize = 16;
 
@@ -35,8 +35,7 @@ pub struct SstRef {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    pub program_hash: u64,
-    pub completed_phase: u32,
+    pub tag: u64,
     pub next_sst_id: u64,
     pub segments: Vec<SstRef>,
 }
@@ -44,8 +43,7 @@ pub struct Manifest {
 impl Default for Manifest {
     fn default() -> Self {
         Self {
-            program_hash: 0,
-            completed_phase: 0,
+            tag: 0,
             next_sst_id: 1,
             segments: Vec::new(),
         }
@@ -88,6 +86,7 @@ pub struct Store {
     budget: MemoryBudget,
     hot: Arc<HotCache>,
     table: LsmTable,
+    prefix_filter: Option<(u8, u16)>,
 }
 
 impl Store {
@@ -113,6 +112,7 @@ impl Store {
             budget,
             hot,
             table: LsmTable::new(levels),
+            prefix_filter: None,
         })
     }
 
@@ -123,12 +123,47 @@ impl Store {
             budget,
             hot: Arc::new(HotCache::new(budget.share(50))),
             table: LsmTable::new(Vec::new()),
+            prefix_filter: None,
         }
+    }
+
+    pub fn set_prefix_filter(&mut self, tag: u8, len: u16) {
+        self.prefix_filter = Some((tag, len));
+    }
+
+    pub fn manifest_path(dir: &Path) -> PathBuf {
+        dir.join(MANIFEST_FILE)
+    }
+
+    pub fn exists(dir: &Path) -> bool {
+        Self::manifest_path(dir).is_file()
+    }
+
+    pub fn clone_dir(src: &Path, dst: &Path) -> io::Result<()> {
+        fs::create_dir_all(dst)?;
+        if !Self::exists(src) {
+            return Ok(());
+        }
+        for entry in fs::read_dir(src)? {
+            let path = entry?.path();
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let target = dst.join(name);
+            if path.extension().and_then(|s| s.to_str()) == Some("sst") {
+                if fs::hard_link(&path, &target).is_err() {
+                    fs::copy(&path, &target)?;
+                }
+            } else if name == MANIFEST_FILE {
+                fs::copy(&path, &target)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn open_or_create(dir: &Path, budget: MemoryBudget) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let manifest = if dir.join(MANIFEST_FILE).exists() {
+        let manifest = if Self::exists(dir) {
             Self::read_manifest(dir)?
         } else {
             Manifest::default()
@@ -142,7 +177,7 @@ impl Store {
             let path = entry?.path();
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
             let ext = path.extension().and_then(|s| s.to_str());
-            if ext == Some("sst") || ext == Some("pack") || name == MANIFEST_FILE {
+            if ext == Some("sst") || name == MANIFEST_FILE {
                 let _ = fs::remove_file(path);
             }
         }
@@ -170,9 +205,7 @@ impl Store {
         let cache = Arc::new(HotCache::new(64 * 1024));
         for seg in &manifest.segments {
             let reader = SstReader::open(&sst_path(dir, seg.id), seg.id, Arc::clone(&cache))?;
-            if let Some(val) =
-                reader.get_with(key, |raw| raw.strip_prefix(&[1]).map(<[u8]>::to_vec))?
-            {
+            if let Some(val) = reader.get_with(key, |raw| decode_entry(raw).map(<[u8]>::to_vec))? {
                 return Ok(val);
             }
         }
@@ -205,7 +238,7 @@ impl Store {
 
     pub fn set_profiling(&mut self, on: bool) {
         self.hot.set_profiling(on);
-        self.table.profiling = on;
+        self.table.set_profiling(on);
     }
 
     pub fn table_stats(&self) -> Vec<TableStats> {
@@ -217,27 +250,21 @@ impl Store {
     }
 
     pub fn sst_levels(&self) -> BTreeMap<String, usize> {
-        BTreeMap::from([("kv".to_owned(), self.table.levels.len())])
+        BTreeMap::from([("kv".to_owned(), self.table.level_count())])
     }
 
     fn flush_mem(&mut self, dir: &Path) -> io::Result<Option<SstOp>> {
-        if self.table.mem.is_empty() {
+        if self.table.is_mem_empty() {
             return Ok(None);
         }
         let t0 = Instant::now();
         let id = take_id(&mut self.manifest.next_sst_id);
         let path = sst_path(dir, id);
-        let mut writer = SstWriter::create(&path)?;
+        let mut writer = SstWriter::create(&path, self.prefix_filter)?;
         self.table.write_segment(&mut writer, 0..0, true, false)?;
         let bytes = writer.finish()?;
         let reader = SstReader::open(&path, id, Arc::clone(&self.hot))?;
-        self.table.levels.insert(0, reader);
-        self.table.mem.clear();
-        self.table.mem_bytes = 0;
-        self.table
-            .metrics
-            .spills
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.table.commit_flush(reader);
         self.manifest.segments.insert(0, SstRef { id, bytes });
         Ok(Some(SstOp {
             table: format!("sst-{id:06}"),
@@ -279,14 +306,14 @@ impl Store {
             .collect();
         let id = take_id(&mut self.manifest.next_sst_id);
         let path = sst_path(dir, id);
-        let mut writer = SstWriter::create(&path)?;
+        let mut writer = SstWriter::create(&path, self.prefix_filter)?;
         let has_entries =
             self.table
                 .write_segment(&mut writer, start..end, false, drop_tombstones)?;
         let bytes = if has_entries {
             let bytes = writer.finish()?;
             let reader = SstReader::open(&path, id, Arc::clone(&self.hot))?;
-            self.table.levels.splice(start..end, [reader]);
+            self.table.commit_compaction(start..end, Some(reader));
             self.manifest
                 .segments
                 .splice(start..end, [SstRef { id, bytes }]);
@@ -294,14 +321,10 @@ impl Store {
         } else {
             drop(writer);
             let _ = fs::remove_file(&path);
-            self.table.levels.drain(start..end);
+            self.table.commit_compaction(start..end, None);
             self.manifest.segments.drain(start..end);
             0
         };
-        self.table
-            .metrics
-            .compactions
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let obsolete: Vec<PathBuf> = old_ids.into_iter().map(|old| sst_path(dir, old)).collect();
         let op = SstOp {
             table: format!("sst-{id:06}"),

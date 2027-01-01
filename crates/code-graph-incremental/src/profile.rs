@@ -6,9 +6,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use tree_vm_next::{Event, MemorySnapshot, Receiver};
-
-const OUTCOMES: [&str; 4] = ["hit", "miss", "cycle", "gated"];
+use tree_vm_next::{Event, MemorySnapshot, Outcome, Receiver};
 
 pub fn os_rss_bytes() -> u64 {
     let Ok(pid) = sysinfo::get_current_pid() else {
@@ -136,7 +134,7 @@ impl ProfileWriter {
 
     pub fn drain(&self, family: &str, rx: Receiver<Event>) -> DrainSummary {
         let mut summary = DrainSummary::default();
-        let mut calls: HashMap<(String, String, u8), (u64, u64)> = HashMap::new();
+        let mut calls: HashMap<(String, String, Outcome), (u64, u64)> = HashMap::new();
         let mut leaves: HashMap<(String, String), (u64, u64)> = HashMap::new();
         let mut stacks: HashMap<(String, String), (u64, u64)> = HashMap::new();
         for ev in rx {
@@ -207,8 +205,7 @@ impl ProfileWriter {
             }
         }
         for ((phase, func, o), (c, ns)) in calls {
-            let outcome = OUTCOMES.get(o as usize).copied().unwrap_or("other");
-            self.write("evals", &json!({"family": family, "phase": phase, "func": func, "outcome": outcome, "calls": c, "ns": ns}));
+            self.write("evals", &json!({"family": family, "phase": phase, "func": func, "outcome": o.as_str(), "calls": c, "ns": ns}));
         }
         for ((phase, native), (c, ns)) in leaves {
             self.write(

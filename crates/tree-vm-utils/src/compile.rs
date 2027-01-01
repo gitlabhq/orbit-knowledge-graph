@@ -1,7 +1,10 @@
+use std::ops::Range;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals};
+use tree_vm_next::modules::NativeEffects;
 use tree_vm_next::program::{
     BranchCond, EmitOp, FuncMeta, Hole, IndexSpec, NavOp, Op, Pass, PassCase, Pat, PatElem,
     PatHead, PatItem, PatText, Program, Quant, SetOp,
@@ -11,8 +14,37 @@ use crate::ir::{
     Body, Call, Elem, Expr, FrontendPlan, Head, Item, Text, collect_captures, free_elem, free_expr,
     root_guard, root_path,
 };
+use crate::modules::std::{FN_GROUP_SLICE, FN_PICK_MAX, FN_PICK_MIN};
 
-pub type CompiledVariants = FxHashMap<u32, Vec<Vec<u32>>>;
+pub(crate) const MULTI_PROLOGUE_LEN: u32 = 4;
+
+#[derive(Default)]
+pub struct CompiledVariants(FxHashMap<u32, Vec<Vec<u32>>>);
+
+impl CompiledVariants {
+    pub fn contains_base(&self, base: u32) -> bool {
+        self.0.contains_key(&base)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (u32, Range<u32>, &[Vec<u32>])> {
+        self.0
+            .iter()
+            .map(|(&base, conds)| (base, base..base + (1u32 << conds.len()), conds.as_slice()))
+    }
+
+    pub fn resolve(
+        base: u32,
+        conds: &[Vec<u32>],
+        mut matches_pat: impl FnMut(u32) -> bool,
+    ) -> (u32, bool) {
+        let full_mask = (1u32 << conds.len()) - 1;
+        let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, pats)| {
+            let matched = pats.iter().any(|&pat_id| matches_pat(pat_id));
+            acc | ((matched as u32) << bit)
+        });
+        (base + mask, mask == full_mask)
+    }
+}
 
 macro_rules! syms {
     ($($id:ident = $s:literal),* $(,)?) => { $(const $id: Sym = Sym::inline($s);)* };
@@ -37,7 +69,6 @@ syms!(
     S_GROUP = "group",
     S_EDGE = "edge",
     S_EMIT = "emit",
-    S_PARSE = "parse",
     S_TEXT = "text",
     S_MATCH = "match",
     S_BY = "by",
@@ -82,37 +113,50 @@ fn lit_val(expr: &Expr) -> Option<Val> {
     }
 }
 
-fn expr_has(expr: &Expr, defs: &FxHashSet<Sym>, check_none: bool, check_eff: bool) -> bool {
+fn expr_has(
+    expr: &Expr,
+    defs: &FxHashSet<Sym>,
+    native_effects: &FxHashMap<Sym, NativeEffects>,
+    check_none: bool,
+    check_eff: bool,
+) -> bool {
     match expr {
         Expr::None => check_none,
         Expr::Or(alts) => alts
             .iter()
-            .any(|alt| expr_has(alt, defs, check_none, check_eff)),
+            .any(|alt| expr_has(alt, defs, native_effects, check_none, check_eff)),
         Expr::If(_, then_e, else_e) => {
-            expr_has(then_e, defs, check_none, check_eff)
-                || expr_has(else_e, defs, check_none, check_eff)
+            expr_has(then_e, defs, native_effects, check_none, check_eff)
+                || expr_has(else_e, defs, native_effects, check_none, check_eff)
         }
-        Expr::With(_, _, body) => expr_has(body, defs, check_none, check_eff),
+        Expr::With(_, _, body) => expr_has(body, defs, native_effects, check_none, check_eff),
         Expr::Call(call) => {
-            (check_eff && matches!(call.f, S_EDGE | S_EMIT | S_PARSE))
+            (check_eff
+                && (matches!(call.f, S_EDGE | S_EMIT)
+                    || native_effects.get(&call.f).is_some_and(|e| e.effect_stop)))
                 || defs.contains(&call.f)
                 || (call.f == S_UNION
                     && call
                         .args
                         .iter()
-                        .any(|arg| expr_has(arg, defs, check_none, check_eff)))
+                        .any(|arg| expr_has(arg, defs, native_effects, check_none, check_eff)))
         }
         _ => false,
     }
 }
 
-fn find_defs(fe: &FrontendPlan, check_none: bool, check_eff: bool) -> FxHashSet<Sym> {
+fn find_defs(
+    fe: &FrontendPlan,
+    native_effects: &FxHashMap<Sym, NativeEffects>,
+    check_none: bool,
+    check_eff: bool,
+) -> FxHashSet<Sym> {
     let mut set = FxHashSet::default();
     loop {
         let before = set.len();
         for def in &fe.defines {
             if let Body::Expr(expr) = &def.body
-                && expr_has(expr, &set, check_none, check_eff)
+                && expr_has(expr, &set, native_effects, check_none, check_eff)
             {
                 set.insert(def.name_sym);
             }
@@ -201,6 +245,7 @@ fn patch_stops(ops: &mut Vec<Op>, stops: Vec<usize>, val: u32) {
 
 struct Compiler<'a> {
     fe: &'a FrontendPlan,
+    native_effects: &'a FxHashMap<Sym, NativeEffects>,
     prog: Program,
     walk_sets: FxHashSet<Sym>,
     effect_defs: FxHashSet<Sym>,
@@ -212,7 +257,7 @@ struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
-    fn new(fe: &'a FrontendPlan) -> Self {
+    fn new(fe: &'a FrontendPlan, native_effects: &'a FxHashMap<Sym, NativeEffects>) -> Self {
         let walk_sets = fe
             .phases
             .iter()
@@ -220,6 +265,7 @@ impl<'a> Compiler<'a> {
             .collect();
         let mut compiler = Self {
             fe,
+            native_effects,
             prog: Program {
                 phases: fe.phases.clone(),
                 scope_kinds: fe.scope_kinds.clone(),
@@ -232,8 +278,8 @@ impl<'a> Compiler<'a> {
                 ..Default::default()
             },
             walk_sets,
-            effect_defs: find_defs(fe, false, true),
-            none_defs: find_defs(fe, true, false),
+            effect_defs: find_defs(fe, native_effects, false, true),
+            none_defs: find_defs(fe, native_effects, true, false),
             inlining: Vec::new(),
             consts: FxHashMap::default(),
             natives: FxHashMap::default(),
@@ -381,7 +427,7 @@ impl<'a> Compiler<'a> {
                 .iter()
                 .any(|op| matches!(op, Op::Emit(EmitOp::Kv { .. })))
         {
-            shift_targets(&mut ops, 4);
+            shift_targets(&mut ops, MULTI_PROLOGUE_LEN);
             let mut full = Vec::with_capacity(ops.len() + 20);
             full.extend([
                 Op::Load(0),
@@ -891,7 +937,7 @@ impl<'a> Compiler<'a> {
             return ops.push(Op::Const(0));
         };
         let (vals_slot, keys_slot) = self.emit_keyed(scope, xs, key_expr, true, slots, ops);
-        let slice_id = self.intern_native(Sym::inline("__group_slice"));
+        let slice_id = self.intern_native(Sym::inline(FN_GROUP_SLICE));
         let empty_str = self.intern_const(Val::Str(Sym::EMPTY).one());
         let out_slot = alloc_slot(slots, Sym::EMPTY);
         ops.extend([
@@ -1206,7 +1252,11 @@ impl<'a> Compiler<'a> {
                 }
                 self.emit_stop(ops, stop);
             }
-            S_PARSE => {
+            func if self
+                .native_effects
+                .get(&func)
+                .is_some_and(|e| e.effect_stop) =>
+            {
                 args.iter()
                     .for_each(|arg| self.emit_expr(scope, arg, slots, ops, None));
                 let id = self.intern_native(func);
@@ -1225,7 +1275,7 @@ impl<'a> Compiler<'a> {
                 } else if let Some(outer_stops) = stop
                     && args
                         .iter()
-                        .any(|a| expr_has(a, &self.effect_defs, true, true))
+                        .any(|a| expr_has(a, &self.effect_defs, self.native_effects, true, true))
                 {
                     let flag = alloc_slot(slots, Sym::EMPTY);
                     let marker = self.intern_const(Val::Int(1).one());
@@ -1334,9 +1384,9 @@ impl<'a> Compiler<'a> {
                 let (vals_slot, keys_slot) =
                     self.emit_keyed(scope, &args[0], &args[1], false, slots, ops);
                 let name = if func == S_MAX_BY {
-                    "__pick_max"
+                    FN_PICK_MAX
                 } else {
-                    "__pick_min"
+                    FN_PICK_MIN
                 };
                 let pick_id = self.intern_native(Sym::inline(name));
                 ops.extend([
@@ -1428,7 +1478,7 @@ impl<'a> Compiler<'a> {
                     .collect()
             })
             .collect();
-        crate::analyze::analyze(&mut self.prog);
+        crate::analyze::analyze(&mut self.prog, self.native_effects);
         let variants = self
             .fe
             .variants
@@ -1448,10 +1498,13 @@ impl<'a> Compiler<'a> {
                 (base, compiled)
             })
             .collect();
-        (self.prog, variants)
+        (self.prog, CompiledVariants(variants))
     }
 }
 
-pub fn compile(fe: &FrontendPlan) -> (Program, CompiledVariants) {
-    Compiler::new(fe).compile_all()
+pub fn compile(
+    fe: &FrontendPlan,
+    native_effects: &FxHashMap<Sym, NativeEffects>,
+) -> (Program, CompiledVariants) {
+    Compiler::new(fe, native_effects).compile_all()
 }

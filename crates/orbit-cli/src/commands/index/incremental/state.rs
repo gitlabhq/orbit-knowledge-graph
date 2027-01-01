@@ -12,7 +12,8 @@ use code_graph_incremental::frontend::{SyncLimits, SyncReport, sync_vfs};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
 use orbit_utils::vfs::Vfs;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
+use tree_vm_next::sst::Store;
 use tree_vm_next::vm::run_phases;
 use tree_vm_next::{Config, Fingerprint, MemoryBudget, Session, Signals};
 
@@ -171,18 +172,16 @@ impl Project<'_> {
             .indexing(total)
             .reindex(compiled, &mut session, repository, print)?;
         staged.save(&mut session, compiled.program_hash(), total, self.profile)?;
-        let (items, store) = session.into_store();
+        let exported = session.into_export();
         let written = self.writer.in_transaction(|| {
             self.writer.clear(self.ontology)?;
             Exporter::new(self.git, self.writer, self.ontology)?.write(
-                &store,
-                &items,
+                &exported,
                 &report,
                 self.profile,
             )
         });
-        drop(store);
-        drop(items);
+        drop(exported);
         drop(report);
         self.finish(written, Some(staged))
     }
@@ -337,7 +336,7 @@ fn snapshot_dir(state_dir: &Path) -> PathBuf {
 }
 
 fn snapshot_manifest(state_dir: &Path) -> PathBuf {
-    snapshot_dir(state_dir).join("MANIFEST")
+    Store::manifest_path(&snapshot_dir(state_dir))
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -381,27 +380,13 @@ impl Staged {
                 format!("failed to clear staging snapshot at {}", staging.display())
             })?;
         }
-        std::fs::create_dir_all(&staging).with_context(|| {
-            format!("failed to create staging snapshot at {}", staging.display())
-        })?;
-        if clone_existing && target.join("MANIFEST").is_file() {
-            for entry in std::fs::read_dir(&target)? {
-                let src = entry?.path();
-                let Some(name) = src.file_name() else {
-                    continue;
-                };
-                let dst = staging.join(name);
-                if matches!(
-                    src.extension().and_then(|s| s.to_str()),
-                    Some("pack" | "sst")
-                ) {
-                    if std::fs::hard_link(&src, &dst).is_err() {
-                        std::fs::copy(&src, &dst)?;
-                    }
-                } else if name == "MANIFEST" {
-                    std::fs::copy(&src, &dst)?;
-                }
-            }
+        if clone_existing {
+            Store::clone_dir(&target, &staging)
+                .with_context(|| format!("failed to clone snapshot from {}", target.display()))?;
+        } else {
+            std::fs::create_dir_all(&staging).with_context(|| {
+                format!("failed to create staging snapshot at {}", staging.display())
+            })?;
         }
         Ok(Self {
             staging,
@@ -468,7 +453,7 @@ pub(super) fn commit(mut staged: Staged) -> Result<()> {
     }
     std::fs::File::options()
         .write(true)
-        .open(staged.target.join("MANIFEST"))?
+        .open(Store::manifest_path(&staged.target))?
         .set_modified(staged.read_at)?;
     Ok(())
 }
@@ -559,21 +544,21 @@ impl Indexing<'_> {
                     "cancelled".to_owned(),
                 ));
             }
-            let prev_abort = session.cfg.abort.replace(Arc::new(AtomicBool::new(false)));
-            let abort = session.cfg.abort.clone().expect("abort");
-            timed(profile, None, "run_phases", alive, || {
-                code_graph_incremental::watch_cancel(&abort, self.cancel.as_ref(), || {
-                    with_signals(profile, "all", |signals| {
-                        run_phases(
-                            &compiled.plan,
-                            0..compiled.plan.program.phases.len(),
-                            session,
-                            signals,
-                        );
+            let abort = Arc::new(AtomicBool::new(false));
+            session.with_abort(Arc::clone(&abort), |session| {
+                timed(profile, None, "run_phases", alive, || {
+                    code_graph_incremental::watch_cancel(&abort, self.cancel.as_ref(), || {
+                        with_signals(profile, "all", |signals| {
+                            run_phases(
+                                &compiled.plan,
+                                0..compiled.plan.program.phases.len(),
+                                session,
+                                signals,
+                            );
+                        });
                     });
                 });
             });
-            session.cfg.abort = prev_abort;
             if (self.cancel)() || abort.load(Ordering::Relaxed) || session.aborted() {
                 return Err(code_graph_incremental::Error::Killed(
                     "cancelled".to_owned(),
@@ -590,31 +575,6 @@ impl Indexing<'_> {
         })?;
         self.bars.inspect(FamilyBars::done);
         Ok(report)
-    }
-}
-
-fn project_versions(session: &Session, compiled: &CompiledPlan) -> FxHashMap<u32, u32> {
-    session
-        .items
-        .iter()
-        .filter(|e| e.alive && e.name.is_empty())
-        .map(|e| (compiled.plan.program.scope_group(e.scope), e.version))
-        .collect()
-}
-
-fn record_groups(
-    session: &Session,
-    compiled: &CompiledPlan,
-    paths: &[String],
-    groups: &mut FxHashSet<u32>,
-) {
-    for path in paths {
-        if let Some(id) = session.item_id(path) {
-            let entry = &session.items[id as usize];
-            if entry.alive && entry.scope != 0 {
-                groups.insert(compiled.plan.program.scope_group(entry.scope));
-            }
-        }
     }
 }
 
@@ -639,10 +599,10 @@ pub(super) fn refresh_session(
         .open_session(&staged.staging, Config::default(), memory_budget())
         .with_context(|| format!("failed to load {}", target.display()))?;
     let before: FxHashSet<String> = session.alive_names().map(str::to_string).collect();
-    let pre_projects = project_versions(&session, compiled);
+    let pre_projects = compiled.project_versions(&session);
     let mut affected_groups: FxHashSet<u32> = FxHashSet::default();
-    record_groups(&session, compiled, &changed, &mut affected_groups);
-    record_groups(&session, compiled, &removed, &mut affected_groups);
+    compiled.record_file_groups(&session, &changed, &mut affected_groups);
+    compiled.record_file_groups(&session, &removed, &mut affected_groups);
     let removed_set: FxHashSet<&str> = removed.iter().map(String::as_str).collect();
     let changed_set: FxHashSet<&str> = changed.iter().map(String::as_str).collect();
     let mut current: Vec<String> = before
@@ -655,8 +615,8 @@ pub(super) fn refresh_session(
     current.dedup();
     let repository = input::paths(&git.repo_path, current)?;
     let report = indexing.reindex(compiled, &mut session, repository, print)?;
-    record_groups(&session, compiled, &changed, &mut affected_groups);
-    let post_projects = project_versions(&session, compiled);
+    compiled.record_file_groups(&session, &changed, &mut affected_groups);
+    let post_projects = compiled.project_versions(&session);
     for (&group, &ver) in &post_projects {
         if pre_projects.get(&group) != Some(&ver) {
             affected_groups.insert(group);
@@ -675,15 +635,7 @@ pub(super) fn refresh_session(
         .chain(report.removed.iter().cloned())
         .collect();
     if !affected_groups.is_empty() {
-        for entry in &session.items {
-            if entry.alive
-                && !entry.name.is_empty()
-                && entry.scope != 0
-                && affected_groups.contains(&compiled.plan.program.scope_group(entry.scope))
-            {
-                touched.insert(entry.name.clone());
-            }
-        }
+        touched.extend(compiled.files_in_groups(&session, &affected_groups));
     }
     let replacement = if touched.is_empty() {
         None
@@ -802,7 +754,7 @@ mod tests {
             profile: None,
         };
         project.run(false).unwrap();
-        assert!(snapshot_dir(&state_dir).join("MANIFEST").is_file());
+        assert!(Store::exists(&snapshot_dir(&state_dir)));
         assert_eq!(
             writer
                 .count("SELECT count(*) FROM gl_definition WHERE name = 'greet'")

@@ -106,7 +106,7 @@ pub fn parse(
     if !ts_root.is_error()
         && let Some(slot) = kind_slots.get_mut(ts_root.kind_id() as usize)
     {
-        *slot = tree.nodes[tree.root as usize].kind;
+        *slot = tree.kind_slot(tree.root);
     }
 
     let mut cursor = ts_root.walk();
