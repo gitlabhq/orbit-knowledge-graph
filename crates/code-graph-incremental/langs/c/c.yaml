@@ -15,39 +15,6 @@ module:
     grammar: c
     shares: c_family
 data:
-  override stdlib:
-  - assert.h
-  - ctype.h
-  - math.h
-  - stdio.h
-  - stdlib.h
-  - string.h
-  - time.h
-  - fenv.h
-  - locale.h
-  - setjmp.h
-  - signal.h
-  - inttypes.h
-  - complex.h
-  - errno.h
-  - float.h
-  - iso646.h
-  - limits.h
-  - stdalign.h
-  - stdarg.h
-  - stdatomic.h
-  - stdbit.h
-  - stdbool.h
-  - stdckdint.h
-  - stddef.h
-  - stdint.h
-  - stdnoreturn.h
-  - tgmath.h
-  - threads.h
-  - uchar.h
-  - wchar.h
-  - wctype.h
-  - '%shared.stdlib'
   records:
   - struct_specifier
   - union_specifier

@@ -1,0 +1,126 @@
+module:
+  name: yaml
+  layer: languages
+  applies:
+    scope: yaml
+  imports:
+  - canonical
+  - display_fragments
+  files:
+    extensions: []
+    grammar: yaml
+    file_names:
+      exact:
+      - .gitlab-ci.yml
+      - .gitlab-ci.yaml
+      prefixes:
+      - .gitlab-ci-
+      - .gitlab-ci.
+      suffixes:
+      - .gitlab-ci.yml
+      - .gitlab-ci.yaml
+      ignored_extensions:
+      - bak
+      - orig
+      - md
+      - txt
+      - json
+      - toml
+      - lock
+      - diff
+      - patch
+      - in
+      - j2
+      - jinja
+      - jinja2
+      - erb
+      - tpl
+      - tmpl
+      - template
+      - example
+      - sample
+      - dist
+data:
+  override kinds:
+  - __import_tag
+  - __import_digest
+  - __ci_image
+  - '%shared.kinds'
+define:
+  'override locate($place, $path)': 'none'
+  'ci_image_name($V)': '$V | text(regex, "@.*$", "") | text(regex, ":(?:[^:/{}]|[{][^}]*[}])*$", "")'
+  'ci_image_tag($V)': '$V | text(regex, "@.*$", "") | text(regex, "^(?:.*/)?(?:[^:/{}]|[{][^}]*[}])*$", "") | text(regex, "^.*:((?:[^:/{}]|[{][^}]*[}])*)$", "$1")'
+  'ci_image_digest($V)': '$V | text(regex, "^[^@]*@?", "")'
+  'ci_image($N, $T, $D)': '(__import (__source @$N) (__source_path @$N) (__name @$N (__ci_image) {if($T, (__import_tag @$T))} {if($D, (__import_digest @$D))}))'
+phases:
+  canonicalize:
+  - name: normalize
+    rules:
+    - '(stream $C*)': '(__source_file @$ROOT $C)'
+  - name: tagged
+    rules:
+    - '(flow_node (tag) $C*)': '(flow_node (__tagged))'
+    - '(block_node (tag) $C*)': '(block_node (__tagged))'
+  - name: flags
+    rules:
+    - '(plain_scalar (string_scalar /^(true|false|True|False|TRUE|FALSE|yes|no|on|off|null|Null|NULL|~)$/))': '(__flag)'
+  - name: scalars
+    rules:
+    - '(plain_scalar $X:(string_scalar))': '(__scalar @$X)'
+    - '$Q:(double_quote_scalar)': '(__scalar @{$Q | text(regex, "^[\x22\x27]|[\x22\x27]$", "")})'
+    - '$Q:(single_quote_scalar)': '(__scalar @{$Q | text(regex, "^[\x22\x27]|[\x22\x27]$", "")})'
+  - name: empty-scalars
+    rules:
+    - '(__scalar /^$/)': '(__empty)'
+  - name: mark-root
+    rules:
+    - '(document (block_node (block_mapping $P*)))': '(document (block_node (__ci_root $P->__ci_rpair)))'
+  - name: root-sections
+    rules:
+    - '(__ci_rpair key: (flow_node (__scalar "default")) value: (block_node (block_mapping $P*)))': '(__ci_default $P->__ci_dpair)'
+    - '(__ci_rpair key: (flow_node (__scalar "variables")) value: (block_node (block_mapping $P*)))': '(__ci_vars $P->__ci_vpair)'
+    - '(__ci_rpair key: (flow_node (__scalar /^(include|stages|workflow|spec|cache|before_script|after_script|types)$/)) $C*)': '(__ci_other $C)'
+    - '(__ci_rpair key: (flow_node (__scalar "image")) value: (flow_node $V:(__scalar)))': '(__ci_ref $V)'
+    - '(__ci_rpair key: (flow_node (__scalar "image")) value: (block_node (block_mapping $X* (block_mapping_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_rpair key: (flow_node (__scalar "image")) value: (flow_node (flow_mapping $X* (flow_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_rpair key: (flow_node (__scalar "services")) value: (block_node (block_sequence $I*)))': '(__ci_services $I->__ci_svc)'
+    - '(__ci_rpair key: (flow_node (__scalar "services")) value: (flow_node (flow_sequence $I*)))': '(__ci_services $I->__ci_fsvc)'
+  - name: mark-jobs
+    rules:
+    - '(__ci_rpair key: (flow_node (__scalar)) value: (block_node (block_mapping $P*)))': '(__ci_job $P->__ci_spair)'
+  - name: job-sections
+    rules:
+    - '(__ci_spair key: (flow_node (__scalar "variables")) value: (block_node (block_mapping $P*)))': '(__ci_vars $P->__ci_vpair)'
+    - '(__ci_spair key: (flow_node (__scalar "image")) value: (flow_node $V:(__scalar)))': '(__ci_ref $V)'
+    - '(__ci_spair key: (flow_node (__scalar "image")) value: (block_node (block_mapping $X* (block_mapping_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_spair key: (flow_node (__scalar "image")) value: (flow_node (flow_mapping $X* (flow_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_spair key: (flow_node (__scalar "services")) value: (block_node (block_sequence $I*)))': '(__ci_services $I->__ci_svc)'
+    - '(__ci_spair key: (flow_node (__scalar "services")) value: (flow_node (flow_sequence $I*)))': '(__ci_services $I->__ci_fsvc)'
+    - '(__ci_dpair key: (flow_node (__scalar "image")) value: (flow_node $V:(__scalar)))': '(__ci_ref $V)'
+    - '(__ci_dpair key: (flow_node (__scalar "image")) value: (block_node (block_mapping $X* (block_mapping_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_dpair key: (flow_node (__scalar "image")) value: (flow_node (flow_mapping $X* (flow_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_dpair key: (flow_node (__scalar "services")) value: (block_node (block_sequence $I*)))': '(__ci_services $I->__ci_svc)'
+    - '(__ci_dpair key: (flow_node (__scalar "services")) value: (flow_node (flow_sequence $I*)))': '(__ci_services $I->__ci_fsvc)'
+  - name: entries
+    rules:
+    - '(__ci_svc (flow_node $V:(__scalar)))': '(__ci_ref $V)'
+    - '(__ci_svc (block_node (block_mapping $X* (block_mapping_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_svc (flow_node (flow_mapping $X* (flow_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+    - '(__ci_fsvc $V:(__scalar))': '(__ci_ref $V)'
+    - '(__ci_fsvc (flow_mapping $X* (flow_pair key: (flow_node (__scalar "name")) value: (flow_node $V:(__scalar))) $Y*))': '(__ci_ref $V)'
+    - '(__ci_vpair key: (flow_node (__scalar /^(IMAGE|.*_IMAGE)$/)) value: (flow_node $V:(__scalar)))': '(__ci_ref $V)'
+    - '(__ci_vpair key: (flow_node (__scalar /^(IMAGE|.*_IMAGE)$/)) value: (block_node (block_mapping $X* (block_mapping_pair key: (flow_node (__scalar "value")) value: (flow_node $V:(__scalar))) $Y*)))': '(__ci_ref $V)'
+  - name: images
+    rules:
+    - '(__ci_ref $V:(__scalar))': '{ci_image(ci_image_name($V), ci_image_tag($V), ci_image_digest($V))}'
+  - name: tag-images
+    rules:
+    - '(__name (__ci_image))': '$ROOT{#import_type="CiImage"}'
+  display:
+  - name: fqn
+    before: language
+    rules:
+    - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "")} #language={text($M) | text(regex, "(?s)^.*/", "") | text(regex, "(?is)^(\.gitlab-ci[.-].*|.*\.gitlab-ci)\.ya?ml$", "x.yaml") | text(regex, "(?s)^.*\.", "")}}'
+  - name: imports
+    rules:
+    - import_entity

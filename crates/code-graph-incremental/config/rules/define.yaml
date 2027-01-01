@@ -8,9 +8,8 @@ define:
   'inherited_crate($ROOT)': 'attr($ROOT, tag: crate) or inherited_crate(parent($ROOT))'
   'is_file($ROOT)':
     _: 'if(intersect($ROOT, file($ROOT)), $ROOT or none)'
+  'source_file_dir($f)': 'text($f) | text(regex, "[^/]*$", "") | text(regex, "/$", "")'
   'file_dir($ROOT)': 'reach(project, (__dir), by: tree_path($ROOT), key: $ROOT | file | text(regex, "/?[^/]*$", "")) or reach(project, (__root))'
-  'inherited_path($ROOT)': 'attr($ROOT, tag: file_path) or inherited_path(parent($ROOT))'
-  'inherited_import_type($ROOT)': 'attr($ROOT, tag: import_type) or inherited_import_type(parent($ROOT))'
   'source_root($ROOT)': 'intersect($ROOT, (_ (__source_root))) or source_root(parent($ROOT))'
   'source_root_rel($ROOT)': '$ROOT | file | text(strip, tree_path(source_root(file_dir($ROOT))) or "") | text(regex, "^/", "")'
   'child($ROOT, $KIND)':
@@ -27,11 +26,13 @@ define:
   'tree_dir($ROOT)': 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'
   'name($ROOT)': 'difference(read($ROOT), opaque)'
   'read($ROOT)':
+    '(__object|__member|__ivar|__rhs|__supertype|__ssa_typed)': 'with(ssa_lookup($ROOT), $v => if(intersect($v, "__ssa_free"), resolved_free($ROOT) or none, if(intersect($v, "__ssa_phi"), difference($v, "__ssa_phi"), $v | value_at))) or none'
     (__ssa_return_type): 'resolved($ROOT) or none'
     '(__call (__type) $ROOT)': 'resolved($ROOT) or ssa_holds($ROOT) | value_at | imported or none'
     _: 'with(ssa_lookup($ROOT), $v => if(intersect($v, "__ssa_free"), resolved_free($ROOT) or none, if(intersect($v, "__ssa_phi"), difference($v, "__ssa_phi"), $v | value_at)))'
   'value_at($ROOT)':
-    (__name): 'if(reach($ROOT, imports, 1), reach($ROOT, imports, 1) or none)'
+    (__def): '$ROOT or none'
+    (__name): 'reach($ROOT, imports, 1)'
     (__binding (__qualifier)): '$ROOT or none'
     '(__destructure $ROOT:(__binding))': '$ROOT or none'
     (__ssa_arm): 'if(valued($ROOT), value_of($ROOT) or held($ROOT) or none) or none'
@@ -44,8 +45,9 @@ define:
     '(__obj|__args)': '$ROOT'
   'instance_if_class($ROOT)':
     _: 'if(is_class($ROOT), instance($ROOT) or none) or $ROOT'
-  'ivar($ROOT)': 'ivar_in($ROOT, class(reach($ROOT, scope, 1) or $ROOT)) or ivar_in($ROOT, class(reach($ROOT, scope, 1) or $ROOT) | supers | lineage)'
-  'ivar_in($ROOT, $owner)': 'find(reach($owner, (__binding $I:(__ivar)), (__def (__class|__struct|__interface|__trait|__enum)), key: $ROOT), $b => typed_field($b)) | producer or find(reach($owner, (__binding $I:(__ivar)), (__def (__class|__struct|__interface|__trait|__enum)), key: $ROOT), $b => stored_typed_ref($b)) | producer'
+  'ivar($ROOT)': 'with(class(reach($ROOT, scope, 1) or $ROOT), $c => ivar_for(text($ROOT), $c))'
+  'ivar_for($name, $c)': 'ivar_in($name, $c) or with($c | supers | lineage, $ls => ivar_in($name, $ls))'
+  'ivar_in($ROOT, $owner)': 'with(reach($owner, (__binding $I:(__ivar)), (__def (__class|__struct|__interface|__trait|__enum)), key: $ROOT), $bs => find($bs, $b => typed_field($b)) | producer or find($bs, $b => stored_typed_ref($b)) | producer)'
   'typed_field($ROOT)':
     _: 'if(typed($ROOT), $ROOT or none)'
   'stored_typed_ref($ROOT)':
@@ -58,19 +60,19 @@ define:
     '(__call $K:(__callee))': 'shadowed_root($K)'
   'shadowed_root($ROOT)':
     (__call): 'none'
-    _: 'if(value_call($ROOT), none) or difference(read($ROOT), union(read($ROOT) | named_value, instances(read($ROOT))))'
-  'lub($ROOT, $types)':
-    _: 'if(intersect($types, opaque), none) or if(difference($types, $types | class_value), none) or least($ROOT, map(map($types, $ta => lineage(nodes($ta))), $tc => held_by_all($tc, $types)))'
-  'held_by_all($cand, $types)': 'map(intersect(count(map($types, $tu => map(intersect(lineage(nodes($tu)), $cand), $tv => $tu))), count($types)), $tw => $cand)'
-  'least($ROOT, $common)': 'group(difference($common, $common | strictly_above), $x => "k", only)'
+    _: 'if(value_call($ROOT), none) or with(read($ROOT), $r => difference($r, union($r | named_value, instances($r))))'
+  'lub($ROOT, $types)': 'lub_types("l", $types)'
+  'lub_types($k, $types)': 'if(only($types), $types | class_value | nodes, if(intersect($types, opaque), none) or if(difference($types, $types | class_value), none) or least("l", map(lineage(nodes(find($types, $x => $x))), $tc => held_by_all($tc, $types))))'
+  'held_by_all($cand, $types)': 'if(find($types, $tu => if(intersect(lineage(nodes($tu)), $cand), none, $tu)), none, $cand)'
+  'least($ROOT, $common)': 'only($common) or group(difference($common, $common | strictly_above), $x => "k", only)'
   'class_value($ROOT)':
     _: 'if(is_class(nodes($ROOT)), $ROOT or none)'
-  'lineage($ROOT)': 'union($ROOT, other_parts($ROOT), union($ROOT, other_parts($ROOT)) | supers | lineage)'
+  'lineage($ROOT)': 'with(union($ROOT, other_parts($ROOT)), $u => union($u, $u | supers | lineage))'
   'strictly_above($ROOT)': 'difference(lineage($ROOT), $ROOT)'
   'inferred_return($ROOT)':
     '(__def $T:(__ssa_return_type))': '$T or none'
-    (__def): 'return_name(group(own_returns($ROOT), $x => "k", min_by($y => attr($y, start_byte))), $ROOT)'
-  'own_returns($ROOT)': 'reach($ROOT, child, (__def|__lambda)) | intersect((__ssa_return))'
+    (__def): 'return_name(group(find(own_returns($ROOT), $r => if(return_name($r, $ROOT), $r)), $x => "k", min_by($y => attr($y, start_byte))), $ROOT)'
+  'own_returns($ROOT)': 'union(reach($ROOT, (__ssa_return), (__ssa_branch|__ssa_loop|__def|__lambda)), reach($ROOT, (__ssa_return), (__def|__lambda)))'
   'return_name($ROOT, $def)':
     '(_ $K*)': 'find($K | stands_under($ROOT) | return_value, $k => return_ref($k, $def))'
   'return_value($ROOT)':
@@ -117,7 +119,6 @@ define:
   'named_callee($ROOT)':
     '(__call $K:(__callee /./))': '$K'
   'meaning($ROOT, $site)': 'member_for($ROOT, $site) | stored_value'
-  'stored_values($xs)': 'with(plain($xs) | intersect((__def (__field_def|__property))), $fs => union(difference($xs, $fs), $fs | stored_value)) or $xs'
   'stored_value($ROOT)':
     _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'field_value($ROOT) or $ROOT or none'
@@ -166,16 +167,19 @@ define:
   'labelled($ROOT)':
     '(_ #labelled)': '$ROOT'
   'targets($ROOT, $s)':
-    '(__call $K:(__callee /./))': 'with(read($K), $rk => if($rk | named_value, site_members($ROOT, $rk | read_target), if(declared_member($K), declared_member($K) | member_for($ROOT), site_members($ROOT, $rk | read_target))) or none) or with(class($s or $ROOT) | intersect((_ !#members_only)), $cls => if(def_files(text($K)), members($cls, text($K), cursor_role($ROOT))))'
+    '(__call $K:(__callee /./))': 'with(read($K), $rk => if(only($rk), resolve_target($rk, $ROOT, $K), if(has_named_value("nv", $rk), site_members($ROOT, $rk), if(declared_member($K), declared_member($K) | member_for($ROOT), site_members($ROOT, $rk)))) or none) or with(target_class($s), $cls => with(text($K), $kn => if(def_files($kn), members($cls, $kn, cursor_role($ROOT)))))'
+  'has_named_value($k, $rk)': 'with(def_or_name("dn", $rk), $dn => difference($dn, instances($dn)))'
+  'resolve_target($ROOT, $site, $K)':
+    '(__def #callable !#value)': 'if(instances($ROOT), if(declared_member($K), declared_member($K) | member_for($site), $ROOT), if(intersect(cursor_role($site), "callable"), $ROOT, $ROOT | member_for($site))) or none'
+    '(__def #value !#callable)': 'if(instances($ROOT), if(declared_member($K), declared_member($K) | member_for($site), $ROOT), if(intersect(cursor_role($site), "value"), $ROOT, $ROOT | member_for($site))) or none'
+    (__def): 'if(instances($ROOT), if(declared_member($K), declared_member($K) | member_for($site), $ROOT), $ROOT | member_for($site)) or none'
+    (__name): '$ROOT or none'
+    _: 'if(declared_member($K), declared_member($K) | member_for($site), $ROOT | member_for($site))'
+  'target_class($ROOT)': 'if(intersect($ROOT, (_ !(__source_file))), class($ROOT) | intersect((_ !#members_only)))'
   'declared_member($ROOT)':
-    _: 'if(declared_in(text($ROOT), $ROOT) | class_owned, unshadowed_member($ROOT) or none)'
-  'unshadowed_member($ROOT)':
-    _: 'if(bound_as($ROOT) | class_owned, declared_in(text($ROOT), $ROOT) | class_owned or none)'
+    _: 'with(text($ROOT), $n => if(def_files($n), with(declared_in($n, $ROOT) | class_owned, $dm => if(bound_as($ROOT) | class_owned, $dm or none))))'
   'class_owned($ROOT)':
     _: 'if(belongs($ROOT, class($ROOT)), $ROOT or none)'
-  'read_target($ROOT)': 'named_value($ROOT) or $ROOT'
-  'impl_member($ROOT)':
-    _: 'if(boundary($ROOT) | is_impl, $ROOT or none)'
   'impl_targets($ROOT)':
     '(__call $K:(__callee /./))': 'if(%impl_calls, members(class(reach($ROOT, scope, 1) or $ROOT) | is_impl, text($K), cursor_role($ROOT)) or none)'
   'bound_as($ROOT)': 'reach($ROOT, parent, $a => reach($a, (__binding), by: $ROOT, key: text($ROOT)))'
@@ -183,29 +187,31 @@ define:
     '(__def (__positional $C:(__def)*))': '$C'
   'source_class($ROOT)': '$ROOT | bound_as | annotated or $ROOT | bound_as | producing | type_node | type or $ROOT | bound_as | producing'
   'site_role($ROOT)':
+    (__object): '"value" or none'
     '$K:(__callee $ROOT)': 'cursor_role($K) or none'
     _: 'cursor_role($ROOT)'
   'cursor_role($ROOT)':
-    '(__call (__type) $ROOT:(__callee))': '"type" or none'
-    '(__call (__property) $ROOT:(__callee))': '"value" or none'
-    '(__call $ROOT:(__callee))': '"callable" or none'
     (__call (__type)): '"type" or none'
     (__call (__property)): '"value" or none'
     (__call): '"callable" or none'
+    '(__object|__member|__rhs|__binding|__def|__name|__ivar)': '"value" or none'
+    '(__call (__type) $ROOT:(__callee))': '"type" or none'
+    '(__call (__property) $ROOT:(__callee))': '"value" or none'
+    '(__call $ROOT:(__callee))': '"callable" or none'
     _: '"value"'
   'member_for($ROOT, $site)':
+    (__binding /./): 'with(cursor_role($site), $role => if(intersect($role, "value"), $ROOT, class_member($ROOT, text($ROOT), $role, $site) or $ROOT)) or none'
     _: 'if(instances($ROOT), $ROOT or none)'
     (__def): 'if(keeps($ROOT, cursor_role($site)), $ROOT or none)'
     '(__def #constructor)': 'class(parent($ROOT)) or none'
-    '(__def $N:(__defname))': 'class_member($ROOT, $N, cursor_role($site), $site) or $ROOT or none'
-    (__binding /./): 'if(intersect(cursor_role($site), "value"), $ROOT or none) or class_member($ROOT, text($ROOT), cursor_role($site), $site) or $ROOT or none'
+    '(__def $N:(__defname))': 'class_member($ROOT, text($N), cursor_role($site), $site) or $ROOT or none'
     (_): '$ROOT'
   'keeps($ROOT, $role)':
-    _: 'if(both_callable($ROOT, $role), none) or fills($ROOT, $role)'
-  'both_callable($ROOT, $role)':
-    _: 'if(intersect($role, "callable"), both_roles($ROOT) or none)'
+    '(__def #callable !#value)': 'if(intersect($role, "callable"), $ROOT or none)'
+    '(__def #value)': 'if(intersect($role, "value"), $ROOT or none)'
+    '(__def #declares_type)': 'if(intersect($role, "type"), $ROOT or none)'
   'both_roles($ROOT)': 'fills(fills($ROOT, "value"), "callable")'
-  'class_member($ROOT, $name, $role, $site)': 'class(parent($ROOT)) | belongs_or_declares($ROOT, $name, $site) | first_member($name, $role) | distinct_from($ROOT)'
+  'class_member($ROOT, $name, $role, $site)': 'if(def_files($name), with(class(parent($ROOT)), $cls => with(first_member($cls, $name, $role) | distinct_from($ROOT), $m => if(belongs_or_declares($cls, $ROOT, $name, $site), $m))))'
   'belongs_or_declares($ROOT, $def, $name, $site)':
     _: 'if(belongs($def, $ROOT), $ROOT or none) or if(implicit_member($def, $site), $ROOT or none) or if(reach($site, parent, $up => declares($up, $def, $name)), $ROOT or none)'
   'implicit_member($ROOT, $site)':
@@ -220,9 +226,23 @@ define:
     _: 'if(both_pair($ROOT, $def), none) or $ROOT'
   'both_pair($ROOT, $def)':
     _: 'if(both_roles($def), both_roles($ROOT) or none)'
-  'defs_members($defs, $name, $role)': 'with(def_files($name), $df => union(nodes(in_files($defs, $df)) | members($name, $role), with(difference($defs, in_files($defs, $df)), $other => with($other | other_parts, $op => union(in_files($op, $df) | declared($name, $role), with(reach(union($other, $op), extends, 1), $sup => if(intersect($sup | lineage | file, $df), $sup | members($name, $role))))) or with(reach($other, extends, 1), $sup => if(intersect($sup | lineage | file, $df), $sup | members($name, $role))))))'
-  'member_all($t, $name, $role)': 'if(only($t), $t | member($name, $role), with($t | intersect((__def !(__type_alias) !(__enum_variant) !(__binding) !(__method) !(__lambda))), $defs => union(if($defs, defs_members($defs, $name, $role)), difference($t, $t | intersect((__def !(__type_alias) !(__enum_variant) !(__binding))|(__name))) | member($name, $role))))'
-  'lookup($name, $role, $values)': 'if(only($values), $values | member_in($name, $role), union($values | intersect((__name)) | plain, with($values | intersect((__def)), $defs => defs_members($defs, $name, $role))))'
+  'defs_other_parts($k, $defs)': '$defs | other_parts'
+  'defs_supers($k, $defs)': 'reach($defs, extends, 1)'
+  'defs_super_files($k, $sup)': '$sup | lineage | file'
+  'defs_members($name, $role, $defs)': 'with(def_files($name), $df => defs_members_in($name, $role, $df, $defs, in_files($defs, $df)))'
+  'defs_members_in($name, $role, $df, $defs, $in)': 'union(if($in, nodes($in) | members($name, $role)), with(difference($defs, $in), $other => defs_super_members($name, $role, $df, nodes($defs), nodes($other))))'
+  'defs_super_members($name, $role, $df, $defs, $other)': 'if(defs_other_parts("o", $defs), with($other | other_parts, $op => union(in_files($op, $df) | declared($name, $role), with(reach(union($other, $op), extends, 1), $sup => if(intersect($sup | lineage | file, $df), $sup | members($name, $role))))) or with(defs_supers("s", $defs), $ds => if(intersect(defs_super_files("sf", $ds), $df), with(reach($other, extends, 1), $sup => if(intersect($sup | lineage | file, $df), $sup | members($name, $role))))), with(defs_supers("s", $defs), $ds => if(intersect(defs_super_files("sf", $ds), $df), with(reach($other, extends, 1), $sup => if(intersect($sup | lineage | file, $df), $sup | members($name, $role))))))'
+  'def_or_name($k, $t)': '$t | intersect((__def)|(__name))'
+  'non_def_or_name($k, $t)': 'difference($t, def_or_name("dn", $t))'
+  'names_in($k, $t)': '$t | intersect((__name))'
+  'defs_in($k, $t)': '$t | intersect((__def))'
+  'produced_in($k, $t)': 'non_def_or_name("ndn", $t) | produced'
+  'expanded_receivers($k, $t)': 'union($t, non_def_or_name("ndn", $t) | type_node | type)'
+  'plain_def_receivers($k, $t)': '$t | intersect((__def !(__type_alias) !(__enum_variant) !(__binding) !#constructor !(__property) !(__method) !(__lambda)))'
+  'other_receivers($k, $t, $defs)': 'with(difference($t, $defs), $rem => difference($rem, $rem | intersect((__def (__method|__lambda))|(__name)|(__source_file)|(__binding !(__ssa_typed) !(__rhs)))))'
+  'member_all($name, $role, $t)': 'if(only($t), $t | member($name, $role), member_all_split($name, $role, $t, plain_def_receivers("p", $t)))'
+  'member_all_split($name, $role, $t, $defs)': 'union(if($defs, defs_members($name, $role, $defs)), other_receivers("o", $t, $defs) | member($name, $role))'
+  'lookup($name, $role, $values)': 'if(only($values), $values | member_in($name, $role), with(defs_in("d", $values), $defs => union(with(difference($values, $defs), $rem => names_in("n", $rem) | plain), defs_members($name, $role, $defs))) or names_in("n", $values) | plain)'
   'member_in($ROOT, $name, $role)':
     (__def): 'members(nodes($ROOT), $name, $role) or none'
     (__name): 'plain($ROOT)'
@@ -234,25 +254,28 @@ define:
     '(__def $K:(__callable))': 'if(instances($ROOT), members(nodes($ROOT), text($K), "callable") or none)'
     _: 'if(instances($ROOT), nodes($ROOT) or none)'
     (__def): 'if(fills($ROOT, "callable"), plain($ROOT) or none)'
+  'callable_in($k, $ts)': 'union(difference($ts, instances($ts)) | intersect((__def #callable)), instances($ts) | callable)'
   'def_files($name)': 'reach(files, (__def $N:(__defname)), key: $name) | file'
   'lineage_files($ROOT)': 'union($ROOT, other_parts($ROOT)) | supers | lineage | file'
   'members($owner, $name, $role)': 'with(def_files($name), $df => with(if(in_files($owner, $df), reach($owner, (__def $N:(__defname)), key: $name) | belongs($owner) | fills($role)), $ds => find($ds, $d => single_role($d)) or find($ds, $d => $d)) or with(other_parts($owner), $op => in_files($op, $df) | declared($name, $role) or if(intersect(lineage_files($owner), $df), union($owner, $op) | supers | members($name, $role))) or if(intersect(lineage_files($owner), $df), $owner | supers | members($name, $role)))'
   'other_parts($ROOT)': 'none'
   'type_parts($ROOT)':
-    (__def (__impl)): 'same_parts($ROOT) | same_arity($ROOT) or none'
+    (__def (__impl)): 'with(impl_target($ROOT | child("__defname"), $ROOT), $t => difference(union($t, $t | impl_parts), $ROOT) | same_arity($ROOT)) or same_parts($ROOT) | same_arity($ROOT) or none'
     _: 'impl_parts($ROOT) | same_arity($ROOT)'
   'same_parts($ROOT)': 'difference(reach(files, (__def $N:(__defname)), key: $ROOT | child("__defname")), $ROOT)'
-  'impl_parts($ROOT)': 'own_impls(difference(reach(files, (__def $N:(__defname) (__impl)), key: $ROOT | child("__defname")), $ROOT), $ROOT)'
-  'own_impls($impls, $owner)': 'find($impls, $p => impl_for($p, $owner))'
+  'impl_parts($ROOT)': 'with(file($ROOT), $f => with($ROOT | child("__defname"), $n => union(own_impls($ROOT, difference(reach($f, (__def $N:(__defname) (__impl)), key: $n), $ROOT)), with(same_scope_key($f), $sk => if(intersect(same_scope_defs($sk, $n), $ROOT), reach(files, (__def $N:(__defname) (__impl)), by: with(same_scope_key(file($ROOT)), $k => $k | union($N) | text(join, "/")), key: $sk | union($n) | text(join, "/")) | elsewhere($f) | is_same_scope_impl)), own_impls($ROOT, reach(files, (__def $N:(__defname) (__impl)), by: if(file_has_imports(file($ROOT)), if(declared_in($N, $ROOT) | not_impl, none, $N)), key: $n) | elsewhere($f) | has_import_edges))))'
+  'is_same_scope_impl($ROOT)':
+    _: 'if(declared_in($ROOT | child("__defname"), $ROOT) | not_impl, none, if(file_import_edges(file($ROOT)), none, $ROOT or none))'
+  'has_import_edges($ROOT)':
+    _: 'if(file_import_edges(file($ROOT)), $ROOT or none)'
+  'own_impls($owner, $impls)': 'map($impls, $p => impl_for($p, $owner))'
   'impl_for($ROOT, $owner)':
     _: 'if(intersect(impl_target($ROOT | child("__defname"), $ROOT), $owner), $ROOT or none)'
   'impl_target($name, $at)': 'declared_in($name, $at) | not_impl or imported_name($name, $at)'
   'not_impl($ROOT)':
     (__def (__impl)): 'none'
     _: '$ROOT'
-  'same_arity($ROOT, $site)':
-    (__def): 'if(union(difference(text($ROOT | attr(tag: arity)), text($site | attr(tag: arity))), difference(text($site | attr(tag: arity)), text($ROOT | attr(tag: arity)))), none)'
-    _: '$ROOT'
+  'same_arity($ROOT, $site)': '$ROOT'
   'is_impl($ROOT)':
     (__def (__impl)): '$ROOT'
   'supers($ROOT)': 'reach($ROOT, extends, 1)'
@@ -287,16 +310,21 @@ define:
   'is_contract($ROOT)':
     '(__def $K:(__trait|__interface))': 'plain($ROOT)'
   'unsettled_name($ROOT)':
+    '(__name (__package))': '$ROOT or none'
     (__name): 'if(reach($ROOT, imports, 1) | intersect((__def !#unproven)), none, $ROOT)'
   'imported($ROOT)':
     (__name): '$ROOT'
   'produced($ROOT)':
     (__def): 'none'
     (__name): 'none'
+    (__source_file): 'none'
     (_): 'if(instances($ROOT), none, $ROOT)'
+  'call_type($ROOT)':
+    '(__call (__property) $K:(__callee))': 'if($K | type | is_class, $K | walk or $ROOT, $ROOT) or none'
+    _: '$ROOT'
   'type($ROOT)':
-    '(_ $C:(__call (__property) $K:(__callee)))': 'if($K | type | is_class, $K | walk or $C or none)'
-    '(_ $C:(__call))': '$C or none'
+    '(_ !(_))': 'named_value_of($ROOT) or none'
+    '(_ $C:(__call))': 'call_type($C) or none'
     (_ (__object)): '$ROOT | on_object($ROOT) or $ROOT | named or none'
     '(_ $M:(__member))': '$M | on_object($ROOT) or $ROOT | named or none'
     (_ (__qualifier)): '$ROOT | name or named_value_of($ROOT) or none'
@@ -307,15 +335,31 @@ define:
     '(_ $M:(__member))': '$M | on_object($ROOT) or $ROOT | named or none'
     _: '$ROOT | named'
   'on_object($ROOT, $SITE)':
-    '(_ $O:(__object))': 'with($O | type, $t => lookup(text($ROOT), site_role($SITE), union($t, difference($t, $t | intersect((__def)|(__name))) | type_node | type)))'
+    '(_ $O:(__object !(_) /./))': 'with($O | named_value_of, $t => if(only($t), $t | member_or_expand(text($ROOT), site_role($SITE)), lookup(text($ROOT), site_role($SITE), expanded_receivers("r", $t)))) or none'
+    '(_ $O:(__object))': 'with($O | type, $t => if(only($t), $t | member_or_expand(text($ROOT), site_role($SITE)), lookup(text($ROOT), site_role($SITE), expanded_receivers("r", $t))))'
+  'member_or_expand($ROOT, $name, $role)':
+    (__def): 'members(nodes($ROOT), $name, $role) or none'
+    (__name): 'plain($ROOT) or none'
+    _: 'lookup($name, $role, $ROOT | type_node | type)'
   'named($ROOT)':
     (_ (__qualifier)): '$ROOT | name or named_value_of($ROOT) or none'
     '(_ $I:(__ivar))': '$I | ivar | meaning($ROOT) or named_value_of($ROOT) or none'
     _: 'named_value_of($ROOT)'
   'named_value_of($ROOT)':
-    _: 'with($ROOT | read | difference(opaque), $rn => stored_values(site_members($ROOT, $rn)))'
+    _: 'with($ROOT | read | difference(opaque), $rn => site_stored($ROOT, $rn))'
   'implicit_field_value($ROOT)':
-    _: 'if($ROOT | read, stored_values(site_members($ROOT, $ROOT | name)) or $ROOT | ivar | meaning($ROOT) or none) or $ROOT | ivar | meaning($ROOT)'
+    '(__defname|__supertype|__ssa_typed|__ssa_return_type)': 'with($ROOT | resolved, $r => site_stored($ROOT, $r)) or none'
+    _: 'with($ROOT | read | difference(opaque), $n => site_stored($ROOT, $n)) or $ROOT | ivar | meaning($ROOT)'
+  'stored_values($k, $xs)': 'with($xs | intersect((__def (__field_def|__property) (__binding))), $fs => union(difference($xs, $fs), $fs | stored_value)) or $xs'
+  'site_stored($ROOT, $cands)':
+    '(__call|__callee)': 'if(only($cands), $cands | member_for($ROOT) | stored_value, with(cursor_role($ROOT), $role => if(sited($role, $cands), stored_values("s", $cands | member_for($ROOT)) or none) or free_stored($role, $cands))) or none'
+    _: 'if(only($cands), value_stored($cands, $ROOT), if(sited("value", $cands), stored_values("s", $cands | member_for($ROOT)) or none) or free_stored("value", $cands))'
+  'value_stored($ROOT, $site)':
+    '(__def #value !(__field_def) !(__property))': '$ROOT or none'
+    '(__binding /./)': '$ROOT or none'
+    (__name): '$ROOT or none'
+    _: '$ROOT | member_for($site) | stored_value'
+  'free_stored($role, $cands)': 'stored_values("s", free_members($role, $cands))'
   'sited($role, $cands)': 'find($cands, $c => needs_site($c, $role))'
   'needs_site($ROOT, $role)':
     _: 'if(instances($ROOT), none)'
@@ -324,21 +368,25 @@ define:
     '(__def $N:(__defname))': 'class(parent($ROOT)) or none'
     (__binding /./): 'if(intersect($role, "value"), none) or class(parent($ROOT))'
   'site_members($ROOT, $cands)':
-    _: 'if(sited(cursor_role($ROOT), $cands), $cands | member_for($ROOT) or none) or free_members(cursor_role($ROOT), $cands)'
+    _: 'if(only($cands), $cands | member_for($ROOT), with(cursor_role($ROOT), $role => if(sited($role, $cands), $cands | member_for($ROOT) or none) or free_members($role, $cands)))'
   'free_members($role, $cands)': 'with($cands | intersect((__def #constructor)), $cs => union(difference($cands, $cs), map($cs, $c => if(instances($c), $c, if(keeps($c, $role), $c, class(parent($c))))))) or $cands'
   'member($ROOT, $name, $role)':
-    '(__def (__type_alias) $T:(__ssa_typed))': 'member_all(unaliased($ROOT), $name, $role) or none'
+    '(__call $K:(__callee))': 'with($K | type, $nt => if(only($nt), $nt | member($name, $role), member_all($name, $role, $nt))) or none'
+    '(__def (__type_alias) $T:(__ssa_typed))': 'with(unaliased($ROOT), $u => if(only($u), $u | member($name, $role), member_all($name, $role, $u))) or none'
     (__def (__enum_variant)): 'members(nodes($ROOT), $name, $role) or members(nodes(class(parent($ROOT))), $name, $role) or none'
     '(__def $B:(__binding))': 'if(stored_typed($ROOT, $B), members(nodes($ROOT), $name, $role) or lookup($name, $role, $B | type_node | type) or none)'
+    '(__def #constructor)': 'members(nodes(class(parent($ROOT))), $name, $role) or none'
     '(__def (__method|__lambda))': 'none'
     (__def): 'members(nodes($ROOT), $name, $role) or none'
     (__name): 'none'
     '(__binding !(__ssa_typed) !(__rhs))': 'none'
-    _: 'member_all($ROOT | type_node | type, $name, $role)'
+    _: 'with($ROOT | type_node | type, $nt => if(only($nt), $nt | member($name, $role), member_all($name, $role, $nt)))'
   'unaliased($ROOT)':
     '(__def (__type_alias) $T:(__ssa_typed))': 'difference($T | type, $ROOT) | unaliased or visible(text($T), boundary($ROOT)) | unaliased or none'
     _: '$ROOT'
-  'reference($ROOT)': 'difference(group($ROOT | type, $x => "k", only), parent($ROOT) or $ROOT) | named_value'
+  'reference($ROOT)':
+    '(__defname !(_))': 'with($ROOT | read | difference(opaque), $rn => if(only($rn), difference(value_stored($rn, $ROOT), parent($ROOT) or $ROOT) | named_value)) or none'
+    _: 'difference(group($ROOT | type, $x => "k", only), parent($ROOT) or $ROOT) | named_value'
   'source($ROOT)':
     _: '$ROOT | tail | record'
   'record($ROOT)':
@@ -359,6 +407,7 @@ define:
     '$P:(_ $ROOT)': '$P | site'
   'returns($ROOT)':
     '(__def $K:(__class|__struct|__impl|__interface|__trait|__enum))': '$ROOT or none'
+    '(__def #constructor)': 'class(parent($ROOT)) or none'
     '(__def $T:(__ssa_return_type))': '$T | type or returns_tail($ROOT) or none'
     _: 'returns_tail($ROOT)'
   'returns_tail($ROOT)':
@@ -375,26 +424,45 @@ define:
   'alias_owner($name, $at)': 'if(reach(file($at), (__def $ROOT:(__alias)), key: $name), reach($at, scope, $a => aliased_as($a, $name)))'
   'aliased_as($ROOT, $name)':
     '(__def $A:(__alias))': 'if(intersect(text($A), text($name)), $ROOT or none)'
-  'file_has_imports($ROOT)': 'reach($ROOT, (__import))'
-  'file_import_edges($ROOT)': 'reach($ROOT, (__import $ROOT:(__name))) | reach(imports, 1)'
+  'file_has_imports($ROOT)': 'if(reach($ROOT, (__import)), "1")'
+  'file_has_named_imports($ROOT)': 'if(reach($ROOT, (__import $ROOT:(__name !#type_only !"*"))|(__import $ROOT:(__name !#type_only (__alias)))|(__import $ROOT:(__name !#type_only (__ssa_hint)))), "1")'
+  'file_has_file_imports($ROOT)': 'if(find(reach($ROOT, (__import $ROOT:(__name !#type_only !"*"))|(__import $ROOT:(__name !#type_only (__alias)))|(__import $ROOT:(__name !#type_only (__ssa_hint)))), $n => reach($n, imports, 1) | is_file), "1")'
+  'file_has_unsettled_imports($ROOT)': 'if(find(reach($ROOT, (__import $ROOT:(__name !"*"))|(__import $ROOT:(__name (__alias)))|(__import $ROOT:(__name (__ssa_hint)))), $n => unsettled_name($n)), "1")'
+  'file_import_edges($ROOT)': 'if(find(reach($ROOT, (__import $ROOT:(__name))), $n => reach($n, imports, 1)), "1")'
+  'same_scope_key($f)': 'with($f | child("__package"), $p => package_path($p))'
+  'same_scope_defs($k, $name)': 'only(reach(files, (__def $N:(__defname /./)), (__def)|(__lambda), by: with(same_scope_key(file($ROOT)), $sk => $sk | union($N) | text(join, "/")), key: $k | union($name) | text(join, "/")), 32)'
+  'same_scope_lookup($f, $name)': 'with(same_scope_key($f), $k => same_scope_defs($k, $name) | elsewhere($f))'
+  'file_has_cross_file($ROOT)': 'if(file_import_edges($ROOT) or same_scope_key($ROOT), "1")'
   'file_star_modules($ROOT)': 'reach($ROOT, (__import $ROOT:(__name)), by: $ROOT | written, key: "*") | reach(imports, 1)'
-  'imported_name($name, $at)': 'with(file($at), $f => if(file_has_imports($f), reach($f, (__import $ROOT:(__name !#type_only)), by: local_name($ROOT), key: $name) | target_of or with(file_star_modules($f), $ms => starred($name, $ms))))'
+  'file_star_d1($ROOT)': 'with(file_star_modules($ROOT), $ms => difference(reach($ms, stars, 1), union($ms, $ROOT)))'
+  'file_star_extra($ROOT)': 'with(file_star_modules($ROOT), $ms => difference(reach($ms, stars), union($ms, $ROOT)))'
+  'unique_export($ROOT, $name)':
+    _: 'group(own_export($name, $ROOT) | is_def, $x => "k", only)'
+  'star_lookup($f, $name)': 'with(file_star_modules($f), $ms => with(star_export_files($name), $ef => with(intersect($ms, $ef), $hit => own_export_in($hit, $name)) or with(intersect(file_star_extra($f), $ef), $xh => with($xh | unique_export($name), $xd => if(only($xd), $xd, intersect(file_star_d1($f), $xh) | unique_export($name) or starred($ms, $name))))))'
+  'imported_name_in($name, $f)': 'if(file_has_named_imports($f), reach($f, (__import $ROOT:(__name !#type_only)), by: local_name($ROOT), key: $name) | target_of) or same_scope_lookup($f, $name) or if(file_has_imports($f), star_lookup($f, $name))'
+  'imported_name($name, $at)': 'imported_name_in($name, file($at))'
   'local_name($ROOT)': '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'
   'declared_in($name, $at)': 'reach($at, scope, $s => if(intersect($s, (_ #members_only)), none, reach($s, (__def $N:(__defname)), 1, key: $name)))'
   'class_in($name, $at)': 'reach($at, scope, $s => reach($s, (__def $N:(__defname)), 1, key: $name) | is_class)'
   'target_of($ROOT)': 'local_target($ROOT) or $ROOT | reach(imports, 1)'
-  'local_target($ROOT)': 'declared_in(text($ROOT), $ROOT)'
+  'local_target($ROOT)': 'declared_in(text($ROOT), $ROOT) | not_impl'
   'resolved_free($ROOT)':
-    '$D:(__def $ROOT:(__supertype))': 'with(file($ROOT), $f => if(file_import_edges($f), with(imported_name(text($ROOT), $D) | elsewhere($f), $im => if(declared_in(text($ROOT), $D) or alias_owner(text($ROOT), $D), none, same_arity($im, $ROOT) or $im))) or none)'
-    '$D:(__def (__binding #outer (__rhs (__call $ROOT:(__callee)))))': 'with(file($ROOT), $f => if(file_import_edges($f), with(imported_name(text($ROOT), $D) | elsewhere($f), $im => if(declared_in(text($ROOT), $D) or alias_owner(text($ROOT), $D), none, same_arity($im, $ROOT) or $im))) or none)'
-    _: 'with(file($ROOT), $f => if(file_import_edges($f), with(imported_name(text($ROOT), $ROOT) | elsewhere($f), $im => if(declared_in(text($ROOT), $ROOT) or alias_owner(text($ROOT), $ROOT), none, same_arity($im, $ROOT) or $im))))'
+    '(__object|__rhs|__ivar|__member)': 'with(file($ROOT), $f => if(file_has_cross_file($f), with(text($ROOT), $n => with(imported_name($n, $ROOT) | elsewhere($f), $im => if(declared_in($n, $ROOT) or alias_owner($n, $ROOT), none, same_arity($im, $ROOT) or $im))))) or none'
+    '$D:(__def $ROOT:(__supertype))': 'with(file($ROOT), $f => if(file_has_cross_file($f), with(text($ROOT), $n => with(imported_name($n, $D) | elsewhere($f), $im => if(declared_in($n, $D) or alias_owner($n, $D), none, same_arity($im, $ROOT) or $im)))) or none)'
+    '$D:(__def (__binding #outer (__rhs (__call $ROOT:(__callee)))))': 'with(file($ROOT), $f => if(file_has_cross_file($f), with(text($ROOT), $n => with(imported_name($n, $D) | elsewhere($f), $im => if(declared_in($n, $D) or alias_owner($n, $D), none, same_arity($im, $ROOT) or $im)))) or none)'
+    _: 'with(file($ROOT), $f => if(file_has_cross_file($f), with(text($ROOT), $n => with(imported_name($n, $ROOT) | elsewhere($f), $im => if(declared_in($n, $ROOT) or alias_owner($n, $ROOT), none, same_arity($im, $ROOT) or $im)))))'
   'resolved($ROOT)': 'with(resolved_name($ROOT), $r => same_arity($r, $ROOT) or $r)'
   'resolved_name($ROOT)':
+    (__ssa_typed): 'class_in(text($ROOT), $ROOT) or visible(text($ROOT), $ROOT) or none'
+    (__ssa_return_type): 'class_in(text($ROOT), $ROOT) or visible(text($ROOT), $ROOT) or none'
     '$D:(__def $ROOT:(__supertype))': 'class_in(text($ROOT), $D) or visible(text($ROOT), $D) or none'
     '$D:(__def (__binding #outer (__rhs (__call $ROOT:(__callee)))))': 'class_in(text($ROOT), $D) or visible(text($ROOT), $D) or none'
     '(__call (__type) $ROOT)': 'declared_in(text($ROOT), $ROOT) | is_class or imported_name(text($ROOT), $ROOT) or visible(text($ROOT), $ROOT) or none'
-    (__ssa_typed): 'class_in(text($ROOT), $ROOT) or visible(text($ROOT), $ROOT) or none'
-    (__ssa_return_type): 'class_in(text($ROOT), $ROOT) or visible(text($ROOT), $ROOT) or none'
     _: 'visible(text($ROOT), $ROOT)'
   'supertypes($ROOT)':
     '(__def $S:(__supertype)*)': '$S | type | is_def'
+  'local_supertypes($ROOT)':
+    '(__def $S:(__supertype)*)': '$S | local_supertype | is_def | in_files(file($ROOT))'
+  'local_supertype($ROOT)':
+    '(__supertype !(_))': 'if(intersect(ssa_lookup($ROOT), "__ssa_free"), none, $ROOT | type) or none'
+    _: '$ROOT | type'

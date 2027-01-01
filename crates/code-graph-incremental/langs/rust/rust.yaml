@@ -48,6 +48,7 @@ data:
   - unimplemented
 define:
   'override other_parts($ROOT)': 'type_parts($ROOT)'
+  'override same_parts($ROOT)': 'difference(reach(file($ROOT), (__def $N:(__defname) (__impl)), key: $ROOT | child("__defname")), $ROOT)'
   'override modules($ROOT)':
     '(__import (__source /^crate::/))': 'rust_crate_modules($ROOT)'
     '(__import (__source_path /^(self|super)(\/|$)/))': 'rust_rel_modules($ROOT)'
@@ -59,8 +60,8 @@ define:
     _: 'if(intersect(text($name), "*"), $module or none) or rust_submod($name, $module) or exported($name, $module) or $module'
   'override receiver_imports($ROOT)':
     '(__call (__import $N:(__name)))': '$N'
-  'rust_exact_file($path)': 'if($path | text(match, "."), union(reach(files, (__source_file), by: $ROOT | stem, key: $path), reach(failures, (__source_file), by: $ROOT | stem, key: $path)) or union(reach(files, (__source_file /(^|\/)mod\.rs$/), by: $ROOT | text(regex, "/mod\.rs$", "") | text(regex, "^mod\.rs$", ""), key: $path), reach(failures, (__source_file /(^|\/)mod\.rs$/), by: $ROOT | text(regex, "/mod\.rs$", "") | text(regex, "^mod\.rs$", ""), key: $path)))'
-  'rust_submod($name, $module)': 'map(intersect($module, (__source_file)), $m => rust_exact_file(join_path($m | attr(tag: mod_self) or "", text($name))))'
+  'rust_exact_file($path)': 'if($path | text(match, "."), union(reach(files, (__source_file), by: $ROOT | stem, key: $path), if(has_failures("f"), reach(failures, (__source_file), by: $ROOT | stem, key: $path))) or union(reach(files, (__source_file /(^|\/)mod\.rs$/), by: $ROOT | text(regex, "/mod\.rs$", "") | text(regex, "^mod\.rs$", ""), key: $path), if(has_failures("f"), reach(failures, (__source_file /(^|\/)mod\.rs$/), by: $ROOT | text(regex, "/mod\.rs$", "") | text(regex, "^mod\.rs$", ""), key: $path))))'
+  'rust_submod($name, $module)': 'map(intersect($module, (__source_file)), $m => rust_exact_file(with($m | attr(tag: mod_self), $ms => text(union($ms, text($name)), join, "/")) or text($name)))'
   'rust_source_root($ROOT)': 'rust_source_root_in(file_dir($ROOT))'
   'rust_source_root_in($ROOT)':
     '(_ (__source_root))': '$ROOT or none'
@@ -74,7 +75,7 @@ define:
   'rust_crate_modules($ROOT)': 'if($ROOT | attr(tag: resolved_source) | text(match, "."), with($ROOT | attr(tag: resolved_source), $rel => if(file($ROOT) | text(match, "(^|/)src/bin/[^/]+\.rs$"), rust_inline_mod(file($ROOT), $rel) or none, with(rust_crate_root_path($ROOT), $rp => rust_exact_file(join_path($rp, $rel))) or rust_inline_mod(rust_crate_root_file($ROOT), $rel) or none)), rust_crate_root_file($ROOT) or none)'
   'rust_crate_submodule($ROOT, $N)': 'if(file($ROOT) | text(match, "(^|/)src/bin/[^/]+\.rs$"), none, with(rust_crate_root_path($ROOT), $rp => rust_exact_file(join_path($rp, join_path($ROOT | attr(tag: resolved_source) or "", text($N))))))'
   'rust_rel_modules($ROOT)': 'if($ROOT | attr(tag: resolved_source) | text(match, "."), with($ROOT | attr(tag: resolved_source), $rs => rust_exact_file($rs) or if(intersect($rs, rust_crate_root_path($ROOT)), rust_crate_root_file($ROOT) or none) or locate("roots", $rs)), rust_crate_root_file($ROOT) or none)'
-  'override ivar($ROOT)': 'ivar_in($ROOT, class(reach($ROOT, scope, 1) or $ROOT) | rust_self_parts)'
+  'override ivar($ROOT)': 'ivar_in(text($ROOT), class(reach($ROOT, scope, 1) or $ROOT) | rust_self_parts)'
   'rust_self_parts($ROOT)':
     '(__def (__impl))': 'union($ROOT, impl_target($ROOT | child("__defname"), $ROOT) or other_parts($ROOT))'
     _: '$ROOT'
@@ -116,9 +117,8 @@ define:
   'trait_of_impl($ROOT)':
     '(__def (__impl) $T:(__supertype))': '$T'
   'trait_clash($ROOT)':
-    _: 'if(difference(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl), none) or if(impl_trait($ROOT), fqn_twins($ROOT) or none)'
-  'fqn_twins($ROOT)': 'difference(reach(file($ROOT), (__def), by: member_fqn($ROOT), key: member_fqn($ROOT)), $ROOT)'
-  'member_fqn($ROOT)': '$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
+    _: 'with(fqn_twins($ROOT), $t => if(difference($t, $t | in_trait_impl), none, $t))'
+  'fqn_twins($ROOT)': 'difference(reach(file($ROOT), (__def), by: $ROOT | attr(tag: fqn), key: $ROOT | attr(tag: fqn)), $ROOT)'
   'in_trait_impl($ROOT)':
     _: 'if(impl_trait($ROOT), $ROOT or none)'
 phases:
@@ -395,7 +395,7 @@ phases:
     rules:
     - '$M:(__source_file)': '$ROOT{#fqn={$M | file_dir | inherited_crate | union($M | attr(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
     - def_fqn
-    - (__def (__impl)): 'if(impl_alias_source($ROOT), $ROOT{#fqn={$ROOT | impl_alias_source | text(regex, "^crate::", "")}})'
+    - (__def (__impl)): 'with(impl_alias_source($ROOT), $s => $ROOT{#fqn={$s | text(regex, "^crate::", "")}})'
   - name: trait_collisions
     rules:
     - '(__def (__impl) $T:(__supertype) $ROOT:(__def))': 'if(trait_clash($ROOT), $ROOT{#trait_fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($T) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")}})'

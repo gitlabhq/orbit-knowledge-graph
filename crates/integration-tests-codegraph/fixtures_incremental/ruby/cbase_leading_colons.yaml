@@ -1,0 +1,40 @@
+name: "Ruby: leading :: resolves top-level constant over enclosing namespace"
+
+fixtures:
+  - path: lib/feature.rb
+    content: |
+      class Feature
+        def self.enabled?(flag)
+          true
+        end
+      end
+
+  - path: ee/lib/ee/feature.rb
+    content: |
+      module EE
+        module Feature
+          def self.other
+            false
+          end
+        end
+      end
+
+  - path: ee/lib/ee/service.rb
+    content: |
+      module EE
+        class Service
+          def execute
+            ::Feature.enabled?(:test)
+          end
+        end
+      end
+
+tests:
+  - name: "::Feature.enabled? inside module EE resolves to top-level Feature"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'EE::Service::execute' AND callee.name = 'enabled?'
+      RETURN callee.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "Feature::enabled?" } }

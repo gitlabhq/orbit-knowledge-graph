@@ -9,7 +9,7 @@ pub fn parse(source: &str, label: &str) -> Tree {
     let targets: Vec<_> = document
         .links
         .iter()
-        .filter_map(|link| link.target(label))
+        .filter_map(|link| link.target(label).map(|target| (link.section, target)))
         .collect();
     let agent_file = AgentFile::classify(label);
     let front_matter_values = document.front_matter.as_ref().map_or(0, |block| {
@@ -33,6 +33,10 @@ pub fn parse(source: &str, label: &str) -> Tree {
     );
     tree.trim = true;
 
+    let add_node = |tree: &mut Tree, parent, kind, sym, span| {
+        tree.add(parent, kind, Sym::EMPTY, sym, NAMED_FLAG, span)
+    };
+
     let append_front_matter_values = |tree: &mut Tree, parent, span| {
         let Some(block) = &document.front_matter else {
             return;
@@ -41,89 +45,57 @@ pub fn parse(source: &str, label: &str) -> Tree {
             if !value.is_empty() {
                 let kind = tree.intern_str(&format!("__{}", field.column));
                 let val_sym = tree.intern_str(value);
-                tree.add(parent, kind, Sym::EMPTY, val_sym, NAMED_FLAG, span);
+                add_node(tree, parent, kind, val_sym, span);
             }
         }
     };
 
     if let Some(agent_file) = agent_file {
         let span = (0, source.len() as u32);
-        let kind = match agent_file {
+        let kind = tree.intern_str(match agent_file {
             AgentFile::Instructions => "agent_instructions",
             AgentFile::Skill => "skill",
-        };
-        let kind = tree.intern_str(kind);
+        });
         let root = tree.root;
-        let id = tree.add(root, kind, Sym::EMPTY, Sym::EMPTY, NAMED_FLAG, span);
-        let name = agent_file.name(label, document.front_matter.as_ref());
-        let name = tree.intern_str(name);
-        tree.add(id, Sym::inline("name"), Sym::EMPTY, name, NAMED_FLAG, span);
+        let id = add_node(&mut tree, root, kind, Sym::EMPTY, span);
+        let name = tree.intern_str(agent_file.name(label, document.front_matter.as_ref()));
+        add_node(&mut tree, id, Sym::inline("name"), name, span);
         append_front_matter_values(&mut tree, id, span);
     }
 
     if let Some(block) = &document.front_matter {
         let span = (block.start as u32, block.end as u32);
         let root = tree.root;
-        let id = tree.add(
+        let id = add_node(
+            &mut tree,
             root,
             Sym::inline("front_matter"),
             Sym::EMPTY,
-            Sym::EMPTY,
-            NAMED_FLAG,
             span,
         );
         let name = tree.intern_str(FRONT_MATTER_NAME);
-        tree.add(id, Sym::inline("name"), Sym::EMPTY, name, NAMED_FLAG, span);
-        tree.add(
-            id,
-            Sym::inline("segment"),
-            Sym::EMPTY,
-            name,
-            NAMED_FLAG,
-            span,
-        );
+        add_node(&mut tree, id, Sym::inline("name"), name, span);
+        add_node(&mut tree, id, Sym::inline("segment"), name, span);
         append_front_matter_values(&mut tree, id, span);
     }
 
     let mut ids = Vec::with_capacity(sections.len());
     for section in &sections {
         let parent = section.parent.map_or(tree.root, |index| ids[index]);
-        let id = tree.add(
+        let id = add_node(
+            &mut tree,
             parent,
             Sym::inline("section"),
             Sym::EMPTY,
-            Sym::EMPTY,
-            NAMED_FLAG,
             (section.start as u32, section.end as u32),
         );
         let span = (section.start as u32, section.heading_end as u32);
         let name = tree.intern_str(&section.name);
         let segment = tree.intern_str(&section.segment);
         let anchor = tree.intern_str(&section.anchor);
-        tree.add(
-            id,
-            Sym::inline("heading"),
-            Sym::EMPTY,
-            name,
-            NAMED_FLAG,
-            span,
-        );
-        tree.add(
-            id,
-            Sym::inline("section_key"),
-            Sym::EMPTY,
-            segment,
-            NAMED_FLAG,
-            span,
-        );
-        tree.add(
-            id,
-            Sym::inline("__anchor"),
-            Sym::EMPTY,
-            anchor,
-            NAMED_FLAG,
-            span,
-        );
+        add_node(&mut tree, id, Sym::inline("heading"), name, span);
+        add_node(&mut tree, id, Sym::inline("section_key"), segment, span);
+        add_node(&mut tree, id, Sym::inline("__anchor"), anchor, span);
         ids.push(id);
     }
     for fence in fences(source) {
@@ -133,45 +105,41 @@ pub fn parse(source: &str, label: &str) -> Tree {
             .filter(|(_, s)| s.start <= fence.start && fence.end <= s.end)
             .max_by_key(|(_, s)| s.start)
             .map_or(tree.root, |(at, _)| ids[at]);
-        let start = fence.start as u32;
-        let end = fence.end as u32;
-        let block = tree.add(
+        let (start, end) = (fence.start as u32, fence.end as u32);
+        let block = add_node(
+            &mut tree,
             parent,
             Sym::inline("code_block"),
             Sym::EMPTY,
-            Sym::EMPTY,
-            NAMED_FLAG,
             (start, end),
         );
         let info = tree.intern_str(fence.info);
-        tree.add(
+        add_node(
+            &mut tree,
             block,
             Sym::inline("code_info"),
-            Sym::EMPTY,
             info,
-            NAMED_FLAG,
             (start, start),
         );
     }
     let end = source.len() as u32;
-    for target in targets {
+    for (section, target) in targets {
+        let parent = section.map_or(tree.root, |index| ids[index]);
         let path_sym = tree.intern_str(&target.path);
-        let link = tree.add(
-            tree.root,
+        let link = add_node(
+            &mut tree,
+            parent,
             Sym::inline("__link"),
-            Sym::EMPTY,
             path_sym,
-            NAMED_FLAG,
             (end, end),
         );
         if let Some(anchor) = target.anchor {
             let anchor_sym = tree.intern_str(&anchor);
-            tree.add(
+            add_node(
+                &mut tree,
                 link,
                 Sym::inline("__anchor"),
-                Sym::EMPTY,
                 anchor_sym,
-                NAMED_FLAG,
                 (end, end),
             );
         }

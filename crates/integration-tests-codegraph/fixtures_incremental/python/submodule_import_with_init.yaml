@@ -1,0 +1,31 @@
+name: "Python: submodule import when parent package has __init__.py"
+
+fixtures:
+  - path: pkg/__init__.py
+    content: ""
+
+  - path: pkg/core/__init__.py
+    content: |
+      VERSION = "1.0"
+
+  - path: pkg/core/management/__init__.py
+    content: |
+      def call_command(name):
+          return name
+
+  - path: pkg/app.py
+    content: |
+      from pkg.core import management
+
+      def run():
+          management.call_command("migrate")
+
+tests:
+  - name: "from pkg.core import management resolves submodule over parent __init__.py"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'call_command'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "pkg/core/management/__init__.py" } }

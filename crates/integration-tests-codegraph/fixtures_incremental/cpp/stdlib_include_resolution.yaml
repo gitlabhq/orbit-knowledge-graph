@@ -1,0 +1,109 @@
+name: C++ and C stdlib include semantics (non-vacuous positive, negative, and control cases)
+
+fixtures:
+  - path: third_party/shim/stdio.h
+    content: |
+      void decoy_printf(void) {}
+
+  - path: third_party/shim/stdint.h
+    content: |
+      void decoy_stdint(void) {}
+
+  - path: src/same_dir/stdlib.h
+    content: |
+      void local_alloc(void) {}
+
+  - path: include/memory/arena.hpp
+    content: |
+      struct Arena { void alloc() {} };
+
+  - path: include/string/fmt.h
+    content: |
+      void fmt_str(void) {}
+
+  - path: src/same_dir/uses_quoted_sibling.cpp
+    content: |
+      #include "stdlib.h"
+      void run_quoted_sibling() { local_alloc(); }
+
+  - path: src/same_dir/uses_angle_same_dir.cpp
+    content: |
+      #include <stdlib.h>
+      void run_angle_same_dir() { local_alloc(); }
+
+  - path: src/other/uses_quoted_fallback.cpp
+    content: |
+      #include "stdio.h"
+      void run_quoted_fallback() { decoy_printf(); }
+
+  - path: src/other/uses_angle_stdlib.cpp
+    content: |
+      #include <stdio.h>
+      #include <stdint.h>
+      void run_angle_stdlib() { decoy_printf(); decoy_stdint(); }
+
+  - path: src/other/control_explicit_decoy.cpp
+    content: |
+      #include "third_party/shim/stdio.h"
+      #include "third_party/shim/stdint.h"
+      void run_control_decoy() { decoy_printf(); decoy_stdint(); }
+
+  - path: src/other/uses_subdir.cpp
+    content: |
+      #include <memory/arena.hpp>
+      #include <string/fmt.h>
+      void run_arena(Arena a) { a.alloc(); fmt_str(); }
+
+tests:
+  - name: Control verifies decoy stdlib-named shims are parsed and callable via explicit path
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run_control_decoy'
+      RETURN target.name AS name, target.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { name: decoy_printf, file: third_party/shim/stdio.h } }
+      - { row: { name: decoy_stdint, file: third_party/shim/stdint.h } }
+
+  - name: Angle-bracket C stdlib headers in C++ do not hijack unique unconfigured nested shims
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run_angle_stdlib'
+      RETURN target.file_path AS file
+    assert:
+      - { empty: true }
+
+  - name: Quoted include without sibling falls back to stdlib rather than unique nested shim
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run_quoted_fallback'
+      RETURN target.file_path AS file
+    assert:
+      - { empty: true }
+
+  - name: Quoted include with sibling header resolves locally over stdlib
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run_quoted_sibling'
+      RETURN target.name AS name, target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { name: local_alloc, file: src/same_dir/stdlib.h } }
+
+  - name: Angle-bracket include skips same-directory stdlib-named sibling header
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run_angle_same_dir'
+      RETURN target.file_path AS file
+    assert:
+      - { empty: true }
+
+  - name: Angle-bracket subdirectory headers are not shadowed by C++ stdlib header names
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run_arena'
+      RETURN target.name AS name, target.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { name: alloc, file: include/memory/arena.hpp } }
+      - { row: { name: fmt_str, file: include/string/fmt.h } }

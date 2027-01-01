@@ -7,10 +7,11 @@ define:
   stem_file_fqn:
   - '$M:(__source_file)': '$ROOT{#fqn={text($M) | stem | text(regex, "(?s)^.*/", "")}}'
   def_fqn:
-  - (__def): '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+  - '(__def $N:(__defname /(?s)./))': '$ROOT{#fqn={$ROOT | reach(scope, $ta => attr($ta, tag: fqn)) | union($N) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
+    (__def): '$ROOT{#fqn={$ROOT | reach(scope, $ta => attr($ta, tag: fqn)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
   def_fqn_except_impl:
-  - '(__def !(__impl))': '$ROOT{#entity="Definition" #fqn={$ROOT | reach(parent, $ta => attr($ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)} #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
-  - (__def (__impl)): '$ROOT{#entity="Definition" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))}}'
+  - '(__def !(__impl) $N:(__defname /(?s)./))': '$ROOT{#fqn={$ROOT | reach(scope, $ta => attr($ta, tag: fqn)) | union($N) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
+    '(__def !(__impl))': '$ROOT{#fqn={$ROOT | reach(scope, $ta => attr($ta, tag: fqn)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)}}'
   def_types:
   - name: def_type
     rules:
@@ -28,23 +29,23 @@ define:
     rules:
     - import_entity
   type_def_types:
-  - (__def (__class)): '$ROOT{#def_type="Class"}'
-  - (__def (__struct)): '$ROOT{#def_type="Struct"}'
-  - (__def (__interface)): '$ROOT{#def_type="Interface"}'
-  - (__def (__enum)): '$ROOT{#def_type="Enum"}'
-  - (__def (__enum_variant)): '$ROOT{#def_type="EnumVariant"}'
-  - (__def (__trait)): '$ROOT{#def_type="Trait"}'
-  - (__def (__impl)): '$ROOT{#def_type="Impl"}'
-  - (__def (__variable)): '$ROOT{#def_type="Variable"}'
-  - (__def (__constant)): '$ROOT{#def_type="Constant"}'
-  - (__def (__lambda)): '$ROOT{#def_type="Lambda"}'
-  - (__def (__field_def)): '$ROOT{#def_type="Field"}'
-  - (__def (__property)): '$ROOT{#def_type="Property"}'
   - (__def (__type_alias)): '$ROOT{#def_type="TypeAlias"}'
+    (__def (__property)): '$ROOT{#def_type="Property"}'
+    (__def (__field_def)): '$ROOT{#def_type="Field"}'
+    (__def (__lambda)): '$ROOT{#def_type="Lambda"}'
+    (__def (__constant)): '$ROOT{#def_type="Constant"}'
+    (__def (__variable)): '$ROOT{#def_type="Variable"}'
+    (__def (__impl)): '$ROOT{#def_type="Impl"}'
+    (__def (__trait)): '$ROOT{#def_type="Trait"}'
+    (__def (__enum_variant)): '$ROOT{#def_type="EnumVariant"}'
+    (__def (__enum)): '$ROOT{#def_type="Enum"}'
+    (__def (__interface)): '$ROOT{#def_type="Interface"}'
+    (__def (__struct)): '$ROOT{#def_type="Struct"}'
+    (__def (__class)): '$ROOT{#def_type="Class"}'
   import_entity:
-  - (__import): '$ROOT{#entity="ImportedSymbol" #file_path={$ROOT | reach(parent, $ta => attr($ta, tag: file_path))} #source_path={$ROOT | child("__source")}}'
+  - '(__import $S:(__source /(?s)./))': '$ROOT{#source_path=$S}'
   aliased_import_type:
   - (__name (__alias)): '$ROOT{#import_type="AliasedImport"}'
   function_def_types:
-  - (__def (__function)): '$ROOT{#def_type="Function"}'
   - (__def (__method)): '$ROOT{#def_type="Method"}'
+    (__def (__function)): '$ROOT{#def_type="Function"}'

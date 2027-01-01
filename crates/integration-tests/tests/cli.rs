@@ -1829,9 +1829,17 @@ fn grep_refreshes_files_that_only_a_type_qualified_search_finds() {
         format!("use std::fmt;\n\n{TWO_EXECUTE_TYPES}"),
     )
     .unwrap();
-    let (out, err, ok) = run_cmd(
-        &["grep", "Database::execute", "--repo", repo_arg],
-        data.path(),
+    let out = orbit_cmd()
+        .args(["grep", "Database::execute", "--repo", repo_arg])
+        .current_dir(data.path())
+        .env("ORBIT_DATA_DIR", data.path())
+        .env("ORBIT_REFRESH_WAIT_MS", "15000")
+        .output()
+        .expect("spawn orbit");
+    let (out, err, ok) = (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.success(),
     );
 
     assert!(ok, "{err}\n{out}");

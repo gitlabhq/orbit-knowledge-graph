@@ -42,8 +42,12 @@ data:
   - repeat_while_statement
   whole_loops: true
 define:
-  'override named_value_of($ROOT)': 'if($ROOT | ssa_holds, shared.named_value_of($ROOT)) or $ROOT | ivar | meaning($ROOT) or shared.named_value_of($ROOT)'
+  'override named_value_of($ROOT)':
+    '(__defname|__supertype|__ssa_typed|__ssa_return_type)': 'with($ROOT | resolved, $r => site_stored($ROOT, $r)) or none'
+    _: 'if($ROOT | ssa_holds, shared.named_value_of($ROOT)) or $ROOT | ivar | meaning($ROOT) or shared.named_value_of($ROOT)'
   'override other_parts($ROOT)': 'type_parts($ROOT)'
+  'override same_parts($ROOT)': 'with(file($ROOT), $f => with($ROOT | child("__defname"), $n => difference(union(reach($f, (__def $N:(__defname) (__impl)), key: $n), only(reach(files, (__def $N:(__defname) (__impl)), by: with(same_scope_key(file($ROOT)), $k => $k | union($N) | text(join, "/")), key: same_scope_key($f) | union($n) | text(join, "/")), 32)), $ROOT)))'
+  'override same_scope_key($f)': '$f | text(regex, "[^/]*$", ".")'
 phases:
   canonicalize:
   - name: imports
@@ -52,7 +56,6 @@ phases:
   - name: normalize
     rules:
     - '(lambda_literal|computed_getter|computed_setter $C*)': '(__lambda $C)'
-    - '(__source_file #root)': '$ROOT{(__module_export (__import (__source "./*") (__source_path "./*") (__name "*")))}'
     - '(control_transfer_statement (return) $V*)': '(__ssa_return $V)'
     - '(tuple_expression value: $V !(","))': '$V'
     - '(user_type (type_identifier) (type_identifier) $T:(type_identifier))': '(type_identifier @$T)'

@@ -1,0 +1,44 @@
+name: CMake include_directories overrides stdlib while unconfigured shims do not
+
+fixtures:
+  - path: CMakeLists.txt
+    content: |
+      include_directories(libc/include)
+
+  - path: libc/include/stdio.h
+    content: |
+      void custom_printf(void) {}
+
+  - path: third_party/shim/errno.h
+    content: |
+      void decoy_errno(void) {}
+
+  - path: src/main.c
+    content: |
+      #include <stdio.h>
+      #include <errno.h>
+      void run(void) { custom_printf(); decoy_errno(); }
+
+  - path: src/control.c
+    content: |
+      #include "third_party/shim/errno.h"
+      void run_control(void) { decoy_errno(); }
+
+tests:
+  - name: Explicit CMake include_directories overrides stdlib while unconfigured shim does not
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run'
+      RETURN target.name AS name, target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { name: custom_printf, file: libc/include/stdio.h } }
+
+  - name: Control verifies unconfigured errno.h shim is parsed and callable via explicit path
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run_control'
+      RETURN target.name AS name, target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { name: decoy_errno, file: third_party/shim/errno.h } }
