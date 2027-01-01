@@ -42,14 +42,23 @@ impl<'a, P: AsRef<Path> + ?Sized> From<&'a P> for OpenMode<'a> {
 
 impl DuckDbClient {
     pub fn open<'a>(mode: impl Into<OpenMode<'a>>) -> Result<Self> {
+        Self::open_with_memory_limit(mode, None)
+    }
+
+    pub fn open_with_memory_limit<'a>(
+        mode: impl Into<OpenMode<'a>>,
+        memory_limit_mb: Option<usize>,
+    ) -> Result<Self> {
         let in_memory = Path::new(":memory:");
         match mode.into() {
-            OpenMode::ReadWrite(path) => Self::open_file(path, false),
-            OpenMode::ReadOnly(path) => Self::open_file(path, true),
-            OpenMode::InMemory => Self::connect(in_memory, false, None),
-            OpenMode::InMemoryAttaching(dir) => Self::connect(in_memory, false, Some(dir)),
+            OpenMode::ReadWrite(path) => Self::open_file(path, false, memory_limit_mb),
+            OpenMode::ReadOnly(path) => Self::open_file(path, true, memory_limit_mb),
+            OpenMode::InMemory => Self::connect(in_memory, false, None, memory_limit_mb),
+            OpenMode::InMemoryAttaching(dir) => {
+                Self::connect(in_memory, false, Some(dir), memory_limit_mb)
+            }
             OpenMode::InMemoryArrow => {
-                let client = Self::connect(in_memory, false, None)?;
+                let client = Self::connect(in_memory, false, None, memory_limit_mb)?;
                 client.conn.register_table_function::<ArrowVTab>("arrow")?;
                 Ok(client)
             }
@@ -59,7 +68,7 @@ impl DuckDbClient {
         }
     }
 
-    fn open_file(path: &Path, read_only: bool) -> Result<Self> {
+    fn open_file(path: &Path, read_only: bool, memory_limit_mb: Option<usize>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| DuckDbError::Schema(e.to_string()))?;
         }
@@ -69,7 +78,7 @@ impl DuckDbClient {
             (MAX_OPEN_RETRIES, INITIAL_BACKOFF)
         };
         for attempt in 0..=retries {
-            match Self::connect(path, read_only, None) {
+            match Self::connect(path, read_only, None, memory_limit_mb) {
                 Err(e) if attempt < retries && is_lock_error(&e) => {
                     std::thread::sleep(backoff);
                     if !read_only {
@@ -82,19 +91,29 @@ impl DuckDbClient {
         unreachable!()
     }
 
-    fn connect(path: &Path, read_only: bool, attachable_dir: Option<&Path>) -> Result<Self> {
+    fn connect(
+        path: &Path,
+        read_only: bool,
+        attachable_dir: Option<&Path>,
+        memory_limit_mb: Option<usize>,
+    ) -> Result<Self> {
         let access_mode = if read_only {
             duckdb::AccessMode::ReadOnly
         } else {
             duckdb::AccessMode::ReadWrite
         };
-        let config = duckdb::Config::default()
+        let mut config = duckdb::Config::default()
             .access_mode(access_mode)
             .and_then(|config| config.enable_autoload_extension(false))
             .and_then(|config| config.with("autoinstall_known_extensions", "false"))
             .and_then(|config| config.with("allow_community_extensions", "false"))
             .and_then(|config| config.with("allow_persistent_secrets", "false"))
             .map_err(|e| DuckDbError::Schema(e.to_string()))?;
+        if let Some(mb) = memory_limit_mb {
+            config = config
+                .with("memory_limit", format!("{mb}MB"))
+                .map_err(|e| DuckDbError::Schema(e.to_string()))?;
+        }
         let conn = duckdb::Connection::open_with_flags(path, config)?;
         let allowed = attachable_dir
             .map(|dir| {

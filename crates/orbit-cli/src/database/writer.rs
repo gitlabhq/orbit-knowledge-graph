@@ -17,6 +17,15 @@ pub struct GraphWriter {
     _lock: File,
 }
 
+fn duckdb_memory_limit_mb() -> usize {
+    let budget_mb = std::env::var("ORBIT_MEMORY_BUDGET_MB")
+        .ok()
+        .and_then(|val| val.parse::<usize>().ok())
+        .filter(|&mb| mb > 0)
+        .unwrap_or(1024);
+    (budget_mb / 4).clamp(128, 1024)
+}
+
 impl GraphWriter {
     pub fn open_waiting(path: &Path, git: &GitInfo, wait: Duration) -> Result<Self> {
         let lock = lock_database_waiting(path, wait)?;
@@ -32,7 +41,7 @@ impl GraphWriter {
             }
         }
         schema::ensure_graph_schema(path, GRAPH_SCHEMA)?;
-        let client = DuckDbClient::open(path)?;
+        let client = DuckDbClient::open_with_memory_limit(path, Some(duckdb_memory_limit_mb()))?;
         client.execute(
             "INSERT INTO _orbit_meta (key, value) VALUES ('revision', ?1) ON CONFLICT DO NOTHING",
             &[revision.into()],
