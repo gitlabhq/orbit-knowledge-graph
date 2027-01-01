@@ -1,20 +1,20 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
-use code_graph_incremental::CompiledPlan;
 use code_graph_incremental::backend::tables::Tables;
 use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
 use code_graph_incremental::sync::{SyncLimits, SyncReport, sync_vfs};
+use code_graph_incremental::{
+    CompiledPlan, Config, Fingerprint, MemoryBudget, Session, Signals, Store, run_phases,
+};
 use orbit_utils::vfs::Vfs;
-use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::vm::run_phases;
-use tree_vm_next::{Config, Fingerprint, MemoryBudget, Session, Signals};
+use rustc_hash::FxHashSet;
 
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};
@@ -32,7 +32,7 @@ pub(super) struct Project<'a> {
     pub budget_ms: u64,
     pub cancel: &'a Arc<AtomicBool>,
     pub progress: Option<&'a Arc<RepositoryBars>>,
-    pub working: workspace::GitChanges,
+    pub working: OnceLock<workspace::GitChanges>,
     pub profile: Option<&'a ProfileWriter>,
 }
 
@@ -56,16 +56,28 @@ fn with_signals<T>(
     family: &str,
     f: impl FnOnce(&Signals) -> T,
 ) -> T {
-    let (signals, rx) = profile.map_or((Signals::noop(), None), |_| {
-        let (s, r) = Signals::profiling();
-        (s, Some(r))
-    });
-    let out = f(&signals);
-    drop(signals);
-    if let (Some(p), Some(r)) = (profile, rx) {
-        p.drain(family, r);
+    let Some(p) = profile else {
+        return f(&Signals::noop());
+    };
+    let (signals, rx) = Signals::profiling();
+    std::thread::scope(|scope| {
+        let drainer = scope.spawn(move || p.drain(family, rx));
+        let out = f(&signals);
+        drop(signals);
+        let _ = drainer.join();
+        out
+    })
+}
+
+fn load_working<'a>(
+    cell: &'a OnceLock<workspace::GitChanges>,
+    repo: &Path,
+) -> Result<&'a workspace::GitChanges> {
+    if let Some(working) = cell.get() {
+        return Ok(working);
     }
-    out
+    let working = workspace::git_working_changes(repo)?;
+    Ok(cell.get_or_init(|| working))
 }
 
 impl Project<'_> {
@@ -107,19 +119,31 @@ impl Project<'_> {
         Ok(outputs)
     }
 
+    fn working(&self) -> Result<&workspace::GitChanges> {
+        load_working(&self.working, &self.git.repo_path)
+    }
+
     fn index_all(&self) -> Result<Vec<FamilyOutput>> {
         let t_scan = self.profile.map(|_| Instant::now());
-        let (repo_path, working) = (&self.git.repo_path, &self.working);
-        let (repository, print) = std::thread::scope(|scope| {
-            let print = scope.spawn(|| input::print(repo_path, working));
+        let (repo_path, working_cell) = (&self.git.repo_path, &self.working);
+        let (repository, print, compiled) = std::thread::scope(|scope| {
+            let print =
+                scope.spawn(|| input::print(repo_path, load_working(working_cell, repo_path)?));
+            let compiled = scope.spawn(code_graph_incremental::plan);
             let repository = input::directory(repo_path);
             let print = print
                 .join()
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("git_index_blobs panicked")));
-            (repository, print)
+            let compiled = compiled.join().unwrap_or_else(|_| {
+                Err(code_graph_incremental::Error::Killed(
+                    "plan panicked".to_owned(),
+                ))
+            });
+            (repository, print, compiled)
         });
         let repository = repository?;
         let print = print?;
+        let compiled = compiled?;
         let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
         let mut total = 0usize;
         for file in repository.files() {
@@ -129,12 +153,12 @@ impl Project<'_> {
         }
         if let (Some(p), Some(t)) = (self.profile, t_scan) {
             p.write_stage(None, "vfs_scan", t.elapsed().as_nanos() as u64, total, 0);
+            p.write_memory_at("all", "vfs_scan", None);
         }
         self.begin_progress(counts.iter().map(|(&group, &n)| (group, Some(n))));
         if self.cancelled() {
             return Err(tui::cancelled("Indexing cancelled."));
         }
-        let compiled = code_graph_incremental::plan()?;
         std::fs::create_dir_all(&self.state_dir)?;
         let read_at = SystemTime::now();
         let staged = Staged::prepare(snapshot_dir(&self.state_dir), false, read_at)?;
@@ -147,15 +171,16 @@ impl Project<'_> {
             .indexing(total)
             .reindex(compiled, &mut session, repository, print)?;
         staged.save(&mut session, compiled.program_hash(), total, self.profile)?;
+        let exported = session.into_export();
         let written = self.writer.in_transaction(|| {
             self.writer.clear(self.ontology)?;
             Exporter::new(self.git, self.writer, self.ontology)?.write(
-                &session,
+                &exported,
                 &report,
                 self.profile,
             )
         });
-        drop(session);
+        drop(exported);
         drop(report);
         self.finish(written, Some(staged))
     }
@@ -197,7 +222,7 @@ impl Project<'_> {
             self.git,
             self.ontology,
             &self.state_dir,
-            &self.working,
+            self.working()?,
             changes.changed,
             changes.removed,
             self.indexing(work_files),
@@ -236,7 +261,7 @@ impl Project<'_> {
         let repo = &self.git.repo_path;
         let mut changes = workspace::git_committed_changes(repo, &saved.commit_sha)?;
         let indexed: FxHashSet<&str> = saved_files.iter().map(String::as_str).collect();
-        for path in self.working.paths().chain(&saved.dirty_paths) {
+        for path in self.working()?.paths().chain(&saved.dirty_paths) {
             match repo.join(path).is_file() {
                 true if !indexed.contains(path.as_str()) || self.edited_since_read(path) => {
                     changes.changed.push(path.clone())
@@ -271,13 +296,14 @@ impl Project<'_> {
     }
 
     fn save_state(&self) -> Result<()> {
+        let working = self.working()?;
         manifest::save_incremental_state(
             self.manifest_path,
             self.git.project_id,
             &manifest::IncrementalState {
                 commit_sha: self.git.commit_sha.clone(),
-                dirty_paths: self.working.paths().cloned().collect(),
-                dirty_removed: self.working.removed.clone(),
+                dirty_paths: working.paths().cloned().collect(),
+                dirty_removed: working.removed.clone(),
             },
         )
     }
@@ -309,7 +335,7 @@ fn snapshot_dir(state_dir: &Path) -> PathBuf {
 }
 
 fn snapshot_manifest(state_dir: &Path) -> PathBuf {
-    snapshot_dir(state_dir).join("MANIFEST")
+    Store::manifest_path(&snapshot_dir(state_dir))
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -353,24 +379,13 @@ impl Staged {
                 format!("failed to clear staging snapshot at {}", staging.display())
             })?;
         }
-        std::fs::create_dir_all(&staging).with_context(|| {
-            format!("failed to create staging snapshot at {}", staging.display())
-        })?;
-        if clone_existing && target.join("MANIFEST").is_file() {
-            for entry in std::fs::read_dir(&target)? {
-                let src = entry?.path();
-                let Some(name) = src.file_name() else {
-                    continue;
-                };
-                let dst = staging.join(name);
-                if src.extension().and_then(|s| s.to_str()) == Some("sst") {
-                    if std::fs::hard_link(&src, &dst).is_err() {
-                        std::fs::copy(&src, &dst)?;
-                    }
-                } else if name == "MANIFEST" {
-                    std::fs::copy(&src, &dst)?;
-                }
-            }
+        if clone_existing {
+            Store::clone_dir(&target, &staging)
+                .with_context(|| format!("failed to clone snapshot from {}", target.display()))?;
+        } else {
+            std::fs::create_dir_all(&staging).with_context(|| {
+                format!("failed to create staging snapshot at {}", staging.display())
+            })?;
         }
         Ok(Self {
             staging,
@@ -392,7 +407,7 @@ impl Staged {
         })
         .with_context(|| format!("failed to stage the snapshot at {}", self.staging.display()))?;
         if let Some(p) = profile {
-            p.write_memory("all", &session.memory_snapshot());
+            p.write_memory_at("all", "sst_save", Some(&session.memory_snapshot()));
         }
         Ok(())
     }
@@ -437,7 +452,7 @@ pub(super) fn commit(mut staged: Staged) -> Result<()> {
     }
     std::fs::File::options()
         .write(true)
-        .open(staged.target.join("MANIFEST"))?
+        .open(Store::manifest_path(&staged.target))?
         .set_modified(staged.read_at)?;
     Ok(())
 }
@@ -521,23 +536,29 @@ impl Indexing<'_> {
                     alive,
                     skipped,
                 );
+                p.write_memory_at("all", "parse_sync", Some(&session.memory_snapshot()));
             }
             if (self.cancel)() || session.aborted() {
                 return Err(code_graph_incremental::Error::Killed(
                     "cancelled".to_owned(),
                 ));
             }
-            timed(profile, None, "run_phases", alive, || {
-                with_signals(profile, "all", |signals| {
-                    run_phases(
-                        &compiled.plan,
-                        0..compiled.plan.program.phases.len(),
-                        session,
-                        signals,
-                    );
+            let abort = Arc::new(AtomicBool::new(false));
+            session.with_abort(Arc::clone(&abort), |session| {
+                timed(profile, None, "run_phases", alive, || {
+                    code_graph_incremental::watch_cancel(&abort, self.cancel.as_ref(), || {
+                        with_signals(profile, "all", |signals| {
+                            run_phases(
+                                &compiled.plan,
+                                0..compiled.plan.program.phases.len(),
+                                session,
+                                signals,
+                            );
+                        });
+                    });
                 });
             });
-            if (self.cancel)() || session.aborted() {
+            if (self.cancel)() || abort.load(Ordering::Relaxed) || session.aborted() {
                 return Err(code_graph_incremental::Error::Killed(
                     "cancelled".to_owned(),
                 ));
@@ -553,31 +574,6 @@ impl Indexing<'_> {
         })?;
         self.bars.inspect(FamilyBars::done);
         Ok(report)
-    }
-}
-
-fn project_versions(session: &Session, compiled: &CompiledPlan) -> FxHashMap<u32, u32> {
-    session
-        .items()
-        .iter()
-        .filter(|e| e.alive && e.name.is_empty())
-        .map(|e| (compiled.plan.program.scope_group(e.scope), e.version))
-        .collect()
-}
-
-fn record_groups(
-    session: &Session,
-    compiled: &CompiledPlan,
-    paths: &[String],
-    groups: &mut FxHashSet<u32>,
-) {
-    for path in paths {
-        if let Some(id) = session.item_id(path) {
-            let entry = &session.items()[id as usize];
-            if entry.alive && entry.scope != 0 {
-                groups.insert(compiled.plan.program.scope_group(entry.scope));
-            }
-        }
     }
 }
 
@@ -602,10 +598,10 @@ pub(super) fn refresh_session(
         .open_session(&staged.staging, Config::default(), memory_budget())
         .with_context(|| format!("failed to load {}", target.display()))?;
     let before: FxHashSet<String> = session.alive_names().map(str::to_string).collect();
-    let pre_projects = project_versions(&session, compiled);
+    let pre_projects = compiled.project_versions(&session);
     let mut affected_groups: FxHashSet<u32> = FxHashSet::default();
-    record_groups(&session, compiled, &changed, &mut affected_groups);
-    record_groups(&session, compiled, &removed, &mut affected_groups);
+    compiled.record_file_groups(&session, &changed, &mut affected_groups);
+    compiled.record_file_groups(&session, &removed, &mut affected_groups);
     let removed_set: FxHashSet<&str> = removed.iter().map(String::as_str).collect();
     let changed_set: FxHashSet<&str> = changed.iter().map(String::as_str).collect();
     let mut current: Vec<String> = before
@@ -618,8 +614,8 @@ pub(super) fn refresh_session(
     current.dedup();
     let repository = input::paths(&git.repo_path, current)?;
     let report = indexing.reindex(compiled, &mut session, repository, print)?;
-    record_groups(&session, compiled, &changed, &mut affected_groups);
-    let post_projects = project_versions(&session, compiled);
+    compiled.record_file_groups(&session, &changed, &mut affected_groups);
+    let post_projects = compiled.project_versions(&session);
     for (&group, &ver) in &post_projects {
         if pre_projects.get(&group) != Some(&ver) {
             affected_groups.insert(group);
@@ -638,15 +634,7 @@ pub(super) fn refresh_session(
         .chain(report.removed.iter().cloned())
         .collect();
     if !affected_groups.is_empty() {
-        for entry in session.items() {
-            if entry.alive
-                && !entry.name.is_empty()
-                && entry.scope != 0
-                && affected_groups.contains(&compiled.plan.program.scope_group(entry.scope))
-            {
-                touched.insert(entry.name.clone());
-            }
-        }
+        touched.extend(compiled.files_in_groups(&session, &affected_groups));
     }
     let replacement = if touched.is_empty() {
         None
@@ -713,7 +701,7 @@ mod tests {
             budget_ms: u64::MAX,
             cancel: &Arc::new(AtomicBool::new(false)),
             progress: None,
-            working: workspace::GitChanges::default(),
+            working: OnceLock::from(workspace::GitChanges::default()),
             profile: None,
         };
 
@@ -761,11 +749,11 @@ mod tests {
             budget_ms: u64::MAX,
             cancel: &cancel,
             progress: None,
-            working: workspace::GitChanges::default(),
+            working: OnceLock::from(workspace::GitChanges::default()),
             profile: None,
         };
         project.run(false).unwrap();
-        assert!(snapshot_dir(&state_dir).join("MANIFEST").is_file());
+        assert!(Store::exists(&snapshot_dir(&state_dir)));
         assert_eq!(
             writer
                 .count("SELECT count(*) FROM gl_definition WHERE name = 'greet'")

@@ -280,7 +280,7 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
                 .map_or(u64::MAX, |seconds| seconds.saturating_mul(1000)),
             cancel: &options.cancel,
             progress: progress.as_ref(),
-            working: workspace::git_working_changes(&git.repo_path)?,
+            working: OnceLock::new(),
             profile: profile.as_ref(),
         };
         let cancelled = || options.cancel.load(Ordering::Relaxed);

@@ -7,11 +7,9 @@ use code_graph_incremental::backend::tables::{Scope, Tables};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
 use code_graph_incremental::sync::SyncReport;
-use code_graph_incremental::{Envelope, Scalar};
+use code_graph_incremental::{Envelope, ExportStore, Scalar, Session};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
-
-use tree_vm_next::Session;
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -44,19 +42,19 @@ impl<'a> Exporter<'a> {
 
     pub(super) fn write(
         &mut self,
-        state: &Session,
+        exported: &ExportStore,
         report: &SyncReport,
         profile: Option<&ProfileWriter>,
     ) -> Result<Vec<FamilyOutput>> {
-        let files = state.alive_names().count();
+        let files = exported.alive_count();
         let env = envelope(self.git);
         let (tables, writer) = (&self.tables, self.writer);
         super::state::timed(profile, None, "export", files, || {
-            let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(8);
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(2);
             std::thread::scope(|scope| {
                 let producer = scope.spawn(move || {
                     code_graph_incremental::backend::tables::export_each(
-                        state,
+                        exported,
                         tables,
                         &env,
                         &Scope::all(),
@@ -82,13 +80,23 @@ impl<'a> Exporter<'a> {
                 prod_res
             })
         })?;
-        Ok(family_outputs(state, report))
+        Ok(family_outputs_from_names_iter(
+            exported.alive_names(),
+            report,
+        ))
     }
 }
 
 pub(super) fn family_outputs(state: &Session, report: &SyncReport) -> Vec<FamilyOutput> {
+    family_outputs_from_names_iter(state.alive_names(), report)
+}
+
+fn family_outputs_from_names_iter<'a>(
+    names: impl Iterator<Item = &'a str>,
+    report: &SyncReport,
+) -> Vec<FamilyOutput> {
     let mut counts: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
-    for name in state.alive_names() {
+    for name in names {
         let group = Language::from_path(name).map_or("other", Language::group);
         counts.entry(group).or_default().0 += 1;
     }
