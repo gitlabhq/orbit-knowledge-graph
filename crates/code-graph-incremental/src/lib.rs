@@ -136,7 +136,7 @@ impl CompiledPlan {
     pub fn indexed_file_count(&self, session: &Session) -> usize {
         let files_set = self.set_for("per_input", "files");
         session
-            .items
+            .items()
             .iter()
             .filter(|e| e.alive && e.set == files_set)
             .count()
@@ -159,7 +159,7 @@ impl CompiledPlan {
     pub fn project_versions(&self, session: &Session) -> FxHashMap<u32, u32> {
         let project_set = self.set_for("whole", "project");
         session
-            .items
+            .items()
             .iter()
             .filter(|e| e.alive && e.set == project_set)
             .map(|e| (self.plan.program.scope_group(e.scope), e.version))
@@ -174,7 +174,7 @@ impl CompiledPlan {
     ) {
         for path in paths {
             if let Some(id) = session.item_id(path) {
-                let entry = &session.items[id as usize];
+                let entry = &session.items()[id as usize];
                 if entry.alive && entry.scope != 0 {
                     groups.insert(self.plan.program.scope_group(entry.scope));
                 }
@@ -184,7 +184,7 @@ impl CompiledPlan {
 
     pub fn files_in_groups(&self, session: &Session, groups: &FxHashSet<u32>) -> Vec<String> {
         session
-            .items
+            .items()
             .iter()
             .filter(|entry| {
                 entry.alive
@@ -201,7 +201,7 @@ impl CompiledPlan {
             self.plan.program.bits.clone(),
             &self.plan.program.long_strings,
         );
-        session.cfg = cfg;
+        session.set_config(cfg);
         session
     }
 
@@ -218,7 +218,7 @@ impl CompiledPlan {
             self.program_hash(),
             budget,
         )?;
-        session.cfg = cfg;
+        session.set_config(cfg);
         Ok(session)
     }
 }

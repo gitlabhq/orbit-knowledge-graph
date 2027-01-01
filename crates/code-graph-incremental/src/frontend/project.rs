@@ -269,7 +269,7 @@ mod tests {
         let path = format!("{}notes.txt", "d/".repeat(5_000));
         let nodes = std::thread::Builder::new()
             .stack_size(256 * 1024)
-            .spawn(move || ProjectTree::default().tree(&[(&path, None)]).nodes.len() as u32)
+            .spawn(move || ProjectTree::default().tree(&[(&path, None)]).len() as u32)
             .unwrap()
             .join()
             .unwrap();

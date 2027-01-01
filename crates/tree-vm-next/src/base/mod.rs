@@ -3,6 +3,7 @@ pub mod val;
 
 use std::borrow::Cow;
 use std::hash::{BuildHasher, Hash};
+use std::io::Write;
 use std::mem::size_of;
 
 use rustc_hash::FxHashMap;
@@ -73,4 +74,18 @@ pub fn split_kv_lines(chunk: &[u8]) -> impl Iterator<Item = &[u8]> {
 pub fn split_kv_fields(line: &str) -> impl Iterator<Item = (&str, &str)> {
     line.split('\t')
         .map(|field| field.split_once('=').unwrap_or((field, "")))
+}
+
+#[inline]
+pub fn format_u32_pair(buf: &mut [u8; 24], a: u32, b: u32) -> &str {
+    let mut cur = std::io::Cursor::new(&mut buf[..]);
+    let _ = write!(cur, "{a}:{b}");
+    let len = cur.position() as usize;
+    std::str::from_utf8(&buf[..len]).unwrap_or("")
+}
+
+#[inline]
+pub fn parse_u32_pair(s: &str) -> Option<(u32, u32)> {
+    let (a, b) = s.split_once(':')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
 }

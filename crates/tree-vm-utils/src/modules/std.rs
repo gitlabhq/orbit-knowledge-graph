@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::io::Write;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -8,6 +7,7 @@ use quick_cache::sync::Cache as QuickCache;
 use quick_cache::{OptionsBuilder, Weighter};
 use regex::{Regex, RegexBuilder};
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use tree_vm_next::base::format_u32_pair;
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals, dedup};
 use tree_vm_next::modules::{Module, NativeSpec};
@@ -337,9 +337,5 @@ fn attr(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
 
 fn pair_val(view: &View<'_>, a: u32, b: u32) -> Option<Val> {
     let mut buf = [0u8; 24];
-    let mut cur = std::io::Cursor::new(&mut buf[..]);
-    let _ = write!(cur, "{a}:{b}");
-    let len = cur.position() as usize;
-    let text = std::str::from_utf8(&buf[..len]).ok()?;
-    view.str_val(text)
+    view.str_val(format_u32_pair(&mut buf, a, b))
 }

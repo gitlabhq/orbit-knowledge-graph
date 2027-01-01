@@ -215,13 +215,13 @@ impl PreparedTree {
 type StoredMeta = (Arc<[Sym]>, Vec<TreeMeta>, u16, u32, Rel, FxHashSet<u32>);
 
 pub struct Session {
-    pub items: Vec<TreeMeta>,
+    pub(crate) items: Vec<TreeMeta>,
     pub(crate) rel: Rel,
     pub memo_stats: Vec<AtomicU64>,
-    pub bits: Arc<[Sym]>,
+    pub(crate) bits: Arc<[Sym]>,
     pub(crate) store: Store,
     pub completed_phase: usize,
-    pub cfg: Config,
+    pub(crate) cfg: Config,
     dirty_strings: Mutex<FxHashMap<Sym, Arc<str>>>,
     pub(crate) name_map: FxHashMap<String, u32>,
     tagged_trees: FxHashSet<u32>,
@@ -309,6 +309,14 @@ impl Session {
             items: self.items,
             store: self.store,
         }
+    }
+
+    pub fn items(&self) -> &[TreeMeta] {
+        &self.items
+    }
+
+    pub fn set_config(&mut self, cfg: Config) {
+        self.cfg = cfg;
     }
 
     pub fn with_abort<R>(&mut self, flag: Arc<AtomicBool>, f: impl FnOnce(&mut Self) -> R) -> R {

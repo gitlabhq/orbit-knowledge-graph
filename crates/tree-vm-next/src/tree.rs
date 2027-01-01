@@ -144,11 +144,11 @@ pub struct Tree {
     pub syms: Vec<Sym>,
     #[serde(skip)]
     pub long_strings: Vec<(Sym, Box<str>)>,
-    pub nodes: Vec<Node>,
-    pub mounts: Vec<(u32, u32)>,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) mounts: Vec<(u32, u32)>,
     pub tags: TagMap,
     #[serde(skip)]
-    pub bits: Arc<[Sym]>,
+    pub(crate) bits: Arc<[Sym]>,
     pub kind_mask: u32,
     #[serde(skip)]
     pub subtree_mask: Vec<u32>,
@@ -180,6 +180,14 @@ impl Tree {
     #[inline]
     fn vocab_sym(&self, slot: u16) -> Sym {
         self.vocab.get(slot as usize).copied().unwrap_or(Sym::EMPTY)
+    }
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
     #[inline]
     pub fn kind(&self, id: u32) -> Sym {

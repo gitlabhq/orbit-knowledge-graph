@@ -6,7 +6,7 @@ use ontology::{DataType, Ontology};
 use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
-use tree_vm_next::base::{split_kv_fields, split_kv_lines, unescape_kv};
+use tree_vm_next::base::{parse_u32_pair, split_kv_fields, split_kv_lines, unescape_kv};
 use tree_vm_next::vm::run_pipeline;
 use tree_vm_next::{Config, Fingerprint, OutputSource, Session, Signals};
 
@@ -524,9 +524,7 @@ enum RefKey {
 }
 
 fn parse_ref(s: &str) -> RefKey {
-    if let Some((a, b)) = s.split_once(':')
-        && let (Ok(t), Ok(n)) = (a.parse::<u32>(), b.parse::<u32>())
-    {
+    if let Some((t, n)) = parse_u32_pair(s) {
         return RefKey::Loc(t, n);
     }
     RefKey::Hash(twox_hash::XxHash3_128::oneshot(s.as_bytes()))

@@ -150,7 +150,7 @@ fn sync_projects(
         let host = group_scopes.first().copied().unwrap_or(0);
         let host_name = &compiled.plan.program.scope_names[host as usize];
         let existing = session
-            .items
+            .items()
             .iter()
             .position(|e| {
                 e.set == project_set
@@ -166,7 +166,7 @@ fn sync_projects(
         let in_group = |route: &str| set.scopes.iter().any(|s| s == route);
         if !routed.iter().flatten().any(|r| in_group(r)) {
             if let Some(id) = existing
-                && session.items[id as usize].alive
+                && session.items()[id as usize].alive
             {
                 session.remove_tree(id);
             }
@@ -207,7 +207,7 @@ fn sync_projects(
         }
         let proj_print = Fingerprint::of(&hash_buf);
         if existing.is_some_and(|id| {
-            let entry = &session.items[id as usize];
+            let entry = &session.items()[id as usize];
             entry.alive && entry.fingerprint == proj_print
         }) {
             continue;
@@ -237,13 +237,13 @@ fn sync_projects(
         .map(|(_, input)| input.name)
         .collect();
     let existing_root = session
-        .items
+        .items()
         .iter()
         .position(|e| e.set == project_set && e.scope == 0)
         .map(|i| i as u32);
     if unrouted.is_empty() {
         if let Some(id) = existing_root
-            && session.items[id as usize].alive
+            && session.items()[id as usize].alive
         {
             session.remove_tree(id);
         }
@@ -255,7 +255,7 @@ fn sync_projects(
         }
         let proj_print = Fingerprint::of(&hash_buf);
         if !existing_root.is_some_and(|id| {
-            let entry = &session.items[id as usize];
+            let entry = &session.items()[id as usize];
             entry.alive && entry.fingerprint == proj_print
         }) {
             let refs: Vec<(&str, Option<&str>)> = unrouted.iter().map(|&n| (n, None)).collect();
@@ -311,7 +311,7 @@ fn sync_with(
     let mut report = SyncReport::default();
     let input_names: FxHashSet<&str> = inputs.iter().map(|i| i.name).collect();
     let removed: Vec<_> = session
-        .items
+        .items()
         .iter()
         .enumerate()
         .filter(|(_, e)| {
@@ -342,7 +342,7 @@ fn sync_with(
         if !session.stale(input.name, input.print)
             && let Some(existing_id) = session.item_id(input.name)
         {
-            if session.items[existing_id as usize].set == files_set {
+            if session.items()[existing_id as usize].set == files_set {
                 routed[idx] = route_name;
             }
         } else {
@@ -393,9 +393,9 @@ fn sync_with(
     let mut early_variant: FxHashMap<u32, u32> = FxHashMap::default();
     if run_local {
         for (base_scope, range, conds) in compiled.variants.iter() {
-            let proj_ids: Vec<u32> = (0..session.items.len() as u32)
+            let proj_ids: Vec<u32> = (0..session.items().len() as u32)
                 .filter(|&id| {
-                    let e = &session.items[id as usize];
+                    let e = &session.items()[id as usize];
                     e.alive && e.set == project_set && range.contains(&e.scope)
                 })
                 .collect();
@@ -575,16 +575,16 @@ fn sync_with(
 
 fn resolve_variants(session: &mut Session, compiled: &CompiledPlan, project_set: Sym) {
     for (base_scope, range, conds) in compiled.variants.iter() {
-        let mut items: Vec<u32> = (0..session.items.len() as u32)
+        let mut items: Vec<u32> = (0..session.items().len() as u32)
             .filter(|&id| {
-                let e = &session.items[id as usize];
+                let e = &session.items()[id as usize];
                 e.alive && range.contains(&e.scope)
             })
             .collect();
         if items.is_empty() {
             continue;
         }
-        items.sort_by_key(|&id| u8::from(session.items[id as usize].set != project_set));
+        items.sort_by_key(|&id| u8::from(session.items()[id as usize].set != project_set));
         let (target, _) = CompiledVariants::resolve(base_scope, conds, |pat_id| {
             items.iter().any(|&item_id| {
                 any_match(
@@ -597,7 +597,7 @@ fn resolve_variants(session: &mut Session, compiled: &CompiledPlan, project_set:
             })
         });
         for item_id in items {
-            let set = session.items[item_id as usize].set;
+            let set = session.items()[item_id as usize].set;
             session.set_item_meta(item_id, set, target, true);
         }
     }
