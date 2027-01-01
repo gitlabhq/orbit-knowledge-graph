@@ -6,12 +6,13 @@ use ontology::{DataType, Ontology};
 use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
-use tree_vm_next::session::for_each_store_output;
+use tree_vm_next::base::{parse_u32_pair, split_kv_fields, split_kv_lines, unescape_kv};
 use tree_vm_next::vm::run_pipeline;
-use tree_vm_next::{Config, Fingerprint, Session, Signals, Store, TreeMeta};
+use tree_vm_next::{Config, Fingerprint, OutputSource, Session, Signals};
 
 use crate::error::Error;
-use crate::frontend::{Content, Input, sync};
+use crate::plan;
+use crate::sync::{Content, Input, SyncLimits, sync};
 
 #[derive(Clone, Default)]
 pub struct ExportConfig {
@@ -137,6 +138,7 @@ struct Section {
 #[serde(deny_unknown_fields)]
 struct ShapeSpec {
     table: String,
+    fields: Vec<String>,
     id: Option<IdSpec>,
     #[serde(default)]
     keys: Vec<String>,
@@ -386,7 +388,6 @@ impl Tables {
                 table.specs = schema.clone();
             }
         }
-        let formats = line_formats()?;
         let section_src = crate::config::source("config/tables.yaml", crate::config::TABLES);
         let section: Section = orbit_utils::yaml::from_str(section_src)
             .map_err(|e| Error::load("yaml", format!("config/tables.yaml: {e}")))?;
@@ -402,16 +403,10 @@ impl Tables {
             .shapes
             .iter()
             .map(|(name, spec)| {
-                let values = formats.get(name.as_str()).ok_or_else(|| {
-                    Error::load(
-                        "no_line_format",
-                        format!("rules/export.yaml defines no {name}_line"),
-                    )
-                })?;
                 let tbl = table_pos(&spec.table)?;
                 Shape::new(
                     name,
-                    values,
+                    &spec.fields,
                     spec,
                     tbl,
                     &tables[tbl].name,
@@ -456,16 +451,15 @@ impl Tables {
 
 const EXPORT_CHUNK_ROWS: usize = 65_536;
 
-pub fn export_store_each<E: From<Error>>(
-    store: &Store,
-    items: &[TreeMeta],
+pub fn export_each<E: From<Error>>(
+    source: &impl OutputSource,
     tables: &Tables,
     envelope: &Envelope,
     scope: &Scope,
     emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
 ) -> Result<(), E> {
     envelope.check(tables)?;
-    Exporter { tables, envelope }.export_store(scope, store, items, emit)
+    Exporter { tables, envelope }.export_source(scope, source, emit)
 }
 
 pub fn export(
@@ -475,17 +469,10 @@ pub fn export(
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     let mut out = Vec::new();
-    export_store_each(
-        &session.store,
-        &session.items,
-        tables,
-        envelope,
-        scope,
-        |name, batch| {
-            out.push((name.to_owned(), batch));
-            Ok::<_, Error>(())
-        },
-    )?;
+    export_each(session, tables, envelope, scope, |name, batch| {
+        out.push((name.to_owned(), batch));
+        Ok::<_, Error>(())
+    })?;
     Ok(out)
 }
 
@@ -510,16 +497,16 @@ pub fn export_directories(
             content: Content::Skipped(""),
         })
         .collect();
-    let compiled = crate::plan()?;
+    let compiled = plan::plan()?;
     let tables = Tables::load(ontology, &ExportConfig::default())?;
     let mut session = compiled.new_session(Config::default());
     sync(
         &mut session,
         compiled,
-        &["markdown"],
+        &[],
         &inputs,
         &|_: &str| None,
-        crate::frontend::SyncLimits::default(),
+        SyncLimits::default(),
         &|| false,
     )?;
     run_pipeline(&compiled.plan, &mut session, &Signals::noop());
@@ -538,9 +525,7 @@ enum RefKey {
 }
 
 fn parse_ref(s: &str) -> RefKey {
-    if let Some((a, b)) = s.split_once(':')
-        && let (Ok(t), Ok(n)) = (a.parse::<u32>(), b.parse::<u32>())
-    {
+    if let Some((t, n)) = parse_u32_pair(s) {
         return RefKey::Loc(t, n);
     }
     RefKey::Hash(twox_hash::XxHash3_128::oneshot(s.as_bytes()))
@@ -569,74 +554,71 @@ fn bad_line(why: String) -> Error {
 impl Exporter<'_> {
     fn lines<E: From<Error>>(
         &self,
-        store: &Store,
-        items: &[TreeMeta],
+        source: &impl OutputSource,
         want_id: bool,
         mut each: impl FnMut(&Line<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut err = None;
-        for_each_store_output(store, items, |_, item_id, chunk| {
-            let item_tree = items[item_id as usize].name.as_str();
-            let (mut values, mut start) = (Vec::new(), 0);
-            while err.is_none() && start < chunk.len() {
-                let end =
-                    memchr::memchr(b'\n', &chunk[start..]).map_or(chunk.len(), |off| start + off);
-                let raw = chunk[start..end]
-                    .strip_suffix(b"\r")
-                    .unwrap_or(&chunk[start..end]);
-                start = end + 1;
-                let (shape_bytes, rest_bytes) = if let Some(after) = raw.strip_prefix(b"shape=")
-                    && let Some(tab) = memchr::memchr(b'\t', after)
-                {
-                    (&after[..tab], &after[tab + 1..])
-                } else {
-                    let name = raw
-                        .split(|&b| b == b'\t')
-                        .find_map(|f| f.strip_prefix(b"shape="))
-                        .unwrap_or(b"");
-                    (name, raw)
-                };
-                let Some(shape) = self
-                    .tables
-                    .shapes
-                    .iter()
-                    .position(|s| s.name.as_bytes() == shape_bytes)
-                else {
-                    err = Some(
-                        bad_line(format!(
-                            "no line format {}: {:?}",
-                            String::from_utf8_lossy(shape_bytes),
-                            String::from_utf8_lossy(raw)
-                        ))
-                        .into(),
-                    );
-                    continue;
-                };
-                if self.tables.shapes[shape].id.is_some() != want_id {
-                    continue;
-                }
-                match std::str::from_utf8(rest_bytes)
-                    .map_err(|e| bad_line(e.to_string()))
-                    .and_then(|rest| {
-                        self.parse_fields(shape, rest, item_tree, want_id, &mut values)
-                    }) {
-                    Ok(Some((at, tree))) => {
-                        let line = Line {
-                            shape,
-                            at,
-                            tree,
-                            values: &values,
-                        };
-                        err = each(&line).err();
+        source
+            .for_each_output(|_, item_id, chunk| {
+                let item_tree = source.item_name(item_id);
+                let mut values = Vec::new();
+                for raw in split_kv_lines(chunk) {
+                    if err.is_some() {
+                        break;
                     }
-                    Ok(None) => {}
-                    Err(e) => err = Some(e.into()),
+                    let (shape_bytes, rest_bytes) = if let Some(after) = raw.strip_prefix(b"shape=")
+                        && let Some(tab) = memchr::memchr(b'\t', after)
+                    {
+                        (&after[..tab], &after[tab + 1..])
+                    } else {
+                        let name = raw
+                            .split(|&b| b == b'\t')
+                            .find_map(|f| f.strip_prefix(b"shape="))
+                            .unwrap_or(b"");
+                        (name, raw)
+                    };
+                    let Some(shape) = self
+                        .tables
+                        .shapes
+                        .iter()
+                        .position(|s| s.name.as_bytes() == shape_bytes)
+                    else {
+                        err = Some(
+                            bad_line(format!(
+                                "no line format {}: {:?}",
+                                String::from_utf8_lossy(shape_bytes),
+                                String::from_utf8_lossy(raw)
+                            ))
+                            .into(),
+                        );
+                        continue;
+                    };
+                    if self.tables.shapes[shape].id.is_some() != want_id {
+                        continue;
+                    }
+                    match std::str::from_utf8(rest_bytes)
+                        .map_err(|e| bad_line(e.to_string()))
+                        .and_then(|rest| {
+                            self.parse_fields(shape, rest, item_tree, want_id, &mut values)
+                        }) {
+                        Ok(Some((at, tree))) => {
+                            let line = Line {
+                                shape,
+                                at,
+                                tree,
+                                values: &values,
+                            };
+                            err = each(&line).err();
+                        }
+                        Ok(None) => {}
+                        Err(e) => err = Some(e.into()),
+                    }
+                    values.clear();
                 }
-                values.clear();
-            }
-            Ok(())
-        })
-        .map_err(Error::from)?;
+                Ok(())
+            })
+            .map_err(Error::from)?;
         err.map_or(Ok(()), Err)
     }
 
@@ -652,8 +634,7 @@ impl Exporter<'_> {
         values.clear();
         values.resize(format.fields.len(), None);
         let (mut at, mut tree, mut hint) = (None, None, 0);
-        for field in rest.split('\t') {
-            let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        for (key, value) in split_kv_fields(rest) {
             match key {
                 "shape" => {}
                 "ref" => _ = at.get_or_insert(value),
@@ -667,7 +648,7 @@ impl Exporter<'_> {
                         })?
                     };
                     hint = slot + 1;
-                    values[slot].get_or_insert_with(|| unescape(value));
+                    values[slot].get_or_insert_with(|| unescape_kv(value));
                 }
             }
         }
@@ -677,11 +658,10 @@ impl Exporter<'_> {
         Ok(Some((at.unwrap_or(""), tree.unwrap_or(item_tree))))
     }
 
-    fn export_store<E: From<Error>>(
+    fn export_source<E: From<Error>>(
         &self,
         scope: &Scope,
-        store: &Store,
-        items: &[TreeMeta],
+        source: &impl OutputSource,
         mut emit: impl FnMut(&str, RecordBatch) -> Result<(), E>,
     ) -> Result<(), E> {
         let tables = &self.tables.tables;
@@ -728,7 +708,7 @@ impl Exporter<'_> {
         let keep_tree = scope.only.is_some();
         let mut ids = Ids::default();
         let mut seen_nodes = FxHashSet::default();
-        self.lines(store, items, true, |line| -> Result<(), E> {
+        self.lines(source, true, |line| -> Result<(), E> {
             let shape = &shapes[line.shape];
             let Some((seed, parts)) = &shape.id else {
                 return Ok(());
@@ -775,7 +755,7 @@ impl Exporter<'_> {
         }
         let mut seen: FxHashSet<u128> = FxHashSet::default();
         let mut hash_buf: Vec<u8> = Vec::with_capacity(128);
-        self.lines(store, items, false, |line| -> Result<(), E> {
+        self.lines(source, false, |line| -> Result<(), E> {
             let shape = &shapes[line.shape];
             let at = shape.table;
             let mut endpoints: SmallVec<[i64; 2]> = SmallVec::with_capacity(shape.int_cols.len());
@@ -891,51 +871,6 @@ impl Exporter<'_> {
         }
         Ok(())
     }
-}
-
-fn unescape(field: &str) -> Cow<'_, str> {
-    if !field.contains('\\') {
-        return Cow::Borrowed(field);
-    }
-    let mut text = String::with_capacity(field.len());
-    let mut chars = field.chars();
-    while let Some(c) = chars.next() {
-        text.push(match (c, c == '\\') {
-            (_, true) => match chars.next().unwrap_or('\\') {
-                't' => '\t',
-                'n' => '\n',
-                c => c,
-            },
-            (c, false) => c,
-        });
-    }
-    Cow::Owned(text)
-}
-
-fn line_formats() -> Result<FxHashMap<String, Vec<String>>, Error> {
-    let (_, source) = crate::config::modules()
-        .iter()
-        .find(|(path, _)| path.ends_with("rules/export.yaml"))
-        .ok_or_else(|| Error::load("no_export_rules", "no rules/export.yaml"))?;
-    let module: ExportRules = orbit_utils::yaml::from_str(source)
-        .map_err(|e| Error::load("yaml", format!("rules/export.yaml: {e}")))?;
-    Ok(module
-        .define
-        .keys()
-        .filter_map(|head| {
-            let (name, params) = head.strip_suffix(')')?.split_once("_line(")?;
-            let fields = params
-                .split(',')
-                .skip(1)
-                .map(|p| p.trim().trim_start_matches('$').to_lowercase());
-            Some((name.to_string(), fields.collect()))
-        })
-        .collect())
-}
-
-#[derive(serde::Deserialize)]
-struct ExportRules {
-    define: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 #[cfg(test)]

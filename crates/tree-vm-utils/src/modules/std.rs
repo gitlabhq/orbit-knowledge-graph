@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::io::Write;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -8,12 +7,17 @@ use quick_cache::sync::Cache as QuickCache;
 use quick_cache::{OptionsBuilder, Weighter};
 use regex::{Regex, RegexBuilder};
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use tree_vm_next::base::format_u32_pair;
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals, dedup};
-use tree_vm_next::modules::Module;
+use tree_vm_next::modules::{Module, NativeSpec};
 use tree_vm_next::session::DepKey;
-use tree_vm_next::tree::{NAMED_FLAG, NONE};
-use tree_vm_next::vm::{Args, Native, View, Writes};
+use tree_vm_next::tree::NONE;
+use tree_vm_next::vm::{Args, View, Writes};
+
+pub(crate) const FN_PICK_MIN: &str = "__pick_min";
+pub(crate) const FN_PICK_MAX: &str = "__pick_max";
+pub(crate) const FN_GROUP_SLICE: &str = "__group_slice";
 
 pub struct Std;
 
@@ -22,10 +26,10 @@ impl Module for Std {
         "std"
     }
 
-    fn functions(&self) -> Vec<(&'static str, Native)> {
+    fn functions(&self) -> Vec<NativeSpec> {
         vec![
-            ("count", |_, _, a| Val::Int(a.arg(0).len() as i64).one()),
-            ("only", |_, _, a| {
+            NativeSpec::pure("count", |_, _, a| Val::Int(a.arg(0).len() as i64).one()),
+            NativeSpec::pure("only", |_, _, a| {
                 let xs = a.arg(0);
                 let max = match a.arg(1).first() {
                     Some(Val::Int(n)) if *n > 0 => *n as usize,
@@ -37,11 +41,11 @@ impl Module for Std {
                 let v = dedup(xs.iter().copied().collect());
                 if v.len() <= max { v } else { Vals::new() }
             }),
-            ("text", text),
-            ("attr", attr),
-            ("__pick_min", |v, w, a| pick(v, w, a, false)),
-            ("__pick_max", |v, w, a| pick(v, w, a, true)),
-            ("__group_slice", group_slice),
+            NativeSpec::pure("text", text),
+            NativeSpec::pure("attr", attr),
+            NativeSpec::pure(FN_PICK_MIN, |v, w, a| pick(v, w, a, false)),
+            NativeSpec::pure(FN_PICK_MAX, |v, w, a| pick(v, w, a, true)),
+            NativeSpec::pure(FN_GROUP_SLICE, group_slice),
         ]
     }
 }
@@ -314,12 +318,12 @@ fn attr(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
             }
             S_SIB => {
                 let tree = view.tree(writes, loc.tree);
-                let p = tree.nodes[loc.node as usize].parent;
+                let p = tree.parent(loc.node);
                 (p != NONE).then(|| {
                     let n = tree
                         .kids(p)
                         .take_while(|&k| k != loc.node)
-                        .filter(|&k| tree.nodes[k as usize].flags & NAMED_FLAG != 0)
+                        .filter(|&k| tree.is_named(k))
                         .count();
                     Val::Int(n as i64)
                 })
@@ -333,9 +337,5 @@ fn attr(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
 
 fn pair_val(view: &View<'_>, a: u32, b: u32) -> Option<Val> {
     let mut buf = [0u8; 24];
-    let mut cur = std::io::Cursor::new(&mut buf[..]);
-    let _ = write!(cur, "{a}:{b}");
-    let len = cur.position() as usize;
-    let text = std::str::from_utf8(&buf[..len]).ok()?;
-    view.str_val(text)
+    view.str_val(format_u32_pair(&mut buf, a, b))
 }

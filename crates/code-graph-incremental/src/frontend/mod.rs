@@ -1,10 +1,7 @@
 pub mod graphql;
 pub mod markdown;
 pub mod project;
-pub(crate) mod sync;
 pub mod treesitter;
-
-pub use sync::{Content, Failure, Input, SyncLimits, SyncReport, content_print, sync, sync_vfs};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParseLimits {

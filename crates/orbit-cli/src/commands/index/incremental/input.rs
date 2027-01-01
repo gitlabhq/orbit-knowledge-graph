@@ -37,7 +37,7 @@ pub(super) fn print(
     Ok(
         move |repository: &Vfs<()>, path: &str| match blobs.get(path) {
             Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
-            _ => code_graph_incremental::frontend::content_print(repository, path),
+            _ => code_graph_incremental::sync::content_print(repository, path),
         },
     )
 }

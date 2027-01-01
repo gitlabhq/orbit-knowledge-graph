@@ -6,20 +6,18 @@ pub mod phases;
 pub mod view;
 
 pub use machine::{Vm, VmError};
-pub use phases::{any_match, run_local_tree, run_phases, run_pipeline};
-pub use view::{Args, BoundPlan, Native, OutcomeCounts, TextVal, View, Writes};
+pub use phases::{any_match, prepare_tree, run_phases, run_pipeline};
+pub use view::{Args, BoundPlan, Native, TextVal, View, Writes};
 
 use rustc_hash::FxHashMap;
 
 use crate::base::symbols::Sym;
-use crate::base::val::Vals;
 use crate::program::Program;
 
-fn missing_native(_: &View<'_>, _: &mut Writes, _: &Args<'_>) -> Vals {
-    Vals::new()
-}
-
-pub fn bind(mut program: Program, natives: &[(&'static str, &str, Native)]) -> BoundPlan {
+pub fn bind(
+    mut program: Program,
+    natives: &[(&'static str, &str, Native)],
+) -> Result<BoundPlan, String> {
     let mut map: FxHashMap<Sym, (&'static str, Native)> = FxHashMap::default();
     let mut hash_buf = Vec::with_capacity(16 + natives.len() * 16);
     hash_buf.extend_from_slice(&program.program_hash);
@@ -38,16 +36,25 @@ pub fn bind(mut program: Program, natives: &[(&'static str, &str, Native)]) -> B
         Vec::with_capacity(program.native_names.len()),
     );
     for sym in &program.native_names {
-        let (m, f) = map
-            .get(sym)
-            .copied()
-            .unwrap_or(("missing", missing_native as Native));
+        let Some(&(m, f)) = map.get(sym) else {
+            let name = sym.decode_inline().map_or_else(
+                || {
+                    program
+                        .long_strings
+                        .iter()
+                        .find_map(|(s, text)| (*s == *sym).then(|| text.to_string()))
+                        .unwrap_or_else(|| format!("{sym:?}"))
+                },
+                |inline| inline.as_str().to_owned(),
+            );
+            return Err(format!("unbound native function: {name}"));
+        };
         bound_natives.push(f);
         native_modules.push(m);
     }
-    BoundPlan {
+    Ok(BoundPlan {
         program,
         natives: bound_natives,
         native_modules,
-    }
+    })
 }

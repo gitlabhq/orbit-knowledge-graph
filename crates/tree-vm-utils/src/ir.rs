@@ -5,6 +5,8 @@ use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Val, Vals};
 use tree_vm_next::program::{Phase, Quant};
 
+pub(crate) const MULTI_PROLOGUE_LEN: u32 = 4;
+
 #[derive(Debug, Clone)]
 pub enum Expr {
     Var(Sym),

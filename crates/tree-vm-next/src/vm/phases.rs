@@ -6,13 +6,12 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::symbols::Sym;
-use crate::base::val::{Loc, Val};
+use crate::base::symbols::{ROOT, Sym};
+use crate::base::val::{Loc, TRUE, Val};
 use crate::program::edge_bit;
-use crate::session::rel::{PreparedEdges, prepare_edges};
-use crate::session::{DepKey, Session};
+use crate::session::rel::{PreparedEdges, decode_deltas, encode_deltas, prepare_edges};
+use crate::session::{DepKey, PreparedTree, Session, encode_deps};
 use crate::sink::{CacheSnapshot, Event, Signals};
-use crate::sst::{from_bytes, to_bytes};
 use crate::tree::{ColdData, NONE, Tree};
 use crate::vm::call_table::CallTable;
 use crate::vm::index::index_subtree;
@@ -137,27 +136,36 @@ pub fn run_pipeline(plan: &BoundPlan, session: &mut Session, signals: &Signals) 
     run_phases(plan, 0..plan.program.phases.len(), session, signals);
 }
 
-pub fn run_local_tree(
+pub fn prepare_tree(
     plan: &BoundPlan,
     session: &Session,
     item_id: u32,
     scope: u32,
-    tree: Tree,
-) -> (Tree, Option<ColdData>, Option<Vec<u8>>, PreparedEdges) {
-    let noop = Signals::noop();
-    let result = run_one(
-        plan,
-        0,
-        session,
-        &noop,
-        item_id,
-        Some((scope as usize, tree)),
-        None,
-        None,
-    );
-    let (tree, cold) = *result.tree.expect("local tree");
-    let deps = result.cut_reason.is_empty().then_some(result.payload.0);
-    (tree, cold, deps, result.payload.2)
+    mut tree: Tree,
+    run_local: bool,
+) -> PreparedTree {
+    tree.bits = Arc::clone(&session.bits);
+    tree.set_tag(tree.root, ROOT, TRUE);
+    if run_local {
+        let noop = Signals::noop();
+        let result = run_one(
+            plan,
+            0,
+            session,
+            &noop,
+            item_id,
+            Some((scope as usize, tree)),
+            None,
+            None,
+        );
+        let (tree, cold) = *result.tree.expect("local tree");
+        let deps = result.cut_reason.is_empty().then_some(result.payload.0);
+        PreparedTree::encode(tree, cold, deps, result.payload.2)
+    } else {
+        tree.rebuild_cache();
+        let cold = tree.cold.take();
+        PreparedTree::encode(tree, cold, None, (Vec::new(), None, Default::default()))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -254,59 +262,42 @@ fn run_one(
     }
     let cut = writes.is_cut();
     if cut && !is_initial {
-        writes.local = None;
-        writes.tags.clear();
+        writes.discard_local();
     }
-    let frozen = writes.local.take().map(|(_, mut tree)| {
-        let cold = tree.freeze(item_id, is_initial).map(Arc::new);
-        (Arc::new(*tree), cold)
-    });
+    let frozen = writes.freeze_local(item_id, is_initial);
     if !session.aborted()
         && !phase.emit_indexes.is_empty()
         && !matches!(writes.cut_reason, "abort" | "phase_timeout")
     {
-        if let Some((tree_arc, cold_arc)) = &frozen {
-            writes.cur_tree = Some(Arc::clone(tree_arc));
-            writes.cur_cold = cold_arc.clone();
-        }
-        let saved_cut = std::mem::take(&mut writes.cut_reason);
-        if !saved_cut.is_empty() {
-            writes.steps = 0;
-            writes.deadline = None;
-        }
-        view.scope = host_scope;
-        view.cache_memos = true;
-        vm.calls.clear_local();
-        let item_set = if is_initial {
-            phase.walks[0]
-        } else {
-            session.items[item_id as usize].set
-        };
-        let root = Loc::new(item_id, view.tree(&mut writes, item_id).root);
-        for &idx in &phase.emit_indexes {
-            let spec = &plan.program.indexes[idx as usize];
-            if spec.set == Some(item_set)
-                && spec.emit_scopes.contains(&(host_scope as u32))
-                && active_scopes.is_none_or(|act| spec.read_scopes.iter().any(|s| act.contains(s)))
-            {
-                for (key_sym, locs) in
-                    index_subtree(&view, &mut writes, spec, root, &[], &mut |w, f, a| {
-                        vm.run_func(&view, w, f, a).unwrap_or_default()
-                    })
+        writes.with_frozen_tree(frozen.as_ref(), |writes| {
+            view.scope = host_scope;
+            view.cache_memos = true;
+            vm.calls.clear_local();
+            let item_set = if is_initial {
+                phase.walks[0]
+            } else {
+                session.items[item_id as usize].set
+            };
+            let root = Loc::new(item_id, view.tree(writes, item_id).root);
+            for &idx in &phase.emit_indexes {
+                let spec = &plan.program.indexes[idx as usize];
+                if spec.set == Some(item_set)
+                    && spec.emit_scopes.contains(&(host_scope as u32))
+                    && active_scopes
+                        .is_none_or(|act| spec.read_scopes.iter().any(|s| act.contains(s)))
                 {
-                    for loc in locs {
-                        writes.link_key(spec.kind, host_scope as u32, key_sym, loc);
+                    for (key_sym, locs) in
+                        index_subtree(&view, writes, spec, root, &[], &mut |w, f, a| {
+                            vm.run_func(&view, w, f, a).unwrap_or_default()
+                        })
+                    {
+                        for loc in locs {
+                            writes.link_key(spec.kind, host_scope as u32, key_sym, loc);
+                        }
                     }
                 }
             }
-        }
-        if !saved_cut.is_empty() {
-            writes.cut_reason = saved_cut;
-        }
-        writes.cur_tree = None;
-        writes.cur_cold = None;
-        writes.last_tree = Default::default();
-        writes.last_cold = Default::default();
+        });
     }
     let dep_keys = writes.take_deps(DepFrame::default());
     let tree = frozen.map(|(t, c)| {
@@ -349,7 +340,7 @@ fn run_one(
         })
         .map(|key| (key, view.dep_version(&writes, key)))
         .collect();
-    let d_bytes = lz4_flex::compress_prepend_size(&to_bytes(&deps));
+    let d_bytes = encode_deps(&deps);
     let ns = started.map_or(0, |t| t.elapsed().as_nanos() as u64);
     if signals.is_profiling() && !is_initial {
         signals.send(Event::Item {
@@ -439,8 +430,8 @@ fn run_phase(
         let mut deferred_chunks: Vec<Vec<u8>> = Vec::new();
         let mut self_dirty = false;
         let mut flushed_edges = false;
-        let wave = session.store.budget().wave_size.max(32);
-        let wave_nodes = (session.store.budget().total_bytes / 512).clamp(262_144, 4_194_304);
+        let wave = session.budget().wave_size.max(32);
+        let wave_nodes = (session.budget().total_bytes / 512).clamp(262_144, 4_194_304);
         let parallel = stale.len() > 1;
         let mut pos = 0;
         while pos < stale.len() {
@@ -498,9 +489,7 @@ fn run_phase(
                     if let Some(boxed) = result.tree {
                         let (tree, cold) = *boxed;
                         if result.mutated {
-                            session.items[id as usize].version += 1;
-                            session.rel.widen_edge_kinds(id);
-                            session.rel.bump(DepKey::Tree(id));
+                            session.note_tree_mutated(id);
                         }
                         session.store_frozen_tree(id, tree, cold, None);
                     }
@@ -542,19 +531,14 @@ fn run_phase(
                         .into_iter()
                         .partition(|e| (phase.self_edge_mask & edge_bit(e.0.kind)) != 0);
                     if !deferred.is_empty() {
-                        deferred_chunks.push(lz4_flex::compress_prepend_size(&to_bytes(&deferred)));
+                        deferred_chunks.push(encode_deltas(&deferred));
                     }
                     wave_deltas = immediate;
                 }
                 if !wave_deltas.is_empty() {
                     timed(profiling, &mut acc.commit_ns, || {
                         session
-                            .rel
-                            .commit_with(
-                                &mut session.store,
-                                &wave_deltas,
-                                cold_phase && !flushed_edges,
-                            )
+                            .commit_edges(&wave_deltas, cold_phase && !flushed_edges)
                             .expect("commit edges");
                     });
                 }
@@ -580,15 +564,10 @@ fn run_phase(
             let flips = timed(profiling, &mut acc.commit_ns, || {
                 let mut total = 0;
                 for blob in deferred_chunks.drain(..) {
-                    let raw =
-                        lz4_flex::decompress_size_prepended(&blob).expect("decompress deltas");
-                    let chunk: Vec<(crate::session::Edge, bool)> =
-                        from_bytes(&raw).expect("decode deltas");
+                    let chunk = decode_deltas(&blob);
                     drop(blob);
-                    drop(raw);
                     total += session
-                        .rel
-                        .commit_with(&mut session.store, &chunk, cold_phase && !flushed_edges)
+                        .commit_edges(&chunk, cold_phase && !flushed_edges)
                         .expect("commit edges");
                     drop(chunk);
                     if flush_budget(session, signals) {
@@ -643,7 +622,7 @@ fn plan_batches(
             .is_some_and(|sees| sees.len() == all_scopes);
         (wide, nodes, group)
     });
-    let budget_nodes = (session.store.budget().share(45) / 64).max(1) as u64;
+    let budget_nodes = (session.budget().share(45) / 64).max(1) as u64;
     let (mut cur, mut cur_nodes) = (FxHashSet::default(), 0u64);
     for (group, nodes) in groups {
         if !cur.is_empty() && cur_nodes.saturating_add(nodes) > budget_nodes {
@@ -747,7 +726,7 @@ pub fn run_phases(plan: &BoundPlan, range: Range<usize>, session: &mut Session, 
                     snap: session.memory_snapshot_with(acc.peak_wave_bytes),
                 });
             }
-            let memos = session.store.hot().ephemeral_count();
+            let memos = session.ephemeral_memo_count();
             session.clear_memo();
             signals.send(Event::PhaseEnd {
                 phase: phase.name.clone(),

@@ -9,9 +9,10 @@ use crate::base::val::{Loc, TRUE, Val, kind_bit, preorder};
 use crate::base::{cap_bytes, map_bytes};
 
 pub const NAMED_FLAG: u32 = 1;
-pub const MOUNTED_FLAG: u32 = 1 << 30;
+pub(crate) const MOUNTED_FLAG: u32 = 1 << 30;
 pub const SYNTH: u32 = 1 << 31;
 const TAG_BITS: u32 = !(NAMED_FLAG | MOUNTED_FLAG | SYNTH);
+pub const MAX_BIT_TAGS: usize = TAG_BITS.count_ones() as usize;
 
 pub type TagMap = FxHashMap<(u32, Sym), Val>;
 
@@ -143,11 +144,11 @@ pub struct Tree {
     pub syms: Vec<Sym>,
     #[serde(skip)]
     pub long_strings: Vec<(Sym, Box<str>)>,
-    pub nodes: Vec<Node>,
-    pub mounts: Vec<(u32, u32)>,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) mounts: Vec<(u32, u32)>,
     pub tags: TagMap,
     #[serde(skip)]
-    pub bits: Arc<[Sym]>,
+    pub(crate) bits: Arc<[Sym]>,
     pub kind_mask: u32,
     #[serde(skip)]
     pub subtree_mask: Vec<u32>,
@@ -181,8 +182,20 @@ impl Tree {
         self.vocab.get(slot as usize).copied().unwrap_or(Sym::EMPTY)
     }
     #[inline]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+    #[inline]
     pub fn kind(&self, id: u32) -> Sym {
         self.vocab_sym(self.nodes[id as usize].kind)
+    }
+    #[inline]
+    pub fn kind_slot(&self, id: u32) -> u16 {
+        self.nodes[id as usize].kind
     }
     #[inline]
     pub fn field(&self, id: u32) -> Sym {
@@ -194,6 +207,34 @@ impl Tree {
             .get(self.nodes[id as usize].sym as usize)
             .copied()
             .unwrap_or(Sym::EMPTY)
+    }
+    #[inline]
+    pub fn has_sym(&self, id: u32) -> bool {
+        self.nodes[id as usize].sym != 0
+    }
+    #[inline]
+    pub fn parent(&self, id: u32) -> u32 {
+        self.nodes[id as usize].parent
+    }
+    #[inline]
+    pub fn end(&self, id: u32) -> u32 {
+        self.nodes[id as usize].end
+    }
+    #[inline]
+    pub fn is_named(&self, id: u32) -> bool {
+        self.nodes[id as usize].flags & NAMED_FLAG != 0
+    }
+    #[inline]
+    pub fn is_synth(&self, id: u32) -> bool {
+        self.nodes[id as usize].flags & SYNTH != 0
+    }
+    #[inline]
+    pub fn mark_synth(&mut self, id: u32) {
+        self.nodes[id as usize].flags |= SYNTH;
+    }
+    #[inline]
+    pub fn attach_scope(&mut self, scope: u32) {
+        self.mounts.push((NONE, scope));
     }
     #[inline]
     pub fn has_links(&self) -> bool {

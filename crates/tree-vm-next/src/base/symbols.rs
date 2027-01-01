@@ -14,7 +14,7 @@ pub const NAMED: Sym = Sym::inline("named");
 pub const LABELLED: Sym = Sym::inline("labelled");
 pub const TRUE: Sym = Sym::inline("true");
 pub const ROOT: Sym = Sym::inline("root");
-pub const MOUNT_ROOT: Sym = Sym::inline("mount_root");
+pub(crate) const MOUNT_ROOT: Sym = Sym::inline("mount_root");
 
 impl Sym {
     pub const EMPTY: Self = Self([0, 0]);

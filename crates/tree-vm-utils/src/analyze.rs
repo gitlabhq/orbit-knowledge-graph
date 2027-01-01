@@ -1,21 +1,14 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::Val;
+use tree_vm_next::modules::NativeEffects;
 use tree_vm_next::program::{
     BranchCond, EmitOp, FUNC_CYCLIC, FUNC_MEMO, IndexSpec, NavOp, Op, PassCase, PatElem, PatHead,
     PatText, Program, edge_bit,
 };
 use tree_vm_next::sst::to_bytes;
 
-const IMPURE_NATIVES: &[Sym] = &[
-    Sym::inline("ssa_lookup"),
-    Sym::inline("ssa_phi_prev"),
-    Sym::inline("ssa_before"),
-    Sym::inline("elsewhere"),
-    Sym::inline("in_files"),
-    Sym::inline("instances"),
-    Sym::inline("prefix_patterns"),
-];
+use crate::ir::MULTI_PROLOGUE_LEN;
 
 #[derive(Clone, Default)]
 struct Effects {
@@ -89,7 +82,7 @@ fn phase_cases(prog: &Program, idx: usize) -> impl Iterator<Item = &PassCase> {
 
 struct Scanner<'a> {
     prog: &'a Program,
-    impure: Vec<bool>,
+    effects: Vec<NativeEffects>,
 }
 
 impl<'a> Scanner<'a> {
@@ -106,7 +99,9 @@ impl<'a> Scanner<'a> {
     fn text(&self, text: &PatText, callees: &mut Vec<u32>, eff: &mut Effects) {
         match text {
             PatText::Hole(hole) => callees.push(hole.func),
-            PatText::Native(id, _, _) if self.impure[*id as usize] => eff.non_local = true,
+            PatText::Native(id, _, _) if self.effects[*id as usize].non_local => {
+                eff.non_local = true
+            }
             _ => {}
         }
     }
@@ -367,10 +362,9 @@ fn tarjan_scc(adj: &[Vec<u32>]) -> (Vec<Vec<u32>>, Vec<usize>) {
     (st.sccs, st.scc_of)
 }
 
-pub fn analyze(prog: &mut Program) {
+pub fn analyze(prog: &mut Program, native_effects: &FxHashMap<Sym, NativeEffects>) {
     dedup_set_indexes(prog);
 
-    let parse_sym = Sym::inline("parse");
     let walk_sets: FxHashSet<Sym> = prog
         .phases
         .iter()
@@ -386,10 +380,10 @@ pub fn analyze(prog: &mut Program) {
         .collect();
     let sc = Scanner {
         prog,
-        impure: prog
+        effects: prog
             .native_names
             .iter()
-            .map(|s| IMPURE_NATIVES.contains(s))
+            .map(|s| native_effects.get(s).copied().unwrap_or_default())
             .collect(),
     };
     let func_count = prog.funcs.len();
@@ -434,19 +428,20 @@ pub fn analyze(prog: &mut Program) {
                 Op::Emit(EmitOp::Edge { kind, .. }) => eff.writes_edges |= edge_bit(kind),
                 Op::Emit(EmitOp::Kv { .. }) => eff.emits_out = true,
                 Op::Leaf { id, .. } => {
-                    eff.non_local |= sc.impure[id as usize];
-                    eff.mutates_tree |= prog.native_names[id as usize] == parse_sym;
+                    let ne = sc.effects[id as usize];
+                    eff.non_local |= ne.non_local;
+                    eff.mutates_tree |= ne.mutates_tree;
                 }
                 _ => {}
             }
         }
         let prologue = u32::from(matches!(
-            ops.get(3),
+            ops.get(MULTI_PROLOGUE_LEN as usize - 1),
             Some(Op::Branch {
                 cond: BranchCond::Multi,
                 ..
             })
-        )) * 4;
+        )) * MULTI_PROLOGUE_LEN;
         callees.sort_unstable();
         callees.dedup();
         infos.push(FuncInfo {
@@ -511,7 +506,7 @@ pub fn analyze(prog: &mut Program) {
                 })
         })
         .count();
-    let impure = sc.impure;
+    let effects = sc.effects;
 
     for fid in 0..func_count {
         let meta = &mut prog.funcs[fid];
@@ -562,7 +557,7 @@ pub fn analyze(prog: &mut Program) {
     }
 
     let phase_count = prog.phases.len();
-    let sc = Scanner { prog, impure };
+    let sc = Scanner { prog, effects };
     let mut phase_eff = Vec::with_capacity(phase_count);
     for phase_idx in 0..phase_count {
         let mut eff = Effects::default();

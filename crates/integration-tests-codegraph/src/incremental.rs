@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
-use code_graph_incremental::frontend::{Content, Input, sync};
 use code_graph_incremental::language::Language;
-use code_graph_incremental::{Envelope, Error, Fingerprint, Scalar, Session};
+use code_graph_incremental::sync::{Content, Input, SyncLimits, sync};
+use code_graph_incremental::{
+    Config, Envelope, Error, Fingerprint, Scalar, Session, Signals, run_pipeline,
+};
 use ontology::Ontology;
-use tree_vm_next::vm::run_pipeline;
-use tree_vm_next::{Config, Signals};
 
 use super::assertions::{FixtureFile, Severity, TestSuite};
 use super::validator::{create_test_db, load_suite, run_suite};
@@ -106,7 +106,7 @@ pub fn check_incremental_suite(yaml: &str) -> Result<(), Error> {
             &members,
             &inputs,
             &|_| None,
-            code_graph_incremental::frontend::SyncLimits {
+            SyncLimits {
                 max_tree_depth: max_depth,
                 ..Default::default()
             },

@@ -63,14 +63,6 @@ pub enum Op {
 
 const _: () = assert!(std::mem::size_of::<Op>() <= 12);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Hit = 0,
-    Miss = 1,
-    Cycle = 2,
-    Gated = 3,
-}
-
 pub const FUNC_CYCLIC: u8 = 2;
 pub const FUNC_MEMO: u8 = 4;
 

@@ -6,8 +6,8 @@ use code_graph::v2::error::{AbortPhase, CodeGraphError, FaultedFile, FileFault, 
 use code_graph::v2::pipeline::{LanguageTimings, PhaseTimings, PipelineStats};
 use code_graph::v2::{OnBatch, SinkError};
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
-use code_graph_incremental::frontend::{SyncLimits, content_print, sync_vfs};
 use code_graph_incremental::language::Language;
+use code_graph_incremental::sync::{SyncLimits, content_print, sync_vfs};
 use code_graph_incremental::{Envelope, Error, Scalar};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::vm::run_pipeline;
@@ -231,7 +231,7 @@ fn run_inner(
         .copied()
         .unwrap_or_else(|| Sym::from_str("files"));
     let file_count = session
-        .items
+        .items()
         .iter()
         .filter(|e| e.alive && e.set == files_set)
         .count();
@@ -363,7 +363,7 @@ fn run_inner(
     stats.phase_timings.total_ms = started.elapsed().as_secs_f64() * 1000.0;
     stats.phase_timings.language_processing_ms = stats.phase_timings.total_ms;
     let indexed_names: Vec<String> = session
-        .items
+        .items()
         .iter()
         .filter(|e| e.alive && e.set == files_set && !cut_files.contains(e.name.as_str()))
         .map(|e| e.name.clone())

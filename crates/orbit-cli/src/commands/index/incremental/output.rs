@@ -4,9 +4,9 @@ use anyhow::Result;
 use arrow::array::{BooleanArray, Int64Array};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{Scope, Tables};
-use code_graph_incremental::frontend::SyncReport;
 use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
+use code_graph_incremental::sync::SyncReport;
 use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
@@ -55,9 +55,8 @@ impl<'a> Exporter<'a> {
             let (tx, rx) = std::sync::mpsc::sync_channel::<(String, RecordBatch)>(8);
             std::thread::scope(|scope| {
                 let producer = scope.spawn(move || {
-                    code_graph_incremental::backend::tables::export_store_each(
-                        &state.store,
-                        &state.items,
+                    code_graph_incremental::backend::tables::export_each(
+                        state,
                         tables,
                         &env,
                         &Scope::all(),

@@ -4,9 +4,9 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Instant;
 
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
-use code_graph_incremental::frontend::{Content, Input, sync};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
+use code_graph_incremental::sync::{Content, Input, SyncLimits, sync};
 use code_graph_incremental::{Envelope, Fingerprint, Scalar, Session};
 use integration_tests_codegraph::assertions::{FixtureFile, Severity, TestSuite};
 use integration_tests_codegraph::{create_test_db, run_suite};
@@ -122,7 +122,7 @@ fn run_one_suite(path: &Path) -> Result<(), String> {
                 &members,
                 inputs,
                 &|_| None,
-                code_graph_incremental::frontend::SyncLimits {
+                SyncLimits {
                     max_tree_depth: max_depth,
                     ..Default::default()
                 },

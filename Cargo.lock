@@ -1489,6 +1489,7 @@ name = "code-graph-incremental"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "cpu-time",
  "globset",
  "integration-tests-codegraph",
  "memchr",
@@ -3629,7 +3630,6 @@ dependencies = [
  "serde_json",
  "tabled",
  "tempfile",
- "tree-vm-next",
 ]
 
 [[package]]
@@ -9859,7 +9859,6 @@ dependencies = [
  "cpu-time",
  "crossbeam-channel",
  "lz4_flex 0.11.6",
- "parking_lot 0.12.5",
  "postcard",
  "quick_cache",
  "rayon",

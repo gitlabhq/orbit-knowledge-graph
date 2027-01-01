@@ -3,10 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tempfile::tempdir;
-use tree_vm_next::sst::{
-    EDGE_PREFIX_LEN, EDGE_PREFIX_TAG, HotCache, LsmTable, Manifest, MemoryBudget, SstReader,
-    SstWriter, Store,
-};
+use tree_vm_next::sst::{HotCache, LsmTable, Manifest, MemoryBudget, SstReader, SstWriter, Store};
 
 fn scan_table(tbl: &LsmTable, start: &[u8], end: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut out = Vec::new();
@@ -23,7 +20,7 @@ fn sst_round_trip_and_block_compression() {
     let dir = tempdir().expect("tempdir");
     let count = 12_000usize;
     let path = dir.path().join("round_trip.sst");
-    let mut writer = SstWriter::create_with(&path, 2048).expect("create writer");
+    let mut writer = SstWriter::create_with(&path, 2048, None).expect("create writer");
     for n in 0..count {
         let key = format!("shared/prefix/bucket_{:02}/item_{:06}", n / 500, n);
         let val = format!("payload_{n:06}_data");
@@ -81,20 +78,23 @@ fn sst_round_trip_and_block_compression() {
 
 #[test]
 fn filters_full_key_skip_and_edge_prefix_range_skip() {
+    const PREFIX_TAG: u8 = b'E';
+    const PREFIX_LEN: usize = 12;
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("mixed_filter.sst");
-    let mut writer = SstWriter::create_with(&path, 1024).expect("writer");
+    let mut writer =
+        SstWriter::create_with(&path, 1024, Some((PREFIX_TAG, PREFIX_LEN as u16))).expect("writer");
 
     let mut edge_keys = Vec::new();
     for group in (0..100u32).step_by(2) {
         for phase in 0..10u16 {
-            let mut key = Vec::with_capacity(EDGE_PREFIX_LEN + 2);
-            key.push(EDGE_PREFIX_TAG);
+            let mut key = Vec::with_capacity(PREFIX_LEN + 2);
+            key.push(PREFIX_TAG);
             key.extend_from_slice(&1u16.to_be_bytes());
             key.push(0u8);
             key.extend_from_slice(&7u32.to_be_bytes());
             key.extend_from_slice(&group.to_be_bytes());
-            assert_eq!(key.len(), EDGE_PREFIX_LEN);
+            assert_eq!(key.len(), PREFIX_LEN);
             key.extend_from_slice(&phase.to_be_bytes());
             writer.add(&key, b"e").expect("add edge");
             edge_keys.push(key);
@@ -134,8 +134,8 @@ fn filters_full_key_skip_and_edge_prefix_range_skip() {
     let reader_pfx = SstReader::open(&path, 2, Arc::clone(&cache_pfx)).expect("open pfx");
     let mut edge_skipped = 0usize;
     for odd in (1..99u32).step_by(2) {
-        let mut start = Vec::with_capacity(EDGE_PREFIX_LEN + 2);
-        start.push(EDGE_PREFIX_TAG);
+        let mut start = Vec::with_capacity(PREFIX_LEN + 2);
+        start.push(PREFIX_TAG);
         start.extend_from_slice(&1u16.to_be_bytes());
         start.push(0u8);
         start.extend_from_slice(&7u32.to_be_bytes());
@@ -165,8 +165,8 @@ fn filters_full_key_skip_and_edge_prefix_range_skip() {
         assert!(reader.get_with(key, |_| ()).expect("edge hit").is_some());
     }
 
-    let mut present_start = Vec::with_capacity(EDGE_PREFIX_LEN + 2);
-    present_start.push(EDGE_PREFIX_TAG);
+    let mut present_start = Vec::with_capacity(PREFIX_LEN + 2);
+    present_start.push(PREFIX_TAG);
     present_start.extend_from_slice(&1u16.to_be_bytes());
     present_start.push(0u8);
     present_start.extend_from_slice(&7u32.to_be_bytes());
@@ -192,16 +192,16 @@ fn filters_full_key_skip_and_edge_prefix_range_skip() {
 #[test]
 fn block_cache_budget_and_eviction() {
     let noop = HotCache::new(0);
-    noop.insert(1, 0, Arc::new(vec![7u8; 64]), 128);
+    noop.insert_ephemeral(0, Arc::new(vec![7u8; 64]), 128);
     assert_eq!(noop.bytes(), 0);
     assert_eq!(noop.budget(), 0);
-    assert!(noop.get::<Vec<u8>>(1, 0).is_none());
+    assert!(noop.get_ephemeral::<Vec<u8>>(0).is_none());
 
     let budget = 16 * 1024;
     let cache = HotCache::new(budget);
     assert_eq!(cache.budget(), budget);
     for block_no in 0..400u64 {
-        cache.insert(1, block_no, Arc::new(vec![block_no as u8; 256]), 320);
+        cache.insert_ephemeral(block_no, Arc::new(vec![block_no as u8; 256]), 320);
         assert!(
             cache.bytes() <= budget,
             "cache bytes {} exceeded budget {}",
@@ -212,7 +212,7 @@ fn block_cache_budget_and_eviction() {
     assert!(cache.bytes() > 0);
     let mut hits = 0usize;
     for block_no in 0..400u64 {
-        if cache.get::<Vec<u8>>(1, block_no).is_some() {
+        if cache.get_ephemeral::<Vec<u8>>(block_no).is_some() {
             hits += 1;
         }
     }
@@ -312,8 +312,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
 
     {
         let mut store = Store::open_or_create(dir.path(), budget).expect("open store");
-        store.manifest_mut().program_hash = 0xdead_beef_cafe_1234;
-        store.manifest_mut().completed_phase = 3;
+        store.manifest_mut().tag = 0xdead_beef_cafe_1234;
 
         for wave in 0..20u32 {
             let tbl = store.table_mut();
@@ -370,8 +369,7 @@ fn store_manifest_reopen_autocompact_and_budget_flush() {
     let manifest: Manifest = Store::read_manifest(dir.path()).expect("read manifest");
     let elapsed = t0.elapsed();
     assert!(elapsed.as_millis() < 50, "read_manifest took {:?}", elapsed);
-    assert_eq!(manifest.program_hash, 0xdead_beef_cafe_1234);
-    assert_eq!(manifest.completed_phase, 3);
+    assert_eq!(manifest.tag, 0xdead_beef_cafe_1234);
 
     let mut reopened = Store::open_or_create(dir.path(), budget).expect("reopen store");
     {

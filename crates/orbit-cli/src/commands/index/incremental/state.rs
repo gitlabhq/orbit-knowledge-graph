@@ -8,9 +8,9 @@ use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::CompiledPlan;
 use code_graph_incremental::backend::tables::Tables;
-use code_graph_incremental::frontend::{SyncLimits, SyncReport, sync_vfs};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::profile::ProfileWriter;
+use code_graph_incremental::sync::{SyncLimits, SyncReport, sync_vfs};
 use orbit_utils::vfs::Vfs;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tree_vm_next::vm::run_phases;
@@ -558,7 +558,7 @@ impl Indexing<'_> {
 
 fn project_versions(session: &Session, compiled: &CompiledPlan) -> FxHashMap<u32, u32> {
     session
-        .items
+        .items()
         .iter()
         .filter(|e| e.alive && e.name.is_empty())
         .map(|e| (compiled.plan.program.scope_group(e.scope), e.version))
@@ -573,7 +573,7 @@ fn record_groups(
 ) {
     for path in paths {
         if let Some(id) = session.item_id(path) {
-            let entry = &session.items[id as usize];
+            let entry = &session.items()[id as usize];
             if entry.alive && entry.scope != 0 {
                 groups.insert(compiled.plan.program.scope_group(entry.scope));
             }
@@ -638,7 +638,7 @@ pub(super) fn refresh_session(
         .chain(report.removed.iter().cloned())
         .collect();
     if !affected_groups.is_empty() {
-        for entry in &session.items {
+        for entry in session.items() {
             if entry.alive
                 && !entry.name.is_empty()
                 && entry.scope != 0

@@ -4,17 +4,17 @@ use std::sync::Arc;
 use orbit_utils::vfs::{Decision, Vfs};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_vm_next::base::symbols::{ROOT, Sym};
-use tree_vm_next::base::val::TRUE;
-use tree_vm_next::tree::{NONE, Tree};
-use tree_vm_next::vm::{any_match, run_local_tree};
+use tree_vm_next::base::symbols::Sym;
+use tree_vm_next::tree::Tree;
+use tree_vm_next::vm::{any_match, prepare_tree};
 use tree_vm_next::{Fingerprint, Session};
+use tree_vm_utils::CompiledVariants;
 
-use crate::CompiledPlan;
 use crate::error::Error;
 use crate::frontend::project::ProjectTree;
 use crate::frontend::{ParseLimits, failed_tree};
 use crate::language::{Language, Routing, routing};
+use crate::plan::CompiledPlan;
 
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
@@ -62,15 +62,6 @@ fn find_lang(name: &str) -> Option<Language> {
     Language::named(name).or_else(|| Language::from_alias(name))
 }
 
-pub(crate) fn parse_with(
-    lang: Language,
-    bytes: Arc<[u8]>,
-    name: &str,
-    limits: ParseLimits,
-) -> Option<(Tree, bool)> {
-    lang.grammar().parse(bytes, name, lang.name(), limits)
-}
-
 fn read_content(
     content: Content<'_>,
     name: &str,
@@ -107,7 +98,7 @@ fn parse_input<'a>(
     if bytes.contains(&0) {
         return Err(("skip_binary", Some(lang.name()), scope));
     }
-    match parse_with(lang, bytes, input.name, limits) {
+    match lang.parse(bytes, input.name, limits) {
         Some((tree, truncated)) => Ok((tree, lang.name(), truncated)),
         None => Err(("skip_timeout_parse", Some(lang.name()), scope)),
     }
@@ -150,7 +141,7 @@ fn sync_projects(
         let host = group_scopes.first().copied().unwrap_or(0);
         let host_name = &compiled.plan.program.scope_names[host as usize];
         let existing = session
-            .items
+            .items()
             .iter()
             .position(|e| {
                 e.set == project_set
@@ -166,7 +157,7 @@ fn sync_projects(
         let in_group = |route: &str| set.scopes.iter().any(|s| s == route);
         if !routed.iter().flatten().any(|r| in_group(r)) {
             if let Some(id) = existing
-                && session.items[id as usize].alive
+                && session.items()[id as usize].alive
             {
                 session.remove_tree(id);
             }
@@ -207,7 +198,7 @@ fn sync_projects(
         }
         let proj_print = Fingerprint::of(&hash_buf);
         if existing.is_some_and(|id| {
-            let entry = &session.items[id as usize];
+            let entry = &session.items()[id as usize];
             entry.alive && entry.fingerprint == proj_print
         }) {
             continue;
@@ -225,7 +216,7 @@ fn sync_projects(
         let refs: Vec<_> = manifests.iter().map(|(n, t)| (*n, t.as_deref())).collect();
         let mut proj_tree = project.tree(&refs);
         for &extra in group_scopes.iter().skip(1) {
-            proj_tree.mounts.push((NONE, extra));
+            proj_tree.attach_scope(extra);
         }
         session.put_tree(existing, "", proj_tree, project_set, host, proj_print);
     }
@@ -237,13 +228,13 @@ fn sync_projects(
         .map(|(_, input)| input.name)
         .collect();
     let existing_root = session
-        .items
+        .items()
         .iter()
         .position(|e| e.set == project_set && e.scope == 0)
         .map(|i| i as u32);
     if unrouted.is_empty() {
         if let Some(id) = existing_root
-            && session.items[id as usize].alive
+            && session.items()[id as usize].alive
         {
             session.remove_tree(id);
         }
@@ -255,7 +246,7 @@ fn sync_projects(
         }
         let proj_print = Fingerprint::of(&hash_buf);
         if !existing_root.is_some_and(|id| {
-            let entry = &session.items[id as usize];
+            let entry = &session.items()[id as usize];
             entry.alive && entry.fingerprint == proj_print
         }) {
             let refs: Vec<(&str, Option<&str>)> = unrouted.iter().map(|&n| (n, None)).collect();
@@ -299,10 +290,10 @@ fn sync_with(
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<SyncReport, Error> {
     check_cancel(cancel)?;
-    if session.bits.is_empty() && !compiled.plan.program.bits.is_empty() {
-        session.bits = compiled.plan.program.bits.clone();
-        session.register_long_strings(&compiled.plan.program.long_strings);
-    }
+    session.ensure_program(
+        &compiled.plan.program.bits,
+        &compiled.plan.program.long_strings,
+    );
     let route_table = routing(enabled);
     let files_set = set_sym(compiled, "per_input", "files");
     let project_set = set_sym(compiled, "whole", "project");
@@ -311,7 +302,7 @@ fn sync_with(
     let mut report = SyncReport::default();
     let input_names: FxHashSet<&str> = inputs.iter().map(|i| i.name).collect();
     let removed: Vec<_> = session
-        .items
+        .items()
         .iter()
         .enumerate()
         .filter(|(_, e)| {
@@ -342,7 +333,7 @@ fn sync_with(
         if !session.stale(input.name, input.print)
             && let Some(existing_id) = session.item_id(input.name)
         {
-            if session.items[existing_id as usize].set == files_set {
+            if session.items()[existing_id as usize].set == files_set {
                 routed[idx] = route_name;
             }
         } else {
@@ -391,35 +382,30 @@ fn sync_with(
         .first()
         .is_some_and(|p| p.local && p.walks == [files_set]);
     let mut early_variant: FxHashMap<u32, u32> = FxHashMap::default();
-    if run_local && !compiled.variants.is_empty() {
-        for (&base_scope, conds) in &compiled.variants {
-            let full_mask = (1u32 << conds.len()) - 1;
-            let limit = base_scope + (1u32 << conds.len());
-            let proj_ids: Vec<u32> = (0..session.items.len() as u32)
+    if run_local {
+        for (base_scope, range, conds) in compiled.variants.iter() {
+            let proj_ids: Vec<u32> = (0..session.items().len() as u32)
                 .filter(|&id| {
-                    let e = &session.items[id as usize];
-                    e.alive && e.set == project_set && e.scope >= base_scope && e.scope < limit
+                    let e = &session.items()[id as usize];
+                    e.alive && e.set == project_set && range.contains(&e.scope)
                 })
                 .collect();
             if proj_ids.is_empty() {
                 continue;
             }
-            let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, pats)| {
-                let matched = proj_ids.iter().any(|&item_id| {
-                    pats.iter().any(|&pat_id| {
-                        any_match(
-                            &compiled.plan,
-                            session,
-                            item_id,
-                            base_scope as usize,
-                            pat_id,
-                        )
-                    })
-                });
-                acc | ((matched as u32) << bit)
+            let (target, all_matched) = CompiledVariants::resolve(base_scope, conds, |pat_id| {
+                proj_ids.iter().any(|&item_id| {
+                    any_match(
+                        &compiled.plan,
+                        session,
+                        item_id,
+                        base_scope as usize,
+                        pat_id,
+                    )
+                })
             });
-            if mask == full_mask {
-                early_variant.insert(base_scope, base_scope + mask);
+            if all_matched {
+                early_variant.insert(base_scope, target);
             }
         }
     }
@@ -437,10 +423,9 @@ fn sync_with(
         (Reverse(group_counts[&g]), g, inputs[idx].bytes, idx)
     });
 
-    let bits = session.bits.clone();
     let cold_sync = session.phase_limit == 0;
-    let wave_size = session.store.budget().wave_size.max(32);
-    let wave_bytes = (session.store.budget().share(1) as u64).max(2 << 20);
+    let wave_size = session.budget().wave_size.max(32);
+    let wave_bytes = (session.budget().share(1) as u64).max(2 << 20);
     let mut wave_start = 0;
     while wave_start < stale.len() {
         let mut wave_end = wave_start;
@@ -489,8 +474,7 @@ fn sync_with(
                             timeout_ms: limits.file_parse_ms,
                         },
                     );
-                    let (mut tree, set, scope, lang, reason, truncated, was_skipped) = match outcome
-                    {
+                    let (tree, set, scope, lang, reason, truncated, was_skipped) = match outcome {
                         Ok((tree, lang, truncated)) => (
                             tree,
                             files_set,
@@ -516,31 +500,17 @@ fn sync_with(
                             )
                         }
                     };
-                    tree.bits = bits.clone();
-                    tree.set_tag(tree.root, ROOT, TRUE);
                     let eff_scope = early_variant.get(&scope).copied().unwrap_or(scope);
                     let can_run_local = run_local
                         && set == files_set
-                        && (!compiled.variants.contains_key(&scope)
+                        && (!compiled.variants.contains_base(scope)
                             || early_variant.contains_key(&scope));
-                    let (tree, cold, d_bytes, edges) = if can_run_local {
-                        run_local_tree(&compiled.plan, session, id, eff_scope, tree)
-                    } else {
-                        tree.rebuild_cache();
-                        let cold = tree.cold.take();
-                        (tree, cold, None, (Vec::new(), None, Default::default()))
-                    };
-                    let cold = cold.unwrap_or_default();
-                    let tree_encoded = tree_vm_next::sst::to_bytes(&tree);
-                    let cold_encoded = tree_vm_next::sst::to_bytes(&cold);
+                    let prep =
+                        prepare_tree(&compiled.plan, session, id, eff_scope, tree, can_run_local);
                     (
                         id,
                         idx,
-                        tree,
-                        tree_encoded,
-                        cold_encoded,
-                        d_bytes,
-                        edges,
+                        prep,
                         set,
                         eff_scope,
                         lang,
@@ -552,23 +522,8 @@ fn sync_with(
             })
             .collect();
         check_cancel(cancel)?;
-        let mut deltas = Vec::new();
-        for (
-            id,
-            idx,
-            tree,
-            tree_encoded,
-            cold_encoded,
-            d_bytes,
-            edges,
-            set,
-            scope,
-            lang,
-            reason,
-            truncated,
-            was_skipped,
-        ) in parsed
-        {
+        let mut batch = Vec::with_capacity(parsed.len());
+        for (id, idx, prep, set, scope, lang, reason, truncated, was_skipped) in parsed {
             let input = &inputs[idx];
             if let Some(lang) = lang {
                 routed[idx] = Some(lang);
@@ -586,19 +541,9 @@ fn sync_with(
                     cut: true,
                 });
             }
-            session.set_item_meta(id, set, scope, false);
-            if !edges.0.is_empty() || d_bytes.is_some() {
-                session.write_local_edges(id, edges, cold_sync, &mut deltas);
-            }
-            session.store_encoded_tree(id, tree, tree_encoded, Some(cold_encoded), d_bytes);
+            batch.push((id, set, scope, prep));
         }
-        if !deltas.is_empty() {
-            session
-                .rel
-                .commit_with(&mut session.store, &deltas, cold_sync)
-                .expect("commit local edges");
-        }
-        let _ = session.flush_if_over_budget();
+        session.commit_prepared_batch(cold_sync, batch);
     }
 
     if routed != provisional_routed {
@@ -620,35 +565,31 @@ fn sync_with(
 }
 
 fn resolve_variants(session: &mut Session, compiled: &CompiledPlan, project_set: Sym) {
-    for (&base_scope, conds) in &compiled.variants {
-        let limit = base_scope + (1u32 << conds.len());
-        let mut items: Vec<u32> = (0..session.items.len() as u32)
+    for (base_scope, range, conds) in compiled.variants.iter() {
+        let mut items: Vec<u32> = (0..session.items().len() as u32)
             .filter(|&id| {
-                let e = &session.items[id as usize];
-                e.alive && e.scope >= base_scope && e.scope < limit
+                let e = &session.items()[id as usize];
+                e.alive && range.contains(&e.scope)
             })
             .collect();
         if items.is_empty() {
             continue;
         }
-        items.sort_by_key(|&id| u8::from(session.items[id as usize].set != project_set));
-        let mask = conds.iter().enumerate().fold(0u32, |acc, (bit, pats)| {
-            let matched = items.iter().any(|&item_id| {
-                pats.iter().any(|&pat_id| {
-                    any_match(
-                        &compiled.plan,
-                        session,
-                        item_id,
-                        base_scope as usize,
-                        pat_id,
-                    )
-                })
-            });
-            acc | ((matched as u32) << bit)
+        items.sort_by_key(|&id| u8::from(session.items()[id as usize].set != project_set));
+        let (target, _) = CompiledVariants::resolve(base_scope, conds, |pat_id| {
+            items.iter().any(|&item_id| {
+                any_match(
+                    &compiled.plan,
+                    session,
+                    item_id,
+                    base_scope as usize,
+                    pat_id,
+                )
+            })
         });
         for item_id in items {
-            let set = session.items[item_id as usize].set;
-            session.set_item_meta(item_id, set, base_scope + mask, true);
+            let set = session.items()[item_id as usize].set;
+            session.set_item_meta(item_id, set, target, true);
         }
     }
 }

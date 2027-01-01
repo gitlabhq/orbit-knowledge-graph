@@ -39,18 +39,17 @@ fn scan_subtree_candidates(
             return out;
         }
         if spec.stop.is_none() && !tree.has_links() && !tree.nodes.is_empty() {
-            let (mut cur, end, mut steps) =
-                (root_loc.node, tree.nodes[root_loc.node as usize].end, 0u64);
+            let (mut cur, end, mut steps) = (root_loc.node, tree.end(root_loc.node), 0u64);
             while cur < end {
                 steps += 1;
                 if !tree.might_match_id(cur, mask) {
-                    cur = tree.nodes[cur as usize].end;
+                    cur = tree.end(cur);
                     continue;
                 }
                 let loc = Loc::new(root_loc.tree, cur);
                 let kind = tree.kind(cur);
                 cur = if loc != root_loc && spec.stop_kinds.contains(&kind) {
-                    tree.nodes[cur as usize].end
+                    tree.end(cur)
                 } else {
                     cur + 1
                 };

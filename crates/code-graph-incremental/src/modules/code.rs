@@ -4,12 +4,11 @@ use std::sync::Arc;
 use rustc_hash::FxHashSet;
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, dedup};
-use tree_vm_next::modules::Module;
+use tree_vm_next::modules::{Module, NativeSpec};
 use tree_vm_next::session::DepKey;
 use tree_vm_next::tree::NONE;
-use tree_vm_next::vm::{Args, Native, View, Writes};
+use tree_vm_next::vm::{Args, View, Writes};
 
-use crate::frontend::sync::parse_with;
 use crate::frontend::{GRAMMAR_TAG, ParseLimits};
 use crate::language::Language;
 
@@ -20,21 +19,21 @@ impl Module for Code {
         "code"
     }
 
-    fn functions(&self) -> Vec<(&'static str, Native)> {
+    fn functions(&self) -> Vec<NativeSpec> {
         vec![
-            ("parse", parse),
-            ("instances", instances),
-            ("instance", instance),
-            ("nodes", nodes),
-            ("aligned", aligned),
-            ("map_prefix", |v, w, a| edit(v, w, a, 2, map_prefix)),
-            ("prefix_patterns", prefix_patterns),
-            ("keep_last", |v, w, a| edit(v, w, a, 3, keep_last)),
-            ("stem", |v, w, a| edit(v, w, a, 0, stem)),
-            ("grammar", grammar),
-            ("collapse_index", collapse_index_fn),
-            ("elsewhere", |v, w, a| filter_files(v, w, a, false)),
-            ("in_files", |v, w, a| filter_files(v, w, a, true)),
+            NativeSpec::mutates_tree("parse", parse),
+            NativeSpec::non_local("instances", instances),
+            NativeSpec::pure("instance", instance),
+            NativeSpec::pure("nodes", nodes),
+            NativeSpec::pure("aligned", aligned),
+            NativeSpec::pure("map_prefix", |v, w, a| edit(v, w, a, 2, map_prefix)),
+            NativeSpec::non_local("prefix_patterns", prefix_patterns),
+            NativeSpec::pure("keep_last", |v, w, a| edit(v, w, a, 3, keep_last)),
+            NativeSpec::pure("stem", |v, w, a| edit(v, w, a, 0, stem)),
+            NativeSpec::pure("grammar", grammar),
+            NativeSpec::pure("collapse_index", collapse_index_fn),
+            NativeSpec::non_local("elsewhere", |v, w, a| filter_files(v, w, a, false)),
+            NativeSpec::non_local("in_files", |v, w, a| filter_files(v, w, a, true)),
         ]
     }
 }
@@ -75,12 +74,9 @@ fn parse(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
         let Some(loc) = val.loc() else { continue };
         let text = view.text(writes, val).into_owned();
         let name = view.item_name(loc.tree).to_owned();
-        if let Some((sub, _)) = parse_with(
-            target,
-            Arc::from(text.into_bytes()),
-            &name,
-            ParseLimits::default(),
-        ) {
+        if let Some((sub, _)) =
+            target.parse(Arc::from(text.into_bytes()), &name, ParseLimits::default())
+        {
             writes.graft(view, loc, mount_kind, &sub, sub_scope as u32);
         }
     }
@@ -151,14 +147,14 @@ fn aligned(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Vals {
     for at in args.arg(1).iter().filter_map(|v| v.loc()) {
         writes.read_key(DepKey::Tree(at.tree));
         let tree = view.tree(writes, at.tree);
-        let parent = tree.nodes[at.node as usize].parent;
+        let parent = tree.parent(at.node);
         if parent == NONE {
             continue;
         }
-        let kind = tree.nodes[at.node as usize].kind;
+        let kind = tree.kind_slot(at.node);
         let ordinal = tree
             .kids(parent)
-            .filter(|&sibling| tree.nodes[sibling as usize].kind == kind)
+            .filter(|&sibling| tree.kind_slot(sibling) == kind)
             .position(|sibling| sibling == at.node);
         let found = ordinal
             .and_then(|n| counterparts.get(n))

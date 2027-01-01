@@ -9,7 +9,9 @@ use twox_hash::XxHash3_128;
 
 use tree_vm_next::base::symbols::{LABELLED, NAMED, Sym};
 use tree_vm_next::base::val::{Val, Vals, kind_bit};
+use tree_vm_next::modules::NativeEffects;
 use tree_vm_next::program::{Phase, Program, Quant};
+use tree_vm_next::tree::MAX_BIT_TAGS;
 
 use crate::compile::{CompiledVariants, compile};
 use crate::ir::{
@@ -30,7 +32,6 @@ struct ParserCtx {
     edges: Vec<Sym>,
     attrs: Vec<Sym>,
     scope_kinds: Vec<Sym>,
-    mount_kind: Sym,
 }
 
 impl ParserCtx {
@@ -42,7 +43,6 @@ impl ParserCtx {
             edges: Vec::new(),
             attrs: Vec::new(),
             scope_kinds: Vec::new(),
-            mount_kind: Sym::EMPTY,
         };
         ctx.root = ctx.intern("ROOT");
         ctx
@@ -359,7 +359,6 @@ impl ParserCtx {
                 }
             }
             "reach" => self.desugar_reach(&mut args, &mut named),
-            "parse" => args.push(Expr::Lit(Val::Str(self.mount_kind).one())),
             _ => {}
         }
         Expr::Call(Arc::new(Call { f, args, named }))
@@ -553,6 +552,7 @@ pub fn load_plan(
     pipeline: &str,
     modules: &[(String, String)],
     scopes: &[(String, Vec<String>)],
+    native_effects: &FxHashMap<Sym, NativeEffects>,
 ) -> Result<LoadedPlan, String> {
     let mut ctx = ParserCtx::new();
     let pipeline_yaml = parse_yaml("pipeline.yaml", pipeline)?;
@@ -568,11 +568,6 @@ pub fn load_plan(
         .get("scopes")
         .map(|v| as_symbols(v, &mut ctx))
         .unwrap_or_default();
-    ctx.mount_kind = ctx.intern(
-        pipeline_yaml
-            .pointer("/modules/core/kinds/mount")
-            .map_or("", as_str),
-    );
     let mut phase_orders = Vec::new();
     let phases: Vec<Phase> = pipeline_yaml
         .get("phases")
@@ -817,10 +812,10 @@ pub fn load_plan(
         .filter_map(|(&s, &b)| (b && s != NAMED && s != LABELLED).then_some(s))
         .collect();
     bits.sort_by_key(|&s| ctx.resolve_owned(s));
-    if bits.len() > 29 {
+    if bits.len() > MAX_BIT_TAGS {
         let names: Vec<_> = bits.iter().map(|&s| ctx.resolve_owned(s)).collect();
         return Err(format!(
-            "too many boolean tags ({} > 29): {}",
+            "too many boolean tags ({} > {MAX_BIT_TAGS}): {}",
             bits.len(),
             names.join(", ")
         ));
@@ -844,7 +839,7 @@ pub fn load_plan(
         variants,
         program_hash: compute_program_hash(pipeline, modules, scopes),
     };
-    let (program, compiled_variants) = compile(&fe);
+    let (program, compiled_variants) = compile(&fe, native_effects);
     Ok(LoadedPlan {
         program,
         variants: compiled_variants,

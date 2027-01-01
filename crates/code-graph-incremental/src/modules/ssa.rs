@@ -6,10 +6,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use tree_vm_next::base::symbols::Sym;
 use tree_vm_next::base::val::{Loc, Val, Vals, kind_bit, preorder};
-use tree_vm_next::modules::Module;
-use tree_vm_next::session::{DepKey, Session};
-use tree_vm_next::tree::{ColdData, NAMED_FLAG, NONE, Node, SYNTH, Tree};
-use tree_vm_next::vm::{Args, Native, View, Writes};
+use tree_vm_next::modules::{Module, NativeSpec};
+use tree_vm_next::session::Session;
+use tree_vm_next::tree::{ColdData, NONE, Tree};
+use tree_vm_next::vm::{Args, View, Writes};
 
 #[derive(Clone, Copy)]
 struct NodeRef<'a> {
@@ -22,13 +22,23 @@ struct NodeRef<'a> {
 
 impl<'a> NodeRef<'a> {
     #[inline]
-    fn data(&self) -> &'a Node {
-        &self.tree.nodes[self.id as usize]
+    fn kind(&self) -> Sym {
+        self.tree.kind(self.id)
     }
 
     #[inline]
-    fn kind(&self) -> Sym {
-        self.tree.kind(self.id)
+    fn is_named(&self) -> bool {
+        self.tree.is_named(self.id)
+    }
+
+    #[inline]
+    fn is_synth(&self) -> bool {
+        self.tree.is_synth(self.id)
+    }
+
+    #[inline]
+    fn has_sym(&self) -> bool {
+        self.tree.has_sym(self.id)
     }
 
     fn sym(&self) -> Sym {
@@ -36,11 +46,10 @@ impl<'a> NodeRef<'a> {
     }
 
     fn sym_opt(&self) -> Option<Sym> {
-        let data = self.data();
-        if data.sym != 0 {
+        if self.has_sym() {
             return Some(self.tree.sym(self.id));
         }
-        if data.flags & SYNTH != 0 || self.tree.has_kids(self.id) {
+        if self.is_synth() || self.tree.has_kids(self.id) {
             return None;
         }
         let text = self.source_text();
@@ -64,7 +73,7 @@ impl<'a> NodeRef<'a> {
     }
 
     fn parent(&self) -> Option<NodeRef<'a>> {
-        let parent = self.data().parent;
+        let parent = self.tree.parent(self.id);
         (parent != NONE).then(|| self.at(parent))
     }
 
@@ -117,11 +126,11 @@ impl Module for Ssa {
         "ssa"
     }
 
-    fn functions(&self) -> Vec<(&'static str, Native)> {
+    fn functions(&self) -> Vec<NativeSpec> {
         vec![
-            ("ssa_lookup", ssa_lookup),
-            ("ssa_phi_prev", ssa_phi_prev),
-            ("ssa_before", ssa_before),
+            NativeSpec::non_local("ssa_lookup", ssa_lookup),
+            NativeSpec::non_local("ssa_phi_prev", ssa_phi_prev),
+            NativeSpec::non_local("ssa_before", ssa_before),
         ]
     }
 }
@@ -214,15 +223,8 @@ fn load_file(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Option<(L
         return None;
     }
     let site = args.arg(0).first().copied().and_then(Val::loc)?;
-    writes.read_key(DepKey::Tree(site.tree));
-    let tree_ver = view.dep_version(writes, DepKey::Tree(site.tree));
-    let key = (u64::from(site.tree) << 32) | u64::from(tree_ver);
-    let hot = view.session.store.hot();
-    let ssa = if let Some(hit) = hot.get::<FileSsa>(0, key) {
-        hit
-    } else {
+    let ssa = view.cached_for_tree(writes, site.tree, |tree| {
         let session = view.session;
-        let tree = view.tree(writes, site.tree);
         let cold = OnceCell::new();
         let root = NodeRef {
             tree,
@@ -231,10 +233,10 @@ fn load_file(view: &View<'_>, writes: &mut Writes, args: &Args<'_>) -> Option<(L
             ti: site.tree,
             id: tree.root,
         };
-        let built = Arc::new(Builder::new(root, session).run());
-        hot.insert(0, key, Arc::clone(&built), built.approx_bytes());
-        built
-    };
+        let built = Builder::new(root, session).run();
+        let bytes = built.approx_bytes();
+        (built, bytes)
+    });
     Some((site, ssa))
 }
 
@@ -881,14 +883,10 @@ impl<'t> Builder<'t> {
 
     fn record(&mut self, node: NodeRef<'t>, track_wildcards: bool) {
         let r = self.r;
-        let spec = node.data();
         let kind = node.kind();
-        let recordable = if spec.sym != 0 {
+        let recordable = if node.has_sym() {
             kind != r.str_lit && kind != r.num_lit && kind != r.bool_lit && kind != r.source_path
-        } else if spec.flags & SYNTH == 0
-            && spec.flags & NAMED_FLAG != 0
-            && node.children().next().is_none()
-        {
+        } else if !node.is_synth() && node.is_named() && node.children().next().is_none() {
             let text = node.source_text();
             !text.is_empty()
                 && text.len() <= 128
@@ -1788,7 +1786,7 @@ impl<'t> Builder<'t> {
         {
             let next = node
                 .children()
-                .filter(|c| c.data().flags & NAMED_FLAG != 0 && !c.is(r.side_effect))
+                .filter(|c| c.is_named() && !c.is(r.side_effect))
                 .last()
                 .filter(|c| !(node.has_tag(r.labelled) && c.has_tag(r.lifted)));
             match next {

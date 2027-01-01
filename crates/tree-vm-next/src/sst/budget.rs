@@ -83,7 +83,7 @@ pub struct TableStats {
 }
 
 #[derive(Default)]
-pub struct TableMetrics {
+pub(crate) struct TableMetrics {
     pub spills: AtomicU64,
     pub compactions: AtomicU64,
     pub hot_hits: AtomicU64,
@@ -252,7 +252,7 @@ impl HotCache {
     }
 
     #[inline]
-    pub fn get<V: Any + Send + Sync>(&self, epoch: u32, key_hash: u64) -> Option<Arc<V>> {
+    fn get_in<V: Any + Send + Sync>(&self, epoch: u32, key_hash: u64) -> Option<Arc<V>> {
         let key = (TypeId::of::<V>(), mix_epoch(epoch, key_hash));
         let hit = self
             .tier(epoch)
@@ -271,7 +271,7 @@ impl HotCache {
     }
 
     #[inline]
-    pub fn insert<V: Any + Send + Sync>(
+    fn insert_in<V: Any + Send + Sync>(
         &self,
         epoch: u32,
         key_hash: u64,
@@ -310,10 +310,33 @@ impl HotCache {
     }
 
     #[inline]
-    pub fn remove<V: Any + Send + Sync>(&self, epoch: u32, key_hash: u64) {
-        self.tier(epoch)
-            .cache
-            .remove(&(TypeId::of::<V>(), mix_epoch(epoch, key_hash)));
+    pub fn get_persistent<V: Any + Send + Sync>(&self, key_hash: u64) -> Option<Arc<V>> {
+        self.get_in(0, key_hash)
+    }
+
+    #[inline]
+    pub fn insert_persistent<V: Any + Send + Sync>(
+        &self,
+        key_hash: u64,
+        val: Arc<V>,
+        bytes: usize,
+    ) {
+        self.insert_in(0, key_hash, val, bytes);
+    }
+
+    #[inline]
+    pub fn remove_persistent<V: Any + Send + Sync>(&self, key_hash: u64) {
+        self.tiers[0].cache.remove(&(TypeId::of::<V>(), key_hash));
+    }
+
+    #[inline]
+    pub fn get_ephemeral<V: Any + Send + Sync>(&self, key_hash: u64) -> Option<Arc<V>> {
+        self.get_in(self.phase_gen(), key_hash)
+    }
+
+    #[inline]
+    pub fn insert_ephemeral<V: Any + Send + Sync>(&self, key_hash: u64, val: Arc<V>, bytes: usize) {
+        self.insert_in(self.phase_gen(), key_hash, val, bytes);
     }
 
     pub fn clear(&self) {

@@ -11,23 +11,30 @@ use xorf::{BinaryFuse8, BinaryFuse8Ref, DmaSerializable, Filter, FilterRef};
 
 use crate::sst::budget::HotCache;
 
-const SST_MAGIC: [u8; 8] = *b"TVMSST11";
+const SST_MAGIC: [u8; 8] = *b"TVMSST12";
 const FOOTER_LEN: usize = 20;
 const DEFAULT_BLOCK_BYTES: usize = 32 * 1024;
 const HASH_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const WRITER_BUF_BYTES: usize = 1 << 20;
 const BLOCK_BATCH: usize = 64;
 const MAX_BLOCK_BYTES: usize = 128 << 20;
-
-pub const EDGE_PREFIX_TAG: u8 = b'E';
-pub const EDGE_PREFIX_LEN: usize = 12;
+const LIVE_PREFIX: u8 = 1;
 
 #[inline]
-fn filter_slice(key: &[u8]) -> &[u8] {
-    if key.first() == Some(&EDGE_PREFIX_TAG) {
-        &key[..key.len().min(EDGE_PREFIX_LEN)]
-    } else {
-        key
+pub(crate) fn decode_entry(raw: &[u8]) -> Option<&[u8]> {
+    raw.strip_prefix(&[LIVE_PREFIX])
+}
+
+#[inline]
+fn entry_parts(val: Option<&[u8]>) -> (&'static [u8], &[u8]) {
+    val.map_or((&[], &[]), |b| (&[LIVE_PREFIX], b))
+}
+
+#[inline]
+fn filter_slice(prefix_filter: Option<(u8, u16)>, key: &[u8]) -> &[u8] {
+    match prefix_filter {
+        Some((tag, len)) if key.first() == Some(&tag) => &key[..key.len().min(len as usize)],
+        _ => key,
     }
 }
 
@@ -206,7 +213,7 @@ pub fn from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
     postcard::from_bytes(bytes).map_err(|err| invalid(err.to_string()))
 }
 
-pub fn prefix_upper_bound(prefix: &[u8]) -> Option<SmallVec<[u8; 32]>> {
+pub(crate) fn prefix_upper_bound(prefix: &[u8]) -> Option<SmallVec<[u8; 32]>> {
     let mut end: SmallVec<[u8; 32]> = SmallVec::from_slice(prefix);
     while let Some(last) = end.last_mut() {
         if *last < u8::MAX {
@@ -222,6 +229,7 @@ pub fn prefix_upper_bound(prefix: &[u8]) -> Option<SmallVec<[u8; 32]>> {
 pub struct Trailer {
     pub entry_count: u64,
     pub tag_mask: [u64; 4],
+    pub prefix_filter: Option<(u8, u16)>,
     pub max_key: Vec<u8>,
     pub filter_bytes: Vec<u8>,
     pub blocks: Vec<(Vec<u8>, u64, u32)>,
@@ -245,8 +253,9 @@ fn encode_block((first_key, mut raw, count): (Vec<u8>, Vec<u8>, u32)) -> (Vec<u8
     (first_key, lz4_flex::compress_prepend_size(&raw))
 }
 
-pub struct PartWriter {
+pub(crate) struct PartWriter {
     block_bytes: usize,
+    prefix_filter: Option<(u8, u16)>,
     cur_first: Vec<u8>,
     cur_buf: Vec<u8>,
     cur_count: u32,
@@ -259,14 +268,15 @@ pub struct PartWriter {
 
 impl Default for PartWriter {
     fn default() -> Self {
-        Self::new(DEFAULT_BLOCK_BYTES)
+        Self::new(DEFAULT_BLOCK_BYTES, None)
     }
 }
 
 impl PartWriter {
-    fn new(block_bytes: usize) -> Self {
+    fn new(block_bytes: usize, prefix_filter: Option<(u8, u16)>) -> Self {
         Self {
             block_bytes,
+            prefix_filter,
             cur_first: Vec::new(),
             cur_buf: Vec::new(),
             cur_count: 0,
@@ -278,8 +288,12 @@ impl PartWriter {
         }
     }
 
+    pub(crate) fn with_filter(prefix_filter: Option<(u8, u16)>) -> Self {
+        Self::new(DEFAULT_BLOCK_BYTES, prefix_filter)
+    }
+
     pub fn add_entry(&mut self, key: &[u8], val: Option<&[u8]>) -> io::Result<()> {
-        let (p, v): (&[u8], &[u8]) = val.map_or((&[], &[]), |b| (&[1], b));
+        let (p, v) = entry_parts(val);
         self.add_parts(key, p, v)
     }
 
@@ -291,7 +305,7 @@ impl PartWriter {
         if let Some(&b) = key.first() {
             self.tag_mask[(b >> 6) as usize] |= 1u64 << (b & 63);
         }
-        let h = XxHash64::oneshot(HASH_SEED, filter_slice(key));
+        let h = XxHash64::oneshot(HASH_SEED, filter_slice(self.prefix_filter, key));
         if self.hashes.last() != Some(&h) {
             self.hashes.push(h);
         }
@@ -338,21 +352,32 @@ pub struct SstWriter {
 }
 
 impl SstWriter {
-    pub fn create(path: &Path) -> io::Result<Self> {
-        Self::create_with(path, DEFAULT_BLOCK_BYTES)
+    pub fn create(path: &Path, prefix_filter: Option<(u8, u16)>) -> io::Result<Self> {
+        Self::create_with(path, DEFAULT_BLOCK_BYTES, prefix_filter)
     }
 
-    pub fn create_with(path: &Path, block_bytes: usize) -> io::Result<Self> {
+    pub fn create_with(
+        path: &Path,
+        block_bytes: usize,
+        prefix_filter: Option<(u8, u16)>,
+    ) -> io::Result<Self> {
         if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         Ok(Self {
             writer: BufWriter::with_capacity(WRITER_BUF_BYTES, File::create(path)?),
             offset: 0,
-            part: PartWriter::new(block_bytes),
+            part: PartWriter::new(block_bytes, prefix_filter),
             hashes: Vec::new(),
-            trailer: Trailer::default(),
+            trailer: Trailer {
+                prefix_filter,
+                ..Trailer::default()
+            },
         })
+    }
+
+    pub(crate) fn prefix_filter(&self) -> Option<(u8, u16)> {
+        self.trailer.prefix_filter
     }
 
     pub fn entry_count(&self) -> u64 {
@@ -364,7 +389,7 @@ impl SstWriter {
     }
 
     pub fn add_entry(&mut self, key: &[u8], val: Option<&[u8]>) -> io::Result<()> {
-        let (p, v): (&[u8], &[u8]) = val.map_or((&[], &[]), |b| (&[1], b));
+        let (p, v) = entry_parts(val);
         self.add_parts(key, p, v)
     }
 
@@ -377,13 +402,17 @@ impl SstWriter {
         self.part.add_parts(key, prefix, val)?;
         if self.part.blocks.len() >= BLOCK_BATCH {
             let block_bytes = self.part.block_bytes;
-            let done = std::mem::replace(&mut self.part, PartWriter::new(block_bytes)).finish();
+            let done = std::mem::replace(
+                &mut self.part,
+                PartWriter::new(block_bytes, self.trailer.prefix_filter),
+            )
+            .finish();
             self.append_part(done)?;
         }
         Ok(())
     }
 
-    pub fn append_part(&mut self, part: PartWriter) -> io::Result<()> {
+    pub(crate) fn append_part(&mut self, part: PartWriter) -> io::Result<()> {
         if part.entry_count == 0 {
             return Ok(());
         }
@@ -460,11 +489,14 @@ fn same_tag(start: &[u8], end: &[u8]) -> Option<u8> {
 }
 
 #[inline]
-fn within_edge_prefix(s: &[u8], e: &[u8]) -> bool {
-    s.first() == Some(&EDGE_PREFIX_TAG)
-        && s.len() >= EDGE_PREFIX_LEN
-        && ((e.len() >= EDGE_PREFIX_LEN && e[..EDGE_PREFIX_LEN] == s[..EDGE_PREFIX_LEN])
-            || prefix_upper_bound(&s[..EDGE_PREFIX_LEN]).is_none_or(|succ| e <= succ.as_slice()))
+fn within_prefix(prefix_filter: Option<(u8, u16)>, s: &[u8], e: &[u8]) -> Option<usize> {
+    let (tag, len) = prefix_filter?;
+    let n = len as usize;
+    (s.first() == Some(&tag)
+        && s.len() >= n
+        && ((e.len() >= n && e[..n] == s[..n])
+            || prefix_upper_bound(&s[..n]).is_none_or(|succ| e <= succ.as_slice())))
+    .then_some(n)
 }
 
 impl SstReader {
@@ -492,7 +524,7 @@ impl SstReader {
         if cache_read
             && let Some(hit) = self
                 .cache
-                .get::<BlockEntry>(0, key)
+                .get_persistent::<BlockEntry>(key)
                 .filter(|e| e.0 == self.id && e.1 == idx)
         {
             return Ok(Arc::clone(&hit.2));
@@ -520,8 +552,7 @@ impl SstReader {
         let block = Arc::new(FlatBlock::decode(decoded)?);
         if cache_read {
             let bytes = block.approx_bytes();
-            self.cache.insert(
-                0,
+            self.cache.insert_persistent(
                 key,
                 Arc::new(BlockEntry(self.id, idx, Arc::clone(&block))),
                 bytes,
@@ -536,7 +567,7 @@ impl SstReader {
             || key.first().is_some_and(|&b| !self.has_tag(b))
             || key < self.min_key()
             || key > t.max_key.as_slice()
-            || !fuse8_has(&t.filter_bytes, filter_slice(key))
+            || !fuse8_has(&t.filter_bytes, filter_slice(t.prefix_filter, key))
         {
             return Ok(None);
         }
@@ -572,7 +603,9 @@ impl SstReader {
             if same_tag(s, e).is_some_and(|tag| !self.has_tag(tag)) {
                 return false;
             }
-            if within_edge_prefix(s, e) && !fuse8_has(&t.filter_bytes, &s[..EDGE_PREFIX_LEN]) {
+            if let Some(n) = within_prefix(t.prefix_filter, s, e)
+                && !fuse8_has(&t.filter_bytes, &s[..n])
+            {
                 return false;
             }
         }
