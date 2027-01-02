@@ -1,6 +1,6 @@
 ---
-source_checksum: e471e3e0674ceebd
-distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
+source_checksum: 472949913c18ae2b
+distilled_at_sha: 4a759c4efdd1f1d9e1ec19e43bd1e438a1f25c1d
 ---
 <!-- Auto-generated from docs.gitlab.com by gitlab-ai-principles-distiller — do not edit manually -->
 
@@ -74,12 +74,12 @@ distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
 - DO NOT use HTML in Markdown unless no Markdown equivalent exists, the content is reviewed by a technical writer, and the need is urgent.
 - Any `<a>` tags created with HTML must use absolute URLs as `href` attributes.
 - Use inline links, not reference-style links (checked by the `ReferenceLinks.yml` Vale rule).
-- Start each new sentence on a new line. Split long lines at approximately 100 characters; DO NOT split links across lines. Try to avoid splitting lines between logical word groupings; keep them together on the same line.
+- Wrapping lines is optional; if you wrap, use any method. Semantic breaks or lines of about 100 characters are examples. DO NOT split links across lines; DO NOT rewrap existing text only to change the wrapping method.
 - Use `<!-- -->` HTML comments for author notes; DO NOT use comments to hide documentation.
 
 ### Text Formatting
 
-- DO NOT use bold for keywords or emphasis; use the UI text shortcodes for UI elements and navigation paths (see `doc/development/documentation/styleguide/ui_text.md`) in new content, and use bold only for hardcoded UI strings.
+- DO NOT use bold for keywords or emphasis; use the UI text shortcodes for UI elements and navigation paths (see `doc/development/documentation/styleguide/ui_text.md`) in new content, and use bold for GitLab UI text only when it matches the UI but has no exact match in `gitlab.pot`.
 - Use inline code (backticks) for user input, filenames, configuration parameters, keywords, API/HTTP methods, HTTP status codes, and short error messages.
 - Use code blocks for CLI/cURL commands and multi-line inputs/outputs; add a syntax name for highlighting (a supported Hugo syntax name, `opencypher`, or `plaintext` if nothing fits); use quadruple backticks when the block contains a nested code block.
 - Represent missing information in a code block with a comment or an ellipsis (e.g., `# Removed for readability`, `// ...`).
@@ -92,7 +92,7 @@ distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
 - Make all list items parallel (same grammatical structure).
 - Start all list items with a capital letter.
 - DO NOT end list items with a period unless the item is a complete sentence; give all items in a list the same punctuation and DO NOT use semicolons or commas at the end of items.
-- DO NOT use bold formatting to define keywords or concepts in a list. Use the UI text shortcode for UI labels, subject to the hardcoded-string exception.
+- DO NOT use bold formatting to define keywords or concepts in a list. Use the UI text shortcode for UI labels, unless the GitLab label matches the UI but has no exact match in `gitlab.pot`.
 - Use a list for three or more parallel items.
 - Use ordered lists for sequential steps; use unordered lists for non-sequential items.
 - Add a colon (`:`) after the introductory phrase before a list.
@@ -102,9 +102,9 @@ distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
 ### Tables
 
 - DO NOT leave table cells empty; use **None** for cells with no meaningful value.
-- Make the header row and delimiter row the same length; DO NOT use shortened delimiters like `|-|-|-|`.
+- Make the header row and delimiter row the same length; DO NOT use shortened delimiters like `|-|-|-|`; start every delimiter cell with a colon (`|:-----|`) to left-align the column.
 - Place the `Description` column as the right-most column when possible.
-- Add spaces to make column widths consistent (padding may be skipped in the rightmost column of very wide tables); when skipping auto-format on a large table, still make the first two rows the same length and put spaces between `|` and cell contents.
+- Pad every cell to the width of the widest content in its column; in the right-most column, pad to the width of the heading and leave wider cells as wide as their content (DO NOT pad the other cells to match); when skipping auto-format on a large table, still make the first two rows the same length and put spaces between `|` and cell contents.
 - DO NOT realign an entire table when only changing a few rows (to keep diffs readable).
 - Put Hugo table class attributes (`{.condensed}`, `{.expandable}`, `{.sortable}`) on the line directly after the last row of the table; otherwise Hugo ignores them.
 - Make a table sortable when users look up rows by name (attribute, parameter, setting, or event tables); DO NOT make a table sortable when row order has meaning, rows are grouped under subheading rows, or users scan it as a grid (permissions matrix, truth table).
@@ -198,11 +198,11 @@ distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
 
 ### UI Text and Navigation
 
-- Use the `ui` shortcode for GitLab UI text (buttons, checkboxes, settings, menus, pages, tabs) and the `external-ui` shortcode for non-GitLab products; match the UI text exactly, including capitalization. Exception: use sentence case for all-uppercase UI text from an external tool (e.g., `RECENT FLOWS`).
+- Use the `ui` shortcode for GitLab UI text (buttons, checkboxes, settings, menus, pages, tabs) and the `external-ui` shortcode for UI text outside the GitLab UI, including GitLab clients such as the GitLab Duo CLI; match the UI text exactly, including capitalization. Exception: use sentence case for all-uppercase UI text from an external tool (e.g., `RECENT FLOWS`).
 - Copy the `ui` string from `locale/gitlab.pot` and include its namespace when it has one (e.g., `{{< ui text="Job|Cancel" >}}`); when a string occurs under multiple namespaces, use the one matching the documented area of the UI. A CI/CD job fails when a `ui` string is not found in `gitlab.pot` (`external-ui` strings are ignored).
 - DO NOT include a trailing ellipsis (`...` or `…`) in a `ui` shortcode string.
 - In tables, escape the namespace pipe in a `ui` shortcode with a backslash (for example, `{{< ui text="Job\|Cancel" >}}`) so it does not split the cell.
-- Use bold instead of the `ui` shortcode only for hardcoded UI strings that do not exist in `gitlab.pot`; otherwise fix the documentation to match the UI string.
+- If a GitLab UI string has no exact match in `gitlab.pot`, check the displayed text. Correct outdated documentation. Use bold instead of `ui` if the text matches the UI but is absent from `gitlab.pot`.
 - Write navigation steps as location, then action (e.g., "From the **Project visibility** dropdown list, select **Public**").
 - Keep navigation steps brief and specific (DO NOT write "Select **Save** for the changes to take effect"); when a step needs a reason, start the step with it (e.g., "To view the changes, in the merge request, select the link").
 - Use the standard navigation step wording from `ui_text.md` for opening project or group settings, creating projects or groups, the Admin area, and similar tasks (start with "In the top bar, select **Search or go to** and find your project", then "In the left sidebar, select ...").
@@ -244,7 +244,7 @@ distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
 - When deprecating a feature, add `(deprecated)` after the title, add a `> [!warning]` alert stating when it was deprecated and when it will be removed, add "This change is a breaking change." if the deprecation is a breaking change, wrap the content in `<!--- start_remove The following content will be removed on remove_date: 'YYYY-MM-DD' -->` and `<!--- end_remove -->` HTML comments (set `remove_date` to three months after the planned removal release), and open an MR to add `(deprecated)` to the left nav entry.
 - When removing a feature, change `(deprecated)` to `(removed)` in the title, remove all content except the deprecation/removal statement, set `remove_date` in metadata to three months after the removal release, and set `redirect_to` to a relevant replacement page.
 - When removing a topic (subsection) rather than a full page, leave the title and deprecation/removal details, add `(removed)` after the title, and wrap the remaining content in HTML comments with `remove_date` set to three months after the removal release.
-- After removing a page, edit `navigation.yaml` in `docs-gitlab-com` to remove the page's entry from the global navigation, update any links in the [Deprecations and Removals](https://docs.gitlab.com/update/deprecations/) YAML files, and run `bin/rake gitlab:docs:compile_deprecations`.
+- After removing a page, edit `navigation.yaml` in `docs-gitlab-com` to remove the page's entry from the global navigation, update any links in the [Deprecations and Removals](https://docs.gitlab.com/update/deprecations/) YAML files, run `bin/rake gitlab:docs:compile_deprecations`, and update links in other repositories (see `doc/development/documentation/redirects.md`).
 - DO NOT follow the standard deprecation process for features that are not generally available; delete the content outright instead.
 - For features no longer actively developed but not deprecated, add a note under the topic title stating the feature is not under active development but community contributions are welcome.
 - DO NOT remove version-specific upgrade pages in `doc/update/versions/` immediately for a major milestone; add a note with a date three months in the future (do not add `Removed` to the title) so the page is removed during the monthly maintenance task.
@@ -283,8 +283,7 @@ distilled_at_sha: aaf3967a4fe590e54615cf25852b208757c3a290
 
 - Resize wide or tall screenshots
 - Compress size on disk to 100 KB or less
-- Use descriptive lowercase filenames with underscores instead of hyphens
-- Filenames should include the major and minor version of GitLab in the format `_v18_6`
+- Use descriptive lowercase filenames; append the GitLab version to UI screenshots (`image-name-vX_Y.png`, e.g., `pipelines-v19_2.png`), and the release the image was added in to illustrations without UI (e.g., `devops-diagram-v19_2.png`)
 
 ### Content Guidelines
 
