@@ -1,8 +1,8 @@
 siphon:
-  chart: "2.4.2"
+  chart: "3.1.1"
   image:
     repository: registry.gitlab.com/gitlab-org/analytics-section/siphon
-    tag: "0.0.163-beta"
+    tag: "0.0.172-beta"
 gitlab:
   # Devel (nightly) chart from gitlab-devel/gitlab. The chart version,
   # gitlab-org/gitlab ref, and CNG image digests below are all bumped
@@ -10,8 +10,8 @@ gitlab:
   # to the current master. Pinning the chart alone is not enough because
   # every CNG image defaults to :master (a moving tag); the `images.*.digest`
   # entries force specific digests so every pod pulls identical rails code.
-  chart: "10.5.1-2993129602"
-  ref: "ec0e8b7afef079cd4e26d187ae6135252df21796"
+  chart: "10.7.0-3272869988"
+  ref: "93c4c1e9c17b45fd542b4032fcde0d0381bf5d1e"
   # Per-component digest pins. Consumed by values/gitlab.yaml.gotmpl which
   # renders them as "master@<digest>" tags. Pinning every Rails-adjacent image
   # avoids version skew between webservice (Rails) and its workhorse sidecar:
@@ -20,13 +20,13 @@ gitlab:
   # an empty Authorization header and silently 502.
   images:
     webservice:
-      digest: "sha256:ce5b8e1cebe7481d0d1e34cbbd7add45c370505b9fa3310e9157d0caf678cf1e"
+      digest: "sha256:8059d31d10a9aa74b6179a8d35be503917ec1d46e32586cab7396f0e921a8528"
     workhorse:
-      digest: "sha256:263f4cb3c094ea0415bb3b391845e0e9bedfc165704e56f405ea40d012df0e71"
+      digest: "sha256:2e280f6d7e9bdfe25e6311d27c47a0b242e673d5a03f6228d536223e6f1c1c6f"
     sidekiq:
-      digest: "sha256:4ef6036778da09135f940ed50bbf3d4ecb07f552ca86bf28357aa6874af21e8f"
+      digest: "sha256:f4e7ed234b596ed35507b25fe5c3276d219ff82cf1e465e362485de775f938cf"
     toolbox:
-      digest: "sha256:0820d6d00b1a5bed7dc0cfd52fda41db306351f1d5a0a93d37c49d83cec03828"
+      digest: "sha256:afe047bc7ff2c144b296f4332040eeb8adf1bc4cc932131738047c32291eff43"
 gitlab_lanes:
   "19-4":
     chart: "10.4.8"
@@ -57,7 +57,7 @@ gitlab_lanes:
 gkg:
   image:
     repository: registry.gitlab.com/gitlab-org/orbit/knowledge-graph/gkg
-    tag: "0.159.1"
+    tag: "1.17.0"
 nats:
   chart: "2.15.0"
 postgresql:
